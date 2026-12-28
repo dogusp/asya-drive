@@ -155,8 +155,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   GNOME and KDE Plasma before a milestone is done; CI builds on Debian 13 and Fedora.
 - Small, tested steps that follow the roadmap's milestones; mark a milestone done in ROADMAP.md in
   the change that finishes it.
-- **Self-contained.** This project shares no code with the owner's other projects (`my-mail`,
-  `my-kde`): its backend and its interface are its own. No shared crates or QML modules; what looks
+- **Self-contained.** This project shares no code with the owner's other projects (Asya
+  Mail, Asya KDE and the rest): its backend and its interface are its own. No shared crates or QML modules; what looks
   similar elsewhere is written here again, the way this project needs it.
 
 ## Design decisions
