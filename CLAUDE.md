@@ -178,7 +178,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
 - **Name: Asya Drive** (2026-12-28, the owner; until then `my-drive`). "Asya Drive" wherever a person
   reads it; `asya-drive` for packages, programs, folders and the repository; `AsyaDrive` in
   `io.github.dogusp.AsyaDrive`; `ASYA_DRIVE_` for variables. No migration from the old names: nothing
-  was released under them.
+  was released under them. The project folder is `/work/my-dev/asya-drive` (moved from
+  `/work/my-dev/my-drive` on 2026-12-28).
 - **OneDrive first, as a synced folder** (2026-12-14); files on demand in phase 3, through FUSE.
 - **Packaging** (2026-12-14, Linux only since 2026-12-15): Flatpak for sync-folder mode, with the
   permissions listed in ARCHITECTURE §9; .rpm and .deb for files on demand (FUSE is not allowed in
