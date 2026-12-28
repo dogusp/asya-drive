@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     BUILTIN_CLIENT_ID, DownloadError, Downloaded, DriveId, FileHash, FileVersion, Graph, ItemId,
     OAuthClient, Partial, QuickXorHash, RemoteFile, Session, TestEndpoints,
 };
@@ -325,7 +325,7 @@ fn answer(head: &str, host: SocketAddr, world: &mut World) -> (Vec<u8>, End) {
     let path = head.split(' ').nth(1).unwrap();
     let lower = head.to_ascii_lowercase();
     assert!(
-        lower.contains("user-agent: nonisv|my-drive|my-drive/"),
+        lower.contains("user-agent: nonisv|asya-drive|asya-drive/"),
         "{head}"
     );
     // The token goes to Graph, and nowhere else.

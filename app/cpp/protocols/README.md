@@ -2,7 +2,7 @@
 
 The Wayland protocols the window binds itself (DESIGN §4.1). `app/build.rs` runs
 `wayland-scanner` on each to generate its client header and code at build time; the generated code
-is compiled into `my-drive`.
+is compiled into `asya-drive`.
 
 | File | Protocol | Used for |
 | --- | --- | --- |

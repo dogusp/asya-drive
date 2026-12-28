@@ -4,7 +4,7 @@
 // task manager) start one: it asks KWin for an xdg-activation token for the program's app id
 // (xdg_activation_v1, as KWindowSystem::requestXdgActivationToken does) and runs the program with
 // the token in XDG_ACTIVATION_TOKEN. Used by the desktop tests to check that a second start of
-// the my-drive window from a launcher raises the open window (DESIGN §4.1).
+// the Asya Drive window from a launcher raises the open window (DESIGN §4.1).
 //
 // A launcher's token request carries the launcher's own surface and the serial of the click
 // that started it; this one has neither, so KWin grants it only as it grants a request from a

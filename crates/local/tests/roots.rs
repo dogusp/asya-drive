@@ -18,8 +18,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use asya_drive_local::*;
 use common::*;
-use my_drive_local::*;
 
 fn refusal(path: impl AsRef<Path>, places: &Places) -> Refusal {
     match check(path.as_ref(), places, &[]) {
@@ -52,7 +52,7 @@ fn folders_that_hold_something_else_are_refused() {
         (".config/autostart", Refusal::Settings),
         (".local/share/fonts", Refusal::Settings),
         (".local", Refusal::Settings),
-        (".local/state/my-drive/state", Refusal::OwnData),
+        (".local/state/asya-drive/state", Refusal::OwnData),
         (".cache/x", Refusal::Settings),
         (".local/bin", Refusal::Settings),
         (".var/app", Refusal::Settings),
@@ -405,7 +405,7 @@ fn a_root_is_known_again_and_nothing_else_is_taken_for_it() {
     let world = World::new();
     let (path, record) = (world.root.path().to_owned(), world.root.record());
     let moved = path.with_extension("moved");
-    let marker = path.join(".my-drive-root");
+    let marker = path.join(".asya-drive-root");
     let same = || SyncRoot::open(&path, record);
     let check = |expected: fn(&RootProblem) -> bool| {
         let problem = same().unwrap_err();
@@ -422,7 +422,7 @@ fn a_root_is_known_again_and_nothing_else_is_taken_for_it() {
     fs::create_dir(&path).unwrap();
     check(|problem| matches!(problem, RootProblem::Replaced));
     // A copy, marker included.
-    fs::copy(moved.join(".my-drive-root"), &marker).unwrap();
+    fs::copy(moved.join(".asya-drive-root"), &marker).unwrap();
     check(|problem| matches!(problem, RootProblem::Replaced));
     fs::remove_dir_all(&path).unwrap();
     symlink(&moved, &path).unwrap();
@@ -449,7 +449,7 @@ fn a_root_is_known_again_and_nothing_else_is_taken_for_it() {
 fn an_older_copy_of_the_root_is_not_taken_for_it() {
     let mut world = World::new();
     let path = world.root.path().to_owned();
-    let marker = path.join(".my-drive-root");
+    let marker = path.join(".asya-drive-root");
     let open = |record| SyncRoot::open(&path, record);
     let first = world.root.record();
     let clone = fs::read(&marker).unwrap();
@@ -540,7 +540,7 @@ fn a_round_nobody_can_have_counted_gives_a_new_marker() {
         (u64::MAX, false),
     ] {
         let world = World::new();
-        let marker = world.path(".my-drive-root");
+        let marker = world.path(".asya-drive-root");
         let text = fs::read_to_string(&marker).unwrap();
         let text = text.replace(&format!(" {:016x}", 0), &format!(" {round:016x}"));
         fs::write(&marker, &text).unwrap();
@@ -563,7 +563,7 @@ fn a_copy_of_a_root_gets_a_marker_of_its_own() {
     let places = places(world.dir.path());
     let original = world.root.record();
     let copy = world.dir.path().join("home/Copy");
-    let marker = ".my-drive-root";
+    let marker = ".asya-drive-root";
     let make_copy = || {
         let _ = fs::remove_dir_all(&copy);
         fs::create_dir(&copy).unwrap();
@@ -670,12 +670,16 @@ fn a_crash_or_failure_while_counting_a_round_leaves_a_root_that_opens() {
 #[test]
 fn the_marker_never_overwrites_a_file_of_the_users() {
     // Empty, zeros, and what looks like the beginning of a marker.
-    for content in ["", "\0\0\0\0", "my-drive sync root 1\n"] {
+    for content in ["", "\0\0\0\0", "asya-drive sync root 1\n"] {
         let dir = folder_here();
         let path = dir.path().join("home/OneDrive");
         fs::create_dir(&path).unwrap();
         fs::write(dir.path().join("precious"), content).unwrap();
-        for name in [".my-drive-root", ".my-drive-root-new", ".my-drive-root-try"] {
+        for name in [
+            ".asya-drive-root",
+            ".asya-drive-root-new",
+            ".asya-drive-root-try",
+        ] {
             fs::hard_link(dir.path().join("precious"), path.join(name)).unwrap();
             let places = places(dir.path());
             let checked = check(&path, &places, &[]).unwrap();
@@ -690,7 +694,7 @@ fn the_marker_never_overwrites_a_file_of_the_users() {
     }
     // One that takes the marker's name at the last moment is put back.
     let mut world = World::new();
-    let marker = world.path(".my-drive-root");
+    let marker = world.path(".asya-drive-root");
     let hook = move |step: &'static str| {
         if step == "place the marker" {
             save_by_rename(&marker, "mine");
@@ -702,7 +706,7 @@ fn the_marker_never_overwrites_a_file_of_the_users() {
         result,
         Some(Err(Error::Changed(Unexpected::Other)))
     ));
-    assert_eq!(world.read(".my-drive-root"), "mine");
+    assert_eq!(world.read(".asya-drive-root"), "mine");
     assert_eq!(walk(world.root.path()).len(), 1);
 }
 
@@ -723,7 +727,7 @@ fn a_crash_while_binding_leaves_a_folder_that_can_be_bound() {
         assert_eq!(bind(dir.path()).record(), root.record());
         assert_eq!(
             walk(root.path()),
-            [root.path().join(".my-drive-root")],
+            [root.path().join(".asya-drive-root")],
             "no file is left, step {at}"
         );
     }
@@ -744,7 +748,7 @@ fn the_places_follow_the_environment() {
     let has = |list: &[PathBuf], path: &str| list.iter().any(|item| item == Path::new(path));
     assert!(has(&places.settings, "/data/config"));
     assert!(has(&places.settings, "/home/u/.config"));
-    assert!(has(&places.own, "/data/config/my-drive"));
+    assert!(has(&places.own, "/data/config/asya-drive"));
     assert!(!has(&places.settings, "relative"));
     assert_eq!(
         places.programs,

@@ -1,7 +1,7 @@
 // One account in Settings (DESIGN §9.4): its name, storage, client ID and **Sign out**.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 // The card's place in the list: the list decides its item's x, so the margins beside the card
 // are inside it.

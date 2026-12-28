@@ -124,7 +124,7 @@ guid_type!(
     TenantId
 );
 
-/// my-drive's own OneDrive app registration (ARCHITECTURE §5, "The built-in OneDrive client
+/// Asya Drive's own OneDrive app registration (ARCHITECTURE §5, "The built-in OneDrive client
 /// id"), registered by the owner on 2026-12-15: for all Microsoft account users (personal, work
 /// and school), no client secret, one "Mobile and desktop applications" redirect URI
 /// [`REDIRECT_URI`](crate::REDIRECT_URI), and public client flows allowed (for the device code

@@ -10,14 +10,14 @@
 
 mod common;
 
-use common::*;
-use my_drive_state::{
+use asya_drive_state::{
     Answer, Contents, Cursor, DeltaItem, DeltaPage, DriveKey, Error, Failure, Fate, HeldBack,
     HeldReason, ItemId, ItemKind, ItemState, Lookup, MAX_FAILURES, MAX_IDLE_PAGES, PageLink,
     Position, Recovery, Relisting, RemoteEntry, ResyncKind, Store, Tombstone, TreePhase,
     TreeSummary, UnusableItem, UnusableReason,
     fuzzing::{abandon, all_items, check_tree, resync},
 };
+use common::*;
 
 /// A root with an id of its own.
 fn root_with_id(item: &str) -> DeltaItem {
@@ -207,7 +207,7 @@ fn renames_moves_and_edits_keep_identity() {
     assert_eq!(notes.etag.as_deref(), Some("notes-e11"));
     assert_eq!(
         tree.folder(&id("docs")).unwrap().subfolders,
-        Vec::<my_drive_state::Subfolder>::new()
+        Vec::<asya_drive_state::Subfolder>::new()
     );
     check_tree(&tree);
 }
@@ -608,7 +608,7 @@ fn a_resync_marks_what_it_did_not_list_as_missing() {
     // A crash: the reopened database still knows a resync is running, and why.
     let drive_id_before = store.info().database_id.clone();
     store.close().unwrap();
-    let mut store = my_drive_state::Store::open(dir.path(), &account(), None)
+    let mut store = asya_drive_state::Store::open(dir.path(), &account(), None)
         .unwrap()
         .store;
     assert_eq!(store.info().database_id, drive_id_before);
@@ -974,7 +974,7 @@ fn packages_shortcuts_and_unknown_items_are_items_but_not_folders() {
     apply(&mut store, drive, &last(items, "d1"));
     let tree = store.tree(drive);
     let top = tree.folder(&id("root")).unwrap();
-    assert_eq!(top.subfolders, Vec::<my_drive_state::Subfolder>::new());
+    assert_eq!(top.subfolders, Vec::<asya_drive_state::Subfolder>::new());
     assert_eq!((top.files, top.file_bytes), (0, 0));
     assert_eq!(summary(&tree), TreeSummary::default());
     for (name, kind) in kinds {
@@ -1055,7 +1055,7 @@ fn exclusions_are_kept_by_id_through_renames_and_moves() {
 
 #[test]
 fn drives_are_found_again_and_unknown_ones_refused() {
-    use my_drive_state::{DriveId, HashKind};
+    use asya_drive_state::{DriveId, HashKind};
     let dir = tempfile::tempdir().unwrap();
     let (mut store, drive) = store_in(dir.path());
     // Adding the same drive again finds it.
@@ -2096,8 +2096,8 @@ fn a_drive_is_removed_with_all_that_was_known_of_it() {
     ));
     let next_drive = store
         .add_drive(
-            &my_drive_state::DriveId::new("next").unwrap(),
-            my_drive_state::HashKind::QuickXor,
+            &asya_drive_state::DriveId::new("next").unwrap(),
+            asya_drive_state::HashKind::QuickXor,
         )
         .unwrap();
     assert_ne!(next_drive, drive);
@@ -2108,7 +2108,7 @@ fn a_drive_is_removed_with_all_that_was_known_of_it() {
             .apply_delta_page(next_drive, &start, &last(vec![root()], "d1"))
             .is_err()
     );
-    let identity = my_drive_state::LocalIdentity {
+    let identity = asya_drive_state::LocalIdentity {
         fs_id: 1,
         inode: 2,
         birth: None,
@@ -2119,7 +2119,7 @@ fn a_drive_is_removed_with_all_that_was_known_of_it() {
             &id("root"),
             std::path::Path::new("/home/u/OneDrive"),
             identity,
-            &my_drive_state::RootMark {
+            &asya_drive_state::RootMark {
                 id: [1; 16],
                 disk: None,
                 round: 1,

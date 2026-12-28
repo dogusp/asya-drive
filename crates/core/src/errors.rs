@@ -1,17 +1,17 @@
 //! How every failure of a sign-in becomes the `{code, details, …}` the window shows (DESIGN
 //! §7.3, §7.8), and what each error of the password store means for an account.
 //!
-//! `details` always starts with "my-drive error: {code}". It is built from the fixed sentences of
+//! `details` always starts with "Asya Drive error: {code}". It is built from the fixed sentences of
 //! this crate, the system's error text and Microsoft's error fields
-//! ([`my_drive_onedrive::Error::details_text`]), never from a token, a code or an address with a
+//! ([`asya_drive_onedrive::Error::details_text`]), never from a token, a code or an address with a
 //! query. Microsoft's message is text from outside, which nothing promises to be free of them: every
 //! text goes through [`crate::details::tidy`], which says what it finds and what it cannot.
 
 use std::fmt::Write as _;
 
-use my_drive_ipc::types::{SignInError, StatusReason, codes};
-use my_drive_onedrive::{ClientId, Error as ProviderError};
-use my_drive_secrets::Error as StoreError;
+use asya_drive_ipc::types::{SignInError, StatusReason, codes};
+use asya_drive_onedrive::{ClientId, Error as ProviderError};
+use asya_drive_secrets::Error as StoreError;
 
 use crate::{
     details::{self, Known},
@@ -34,7 +34,7 @@ pub(crate) fn missing_reason(error: &StoreError) -> StatusReason {
 /// The first line of every `details`, and `body` after it, tidied; the secrets in `known` are
 /// taken out.
 fn details(code: &str, body: Option<String>, known: &Known) -> String {
-    let mut text = format!("my-drive error: {code}\n");
+    let mut text = format!("Asya Drive error: {code}\n");
     if let Some(body) = body {
         text.push_str(&body);
         if !text.ends_with('\n') {
@@ -206,7 +206,7 @@ pub(crate) fn from_provider(error: &ProviderError, client_id: &ClientId, known: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use my_drive_onedrive::TenantId;
+    use asya_drive_onedrive::TenantId;
     use std::time::Duration;
 
     #[test]
@@ -229,7 +229,7 @@ mod tests {
             assert!(
                 error
                     .details
-                    .starts_with(&format!("my-drive error: {}\n", error.code)),
+                    .starts_with(&format!("Asya Drive error: {}\n", error.code)),
                 "{error:?}"
             );
         }

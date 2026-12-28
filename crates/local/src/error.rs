@@ -71,7 +71,7 @@ pub enum Error {
     /// that is on its way out. Nothing is wrong; try again in the next cycle.
     #[error("another program is writing to this file")]
     InUse,
-    /// The disk, or the user's share of it, is full, or nearly so: my-drive leaves the last of the
+    /// The disk, or the user's share of it, is full, or nearly so: Asya Drive leaves the last of the
     /// free space to other programs. Every further step would meet the same, the trash too (it
     /// keeps every replaced version, so emptying it is often what helps): pause and say so.
     #[error("no space left")]
@@ -79,14 +79,14 @@ pub enum Error {
     /// The file is larger than the file system or the process may write.
     #[error("the file is too large for this file system")]
     TooLarge,
-    /// The file system cannot hold the name, or my-drive keeps it for itself.
+    /// The file system cannot hold the name, or Asya Drive keeps it for itself.
     #[error("this name cannot be used here")]
     Name,
     /// A folder cannot be moved into itself.
     #[error("a folder cannot be moved into itself")]
     IntoItself,
     /// The file system cannot rename without replacing, or exchange two names.
-    #[error("the file system lacks a kind of rename my-drive needs")]
+    #[error("the file system lacks a kind of rename Asya Drive needs")]
     Unsupported,
     /// What was downloaded is not the content that was announced.
     #[error("the content is not what was announced")]

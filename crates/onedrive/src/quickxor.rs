@@ -32,7 +32,7 @@
 //! # Example
 //!
 //! ```
-//! use my_drive_onedrive::{QuickXorHash, QuickXorHasher};
+//! use asya_drive_onedrive::{QuickXorHash, QuickXorHasher};
 //!
 //! let mut hasher = QuickXorHasher::new();
 //! hasher.update(b"Hello, ");
@@ -43,7 +43,7 @@
 //! // Compared with what Graph reported for the file:
 //! let reported: QuickXorHash = "SgAAAAAAAAAAAAAAAQAAAAAAAAA=".parse()?;
 //! assert_eq!(QuickXorHash::of(b"J"), reported);
-//! # Ok::<(), my_drive_onedrive::InvalidQuickXorHash>(())
+//! # Ok::<(), asya_drive_onedrive::InvalidQuickXorHash>(())
 //! ```
 
 use std::fmt;

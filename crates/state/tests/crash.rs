@@ -19,14 +19,14 @@ use std::{
     time::Duration,
 };
 
-use common::*;
-use my_drive_state::{
+use asya_drive_state::{
     Cursor, DeltaItem, DeltaPage, OpenEvent, PageLink, Store,
     fuzzing::{all_items, check_tree, memory_store},
 };
+use common::*;
 
 /// Set in this test binary's environment when it runs itself as the writer that is killed.
-const WRITER: &str = "MY_DRIVE_STATE_TEST_WRITER";
+const WRITER: &str = "ASYA_DRIVE_STATE_TEST_WRITER";
 
 /// What the writer says on its standard error after each page it applied.
 const APPLIED: &str = "applied";
@@ -110,7 +110,7 @@ fn write_forever(folder: &Path) -> ! {
 /// The same pages applied in memory, as far as asked: what the database should hold.
 struct Replay {
     store: Store,
-    drive: my_drive_state::DriveKey,
+    drive: asya_drive_state::DriveKey,
     pages: u64,
 }
 
@@ -126,7 +126,7 @@ impl Replay {
 
     /// The tree after the first `pages` pages (never fewer than already replayed: the writer
     /// only moves forward).
-    fn after(&mut self, pages: u64) -> Vec<my_drive_state::RemoteItem> {
+    fn after(&mut self, pages: u64) -> Vec<asya_drive_state::RemoteItem> {
         assert!(
             pages >= self.pages,
             "the cursor went back from {} to {pages}",

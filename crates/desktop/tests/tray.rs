@@ -14,12 +14,12 @@ use std::{
     time::Duration,
 };
 
-use futures_util::StreamExt as _;
-use my_drive_desktop::{
+use asya_drive_desktop::{
     ActivationToken, Availability, Sentence, Unavailable,
     tray::{Tray, TrayBus, TrayCommand, TrayEvent, TrayFolder, TrayIcon, TrayState},
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
+use futures_util::StreamExt as _;
 use support::{Answer, Fake, next, refuse, reply, settle, until};
 use tokio::sync::mpsc::Receiver;
 use zbus::{Connection, MatchRule, MessageStream, OwnedVariant, Variant, message::Message};
@@ -245,7 +245,7 @@ async fn the_menu_does_what_it_says() {
     let (revision, labels) = host.labels().await;
     let pause = number(&labels, "Pause syncing");
     for (label, command) in [
-        ("Open my-drive", TrayCommand::OpenWindow),
+        ("Open Asya Drive", TrayCommand::OpenWindow),
         ("Pause syncing", TrayCommand::Pause),
         ("OneDrive", TrayCommand::OpenFolder("acc-1".to_owned())),
         ("Quit", TrayCommand::Quit),
@@ -424,7 +424,7 @@ async fn changes_are_announced_but_not_all_of_a_burst() {
     let tip: ToolTip = tip.try_into().unwrap();
     assert_eq!(
         (tip.2.as_str(), tip.3.as_str()),
-        ("my-drive", "Needs &lt;attention&gt;")
+        ("Asya Drive", "Needs &lt;attention&gt;")
     );
 }
 

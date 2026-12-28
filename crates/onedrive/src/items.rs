@@ -274,7 +274,7 @@ pub enum ItemKind {
     /// An item that stands for an item of another drive (the `remoteItem` facet): a folder
     /// someone shared that the user added to their OneDrive ("Add to my files", a shortcut).
     /// Its content lives in the other drive and is not in this drive's delta; ARCHITECTURE §5
-    /// says what my-drive does with it.
+    /// says what Asya Drive does with it.
     Shortcut(RemoteTarget),
     /// An item with none of these facets. Kept so the page stays whole; never synced.
     Unknown,

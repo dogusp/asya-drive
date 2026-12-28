@@ -16,12 +16,12 @@ use std::{
 
 mod support;
 
-use futures_util::StreamExt;
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Activation, BUS_NAME, DaemonInterface, DaemonProxy, Error, INTERFACE, OBJECT_PATH, Started,
     SystemBus, UnitFiles, Verification, connect_on, serve, start_daemon, watch_owner,
 };
-use my_drive_test_bus::{TestBus, wait_for_owner, wait_until_unowned};
+use asya_drive_test_bus::{TestBus, wait_for_owner, wait_until_unowned};
+use futures_util::StreamExt;
 use support::Systemd;
 use zbus::{Guid, connection::Builder, fdo::IntrospectableProxy};
 
@@ -186,7 +186,7 @@ async fn releasing_frees_the_name_for_a_new_daemon() {
 /// Set in the environment of this test binary when it runs itself as a child process for the
 /// `connect` tests: `connect` reads the session bus address from the environment, which a test
 /// cannot change in its own process.
-const CHILD: &str = "MY_DRIVE_IPC_TEST_CHILD";
+const CHILD: &str = "ASYA_DRIVE_IPC_TEST_CHILD";
 
 /// Runs the test `name` of this binary in a child process whose environment `command` set up.
 fn run_as_child(mut command: std::process::Command, name: &str) {
@@ -210,11 +210,11 @@ fn run_as_child(mut command: std::process::Command, name: &str) {
 }
 
 /// The unit folder the parent made, for the child of `connect_reaches_the_daemon_on_the_session_bus`.
-const FOLDER: &str = "MY_DRIVE_IPC_TEST_FOLDER";
+const FOLDER: &str = "ASYA_DRIVE_IPC_TEST_FOLDER";
 /// The owners to trust for it, comma-separated.
-const OWNERS: &str = "MY_DRIVE_IPC_TEST_OWNERS";
+const OWNERS: &str = "ASYA_DRIVE_IPC_TEST_OWNERS";
 /// The address of the bus standing in for the system bus.
-const SYSTEM: &str = "MY_DRIVE_IPC_TEST_SYSTEM_BUS";
+const SYSTEM: &str = "ASYA_DRIVE_IPC_TEST_SYSTEM_BUS";
 
 #[tokio::test]
 async fn connect_reaches_the_daemon_on_the_session_bus() {
@@ -230,12 +230,12 @@ async fn connect_reaches_the_daemon_on_the_session_bus() {
             std::env::var(SYSTEM).unwrap(),
             [rustix::process::geteuid().as_raw()],
         );
-        let check = my_drive_ipc::OwnerCheck::systemd_trusting(
+        let check = asya_drive_ipc::OwnerCheck::systemd_trusting(
             UnitFiles::trusting([folder], owners),
             system,
         );
         for activation in [Activation::Allow, Activation::Never] {
-            let client = my_drive_ipc::connect(&check, activation).await.unwrap();
+            let client = asya_drive_ipc::connect(&check, activation).await.unwrap();
             assert_eq!(client.owner().verification(), Verification::SystemdUnit);
             assert_eq!(client.version().await.unwrap(), "via-connect");
         }
@@ -273,8 +273,8 @@ async fn connect_reaches_the_daemon_on_the_session_bus() {
 async fn connect_without_a_session_bus_is_a_session_bus_error() {
     const NAME: &str = "connect_without_a_session_bus_is_a_session_bus_error";
     if std::env::var_os(CHILD).is_some_and(|name| name == NAME) {
-        let check = my_drive_ipc::OwnerCheck::systemd();
-        let result = my_drive_ipc::connect(&check, Activation::Never).await;
+        let check = asya_drive_ipc::OwnerCheck::systemd();
+        let result = asya_drive_ipc::connect(&check, Activation::Never).await;
         assert!(matches!(result, Err(Error::SessionBus(_))), "{result:?}");
         return;
     }
@@ -305,7 +305,7 @@ async fn releasing_a_name_the_connection_no_longer_owns_is_an_error() {
 
 /// A shell script for a service file that, if the bus ever starts it, leaves `marker` behind and
 /// fails without taking the name. Run by `/bin/sh`, not executed itself: see
-/// `my_drive_test_bus::Builder::activatable_with`.
+/// `asya_drive_test_bus::Builder::activatable_with`.
 fn marker_script(dir: &Path, marker: &Path) -> PathBuf {
     let script = dir.join("started");
     // Exits with a failure, so the bus answers the activating call at once with an error
@@ -441,7 +441,7 @@ async fn the_owner_watch_reports_the_current_owner_and_every_change() {
     let bus = TestBus::builder().start_or_fail();
     let watcher = bus.connect().await.unwrap();
     let mut owners = watch_owner(&watcher).await.unwrap();
-    let next = async |owners: &mut my_drive_ipc::OwnerStream| {
+    let next = async |owners: &mut asya_drive_ipc::OwnerStream| {
         tokio::time::timeout(TIMEOUT, owners.next())
             .await
             .expect("no owner change in time")

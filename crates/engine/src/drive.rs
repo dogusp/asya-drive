@@ -3,8 +3,8 @@
 
 use std::{future::Future, time::Duration};
 
-use my_drive_onedrive as provider;
-use my_drive_state::{
+use asya_drive_onedrive as provider;
+use asya_drive_state::{
     Answer, DeltaItem, InvalidValue, ItemId, ItemKind, RemoteEntry, UnusableItem, UnusableReason,
 };
 use tokio::io::AsyncWrite;

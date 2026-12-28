@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-local"
-description = "my-drive's local side: the only code that touches the user's files (scanning, reading, writing, moving, trashing)"
+name = "asya-drive-local"
+description = "Asya Drive's local side: the only code that touches the user's files (scanning, reading, writing, moving, trashing)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -30,7 +30,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # The crate itself with the steps its tests stop at.
-my-drive-local = { path = ".", features = ["testing"] }
+asya-drive-local = { path = ".", features = ["testing"] }
 proptest.workspace = true
 # A program that writes through a memory map (`tests/mapped.rs`).
 rustix = { workspace = true, features = ["mm"] }

@@ -1,4 +1,4 @@
-# Fuzz targets of `my-drive-onedrive`
+# Fuzz targets of `asya-drive-onedrive`
 
 | Target | Input |
 | --- | --- |
@@ -25,5 +25,5 @@ cargo +nightly fuzz run drive_items corpus/drive_items seeds/drive_items -- -max
 real shapes. (The `corpus/` it grows is not kept in the repository.)
 
 This folder is a workspace of its own, so the project's `cargo test --workspace` does not build
-it. The same entry points (`my_drive_onedrive::fuzzing`) also run under `proptest` in
+it. The same entry points (`asya_drive_onedrive::fuzzing`) also run under `proptest` in
 `../tests/fuzz_entry_points.rs` and `../tests/quickxor.rs`, which `cargo test` does run.

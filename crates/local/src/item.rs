@@ -100,8 +100,8 @@ impl FileState {
     }
 }
 
-/// A file's state whose content my-drive knows: it was read (hashed, or sent) from beginning to end
-/// while it stayed the same, or it is what my-drive downloaded, checked and wrote.
+/// A file's state whose content Asya Drive knows: it was read (hashed, or sent) from beginning to end
+/// while it stayed the same, or it is what Asya Drive downloaded, checked and wrote.
 ///
 /// Only this crate makes one, and only such a state belongs in the base as a file's local side. A
 /// state a scan or [`look`](crate::SyncRoot::look) gave may already hold an edit nobody has read:

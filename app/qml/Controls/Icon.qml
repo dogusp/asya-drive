@@ -2,7 +2,7 @@
 // are decoration: the text beside them carries the meaning, so screen readers skip them.
 import QtQuick
 import QtQuick.Shapes
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Item {
     id: icon

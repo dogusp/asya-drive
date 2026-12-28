@@ -4,9 +4,9 @@
 
 Runs as root inside the systemd test container (systemd.Containerfile, PID 1 is systemd), started
 by run.sh. It starts the user manager of `tester`, whose session bus is dbus-broker, installs
-packaging/systemd/my-drived.service as a package installs it (root-owned, in
+packaging/systemd/asya-drived.service as a package installs it (root-owned, in
 /usr/local/lib/systemd/user, with the mounted binary) and
-packaging/dbus/io.github.dogusp.MyDrive.Daemon.service for that user, and checks, with
+packaging/dbus/io.github.dogusp.AsyaDrive.Daemon.service for that user, and checks, with
 `busctl --user`, `systemctl --user` and the window run offscreen:
 
 1. the unit loads on this systemd with every sandbox option, and the journal has no complaint
@@ -16,7 +16,7 @@ packaging/dbus/io.github.dogusp.MyDrive.Daemon.service for that user, and checks
    Service (GNOME Keyring, started by the bus) for CheckSecretStore, and refuses BeginSignIn
    from busctl, which it told from the window through /proc; the window activates it the same
    way, its owner check passes, and it shows the running page;
-3. a daemon that exits 1 at start: the window shows "my-drive stopped" with "It couldn't be
+3. a daemon that exits 1 at start: the window shows "Asya Drive stopped" with "It couldn't be
    started: …", not "isn't installed";
 4. no activation file: "It isn't installed for this session…";
 5. docs/DEVELOPMENT.md's activation file for a build tree (no unit, no SystemdService=):
@@ -24,11 +24,11 @@ packaging/dbus/io.github.dogusp.MyDrive.Daemon.service for that user, and checks
    ("Not our service"), unless a development build is told to skip the check;
 6. the owner check against the real systemd, its user manager vouched for by the system's
    (ARCHITECTURE §4): a daemon started by hand that takes the name first, a transient
-   `my-drived.service` (`systemd-run`), a process the user moved into the running unit's cgroup
+   `asya-drived.service` (`systemd-run`), a process the user moved into the running unit's cgroup
    (not its main process), a drop-in and a copy of the unit in the user's own folder are refused,
    and nothing is started in their place; when the refused owner goes and the unit takes the
    name, the window checks again and runs; a development build (the `dev-unchecked-daemon`
-   feature) with `MY_DRIVE_DEV_UNCHECKED_DAEMON=1` accepts the daemon started by hand;
+   feature) with `ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1` accepts the daemon started by hand;
 7. exit statuses 2, 3 and 4 are not restarted (RestartPreventExitStatus=): 4 by a real
    account file of a newer format, which the daemon leaves as it was; SIGKILL is
    (Restart=on-failure).
@@ -52,13 +52,13 @@ USER = "tester"
 UID = 1000
 HOME = Path(f"/home/{USER}")
 RUNTIME = Path(f"/run/user/{UID}")
-DAEMON = "/opt/my-drive/bin/my-drived"
-CLI = "/opt/my-drive/bin/my-drive-cli"
-WINDOW = "/opt/my-drive/bin/my-drive"
-UNIT = "my-drived.service"
-NAME = "io.github.dogusp.MyDrive.Daemon"
-OBJECT = "/io/github/dogusp/MyDrive/Daemon"
-INTERFACE = "io.github.dogusp.MyDrive.Daemon1"
+DAEMON = "/opt/asya-drive/bin/asya-drived"
+CLI = "/opt/asya-drive/bin/asya-drive-cli"
+WINDOW = "/opt/asya-drive/bin/asya-drive"
+UNIT = "asya-drived.service"
+NAME = "io.github.dogusp.AsyaDrive.Daemon"
+OBJECT = "/io/github/dogusp/AsyaDrive/Daemon"
+INTERFACE = "io.github.dogusp.AsyaDrive.Daemon1"
 # Where a package from /usr/local installs the unit: root-owned, a folder the owner check trusts.
 UNIT_DIR = Path("/usr/local/lib/systemd/user")
 # The administrator's drop-ins, trusted too: the failure scenarios change the unit here.
@@ -66,7 +66,7 @@ DROP_IN = Path(f"/etc/systemd/user/{UNIT}.d")
 # The user's own unit folder, which outranks both and which the owner check never trusts.
 USER_UNIT_DIR = HOME / ".config/systemd/user"
 USER_DROP_IN = USER_UNIT_DIR / f"{UNIT}.d"
-DEVELOPMENT_VARIABLE = "MY_DRIVE_DEV_UNCHECKED_DAEMON"
+DEVELOPMENT_VARIABLE = "ASYA_DRIVE_DEV_UNCHECKED_DAEMON"
 WINDOW_LOG_PHASE = re.compile(r'daemon status changed.*phase="?([A-Za-z]+)')
 SERVICES = HOME / ".local/share/dbus-1/services"
 SERVICE_FILE = SERVICES / f"{NAME}.service"
@@ -84,11 +84,11 @@ def refuse_outside_container() -> None:
     """Exits with status 2 unless this runs in the systemd test container started by run.sh.
 
     As root on a real machine it would start and stop units of user 1000, kill that user's
-    my-drived and write into their home. Podman writes /run/.containerenv into every
-    container; run.sh passes MY_DRIVE_DESKTOP_TESTS=1."""
-    if not Path("/run/.containerenv").exists() or os.environ.get("MY_DRIVE_DESKTOP_TESTS") != "1":
+    asya-drived and write into their home. Podman writes /run/.containerenv into every
+    container; run.sh passes ASYA_DRIVE_DESKTOP_TESTS=1."""
+    if not Path("/run/.containerenv").exists() or os.environ.get("ASYA_DRIVE_DESKTOP_TESTS") != "1":
         print("systemd_checks.py: refusing to run outside the systemd test container started by "
-              "run.sh (needs /run/.containerenv and MY_DRIVE_DESKTOP_TESTS=1)", file=sys.stderr)
+              "run.sh (needs /run/.containerenv and ASYA_DRIVE_DESKTOP_TESTS=1)", file=sys.stderr)
         sys.exit(2)
 
 
@@ -217,7 +217,7 @@ def drop_in(name: str, text: str) -> None:
 
 
 def start_by_hand(env: dict | None = None) -> subprocess.Popen:
-    """my-drived started by the test user outside any unit, as from a terminal."""
+    """asya-drived started by the test user outside any unit, as from a terminal."""
     full_env = user_env()
     full_env.update(env or {})
     return subprocess.Popen(
@@ -247,7 +247,7 @@ class Window:
         self.log = OUT / f"window-{Window.count:02d}.log"
         self.seen = 0
         env = user_env()
-        env.update({"QT_QPA_PLATFORM": "offscreen", "MY_DRIVE_LOG": "info,my_drive=debug"})
+        env.update({"QT_QPA_PLATFORM": "offscreen", "ASYA_DRIVE_LOG": "info,asya_drive=debug"})
         env.update(extra_env or {})
         with open(self.log, "w") as stream:
             os.chown(self.log, UID, UID)
@@ -312,10 +312,10 @@ class Window:
 def start_session() -> None:
     subprocess.run(["systemctl", "start", f"user@{UID}.service"], check=True, timeout=60)
     wait_for(lambda: (RUNTIME / "bus").exists(), "the user's session bus socket", timeout=60)
-    unit = Path("/opt/my-drive/share/my-drived.service").read_text()
+    unit = Path("/opt/asya-drive/share/asya-drived.service").read_text()
     install_as_root(UNIT_DIR / UNIT,
                     re.sub(r"(?m)^ExecStart=.*$", f"ExecStart={DAEMON}", unit))
-    activation = Path(f"/opt/my-drive/share/{NAME}.service").read_text()
+    activation = Path(f"/opt/asya-drive/share/{NAME}.service").read_text()
     install(SERVICE_FILE, re.sub(r"(?m)^Exec=.*$", f"Exec={DAEMON}", activation))
     reload_user_manager_and_bus()
     # The session bus is socket-activated: the unit behind dbus.service says which bus it is
@@ -325,8 +325,8 @@ def start_session() -> None:
                                      check=True).stdout.splitlines())
     write_out("packages.txt", "\n".join(packages) + "\n")
     RESULTS.append({"check": "environment", "passed": True, "detail": json.dumps({
-        "image": os.environ.get("MY_DRIVE_IMAGE") or "unknown",
-        "base image": os.environ.get("MY_DRIVE_BASE_IMAGE") or "unknown",
+        "image": os.environ.get("ASYA_DRIVE_IMAGE") or "unknown",
+        "base image": os.environ.get("ASYA_DRIVE_BASE_IMAGE") or "unknown",
         "qt6-qtbase": subprocess.run(["rpm", "-q", "qt6-qtbase"], capture_output=True,
                                      text=True, check=True).stdout.strip(),
         "packages": f"{len(packages)}, in packages.txt",
@@ -376,7 +376,7 @@ def unit_loads() -> None:
     journal += subprocess.run(["journalctl", "--no-pager", "-o", "cat", "_PID=1"],
                               capture_output=True, text=True).stdout
     complaints = [line for line in journal.splitlines()
-                  if "my-drived" in line and re.search(
+                  if "asya-drived" in line and re.search(
                       r"(?i)unknown|ignoring|failed to parse|invalid|not supported|deprecated",
                       line)]
     check("the journal has no complaint about the unit", not complaints,
@@ -427,7 +427,7 @@ def activation() -> None:
     check("the sandboxed core answers ListAccounts (no accounts yet)",
           accounts.returncode == 0 and accounts.stdout.strip() == "aa{sv} 0",
           (accounts.stdout or accounts.stderr).strip())
-    state = HOME / ".local/state/my-drive"
+    state = HOME / ".local/state/asya-drive"
     mode = oct(state.stat().st_mode & 0o777) if state.is_dir() else "missing"
     check("its state folder is private", mode == "0o700", f"{state}: {mode}")
     store = as_user("busctl", "--user", "--no-pager", "--timeout=30", "call", NAME, OBJECT,
@@ -439,7 +439,7 @@ def activation() -> None:
     begin = as_user("busctl", "--user", "--no-pager", "call", NAME, OBJECT, INTERFACE,
                     "BeginSignIn", "ss", "onedrive", "")
     check("BeginSignIn from busctl is refused: only the window and the CLI may sign in",
-          begin.returncode != 0 and "only from the my-drive window" in begin.stderr,
+          begin.returncode != 0 and "only from the Asya Drive window" in begin.stderr,
           (begin.stderr or begin.stdout).strip())
 
     reset()
@@ -461,7 +461,7 @@ def folder_tree() -> None:
     """The core's database under the unit's sandbox, and the command line against the real unit."""
     reset()
     account = "0123456789abcdef0123456789abcdef"
-    accounts = HOME / ".local/state/my-drive/accounts.json"
+    accounts = HOME / ".local/state/asya-drive/accounts.json"
     saved = accounts.read_bytes() if accounts.exists() else None
     signed_out = {
         "version": 3,
@@ -503,7 +503,7 @@ def folder_tree() -> None:
         refused = as_user("busctl", "--user", "--no-pager", "call", NAME, OBJECT, INTERFACE,
                           "ListRemoteFolders", "ssssu", account, "", "", "", "10")
         check("folder names are refused to busctl",
-              refused.returncode != 0 and "only from the my-drive window" in refused.stderr,
+              refused.returncode != 0 and "only from the Asya Drive window" in refused.stderr,
               (refused.stderr or refused.stdout).strip())
     finally:
         reset()
@@ -515,7 +515,7 @@ def folder_tree() -> None:
 
 def start_fails() -> None:
     reset()
-    wrapper = Path("/tmp/my-drived-exits-1")
+    wrapper = Path("/tmp/asya-drived-exits-1")
     wrapper.write_text("#!/bin/sh\n# Fails at start, as a broken installation would.\nexit 1\n")
     wrapper.chmod(0o755)
     drop_in("exit-1.conf", f"[Service]\nExecStart=\nExecStart={wrapper}\n")
@@ -524,7 +524,7 @@ def start_fails() -> None:
     text = window.text()
     activated = re.findall(r'input="(Activated \{.*\})"$', text, re.M)
     detail = activated[0] if activated else "no Activated input in the window's log"
-    check("a daemon that exits 1: the window shows 'my-drive stopped', 'It couldn't be "
+    check("a daemon that exits 1: the window shows 'Asya Drive stopped', 'It couldn't be "
           "started: …'", "StartFailed(" in detail, detail)
     window.close()
 
@@ -634,7 +634,7 @@ def owner_check() -> None:
     finally:
         stop_process(by_hand)
 
-    # A transient my-drived.service, as `systemd-run --user --unit=my-drived` makes it. Its name
+    # A transient asya-drived.service, as `systemd-run --user --unit=asya-drived` makes it. Its name
     # is right; its unit file is systemd's own, written for the occasion.
     reset()
     unit = UNIT_DIR / UNIT
@@ -643,7 +643,7 @@ def owner_check() -> None:
         reload_user_manager_and_bus()
         run = as_user("systemd-run", "--user", f"--unit={UNIT}", "--property=Type=dbus",
                       f"--property=BusName={NAME}", DAEMON)
-        check("systemd-run starts a transient my-drived.service", run.returncode == 0,
+        check("systemd-run starts a transient asya-drived.service", run.returncode == 0,
               (run.stderr or run.stdout).strip())
         transient = show("Transient", "MainPID")
         wait_for(lambda: str(name_owner_pid()) == transient.get("MainPID"),
@@ -658,10 +658,10 @@ def owner_check() -> None:
 
     # A program of the user's that moved itself into the running unit's cgroup (`cgroup.procs`,
     # which the user may write inside the manager's delegated tree): systemd names
-    # my-drived.service for it, active, from trusted files, but it is not the unit's main process.
+    # asya-drived.service for it, active, from trusted files, but it is not the unit's main process.
     # The unit runs `sleep` here (an administrator's drop-in), so the name is free for it.
     reset()
-    squatter = "my-drive-squatter.service"
+    squatter = "asya-drive-squatter.service"
     drop_in("not-the-daemon.conf",
             "[Service]\nType=simple\nExecStart=\nExecStart=/usr/bin/sleep infinity\n")
     try:
@@ -670,7 +670,7 @@ def owner_check() -> None:
                  "the unit to run sleep")
         props = show("MainPID", "ControlGroup")
         run = as_user("systemd-run", "--user", f"--unit={squatter}", DAEMON)
-        check("a transient unit of the user's starts my-drived", run.returncode == 0,
+        check("a transient unit of the user's starts asya-drived", run.returncode == 0,
               (run.stderr or run.stdout).strip())
         pid = wait_for(name_owner_pid, "the squatter to own the name")
         moved = as_user("sh", "-c", f"echo {pid} > /sys/fs/cgroup{props['ControlGroup']}"
@@ -691,7 +691,7 @@ def owner_check() -> None:
     # with the user's rights can write.
     reset()
     user_drop_in = USER_DROP_IN / "override.conf"
-    install(user_drop_in, "[Service]\nEnvironment=MY_DRIVE_TEST_OVERRIDE=1\n")
+    install(user_drop_in, "[Service]\nEnvironment=ASYA_DRIVE_TEST_OVERRIDE=1\n")
     reload_user_manager_and_bus()
     window = Window()
     refused(window, "UntrustedFile(", "a drop-in in ~/.config/systemd/user", user_drop_in)
@@ -751,7 +751,7 @@ def restarts() -> None:
     check("SIGKILL: the unit is restarted", second != first,
           f"MainPID {first} -> {second}, NRestarts={props.get('NRestarts')}")
 
-    # Exit 3: another my-drived owns the name already (started by hand, outside the unit).
+    # Exit 3: another asya-drived owns the name already (started by hand, outside the unit).
     reset()
     by_hand = start_by_hand()
     try:
@@ -777,9 +777,9 @@ def restarts() -> None:
           and props.get("ActiveState") in ("failed", "inactive"),
           " ".join(f"{k}={v}" for k, v in props.items()))
 
-    # Exit 4: an account file written by a newer my-drive; it is never overwritten.
+    # Exit 4: an account file written by a newer Asya Drive; it is never overwritten.
     reset()
-    accounts = HOME / ".local/state/my-drive/accounts.json"
+    accounts = HOME / ".local/state/asya-drive/accounts.json"
     saved = accounts.read_bytes() if accounts.exists() else None
     newer = '{"version": 999, "accounts": [], "pending_key_deletions": []}\n'
     try:

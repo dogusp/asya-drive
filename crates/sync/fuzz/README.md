@@ -1,4 +1,4 @@
-# Fuzz target of `my-drive-sync`
+# Fuzz target of `asya-drive-sync`
 
 | Target | Input |
 | --- | --- |

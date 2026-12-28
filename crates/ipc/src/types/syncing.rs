@@ -50,7 +50,7 @@ pub enum FolderProblem {
     /// Something else is at its path: another folder, another root's, a file, or a file system that
     /// cannot be used.
     Replaced,
-    /// The folder and what my-drive recorded of it are from different times (a restored backup).
+    /// The folder and what Asya Drive recorded of it are from different times (a restored backup).
     OtherTime,
     /// It is the same folder, without its marker and without files.
     Emptied,
@@ -103,7 +103,7 @@ pub struct FolderCheck {
     /// The file system's type, for the refusals that speak of it.
     pub file_system: Option<String>,
     /// A command for the user to run that makes the folder usable, when there is one that can be given
-    /// safely. my-drive never runs it.
+    /// safely. Asya Drive never runs it.
     pub command: Option<String>,
     /// For [`FolderCheckResult::Failed`]: plain text for **Show details**.
     pub details: Option<String>,
@@ -148,7 +148,7 @@ impl FolderCheck {
 #[zbus(signature = "s")]
 #[serde(rename_all = "snake_case")]
 pub enum FolderCheckResult {
-    /// Nothing is there: my-drive will create it, for the user alone.
+    /// Nothing is there: Asya Drive will create it, for the user alone.
     New,
     /// An empty folder.
     Empty,
@@ -197,7 +197,7 @@ pub enum FolderRefusal {
     Home,
     /// It contains the home folder.
     ContainsHome,
-    /// my-drive's own data.
+    /// Asya Drive's own data.
     OwnData,
     /// Private keys.
     Keys,
@@ -221,7 +221,7 @@ pub enum FolderRefusal {
     AFile,
     /// On a network or virtual file system ([`FolderCheck::file_system`]).
     RemoteFileSystem,
-    /// On a file system my-drive cannot sync safely on ([`FolderCheck::file_system`]).
+    /// On a file system Asya Drive cannot sync safely on ([`FolderCheck::file_system`]).
     UnsuitableFileSystem,
     /// Another user's folder.
     NotYours,
@@ -231,13 +231,13 @@ pub enum FolderRefusal {
     OthersCanWrite,
     /// The user cannot write there.
     NotWritable,
-    /// Its disk has no trash my-drive can use; with a command when one makes it.
+    /// Its disk has no trash Asya Drive can use; with a command when one makes it.
     NoTrash,
     /// It is in a Btrfs subvolume nothing can be moved to a trash from.
     TrashOutOfReach,
     /// A link that leads nowhere.
     DeadLink,
-    /// It holds a file with the name of my-drive's marker that is not my-drive's.
+    /// It holds a file with the name of Asya Drive's marker that is not Asya Drive's.
     ForeignMarker,
     /// A reason this version does not know (sent by a newer daemon).
     #[serde(other)]
@@ -312,7 +312,7 @@ pub struct SyncRootStatus {
     pub disk_bytes: Option<u64>,
     /// Less than a tenth of the disk or 2 GB is free.
     pub low_space: bool,
-    /// Bytes my-drive put in the trash of this disk and that are still there, about.
+    /// Bytes Asya Drive put in the trash of this disk and that are still there, about.
     pub trashed_bytes: u64,
     /// Why the trash cannot be used, while it cannot.
     pub trash_problem: Option<TrashProblem>,
@@ -344,7 +344,7 @@ pub enum TrashProblem {
 pub struct SyncProgress {
     /// Files being downloaded or waiting for their turn.
     pub downloading: u64,
-    /// Files being uploaded or waiting for their turn; always 0 while my-drive only downloads (M3).
+    /// Files being uploaded or waiting for their turn; always 0 while Asya Drive only downloads (M3).
     pub uploading: u64,
     /// Bytes all of these have left.
     pub bytes_left: u64,
@@ -404,7 +404,7 @@ pub struct ActivityPage {
     pub more: bool,
 }
 
-/// Something my-drive did. Ten or more files of one kind, in one folder, in one sync are one entry.
+/// Something Asya Drive did. Ten or more files of one kind, in one folder, in one sync are one entry.
 #[derive(Debug, Clone, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
 pub struct ActivityEntry {
@@ -426,7 +426,7 @@ pub struct ActivityEntry {
     pub other_name: Option<String>,
 }
 
-/// What was done. Values are added as my-drive learns to do more.
+/// What was done. Values are added as Asya Drive learns to do more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[zbus(signature = "s")]
 #[serde(rename_all = "snake_case")]
@@ -476,7 +476,7 @@ pub struct IssueCount {
 }
 
 /// Why files do not sync, in the order in which one is chosen when several are true. Values are
-/// added as my-drive learns to do more.
+/// added as Asya Drive learns to do more.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Type,
 )]
@@ -521,7 +521,7 @@ pub enum IssueGroup {
 pub enum IssueSection {
     /// **To fix**: the user has to do something.
     Fix,
-    /// **Waiting**: my-drive tries again by itself.
+    /// **Waiting**: Asya Drive tries again by itself.
     Waiting,
     /// **Good to know**: nothing is to be done.
     Info,
@@ -600,7 +600,7 @@ pub struct SafetyStop {
     pub id: String,
     /// Where the files disappeared.
     pub side: StopSide,
-    /// Why my-drive stopped.
+    /// Why Asya Drive stopped.
     pub reason: StopReason,
     /// How many files.
     pub count: u64,
@@ -624,7 +624,7 @@ pub struct SafetyStop {
 #[zbus(signature = "s")]
 #[serde(rename_all = "snake_case")]
 pub enum StopSide {
-    /// On this computer; never while my-drive only downloads (M3).
+    /// On this computer; never while Asya Drive only downloads (M3).
     Local,
     /// On OneDrive.
     Remote,
@@ -633,7 +633,7 @@ pub enum StopSide {
     Unknown,
 }
 
-/// Why my-drive stopped.
+/// Why Asya Drive stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[zbus(signature = "s")]
 #[serde(rename_all = "snake_case")]
@@ -654,7 +654,7 @@ pub enum StopReason {
 pub enum StopChoice {
     /// Bring the files back to the side they disappeared on; from M4.
     BringBack,
-    /// Keep them on this computer, no longer synced: while my-drive only downloads (M3).
+    /// Keep them on this computer, no longer synced: while Asya Drive only downloads (M3).
     KeepHere,
     /// Delete them on the other side too: into the trash, or OneDrive's recycle bin.
     ApplyDeletions,

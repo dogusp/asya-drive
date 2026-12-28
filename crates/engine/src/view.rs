@@ -2,8 +2,8 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use my_drive_local::RootProblem;
-use my_drive_state::ItemId;
+use asya_drive_local::RootProblem;
+use asya_drive_state::ItemId;
 
 use crate::issues::Issue;
 
@@ -102,7 +102,7 @@ impl From<RootProblem> for FolderProblem {
             RootProblem::Newer => Self::Newer,
             RootProblem::OthersWrite => Self::OthersWrite,
             RootProblem::FileSystem(name) => Self::FileSystem(name),
-            RootProblem::Unreadable(my_drive_local::Error::ReadOnly) => Self::ReadOnly,
+            RootProblem::Unreadable(asya_drive_local::Error::ReadOnly) => Self::ReadOnly,
             other => Self::Unreadable(other.to_string()),
         }
     }

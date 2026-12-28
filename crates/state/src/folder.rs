@@ -444,9 +444,9 @@ mod tests {
         let elsewhere = dir.path().join("other disk");
         std::fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, dir.path().join("local-state")).unwrap();
-        let folder = Folder::open(&dir.path().join("local-state/my-drive/state")).unwrap();
+        let folder = Folder::open(&dir.path().join("local-state/asya-drive/state")).unwrap();
         // What is used afterwards has no link in it.
-        let real = elsewhere.canonicalize().unwrap().join("my-drive/state");
+        let real = elsewhere.canonicalize().unwrap().join("asya-drive/state");
         assert_eq!(folder.file("x"), real.join("x"));
         folder.create_new("x").unwrap();
         assert!(folder.holds("x").unwrap());

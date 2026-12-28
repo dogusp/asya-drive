@@ -18,11 +18,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use common::*;
-use my_drive_state::{
+use asya_drive_state::{
     AccountKey, DatabaseId, Error, MAX_SET_ASIDE, OpenEvent, Origin, Store,
     fuzzing::{Crashed, Renames, Stop, check_tree, never_stopped, rename_as, stop_after},
 };
+use common::*;
 
 fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
@@ -79,7 +79,7 @@ fn expect_replaced(dir: &Path) -> PathBuf {
 #[test]
 fn a_new_database_is_private_and_found_again() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("state/my-drive/state");
+    let folder = dir.path().join("state/asya-drive/state");
     let opened = Store::open(&folder, &account(), None).unwrap();
     assert_eq!(opened.event, OpenEvent::Created);
     let info = opened.store.info().clone();
@@ -114,7 +114,7 @@ fn what_was_written_survives_a_reopen() {
     assert_eq!(summary(&tree).files, 300);
     assert_eq!(
         position(&store, drive),
-        my_drive_state::Position::Changes(link("d1"))
+        asya_drive_state::Position::Changes(link("d1"))
     );
     check_tree(&tree);
     store.check_integrity().unwrap();
@@ -777,12 +777,12 @@ fn deleting_an_account_looks_whose_the_database_is() {
 }
 
 /// The whole life of a database on a real file system that is not the test machine's own: set
-/// `MY_DRIVE_STATE_FOLDER` to an empty folder on it (a mount in a namespace
+/// `ASYA_DRIVE_STATE_FOLDER` to an empty folder on it (a mount in a namespace
 /// of its own, never in the user's session).
 #[test]
-#[ignore = "needs MY_DRIVE_STATE_FOLDER, a folder on the file system to try"]
+#[ignore = "needs ASYA_DRIVE_STATE_FOLDER, a folder on the file system to try"]
 fn a_database_lives_on_the_file_system_given() {
-    let base = PathBuf::from(std::env::var_os("MY_DRIVE_STATE_FOLDER").unwrap());
+    let base = PathBuf::from(std::env::var_os("ASYA_DRIVE_STATE_FOLDER").unwrap());
     let folder = base.join("state");
     let opened = Store::open(&folder, &account(), None).unwrap();
     assert_eq!(opened.event, OpenEvent::Created);
@@ -867,11 +867,11 @@ fn the_state_folders_parent_may_be_a_link() {
     let disk = dir.path().join("disk");
     fs::create_dir(&disk).unwrap();
     std::os::unix::fs::symlink(&disk, dir.path().join("state")).unwrap();
-    let folder = dir.path().join("state/my-drive/state");
+    let folder = dir.path().join("state/asya-drive/state");
     for event in [OpenEvent::Created, OpenEvent::Opened] {
         let opened = Store::open(&folder, &account(), None).unwrap();
         assert_eq!(opened.event, event);
-        let real = disk.canonicalize().unwrap().join("my-drive/state");
+        let real = disk.canonicalize().unwrap().join("asya-drive/state");
         assert_eq!(opened.store.path(), database(&real));
         opened.store.reader().unwrap();
     }

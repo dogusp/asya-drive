@@ -2,8 +2,8 @@
 //! (`crates/state`). Nothing is judged here: both crates check their own input, and what one
 //! accepts and the other does not makes the whole page refused, never an item left out.
 
-use my_drive_onedrive as provider;
-use my_drive_state::{
+use asya_drive_onedrive as provider;
+use asya_drive_state::{
     Answer, DeltaItem, DeltaLink, DeltaPage, InvalidValue, ItemId, ItemKind, PageLink, RemoteEntry,
     ResyncKind, Tombstone, UnusableItem, UnusableReason,
 };

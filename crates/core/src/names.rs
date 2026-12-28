@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use my_drive_ipc::types::{NAME_MAX, is_forbidden_in_name};
-use my_drive_onedrive::{AccountIdentity, AccountKind};
+use asya_drive_ipc::types::{NAME_MAX, is_forbidden_in_name};
+use asya_drive_onedrive::{AccountIdentity, AccountKind};
 
 /// Room for the number after a name: " 1000" and more, as there are at most 1,000 accounts.
 const SUFFIX_ROOM: usize = 6;
@@ -29,7 +29,7 @@ impl<S: Into<String>> FromIterator<S> for Names {
 
 impl Names {
     /// The default name of an account with `identity` that no other account has, which is in
-    /// use from now on. It always passes [`my_drive_ipc::types::check_name`].
+    /// use from now on. It always passes [`asya_drive_ipc::types::check_name`].
     pub(crate) fn take_default(&mut self, identity: &AccountIdentity) -> String {
         let base = match identity.kind() {
             AccountKind::Personal => "Personal".to_owned(),
@@ -90,8 +90,8 @@ fn truncate(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use my_drive_ipc::types::check_name;
-    use my_drive_onedrive::{DriveType, IdentityParts, TenantId};
+    use asya_drive_ipc::types::check_name;
+    use asya_drive_onedrive::{DriveType, IdentityParts, TenantId};
     use proptest::prelude::*;
 
     fn work(organisation: Option<&str>) -> AccountIdentity {

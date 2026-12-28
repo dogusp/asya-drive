@@ -56,12 +56,12 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, U
 #[must_use]
 pub fn help() -> String {
     format!(
-        "my-drived {version}
-The my-drive daemon: it keeps your cloud drives in sync and serves the my-drive window and
+        "asya-drived {version}
+The Asya Drive daemon: it keeps your cloud drives in sync and serves the Asya Drive window and
 command-line tool over the D-Bus session bus. D-Bus activation or the systemd user unit
-my-drived.service starts it; there is no need to start it by hand.
+asya-drived.service starts it; there is no need to start it by hand.
 
-Usage: my-drived [--help | --version]
+Usage: asya-drived [--help | --version]
 
 Options:
   -h, --help     Show this help and exit
@@ -70,18 +70,18 @@ Options:
 Environment:
   {log_variable}   What to log: a level (off, error, warn, info, debug, trace) or tracing
                  directives; \"info\" when unset. Directives without a level of their
-                 own silence every other target: write \"info,my_drived=debug\", not
-                 \"my_drived=debug\". Other libraries log at \"info\" at most, whatever
+                 own silence every other target: write \"info,asya_drived=debug\", not
+                 \"asya_drived=debug\". Other libraries log at \"info\" at most, whatever
                  is asked.
 
 Exit status:
   {success}  stopped normally (SIGTERM, SIGINT or the end of the session)
   {failure}  failed; the reason is logged
   {usage}  wrong command-line arguments
-  {running}  another my-drived already runs in this session
+  {running}  another asya-drived already runs in this session
 ",
         version = crate::VERSION,
-        log_variable = my_drive_log::ENV_VAR,
+        log_variable = asya_drive_log::ENV_VAR,
         success = crate::exit::Status::Success.code(),
         failure = crate::exit::Status::Failure.code(),
         usage = crate::exit::Status::Usage.code(),
@@ -143,13 +143,13 @@ mod tests {
     #[test]
     fn the_help_documents_the_options_and_the_exit_statuses() {
         let text = help();
-        assert!(text.starts_with(&format!("my-drived {}\n", crate::VERSION)));
+        assert!(text.starts_with(&format!("asya-drived {}\n", crate::VERSION)));
         for expected in [
             "--help",
             "--version",
-            "MY_DRIVE_LOG",
-            "info,my_drived=debug",
-            "  3  another my-drived",
+            "ASYA_DRIVE_LOG",
+            "info,asya_drived=debug",
+            "  3  another asya-drived",
         ] {
             assert!(text.contains(expected), "missing {expected:?}");
         }

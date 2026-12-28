@@ -1,12 +1,12 @@
-//! Opening the browser: a sign-in's page once more, through `my-drive-desktop`, whose
+//! Opening the browser: a sign-in's page once more, through `asya-drive-desktop`, whose
 //! [`SignInAddress`] admits Microsoft's sign-in page and nothing else; and the project's own two
 //! pages, whose addresses are constants of this program, through the OpenURI portal and, where
 //! there is none, `xdg-open`.
 
 use std::{collections::HashMap, path::Path, process::Stdio, time::Duration};
 
+use asya_drive_desktop::{Browser, NotOpened, SignInAddress};
 use futures_util::StreamExt as _;
-use my_drive_desktop::{Browser, NotOpened, SignInAddress};
 use tracing::{info, warn};
 use zbus::{
     Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Variant, message::Type,
@@ -14,7 +14,7 @@ use zbus::{
 };
 
 use super::machine::ProjectPage;
-use my_drive_log::chain;
+use asya_drive_log::chain;
 
 /// How long the portal may take to take the request.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);

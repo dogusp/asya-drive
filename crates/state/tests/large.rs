@@ -2,7 +2,7 @@
 //! what the end of a sequence does, must cost what they touch, not the drive for every folder.
 //! A walk that read the whole drive once per folder would take hours here, not the seconds allowed.
 //!
-//! `MY_DRIVE_STATE_LARGE=500000 cargo test --release -p my-drive-state --test large -- --nocapture`
+//! `ASYA_DRIVE_STATE_LARGE=500000 cargo test --release -p asya-drive-state --test large -- --nocapture`
 //! prints the times for a drive of that size (ARCHITECTURE §6 has them).
 
 #![allow(
@@ -16,8 +16,8 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use asya_drive_state::{Answer, DeltaItem, Fate, Lookup, ResyncKind, fuzzing::resync};
 use common::*;
-use my_drive_state::{Answer, DeltaItem, Fate, Lookup, ResyncKind, fuzzing::resync};
 
 /// Files in each folder; ten subfolders in each until the drive is full.
 const FILES: usize = 9;
@@ -49,7 +49,7 @@ fn drive_of(items: usize) -> Vec<DeltaItem> {
 
 #[test]
 fn a_large_drive_is_read_by_what_is_asked_not_by_its_size() {
-    let size = std::env::var("MY_DRIVE_STATE_LARGE")
+    let size = std::env::var("ASYA_DRIVE_STATE_LARGE")
         .ok()
         .and_then(|size| size.parse().ok())
         .unwrap_or(30_000_usize);

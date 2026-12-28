@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Write THIRD-PARTY-LICENSES: the notices of everything built into my-drive's programs.
+"""Write THIRD-PARTY-LICENSES: the notices of everything built into Asya Drive's programs.
 
 The file lists the Rust crates compiled into the programs we ship (every workspace member with a
-binary target: today `my-drive`, `my-drived` and `my-drive-cli`) and the fonts and icons the window bundles, each
+binary target: today `asya-drive`, `asya-drived` and `asya-drive-cli`) and the fonts and icons the window bundles, each
 with the full text of its licence. Packages install it next to `LICENSE`, and the window's About
 page shows it (DESIGN §9.5).
 
 The crates come from cargo-about, run once per shipped program: cargo-about takes the whole
 workspace or one package as the root of its graph, and the whole workspace would bring in the
-normal dependencies of test-only members (`my-drive-test-bus`, `my-drive-qml-tests`), which are
+normal dependencies of test-only members (`asya-drive-test-bus`, `asya-drive-qml-tests`), which are
 never shipped. The runs are merged here and rendered as plain text.
 
 Everything runs with `--frozen` after one `cargo fetch --locked`: the result depends only on
@@ -90,14 +90,14 @@ ASSETS = (
 )
 
 HEADER = """\
-Third-party licences of my-drive
+Third-party licences of Asya Drive
 
-my-drive is free software under the GNU General Public License, version 3 or
-later (the file LICENSE). Its programs, my-drive, my-drived and my-drive-cli, are built with
+Asya Drive is free software under the GNU General Public License, version 3 or
+later (the file LICENSE). Its programs, asya-drive, asya-drived and asya-drive-cli, are built with
 the work of others: the fonts, icons, Wayland protocol and Rust crates listed
 below, each under the licence whose full text follows in this file.
 
-Qt is not part of this file. my-drive links it dynamically from the system or
+Qt is not part of this file. Asya Drive links it dynamically from the system or
 the Flatpak runtime, which ship it with its own licence (LGPL-3.0).
 
 This file is generated from Cargo.lock by packaging/licenses/generate.py;

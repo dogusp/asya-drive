@@ -25,16 +25,16 @@ mod fake_service;
 
 use std::time::Duration;
 
-use common::{Account, Daemon, OWN_CLIENT_ID, World, caller, eventually, stored_sign_ins};
-use fake_service::{Behaviour, ChangeMode, FakeService};
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Backend as _, DaemonError,
     types::{
         AccountState, AccountSummary, SignOutResult, SignOutStep, StatusReason,
         WhenStoreUnreachable, codes,
     },
 };
-use my_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use common::{Account, Daemon, OWN_CLIENT_ID, World, caller, eventually, stored_sign_ins};
+use fake_service::{Behaviour, ChangeMode, FakeService};
 
 /// Signs `account` in as a new account; returns its id once its first check ended.
 async fn add(world: &World, daemon: &mut Daemon, account: Account) -> String {
@@ -460,8 +460,8 @@ const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 /// Puts a sign-in of `account` in the service, as the store saves one.
 fn plant(service: &FakeService, account: &str) {
     let attributes = [
-        ("xdg:schema", my_drive_secrets::SCHEMA),
-        ("application", my_drive_secrets::APPLICATION),
+        ("xdg:schema", asya_drive_secrets::SCHEMA),
+        ("application", asya_drive_secrets::APPLICATION),
         ("account", account),
     ];
     service.add_item(LOGIN, &attributes, b"planted", 0);
@@ -640,7 +640,7 @@ async fn a_missing_sign_in_comes_back_with_its_keyring() {
     let problem = daemon.core.account_problem(account.clone()).await.unwrap();
     let details = problem.details.unwrap();
     assert!(
-        details.starts_with("my-drive error: missing\n"),
+        details.starts_with("Asya Drive error: missing\n"),
         "{details}"
     );
     service.unlock_everything().await;
@@ -1141,7 +1141,7 @@ async fn start(
             eventually(|| {
                 let availability = store.availability();
                 async move {
-                    availability.await.unwrap() == my_drive_secrets::Availability::Unlocked
+                    availability.await.unwrap() == asya_drive_secrets::Availability::Unlocked
                 }
             })
             .await;

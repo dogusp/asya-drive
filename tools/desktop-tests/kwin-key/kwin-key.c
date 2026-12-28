@@ -2,7 +2,7 @@
 //
 // kwin-key: types keys into KWin through its fake-input Wayland protocol
 // (org_kde_kwin_fake_input), the way a remote desktop or an on-screen keyboard does. Used by the
-// desktop tests to drive the my-drive window with real key events that go through the
+// desktop tests to drive the Asya Drive window with real key events that go through the
 // compositor, its keymap and its focus handling.
 //
 // KWin offers the protocol only to programs it trusts; the tests run KWin with
@@ -294,7 +294,7 @@ int main(int argc, char **argv) {
                 KEYBOARD_VERSION);
         goto done;
     }
-    org_kde_kwin_fake_input_authenticate(fake_input, "my-drive desktop tests",
+    org_kde_kwin_fake_input_authenticate(fake_input, "Asya Drive desktop tests",
                                          "types keys into the window under test");
     if (roundtrip(display) != 0 || play(display, steps, argc - 1) != 0) {
         goto done;

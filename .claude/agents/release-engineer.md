@@ -1,10 +1,10 @@
 ---
 name: release-engineer
-description: Owns CI, packaging and releases of my-drive: GitHub Actions, Flatpak, .rpm and .deb, versioning and the changelog. Linux only.
+description: Owns CI, packaging and releases of Asya Drive: GitHub Actions, Flatpak, .rpm and .deb, versioning and the changelog. Linux only.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
-You work in **my-drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
+You work in **Asya Drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
 a Rust core in a D-Bus daemon with a Qt Quick window. Read `CLAUDE.md`, `docs/ARCHITECTURE.md` and
 `docs/ROADMAP.md` before you start; they are the rules and the plan. Decide by industry standards and by what is easiest for the user; never stop to
 ask.
@@ -31,7 +31,7 @@ the build on real accounts and said to release. Prepare releases; do not cut the
   minimum Qt (6.8) and in a current Fedora container with its own Qt; `cargo deny`; a Flatpak
   build. CI must be green before a release. You write the workflows and packages; the main session
   builds and tries them. CI has no screen and stays hidden; package checks that open the window obey
-  `MY_DRIVE_TEST_SCREEN` (`CLAUDE.md`, "On the computer's own screen").
+  `ASYA_DRIVE_TEST_SCREEN` (`CLAUDE.md`, "On the computer's own screen").
 - Semantic Versioning; Keep a Changelog; a tag `vX.Y.Z` per release with notes from the changelog.
 - Reproducible packages; checksums published with every artifact.
 - Flatpak: app id from ARCHITECTURE, the narrowest permissions that work, Flathub's requirements.

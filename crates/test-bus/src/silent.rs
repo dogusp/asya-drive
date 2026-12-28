@@ -41,7 +41,7 @@ impl SilentListener {
     /// The error of binding the socket or starting its thread.
     pub fn start() -> io::Result<Self> {
         let name = format!(
-            "my-drive-test-silent-{}-{}",
+            "asya-drive-test-silent-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
@@ -127,7 +127,7 @@ mod tests {
         assert!(
             silent
                 .address()
-                .starts_with("unix:abstract=my-drive-test-silent-")
+                .starts_with("unix:abstract=asya-drive-test-silent-")
         );
         let connect = zbus::connection::Builder::address(silent.address()).build();
         let result = tokio::time::timeout(Duration::from_millis(300), connect).await;

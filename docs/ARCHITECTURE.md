@@ -8,7 +8,7 @@ fix it in the same change.
 1. **Never lose a file.** A sync client that deletes the wrong thing is worse than none. Every rule
    below gives way to this one.
 2. **Linux, and only Linux** (the owner's decision, 2026-12-15). Windows and macOS have their
-   providers' own clients; Linux has no official client. my-drive is built for Linux alone, and
+   providers' own clients; Linux has no official client. Asya Drive is built for Linux alone, and
    for all of it: any distribution, any desktop (GNOME, KDE Plasma, Xfce, Cinnamon, tiling window
    managers) and sessions without a desktop (§8, "Secrets", says what those need).
 3. **The same product on every desktop.** The app draws its own controls; nothing depends on KDE,
@@ -51,36 +51,36 @@ crates/
   core/                    the engine host: accounts, scheduling, commands in, events out
   vfs/                     FUSE file system (fuser), phase 3
   test-bus/                for tests only: a private D-Bus session bus (its own dbus-daemon, activatable services)
-daemon/                    my-drived: main.rs, the D-Bus service, wiring the tray icon from desktop/
-app/                       my-drive: the window
+daemon/                    asya-drived: main.rs, the D-Bus service, wiring the tray icon from desktop/
+app/                       Asya Drive: the window
   src/                     main.rs, the cxx-qt bridge (D-Bus → Qt models)
   qml/                     accounts, status, activity, conflicts, settings, our controls
   resources/               bundled fonts and icons
-cli/                       my-drive-cli
+cli/                       asya-drive-cli
 packaging/
-  flatpak/                 io.github.dogusp.MyDrive (sync-folder mode)
+  flatpak/                 io.github.dogusp.AsyaDrive (sync-folder mode)
   rpm/ deb/                native packages (needed for files on demand, §9)
   systemd/                 the user unit for the daemon
   dbus/                    the D-Bus activation file
 docs/
 ```
 
-Folder names are short; Cargo package names carry the project's prefix (`my-drive-core`,
-`my-drive-sync`…), so none clashes with a crate of the standard library such as `core`.
+Folder names are short; Cargo package names carry the project's prefix (`asya-drive-core`,
+`asya-drive-sync`…), so none clashes with a crate of the standard library such as `core`.
 
 ## 4. Processes, threads and data flow
 
-**Two processes** (decided 2026-12-15): the daemon `my-drived` runs the engine; the window
-`my-drive` is started only when the user wants to look at something and exits when closed.
+**Two processes** (decided 2026-12-15): the daemon `asya-drived` runs the engine; the window
+`asya-drive` is started only when the user wants to look at something and exits when closed.
 
 - **Why:** at rest the daemon is a small Rust process; Qt (tens of megabytes) is loaded only while
   a window is open. The same daemon serves machines without a desktop, the CLI talks to it the same
   way the window does, and a crash in the interface never stops a sync.
 - **IPC:** the D-Bus session bus through `zbus` (pure Rust). The daemon owns
-  `io.github.dogusp.MyDrive.Daemon`; the application id `io.github.dogusp.MyDrive` belongs to the
+  `io.github.dogusp.AsyaDrive.Daemon`; the application id `io.github.dogusp.AsyaDrive` belongs to the
   window, which uses it to stay single-instance (starting the app again raises the open window).
   The window claims it before Qt starts, without queueing, and serves the freedesktop
-  `org.freedesktop.Application` interface at `/io/github/dogusp/MyDrive` (2026-12-15): a second
+  `org.freedesktop.Application` interface at `/io/github/dogusp/AsyaDrive` (2026-12-15): a second
   start finds the name taken, **checks the holder** with the daemon's own caller rules
   (`CallerPolicy` in `crates/ipc`: same user, a pidfd from the bus, same security label, same
   pid, mount and user namespaces, no `/.flatpak-info`) plus the same executable file (device and
@@ -103,11 +103,11 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   app-private runtime folder and an HMAC challenge (recorded 2026-12-15, built with the Flatpak;
   DESIGN §4.1).
   The interface lives in `crates/ipc`: commands as methods, state as properties, events as signals.
-  It is served at `/io/github/dogusp/MyDrive/Daemon` as `io.github.dogusp.MyDrive.Daemon1`; the
+  It is served at `/io/github/dogusp/AsyaDrive/Daemon` as `io.github.dogusp.AsyaDrive.Daemon1`; the
   trailing number is its major version, and a change that breaks clients becomes `Daemon2`, served
   beside it. M1's members are below ("The interface in M1"), with the table of signatures in
   `crates/ipc/src/lib.rs`. The daemon's own errors use only
-  names under `io.github.dogusp.MyDrive.Error.`; clients read every `org.freedesktop.DBus.Error.*`
+  names under `io.github.dogusp.AsyaDrive.Error.`; clients read every `org.freedesktop.DBus.Error.*`
   reply as coming from the bus (zbus keeps no sender for those), so the daemon never sends one
   itself, and a test of the interface enforces it.
   It carries file names, states and progress, **never tokens, pre-authenticated URLs or file
@@ -121,7 +121,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   refused, including a CLI run inside toolbox or distrobox, which gets a clear message to run it on
   the host. In the Flatpak every `flatpak run` has its own pid namespace, so our window and CLI
   cannot be recognised by pid: at start the daemon writes a random 128-bit token, mode 0600, to
-  `$XDG_RUNTIME_DIR/app/io.github.dogusp.MyDrive/`, which only our app's sandboxes and the host can
+  `$XDG_RUNTIME_DIR/app/io.github.dogusp.AsyaDrive/`, which only our app's sandboxes and the host can
   read. The token itself never crosses the bus: once per connection the window or CLI calls
   `Hello(caller_nonce)`, the daemon answers with its own nonce and HMAC-SHA256(token, "daemon" ‖
   both nonces ‖ both unique names), which the caller checks, and the caller then calls
@@ -155,7 +155,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   its object first, then asks for the name without queueing and without allowing replacement, so no
   other program can take it over; a second daemon exits with status 3 ("already running", never
   retried), a failure is status 1, a wrong command line status 2, an account file of a newer
-  format status 4 (never retried either: only a newer my-drive can read it, and the daemon never
+  format status 4 (never retried either: only a newer Asya Drive can read it, and the daemon never
   overwrites it; 2026-12-15). Connecting to the bus and claiming
   the name are bounded (25 s, the bus's own activation timeout; exit 1 when it runs out), every
   method call has the same limit, and `SIGTERM` or `SIGINT` stop the daemon at any point, start-up
@@ -166,7 +166,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   The window starts the daemon through D-Bus activation once, when the window itself starts; after
   the user quits, or the daemon stops while the window is open, the window does not start it again
   until the user asks (`docs/DESIGN.md` §4.5) and leaves that page by itself when the name has an
-  owner again. The activation file names `SystemdService=my-drived.service`, so being activated and
+  owner again. The activation file names `SystemdService=asya-drived.service`, so being activated and
   starting at login run the same unit.
 - **Trusting the name's owner:** before the window or the CLI sends the daemon anything (a sign-in,
   `ReportView`, any method), it makes sure the owner of the bus name is our daemon, and from then on
@@ -174,7 +174,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   when `NameOwnerChanged` says the owner changed. Natively the daemon is not dumpable (§12), so its
   `/proc/<pid>/exe`, namespaces and root cannot be read even by the same user; the check asks the
   user's systemd manager instead, with the owner's `ProcessFD` from `GetConnectionCredentials`:
-  `GetUnitByPIDFD` (systemd 253 and later) must name `my-drived.service`, not transient, active,
+  `GetUnitByPIDFD` (systemd 253 and later) must name `asya-drived.service`, not transient, active,
   with the owner as its main process, and its `FragmentPath` and every one of its `DropInPaths`
   must be root-owned files in the system's unit folders (`/usr/lib/systemd/user`,
   `/usr/local/lib/systemd/user`, `/etc/systemd/user`). A unit file or drop-in the user wrote is
@@ -221,7 +221,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     the unit's cgroup is not enough: a program of the same user can write its pid to the unit's
     `cgroup.procs`.
   - **Bounds.** The whole check has 5 seconds (`OwnerCheck::check`; when they run out the window
-    says "my-drive couldn't check it"); the version read that follows has the window's own limit
+    says "Asya Drive couldn't check it"); the version read that follows has the window's own limit
     (10 seconds). `connect` and `connect_on` are bounded as a whole to 25 seconds, the bus's own
     activation timeout.
   - **Errors, each a reason the window names** (DESIGN §4.5): no `ProcessFD`, another user, no unit
@@ -231,7 +231,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     system bus unreachable, systemd too old (`UnknownMethod` for `GetUnitByPIDFD`), the check out of
     time, any other systemd error. A process gone while asked (`UnixProcessIdUnknown`,
     `NoSuchProcess`) means the daemon is not running. Every other failure, the bus's own included,
-    is "Not our service" with "my-drive couldn't check it", never "isn't answering": the owner was
+    is "Not our service" with "Asya Drive couldn't check it", never "isn't answering": the owner was
     asked nothing. The checked owner is kept per connection by its unique name, which a bus never
     gives out twice, and carries the bus's id (`GetId`, the server GUID): `check` and
     `DaemonClient::new` refuse an owner checked on another bus.
@@ -243,13 +243,13 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     `/nix/store`, whose entries only their owner can change). The walk must end on a regular file
     it judged; a link that ends on a folder (`/`, `.`, `..`) is refused. A link's own mode is never
     used (Linux ignores it). The walk runs in `spawn_blocking`; any I/O error is a refusal. A user's
-    own `~/.config/systemd/user/my-drived.service` or `my-drived.service.d/` is therefore refused,
+    own `~/.config/systemd/user/asya-drived.service` or `asya-drived.service.d/` is therefore refused,
     by design: a drop-in the user can write changes `ExecStart=`. Overrides go in
-    `/etc/systemd/user/my-drived.service.d/`.
+    `/etc/systemd/user/asya-drived.service.d/`.
   - **Out of scope: programs of the same user.** The check makes sure the owner is the unit the
     system installed, as systemd describes it now; it does not make the user's own account
     trustworthy. A program running unsandboxed as the user can still:
-    - write a drop-in to `~/.config/systemd/user/my-drived.service.d/`, `systemctl --user
+    - write a drop-in to `~/.config/systemd/user/asya-drived.service.d/`, `systemctl --user
       daemon-reload`, start the unit, then remove the drop-in and reload again: the running process
       came from the drop-in, but `DropInPaths` no longer names it. Comparing the unit's
       `ExecMainStartTimestamp` with the manager's last reload would catch this; it is a possible
@@ -260,7 +260,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
       what runs inside the trusted unit (`LD_PRELOAD`, `PATH`).
     - read what the daemon tells the window and the CLI (2026-12-15). Being "ours" and receiving a
       unicast signal give no secrecy from a program of the same user: it can start the installed
-      `my-drive` or `my-drive-cli` itself and steer it (a fork and `exec` of our binary with its
+      `asya-drive` or `asya-drive-cli` itself and steer it (a fork and `exec` of our binary with its
       own arguments, or `ptrace` on it, since our clients stay dumpable), or watch the whole bus
       (`BecomeMonitor` is allowed to any connection of the bus's own user). So nothing the daemon
       sends is a secret: no token ever crosses the interface, and the sign-in address carries only
@@ -270,7 +270,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     checked unit relies on that, and is a development-only setup removed afterwards.
   - **Consequences.** A distribution without systemd, or a session without a systemd user manager
     (a container, a hand-started `dbus-run-session`), is refused for now (the check fails closed):
-    the window shows "This session has no systemd user manager, so my-drive can't check it." The
+    the window shows "This session has no systemd user manager, so Asya Drive can't check it." The
     `.rpm` and `.deb` install the unit to `/usr/lib/systemd/user` (packaging/README.md); an install
     by hand under `/usr/local` uses `/usr/local/lib/systemd/user`.
   - **Without a systemd user manager: a proposed fallback** (2026-12-15, from the security review,
@@ -278,21 +278,21 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     fdinfo has a single entry (so it is in our pid namespace, not in a sandbox's), and that carries
     no confining snap or AppArmor label; the window would say that a weaker check was used. It is
     adopted only after it has been proven against a real Flatpak squatter started with
-    `--own-name=io.github.dogusp.MyDrive`: the open question is which process and pid namespace
+    `--own-name=io.github.dogusp.AsyaDrive`: the open question is which process and pid namespace
     `xdg-dbus-proxy` makes the bus report for such an owner. ROADMAP lists it under "Decisions still
     to make".
   - **For development only** (decided 2026-12-15): a daemon run from the build tree
-    (`target/debug/my-drived`, by hand or by the build-tree activation file in DEVELOPMENT.md) is
+    (`target/debug/asya-drived`, by hand or by the build-tree activation file in DEVELOPMENT.md) is
     refused like any other, because it is not the installed unit. A window or CLI built with
     **both** debug assertions and the non-default cargo feature `dev-unchecked-daemon`, and started
-    with `MY_DRIVE_DEV_UNCHECKED_DAEMON=1` (exactly `1`), skips the check, logs a warning that it
+    with `ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1` (exactly `1`), skips the check, logs a warning that it
     did, and pins to whoever owns the name. Two locks, because packagers can turn debug assertions
     on in a release build; without either, there is no code for the bypass, and a program that sees
     the variable logs that it ignores it and checks as always (CI runs the owner check's tests in
     release with the feature on, and fails when a shipped program's normal build enables it). The
     variable is read once from the process's own environment at start: only whoever starts the
     program can set it, and nothing on the bus can change it later.
-  - **Tests** use a fake systemd on their private buses (`my-drive-test-bus`'s `FakeSystemd`, with a
+  - **Tests** use a fake systemd on their private buses (`asya-drive-test-bus`'s `FakeSystemd`, with a
     unit folder the test owns) and a second private bus standing in for the system bus, whose fake
     system manager vouches for the first; never the bypass. The constructors that trust a test's
     folders and buses (`OwnerCheck::systemd_trusting`, `OwnerCheck::with_timeout`,
@@ -340,7 +340,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     app registration: a user's own client id deleted, `invalid_client`, `unauthorized_client`,
     or another lasting client error to a refresh).
   - `AccountProblem(account)` (2026-12-22) answers `a{sv}`: `details`, the text behind **Show
-    details** (first line "my-drive error: {code}"), `organisation`, and `admin_consent_address`
+    details** (first line "Asya Drive error: {code}"), `organisation`, and `admin_consent_address`
     for `admin_consent_required` only, each left out when there is none. The details of a
     signed-out reason come from the account file, those of a password store state (and of
     `missing`) are made anew each time the store is asked. Own-only, as Microsoft's messages may
@@ -409,12 +409,12 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   - **Totals** come from the store's outline, worked out in the background once per revision and
     kept. While a listing is under way the sums would be of a mixture, so the last ones are shown,
     and none before the first listing is whole or after a start in the middle of a change
-    (`contents` is left out). They are my-drive's own
+    (`contents` is left out). They are Asya Drive's own
     sums of the files it lists, not the folder sizes the provider states.
   - **The database's identity.** The account file keeps the `DatabaseId` last used. A database that
     was `Replaced`, `Lost` or `Exchanged` (§6) is written there as a notice, with its time, before
     anything is read into it, and stays until `DismissTreeNotice`: the excluded folders were in it.
-    A database of a newer my-drive (`database_newer`) is left alone. One that cannot be opened again
+    A database of a newer Asya Drive (`database_newer`) is left alone. One that cannot be opened again
     after damage is shown as `database` and tried again with the doubling wait.
   - **Removing an account** writes the database's deletion into the account file in the same write
     that removes the record; the file is deleted after the loop has let go of it, and again at the
@@ -422,7 +422,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     without an account is left where it is, as the account file may have been set aside. A sign-out
     that is refused takes its mark out of the account file again, and tries until that is written:
     the next start would otherwise finish it.
-- **The command line** (`cli/`, `my-drive-cli`, M2, 2026-12-22) checks the owner of the daemon's name
+- **The command line** (`cli/`, `asya-drive-cli`, M2, 2026-12-22) checks the owner of the daemon's name
   exactly as the window does and holds no state. `accounts` and `folders [ACCOUNT] [PATH] [--depth
   N]`, both with `--json`; the account may be left out when there is one. Text escapes names as the
   log does (`crates/log`, `escape`), JSON writes the same characters as `\uXXXX`, which reads back
@@ -443,7 +443,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   caller that made itself non-dumpable (its `/proc` entries unreadable) cannot call at all; the
   window and the CLI therefore stay dumpable (only the daemon turns dumping off, §12). A caller
   in another namespace is told to run it on the host. A caller that passes is "ours" when its
-  executable is `my-drive` or `my-drive-cli` in the daemon's own folder (`/proc/self/exe`'s
+  executable is `asya-drive` or `asya-drive-cli` in the daemon's own folder (`/proc/self/exe`'s
   folder), and "another program of the user" otherwise, which may make only the "any" calls.
   Refusals are logged with the caller's unique name, never its arguments: the first of each
   caller at info, later ones at debug (the daemon remembers up to 4,096 refused names, then starts
@@ -463,14 +463,14 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
   and which program owns the watcher's name says nothing: it is not always the one that draws. What
   another program gains is little: it can open the window or a sync folder, pause, resume and quit,
   the last of which any unsandboxed program of the user can do with a signal. None of them signs
-  out, deletes, or tells anything about files, and the user sees that my-drive stopped. The tray is
+  out, deletes, or tells anything about files, and the user sees that Asya Drive stopped. The tray is
   on a bus connection of its own (§8), which serves nothing else; the daemon's own `Quit` stays
   for the window and the CLI only.
 - **The core in M1** (`crates/core`, decided 2026-12-15). The daemon claims its name first and
   only then starts the core, so a second daemon that finds the name taken has read and written
   nothing; calls that come in between wait for the start. It stops the core (five seconds at
   most) before it gives the name up.
-  - **The account file**, `$XDG_STATE_HOME/my-drive/accounts.json` (`~/.local/state/my-drive/`),
+  - **The account file**, `$XDG_STATE_HOME/asya-drive/accounts.json` (`~/.local/state/asya-drive/`),
     beside the window's `window.toml`: what the daemon keeps of each account between runs, never a
     token. JSON (`"version": 3`), because it is a handful of records written whole; what is on the
     drives is in the state databases (§6), one per account. Per account: a random 128-bit id (never reused), the provider, the name, the
@@ -496,14 +496,14 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     place is refused, not waited on), and written atomically (a new file in the same folder with
     `O_EXCL`, synced, renamed over the old one, the folder synced; a test kills a writer at
     random moments and finds a whole file every time). Every new field or value raises `version`,
-    so a file with something this build does not know was not written by my-drive:
+    so a file with something this build does not know was not written by Asya Drive:
     unknown fields are refused, not carried along (2026-12-15, after review). A file that cannot
     be read (not JSON, an unknown field at the top, more than 1,000 accounts) is moved aside
     (`accounts.json.set-aside-<time>`) and the daemon starts without accounts; when only some
     records break a rule (unreadable, an unknown field, a duplicate or malformed id, an unknown
     provider), they are dropped and the original is kept under that name too before the cleaned
     file replaces it. The sign-in of a dropped record is left in the password store, never
-    queued for deletion: the record may be a newer my-drive's. Of the files set aside
+    queued for deletion: the record may be a newer Asya Drive's. Of the files set aside
     (2026-12-22) the newest five are kept, each for 30 days at most, as they hold the accounts'
     e-mail addresses (looked at when the daemon starts and once a day; one dated in the future by a
     wrong clock counts from when it is first seen), a file whose very bytes are kept already is not kept
@@ -602,7 +602,7 @@ Folder names are short; Cargo package names carry the project's prefix (`my-driv
     makes a hidden sign-in harmless; a limit of our own would lose track of one that works, and
     would depend on the computer's clock. An entry kept for good costs a line in the file and a
     search now and then, and the queue is bounded.
-    **Prompts left open** (2026-12-22): my-drive never closes a prompt the store showed (§8), so one
+    **Prompts left open** (2026-12-22): Asya Drive never closes a prompt the store showed (§8), so one
     left behind by a cancelled sign-in again, by the sign-out itself, by a rotated sign-in or by the
     daemon stopping can still be accepted, and the store then saves the sign-in after the account
     was signed out. So each prompt to save a sign-in is counted on the account, by the bus's id and
@@ -845,7 +845,7 @@ URLs live on other hosts). The only plain HTTP is the loopback sign-in listener.
   through a `test-endpoints` feature that this crate's own dev-dependency enables. Cargo does not
   carry dev-dependency features into normal builds; test builds of the whole workspace do unify
   them (once the daemon depends on this crate, its test binaries have the feature too, which ships
-  nothing). CI fails when a normal build of `my-drived` or `my-drive` enables it (`cargo tree`), and
+  nothing). CI fails when a normal build of `asya-drived` or `asya-drive` enables it (`cargo tree`), and
   it accepts only plain HTTP to `127.0.0.1`, `::1` or `localhost`. An earlier `compile_error!` for
   builds without debug assertions was removed (2026-12-15): it broke `cargo test --release` and the
   distributions' `%check`, which build tests in release mode.
@@ -1419,7 +1419,7 @@ read that day: driveItem
 
 ### The plan
 
-`crates/sync` (`my-drive-sync`, decided and built 2026-12-22) is the planner: pure code without I/O
+`crates/sync` (`asya-drive-sync`, decided and built 2026-12-22) is the planner: pure code without I/O
 that takes the three trees and gives a plan. The executor is M3's and M4's. The case table
 (`crates/sync/tests/cases.txt`) has the plan for every pair of changes; these are the rules behind it.
 
@@ -1446,7 +1446,7 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
 - **The limits count deleted files,** not moves and not folders, on each side by itself:
   - what this plan deletes, and what it would once the drive or a hash answers. Those are asked about
     first, so a mass deletion cannot pass bit by bit;
-  - what my-drive deleted there in the **last 24 hours** (`Lately`, from the state database). A folder
+  - what Asya Drive deleted there in the **last 24 hours** (`Lately`, from the state database). A folder
     emptied slowly, or a feed that tells it in pages, comes as many small plans, each below the limit.
     A day holds the whole of such an event, a night and its morning too; a longer one would add up
     ordinary tidying until it stops people.
@@ -1489,7 +1489,7 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
     leaves everything as it was. An upload also gives up the old content's hash, for once it has begun,
     whoever puts the old content back made a new version;
   - a name of ours;
-  - the mark that my-drive itself is deleting an item on one side. Without it, a file brought back after
+  - the mark that Asya Drive itself is deleting an item on one side. Without it, a file brought back after
     such a crash would be deleted a second time. A step that did nothing takes it back;
   - a temporary file.
 
@@ -1507,7 +1507,7 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
 
 ### The engine
 
-`crates/engine` (`my-drive-engine`, begun 2026-12-22 with M3) joins the pieces and syncs one folder. It
+`crates/engine` (`asya-drive-engine`, begun 2026-12-22 with M3) joins the pieces and syncs one folder. It
 knows no Qt and no D-Bus; the daemon hosts it through `crates/core`.
 
 - **One thread for each root, and only that thread** touches the user's files and the base, so the order
@@ -1550,7 +1550,7 @@ make the base's folders a loop is not recorded, and the item is forgotten: the n
 An interim name and its mark are in the base before the move. When the database or the journal cannot
 be written the cycle ends at once.
 
-**While my-drive only downloads (M3)** nothing on the drive is ever changed, and what was done here
+**While Asya Drive only downloads (M3)** nothing on the drive is ever changed, and what was done here
 stays:
 
 | Here | On the drive | What happens |
@@ -1611,12 +1611,12 @@ the folder with `O_DIRECTORY | O_NOFOLLOW` before comparing its identity.
 
 ### The user's files
 
-`crates/local` (`my-drive-local`, built with M3, decided 2026-12-22) is the only code that touches
+`crates/local` (`asya-drive-local`, built with M3, decided 2026-12-22) is the only code that touches
 them. Every operation is told what it expects, does nothing when the disk shows something else
 (`Changed`: look and plan again), and only ever deletes our own temporary files and trash records.
 
 - **The root is known by its identity, its disk and a marker.** Binding a folder writes
-  `.my-drive-root` in it, a small text file with a random 128-bit number and a round, which the
+  `.asya-drive-root` in it, a small text file with a random 128-bit number and a round, which the
   state database keeps too. Without it a folder that was emptied looks like one whose files were all
   deleted. `SyncRoot::open` tells `Missing`, `Replaced` (the empty folder a disk is mounted on, a
   restored copy, another disk's UUID), `Unmarked` (emptied), `OtherMarker`, `Older`, `Newer` and
@@ -1638,7 +1638,7 @@ them. Every operation is told what it expects, does nothing when the disk shows 
   that a file the user deleted between the crash and that cycle comes back once. A copied folder
   has the original's marker, which the database refuses; when the user wants it all the same,
   `bind_copy` gives it a marker of its own, unless it is the original itself. A Btrfs snapshot is a
-  copy too: its file system id is another. A marker whose round my-drive cannot have reached (2^48)
+  copy too: its file system id is another. A marker whose round Asya Drive cannot have reached (2^48)
   is replaced when the folder is bound.
 - **Which file systems:** ext2 to ext4, Btrfs, XFS, F2FS, bcachefs and ZFS. Any other is refused, an
   unknown one too: network, FUSE and system ones as "network or virtual", tmpfs as a temporary
@@ -1685,14 +1685,14 @@ them. Every operation is told what it expects, does nothing when the disk shows 
   place is how most editors save, and only the plan says what it means. An identity that is not
   clear, a link or a special file proves nothing. `still_absent` asks once more right before the
   deletion, and says no when something else is there than before.
-- **Only what my-drive read or wrote goes into the base.** A state a scan gave may hold an edit
+- **Only what Asya Drive read or wrote goes into the base.** A state a scan gave may hold an edit
   nobody has read; stored as synced, it would never be uploaded. So the base takes a `Synced`, which
   only `crates/local` makes: from a file read from beginning to end while it stayed the same (for a
   file edited here it is stored only after the provider has confirmed the upload), or
   from a download as it was sealed (its size and time after its content was checked), never as it is
   found after it got its name. A file edited in between is then different from its base, and the
   next scan finds the edit. `accept` in `trash_folder` runs twice over everything.
-- **A download** is written as `.my-drive-tmp-<32 hex digits>` beside its file, 0600 until it is
+- **A download** is written as `.asya-drive-tmp-<32 hex digits>` beside its file, 0600 until it is
   placed, so a private file's new content is never open to others. It is read back and compared with
   the announced hash, gets its time, is synced and sealed; the sealed record goes into the database,
   then it is renamed and its folder synced. A new file gets the permissions a nameless file
@@ -1707,7 +1707,7 @@ them. Every operation is told what it expects, does nothing when the disk shows 
   copy beside the new file; `trash_displaced` refuses what is not certainly as expected. It is not
   simply deleted, because a program may still write to it, and that must land somewhere. The cost is
   a trash that grows with each change made elsewhere; `Trashed::bytes` lets the window show how much
-  my-drive put there. The exchange is never undone (it was at first: undone, then a crash, then the
+  Asya Drive put there. The exchange is never undone (it was at first: undone, then a crash, then the
   clean-up of temporary files deleted an edit): a file that was ever under a user's name is never
   unlinked, and a sealed temporary file only while its size and time are the sealed ones.
 - **A file a program has open for writing is left for the next cycle** (`InUse`), or what the
@@ -1760,7 +1760,7 @@ them. Every operation is told what it expects, does nothing when the disk shows 
 
 ### Watching the local side
 
-`crates/watch` (`my-drive-watch`, decided and built 2026-12-22) watches; it depends on no other
+`crates/watch` (`asya-drive-watch`, decided and built 2026-12-22) watches; it depends on no other
 crate of ours. It only says **where to look again**, never what happened: a report too many costs
 a look, and whatever it is not sure of becomes a wider place, up to "scan everything".
 
@@ -1831,7 +1831,7 @@ a look, and whatever it is not sure of becomes a wider place, up to "scan everyt
 
 ### The state database
 
-`crates/state` (`my-drive-state`, built with M2, decided 2026-12-15) keeps, for each account, the
+`crates/state` (`asya-drive-state`, built with M2, decided 2026-12-15) keeps, for each account, the
 remote tree as the provider last described it (item id, parent id, name, kind, size, content
 hash, `eTag`, `cTag`, modified time, and whether it exists) with the drive's delta link, the
 selective-sync exclusions, the sync roots (each with its folder's identity, the number in its
@@ -1890,7 +1890,7 @@ temporary files and the upload sessions to it.
   of the crate passes. `Store::open` refuses a library older than 3.45.3, the oldest
   `libsqlite3-sys` builds against. A key-value store (`redb`, `sled`) would need the tree walks
   written by hand; a JSON file cannot apply a page of a million-item drive atomically.
-- **One file per account**, `$XDG_STATE_HOME/my-drive/state/<account id>.sqlite3`, with SQLite's
+- **One file per account**, `$XDG_STATE_HOME/asya-drive/state/<account id>.sqlite3`, with SQLite's
   `-wal` and `-shm` beside it: damage, a lock or the removal of one account's database touches no
   other, and accounts never wait for each other's writes. The account list therefore stays in the
   core's `accounts.json` (§4, "The account file"); each database records the account it belongs
@@ -1931,7 +1931,7 @@ temporary files and the upload sessions to it.
   double-quoted strings, an untrusted schema, `cell_size_check`; `secure_delete`, so a removed
   row (an upload address, M4) is overwritten; a five-second busy wait; the log cut back to 32 MiB
   after a checkpoint.
-- **Schema and migrations:** `PRAGMA application_id` marks the file as ours (`MyDr`) and
+- **Schema and migrations:** `PRAGMA application_id` marks the file as ours (`AsDr`) and
   `user_version` is the schema version. Each migration runs in one `IMMEDIATE` transaction with
   its version bump, so a crash leaves the version before or after it; a released migration is
   never edited (a test pins each one's fingerprint), a change is a new one. A database of a newer
@@ -1948,7 +1948,7 @@ temporary files and the upload sessions to it.
 - **Damage is set aside, never reset in silence.** Every open runs `PRAGMA integrity_check` and
   `foreign_key_check` (a few seconds once per start on a very large drive). Only SQLite's own
   verdict (`SQLITE_CORRUPT`, `SQLITE_NOTADB`), a failed check, a file under the final name that
-  holds no my-drive data (an empty or truncated file), or a record it cannot read makes a file
+  holds no Asya Drive data (an empty or truncated file), or a record it cannot read makes a file
   unreadable; it is then renamed, with its `-wal`, `-shm` and `-journal`, to
   `<name>.unreadable-<time>` (a number added rather than replace anything, and never earlier than
   the copies there are, whatever the clock says), a new database is made that records it replaced
@@ -2164,7 +2164,7 @@ temporary files and the upload sessions to it.
   (2026-12-22, release build, 500,000 items in 50,000 folders, a busy desktop): two levels 0.5 ms,
   the outline 0.13 s, a sequence with one change 46 ms, an empty one 0.2 ms, the first enumeration's
   2,501 pages 3.2 s, a full enumeration that lists only the root 1.5 s
-  (`MY_DRIVE_STATE_LARGE=500000`, `tests/large.rs`). The tree's summary also counts what is kept
+  (`ASYA_DRIVE_STATE_LARGE=500000`, `tests/large.rs`). The tree's summary also counts what is kept
   (not under an excluded folder). Packages (Graph's `package` facet, such as `OneNote` notebooks),
   shortcuts to another drive's folder (the `remoteItem` facet, "Add to my files"; their content is
   not in this drive's change feed) and items with no facet this version knows are kept with a path,
@@ -2179,9 +2179,9 @@ temporary files and the upload sessions to it.
   tags and time, and the local identity, size and modification time. Base items are found by
   id, by parent and by local identity; a hard link's paths share an identity, and the same inode
   with another birth time is another file.
-- **The boundary with the provider:** `my-drive-state` has its own types (`DeltaPage`,
+- **The boundary with the provider:** `asya-drive-state` has its own types (`DeltaPage`,
   `DeltaItem`, `RemoteEntry`, `Tombstone`, `ItemKind`, `ResyncKind`) and does not depend on
-  `my-drive-onedrive`, nor the provider on it: the database serves Google Drive in phase 2 with
+  `asya-drive-onedrive`, nor the provider on it: the database serves Google Drive in phase 2 with
   the same tables, and the provider crate stays free of SQLite. The engine (`crates/sync`) maps
   one to the other, field by field, and the mapping cannot fail: the provider's ids and links
   are checked against the same limits (1 to 512 bytes of visible ASCII; links up to 16 KiB), and
@@ -2220,7 +2220,7 @@ Everything goes through freedesktop standards, and through the portal when runni
 | --- | --- | --- |
 | Trash | freedesktop Trash spec (`$XDG_DATA_HOME/Trash`, `$topdir/.Trash-$uid` on other mounts) | Trash portal |
 | Secrets | Secret Service (GNOME Keyring, KWallet, KeePassXC…) | the same, over the bus (`--talk-name=org.freedesktop.secrets`), not the Secret portal |
-| Start at login | the systemd user unit `my-drived.service`, enabled from the settings | Background portal |
+| Start at login | the systemd user unit `asya-drived.service`, enabled from the settings | Background portal |
 | Notifications | `org.freedesktop.Notifications` | Notification portal |
 | Metered network | NetworkManager | Network Monitor portal |
 | Sleep | logind on the system bus: `PrepareForSleep`, and a delay inhibitor while transfers run | the same (`--system-talk-name=org.freedesktop.login1`) |
@@ -2257,7 +2257,7 @@ Everything goes through freedesktop standards, and through the portal when runni
     ours is locked, answers `Locked`, never "no token" (which would send the user to sign in
     again). A locked item counts as possibly ours unless its `application` or `account` attribute
     is readable and different. Only the default collection is checked, not every collection:
-    asking to unlock keyrings my-drive never wrote to would prompt the user for nothing.
+    asking to unlock keyrings Asya Drive never wrote to would prompt the user for nothing.
     `unlock` targets the default collection and those locked items, `wait_until_unlocked` waits
     for both, and both look again every 30 seconds for services that announce nothing.
   - **No keyring at all** (GNOME Keyring before its first login keyring, KWallet without a
@@ -2265,7 +2265,7 @@ Everything goes through freedesktop standards, and through the portal when runni
     `default` alias), as libsecret does, which shows the service's own window. Only when the
     service has no collection besides the session's in-memory one (`ReadAlias("session")`):
     a service with keyrings but none set as default (a user who removed the alias, KeePassXC
-    sharing databases without a default) is `NoDefaultKeyring`, and my-drive does not create a
+    sharing databases without a default) is `NoDefaultKeyring`, and Asya Drive does not create a
     second database next to the user's; the window asks them to choose a default in their
     password manager. A KeePassXC that exposes no database at all looks the same as an empty
     GNOME Keyring over D-Bus; it gets the creation request, and KeePassXC answers it with its own
@@ -2286,8 +2286,8 @@ Everything goes through freedesktop standards, and through the portal when runni
     user, and some bus monitors record message bodies. A session is opened for each operation and
     closed after it; the key, the shared value and every plaintext are zeroised.
   - **Items:** in the default collection (`ReadAlias("default")`), labelled for people
-    ("my-drive: OneDrive sign-in for {email}", DESIGN §9.4) and found by the attributes
-    `xdg:schema` = `io.github.dogusp.MyDrive.RefreshToken`, `application` = `my-drive`, `account`
+    ("Asya Drive: OneDrive sign-in for {email}", DESIGN §9.4) and found by the attributes
+    `xdg:schema` = `io.github.dogusp.AsyaDrive.RefreshToken`, `application` = `asya-drive`, `account`
     = the account key; the token is only ever the secret, never an attribute. Every found item's
     attributes are checked again (another program's item is never read, replaced or deleted), and
     deleting needs only the account key, so a sign-out postponed while the store was unreachable
@@ -2331,7 +2331,7 @@ Everything goes through freedesktop standards, and through the portal when runni
     read our items from an unlocked keyring, plant an item with our attributes, or, where no
     Secret Service runs, claim `org.freedesktop.secrets` itself and receive the token when we
     store it. This is the standard's trust model (the user's session is one security domain)
-    and no client can change it; my-drive does not pretend otherwise. What it does: secrets
+    and no client can change it; Asya Drive does not pretend otherwise. What it does: secrets
     travel only encrypted, the store never sends a secret to a name it did not just open a
     session with, and the daemon checks the identity behind every token it loads (above), so
     a planted token cannot make it sync another account into the user's folders.
@@ -2358,7 +2358,7 @@ Everything goes through freedesktop standards, and through the portal when runni
     that may not prompt with one, the deletions that tidy up after a store included; otherwise the service would keep the prompt and the change
     waiting in it. GNOME Keyring never gets that message from us: it answers those two calls at
     once or with `IsLocked`, never with a prompt, by its source and by a test run against 48.0 (in
-    a Debian 13 container) and 51.1 in every state my-drive meets (unlocked, locked, no keyring,
+    a Debian 13 container) and 51.1 in every state Asya Drive meets (unlocked, locked, no keyring,
     a dialog open). As a further check, a `Dismiss` sent by hand to unshown prompts of 48.0
     left it running.
   - **Cancelling and time limits:** every operation that can wait for the user takes a cancel
@@ -2385,7 +2385,7 @@ Everything goes through freedesktop standards, and through the portal when runni
   and lets the desktop pick the browser and focus it. Where no portal answers (window-manager
   sessions without `xdg-desktop-portal`, a portal without an OpenURI backend, a portal error), it
   runs `xdg-open`, the freedesktop way of opening a URL, as a transient systemd user unit of its
-  own (`app-io.github.dogusp.MyDrive-xdg\x2dopen@<random>.service` in `app.slice`, `Type=exec`,
+  own (`app-io.github.dogusp.AsyaDrive-xdg\x2dopen@<random>.service` in `app.slice`, `Type=exec`,
   `ExitType=cgroup`): outside the daemon's sandbox and alive after the daemon exits, as the
   browser must be. Without a systemd user manager (the daemon run by hand) it is a child in its
   own process group. A user who closes the portal's chooser (`Response` 1) has answered, so
@@ -2394,7 +2394,7 @@ Everything goes through freedesktop standards, and through the portal when runni
   A portal call that does not return within 20 seconds never reached a chooser, so the fallback
   runs. Inside Flatpak there is no fallback: `xdg-open` there is a front for the same portal.
   Every way it can fail is one typed result (`NotOpened`), which the window turns into
-  "my-drive couldn't open a browser" with the address to copy (DESIGN §7.3). Decided after
+  "Asya Drive couldn't open a browser" with the address to copy (DESIGN §7.3). Decided after
   review (2026-12-15):
   - **Only the authorize endpoint:** `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize`
     with `common`, `organizations`, `consumers` or a GUID as the tenant, and only the characters
@@ -2427,7 +2427,7 @@ Everything goes through freedesktop standards, and through the portal when runni
 - **The background services** (`crates/desktop`, decided 2026-12-22 with M6). Rules they share:
   - **A missing service is a state, not a failure** (`Unavailable`: missing, not answering, refused,
     nonsense, bus closed). Each service is followed by the owner of its name, so one that comes late
-    or starts again is used without restarting my-drive. A missing service is waited for, not
+    or starts again is used without restarting Asya Drive. A missing service is waited for, not
     polled. One that is there and fails is asked again, after 5 seconds doubling to 5 minutes, also
     when it says that it lacks the object or the method: it may still be starting. The one
     exception is the network portal in the Flatpak, which the bus starts when it is called: it is
@@ -2445,25 +2445,25 @@ Everything goes through freedesktop standards, and through the portal when runni
     to leave the bus, and this lets the setting turn it off while the daemon runs. Menu numbers are
     never used twice, so a click that crosses a change does what the user saw, or nothing. The
     standard has no bold text, so the menu's header is two lines that cannot be pressed. At most 20
-    folders are listed, then "More folders in my-drive…". Changes are announced at most four times
+    folders are listed, then "More folders in Asya Drive…". Changes are announced at most four times
     a second. The icon is never `Passive`, which trays hide.
   - **Tray icons** are symbolic SVGs (`crates/desktop/icons`), named after the application id so
     that Flatpak exports them; the packages install them in `hicolor/symbolic/apps`. The desktop
     colours them to match its panel. The same shapes go along as grey pixels for a tray that does
     not find the names.
   - **Metered network**: `NetworkManager`'s guess that a network is metered (a phone's hotspot)
-    counts. A system without `NetworkManager` is "unknown": my-drive tries its transfers.
+    counts. A system without `NetworkManager` is "unknown": Asya Drive tries its transfers.
   - **Sleep**: logind in the Flatpak too, not the Inhibit portal, which can only keep the computer
-    awake, and my-drive never does that. The inhibitor is of the kind that delays, held only while
+    awake, and Asya Drive never does that. The inhibitor is of the kind that delays, held only while
     the engine holds a `SleepHold`; the daemon has 4 seconds to pause its transfers (logind's own
     limit is 5 by default).
-  - **Start at login**: `EnableUnitFiles` and `DisableUnitFiles` on `my-drived.service`, read back
+  - **Start at login**: `EnableUnitFiles` and `DisableUnitFiles` on `asya-drived.service`, read back
     afterwards, never forced; a masked unit and one enabled for all users are told apart. The
     running daemon is not touched. A unit enabled only until the next start of the computer
     (`enabled-runtime`) counts as off. The Background portal tells no state, so the daemon stores
     what it last granted. **The portal cannot take back its question**: `Close` waits for the same
     lock as the open dialog (xdg-desktop-portal 1.22), so the user's "Allow" counts however late it
-    comes. After 5 minutes the setting says that nobody answered, and my-drive keeps listening until
+    comes. After 5 minutes the setting says that nobody answered, and Asya Drive keeps listening until
     the answer comes or the portal quits (`Autostart::granted`). When the user took away the
     permission to run in the background, the portal refuses to turn it off as well and leaves its
     entry, so the stored state stays on and the setting says so. A system without a systemd
@@ -2481,7 +2481,7 @@ Everything goes through freedesktop standards, and through the portal when runni
 
 | Package | Mode | Notes |
 | --- | --- | --- |
-| **Flatpak** `io.github.dogusp.MyDrive` on Flathub | sync folders | Qt from the current KDE runtime branch (a library, not the desktop) |
+| **Flatpak** `io.github.dogusp.AsyaDrive` on Flathub | sync folders | Qt from the current KDE runtime branch (a library, not the desktop) |
 | **.rpm** (Fedora, openSUSE) and **.deb** (Debian, Ubuntu) | sync folders and files on demand | the systemd user unit, the D-Bus activation file; FUSE |
 
 **Flatpak permissions** (`finish-args`), each with its reason:
@@ -2500,10 +2500,10 @@ portals and need no permission. Flathub's linter is run on this list before the 
 
 **How the packages are made** (2026-12-22; the files and the steps are in `packaging/README.md`):
 
-- **Three native packages**: `my-drive-daemon` (the service, its unit and activation file, no Qt),
-  `my-drive` (the window) and `my-drive-cli` (the command line, no Qt). The last two need the
-  first in exactly their own version. Someone with a desktop installs `my-drive` and gets what it
-  needs; a server installs `my-drive-cli` and gets no Qt.
+- **Three native packages**: `asya-drive-daemon` (the service, its unit and activation file, no Qt),
+  `asya-drive` (the window) and `asya-drive-cli` (the command line, no Qt). The last two need the
+  first in exactly their own version. Someone with a desktop installs `asya-drive` and gets what it
+  needs; a server installs `asya-drive-cli` and gets no Qt.
 - **Built for** Fedora 45, openSUSE Tumbleweed, Debian 13 and Ubuntu 26.04 LTS, each in its own
   container against its own Qt. A `.deb` fits only the release it was built for, so its version
   names it (`-1~debian13`). Debian 13's Rust is older than our minimum: there the compiler comes
@@ -2541,7 +2541,7 @@ every distribution handles programs that use Qt's private API:
   6.13~)` (openSUSE: `libQt6Gui6`, `qt6-declarative-imports`). Until 2026-12-22 this said the exact
   patch version, as Fedora's guideline asks of its own packages, which Fedora rebuilds with every
   Qt update. Nobody rebuilds ours that way: an exact pin would hold back each Qt patch release,
-  security fixes included, on every machine with my-drive. The interface we use is stable within a
+  security fixes included, on every machine with Asya Drive. The interface we use is stable within a
   minor version, so that is what is pinned. A new Qt minor needs a new build.
 - **Debian and Ubuntu**: `Depends: qt6-base-private-abi (= <the Qt version built against>)`, the
   virtual package Qt's core library provides for this (Debian 13: `libqt6core6t64` provides
@@ -2621,7 +2621,7 @@ A notification when something needs the user; silence otherwise.
 - The daemon calls `prctl(PR_SET_DUMPABLE, 0)` at start; the systemd user unit sets `LimitCORE=0`
   and `NoNewPrivileges=yes`, with a system call filter (`@system-service`), restricted address
   families and W^X memory; namespace-based options are left out because user units cannot rely on
-  unprivileged user namespaces (`packaging/systemd/my-drived.service` gives each reason). A crash
+  unprivileged user namespaces (`packaging/systemd/asya-drived.service` gives each reason). A crash
   leaves no core dump holding a token for systemd-coredump or
   ABRT to keep or upload.
 - Tokens are held in zeroising, redacting types (`secrecy`), so `{:?}` cannot print them. The
@@ -2634,7 +2634,7 @@ A notification when something needs the user; silence otherwise.
   token it loads or refreshes against the one recorded for the account, and refuses a mismatch.
 - Logging is one shared crate, `crates/log`, used by the daemon, the window and the CLI. Logs go
   to standard error only, which the journal collects under systemd; there is no log file.
-  Third-party crates log at `info` at most (spans at `warn`), whatever level the user picks (`MY_DRIVE_LOG`, a level
+  Third-party crates log at `info` at most (spans at `warn`), whatever level the user picks (`ASYA_DRIVE_LOG`, a level
   or `tracing` directives, `info` by default; the cap is applied after the user's directives, so
   `zbus=trace` cannot raise it, and a test proves it): zbus message bodies and HTTP headers never
   reach our logs. The log formatter itself escapes every value it writes, the message and every

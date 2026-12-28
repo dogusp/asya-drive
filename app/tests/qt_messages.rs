@@ -1,7 +1,7 @@
 //! Qt's own messages reach the window's log as its other lines do: a warning of Qt's quoting a
 //! line break and a bidirectional override is one escaped line with the journal's priority;
 //! QML's `console`, which quotes what the views hold, is never written, nor are Qt's debug
-//! messages, whatever `MY_DRIVE_LOG` asks; an error in QML code (a `TypeError` quoting a value)
+//! messages, whatever `ASYA_DRIVE_LOG` asks; an error in QML code (a `TypeError` quoting a value)
 //! is written as its file and line only, its text reaching debug and nothing above.
 //!
 //! Logging is set up once per process, and Qt's application once per process too, so the test
@@ -19,7 +19,7 @@ use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
 
 /// Set in the child process: `log` logs as the window does, `every-level` records every event
 /// of every level (no cap) to see what goes to debug.
-const CHILD: &str = "MY_DRIVE_TEST_QT_MESSAGES_CHILD";
+const CHILD: &str = "ASYA_DRIVE_TEST_QT_MESSAGES_CHILD";
 
 /// The value a `TypeError` quotes: a name from outside, as a view would hold.
 const QUOTED: &str = "Secret Report.docx";
@@ -54,7 +54,7 @@ fn run_child(test: &str, mode: &str) -> String {
         .env(CHILD, mode)
         .env("QT_QPA_PLATFORM", "offscreen")
         // Debug for every target: Qt's must still be capped at info.
-        .env("MY_DRIVE_LOG", "debug")
+        .env("ASYA_DRIVE_LOG", "debug")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -123,7 +123,7 @@ fn qt_messages_are_logged_as_escaped_capped_lines() {
     );
 
     for line in &lines {
-        assert!(line.len() < my_drive_log::LINE_CAP, "{}", line.len());
+        assert!(line.len() < asya_drive_log::LINE_CAP, "{}", line.len());
         assert!(!line.starts_with("<3>FORGED"), "{line}");
     }
 }
@@ -159,13 +159,13 @@ fn child() {
             .with_ansi(false)
             .init();
     } else {
-        my_drive_log::init(my_drive_log::Options {
+        asya_drive_log::init(asya_drive_log::Options {
             directives: None,
-            format: Some(my_drive_log::Format::Journal),
+            format: Some(asya_drive_log::Format::Journal),
         })
         .unwrap();
     }
-    my_drive::qt_messages::install();
+    asya_drive::qt_messages::install();
     let mut app = QGuiApplication::new();
     assert!(app.as_mut().is_some());
     let mut engine = QQmlApplicationEngine::new();

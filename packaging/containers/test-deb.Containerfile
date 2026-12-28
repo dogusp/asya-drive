@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # A booted Debian or Ubuntu, with what a desktop login has (systemd, a user manager, the session
-# bus) and nothing of my-drive or Qt: tests/installed_checks.py installs the built packages here
+# bus) and nothing of Asya Drive or Qt: tests/installed_checks.py installs the built packages here
 # as a user would. The image's policy-rc.d, which forbids packages to touch services, goes: no real
 # machine has it. packaging/run.sh builds and starts it.
 ARG BASE

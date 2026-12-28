@@ -1,5 +1,5 @@
 //! Serving the daemon's interface on the session bus until it is told to stop: the core
-//! (`my-drive-core`) behind the interface, its events sent out as signals, and the callers that
+//! (`asya-drive-core`) behind the interface, its events sent out as signals, and the callers that
 //! leave the bus told to it.
 //!
 //! Nothing of the user's is read before the daemon owns its name: a second daemon that finds the
@@ -14,18 +14,18 @@ use std::{
     time::Duration,
 };
 
-use futures_util::StreamExt as _;
-use my_drive_core::{
+use asya_drive_core::{
     Core, DesktopBrowser, Environment, FileError, Microsoft, MicrosoftOnline, StartError, Timing,
 };
-use my_drive_desktop::Browser;
-use my_drive_ipc::{
+use asya_drive_desktop::Browser;
+use asya_drive_ipc::{
     About, BUS_NAME, CallerPolicy, DaemonInterface, Error as IpcError, Event, Registration, emit,
     serve,
 };
-use my_drive_log::chain;
-use my_drive_onedrive::REDIRECT_URI;
-use my_drive_secrets::SecretStore;
+use asya_drive_log::chain;
+use asya_drive_onedrive::REDIRECT_URI;
+use asya_drive_secrets::SecretStore;
+use futures_util::StreamExt as _;
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::mpsc,
@@ -72,7 +72,7 @@ impl Default for Limits {
 pub struct Setup {
     /// Time limits on its work on the bus.
     pub limits: Limits,
-    /// Where it keeps its account file (`$XDG_STATE_HOME/my-drive`).
+    /// Where it keeps its account file (`$XDG_STATE_HOME/asya-drive`).
     pub state_folder: PathBuf,
     /// Which callers count as its own window and command-line tool (ARCHITECTURE §4).
     pub callers: CallerPolicy,
@@ -105,7 +105,7 @@ impl Setup {
     pub fn installed() -> Result<Self, RunError> {
         Ok(Self {
             limits: Limits::default(),
-            state_folder: my_drive_core::state_folder().ok_or(RunError::NoStateFolder)?,
+            state_folder: asya_drive_core::state_folder().ok_or(RunError::NoStateFolder)?,
             callers: CallerPolicy::installed().map_err(RunError::OwnPrograms)?,
             microsoft: Arc::new(MicrosoftOnline),
             timing: Timing::default(),
@@ -147,7 +147,7 @@ pub enum RunError {
     /// cannot be found.
     #[error("cannot find the daemon's own executable")]
     OwnPrograms(#[source] std::io::Error),
-    /// The core could not start: the account file is of a newer my-drive, or the state folder
+    /// The core could not start: the account file is of a newer Asya Drive, or the state folder
     /// cannot be used.
     #[error("cannot start")]
     Core(#[from] StartError),
@@ -439,14 +439,14 @@ mod tests {
         assert_eq!(error.exit_status(), Status::AlreadyRunning);
         assert_eq!(
             error.to_string(),
-            "the my-drive daemon is already running in this session"
+            "the Asya Drive daemon is already running in this session"
         );
     }
 
     #[test]
     fn a_newer_account_file_has_its_own_exit_status() {
         let error = RunError::Core(StartError::File(FileError::Newer {
-            path: std::path::PathBuf::from("/state/my-drive/accounts.json"),
+            path: std::path::PathBuf::from("/state/asya-drive/accounts.json"),
             found: 2,
         }));
         assert_eq!(error.exit_status(), Status::NewerState);

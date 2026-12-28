@@ -19,12 +19,12 @@ use std::{
     time::Duration,
 };
 
-use common::{account, apply, drive_id, file, folder, id, last, root as root_item, store_in};
-use my_drive_state::{
+use asya_drive_state::{
     BaseFacts, BaseItem, BaseKind, BaseUpdate, Deleted, DriveKey, Error, Interim, ItemId,
     LocalIdentity, LocalState, OpenEvent, RootKey, RootMark, Side, Store, Timestamp,
     fuzzing::{Crashed, Stop, all_items, memory_store, never_stopped, stop_after},
 };
+use common::{account, apply, drive_id, file, folder, id, last, root as root_item, store_in};
 use proptest::prelude::*;
 
 fn who(inode: u64) -> LocalIdentity {
@@ -119,7 +119,7 @@ fn a_step_is_recorded_whole() {
     // A swap: named for a moment, then in its place.
     let given = Interim {
         side: Side::Local,
-        name: ".my-drive-tmp-1".to_owned(),
+        name: ".asya-drive-tmp-1".to_owned(),
         identity: Some(who(9)),
     };
     assert!(store.mark_interim(root, &id("a"), &given).unwrap());
@@ -825,7 +825,7 @@ proptest! {
 }
 
 /// Set in this test binary's environment when it runs itself as the writer that is killed.
-const WRITER: &str = "MY_DRIVE_STATE_TEST_BASE_WRITER";
+const WRITER: &str = "ASYA_DRIVE_STATE_TEST_BASE_WRITER";
 
 /// Items that the writer removes, one with each step.
 const DOOMED: u64 = 300;

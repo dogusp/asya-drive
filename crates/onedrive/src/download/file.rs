@@ -16,8 +16,8 @@ use crate::quickxor::QuickXorHasher;
 /// syncing, naming and removing it stay the caller's.
 ///
 /// ```no_run
-/// # async fn example(graph: my_drive_onedrive::Graph, remote: my_drive_onedrive::RemoteFile<'_>, file: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
-/// use my_drive_onedrive::PartialFile;
+/// # async fn example(graph: asya_drive_onedrive::Graph, remote: asya_drive_onedrive::RemoteFile<'_>, file: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
+/// use asya_drive_onedrive::PartialFile;
 ///
 /// // A new file, or the one a restart left behind.
 /// let mut partial = PartialFile::open(file).await?;

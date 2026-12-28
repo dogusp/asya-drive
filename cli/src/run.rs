@@ -6,14 +6,14 @@ use std::{
     time::Duration,
 };
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Activation, DaemonClient, DaemonError, Error as IpcError, OwnerCheck, connect,
     types::{
         AccountSummary, FindResult, FolderContents, FolderTreeStatus, PAGE_MAX, RemoteFolderPage,
         RemoteSubfolder,
     },
 };
-use my_drive_log::{chain, escape};
+use asya_drive_log::{chain, escape};
 use serde_json::{Value, json};
 
 use crate::{
@@ -65,7 +65,7 @@ impl Failure {
             Self::NotFound(_) => Status::NotFound,
             Self::WhichAccount(_) => Status::Usage,
             Self::NotReady(_) => Status::NotReady,
-            // Whoever read the output has seen enough (`my-drive-cli folders | head`).
+            // Whoever read the output has seen enough (`asya-drive-cli folders | head`).
             Self::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Status::Success,
             Self::Output(_) => Status::Failure,
         }
@@ -149,7 +149,7 @@ async fn accounts(daemon: &DaemonClient, as_json: bool) -> Result<(), Failure> {
     if as_json {
         print(&show::json(&json!({ "accounts": entries })))?;
     } else if accounts.is_empty() {
-        note("No accounts yet. Add one in the my-drive window.");
+        note("No accounts yet. Add one in the Asya Drive window.");
     } else {
         print(&text)?;
     }
@@ -178,7 +178,7 @@ fn pick<'a>(
     let Some(wanted) = wanted else {
         return match accounts {
             [] => Err(Failure::NotFound(
-                "there are no accounts yet; add one in the my-drive window".to_owned(),
+                "there are no accounts yet; add one in the Asya Drive window".to_owned(),
             )),
             [only] => Ok(only),
             several => Err(Failure::WhichAccount(names(
@@ -196,7 +196,7 @@ fn pick<'a>(
         .collect();
     match found.as_slice() {
         [] => Err(Failure::NotFound(format!(
-            "no account is called \"{}\"; `my-drive-cli accounts` lists them",
+            "no account is called \"{}\"; `asya-drive-cli accounts` lists them",
             escape(wanted)
         ))),
         [one] => Ok(one),

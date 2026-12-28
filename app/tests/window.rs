@@ -1,5 +1,5 @@
 //! The window's program itself, run offscreen with no bus: it sets its Wayland app id (the
-//! desktop file's name, so the compositor matches the window with `io.github.dogusp.MyDrive.desktop`),
+//! desktop file's name, so the compositor matches the window with `io.github.dogusp.AsyaDrive.desktop`),
 //! makes its cache folder private before Qt writes there, and turns Qt's disk caches off.
 //!
 //! One test in this file: it changes this process's environment, which must not race with
@@ -26,11 +26,11 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 fn the_window_sets_its_app_id_and_keeps_its_cache_private() {
     let home = tempfile::tempdir().unwrap();
     let cache = home.path().join("cache");
-    let folder = cache.join(my_drive::cache::FOLDER);
+    let folder = cache.join(asya_drive::cache::FOLDER);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let mut window = Command::new(env!("CARGO_BIN_EXE_my-drive"))
+    let mut window = Command::new(env!("CARGO_BIN_EXE_asya-drive"))
         .env("QT_QPA_PLATFORM", "offscreen")
         .env("XDG_CACHE_HOME", &cache)
         // Never the user's own remembered size.
@@ -39,7 +39,7 @@ fn the_window_sets_its_app_id_and_keeps_its_cache_private() {
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", home.path().join("no-bus").display()),
         )
-        .env("MY_DRIVE_LOG", "info")
+        .env("ASYA_DRIVE_LOG", "info")
         .env_remove("JOURNAL_STREAM")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -69,10 +69,10 @@ fn the_window_sets_its_app_id_and_keeps_its_cache_private() {
     let _ = window.wait();
 
     assert!(
-        started.contains(r#"app_id="io.github.dogusp.MyDrive""#),
+        started.contains(r#"app_id="io.github.dogusp.AsyaDrive""#),
         "{started}"
     );
-    assert_eq!(my_drive::APP_ID, "io.github.dogusp.MyDrive");
+    assert_eq!(asya_drive::APP_ID, "io.github.dogusp.AsyaDrive");
     let mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode, 0o700, "{seen:#?}");
     assert!(
@@ -81,8 +81,8 @@ fn the_window_sets_its_app_id_and_keeps_its_cache_private() {
     );
 
     // What `main` calls first: Qt's caches that are read back are off for the process.
-    my_drive::disk_caches::disable();
-    for variable in my_drive::disk_caches::VARIABLES {
+    asya_drive::disk_caches::disable();
+    for variable in asya_drive::disk_caches::VARIABLES {
         assert_eq!(std::env::var(variable).as_deref(), Ok("1"), "{variable}");
     }
 }

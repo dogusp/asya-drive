@@ -656,14 +656,14 @@ here 1 e/ !no-birth | 2 e/a=x !no-birth
 > upload e/a to step0/a
 > recycle 1 +1
 
-== an item my-drive was deleting there came back here
+== an item Asya Drive was deleting there came back here
 base 1 a=x !removing-there
 there 1 a=x !deleted
 here 1 a=x
 > forget 1
 > upload a to a
 
-== an item my-drive was deleting here was changed there
+== an item Asya Drive was deleting here was changed there
 base 1 a=x !removing-here
 there 1 a=x
 here
@@ -694,7 +694,7 @@ here 2 b/ | 53 b/x:y/ | 1 b/x:y/e/
 > tell Blocked b (2)
 > tell LocalName b/x:y
 
-== an item my-drive was deleting there came back here, and another has its name there
+== an item Asya Drive was deleting there came back here, and another has its name there
 base 1 a=x !removing-there
 there 1 a=x !deleted | 2 a=new
 here 1 a=x
@@ -842,12 +842,12 @@ there 4 f/ | 1 e/ | 2 d/ | 3 e/y=x
 > move here d to e
 > move here x to d
 
-== an item my-drive was deleting is on both sides
+== an item Asya Drive was deleting is on both sides
 base 1 a=x !removing-here | 2 d/ !removing-there
 > record a = 1
 > record d = 2
 
-== a file my-drive had deleted before a crash
+== a file Asya Drive had deleted before a crash
 base 1 a=x !removing-here | 2 b=y !removing-there | 3 c=z
 there 1 a=x !deleted | 2 b=y !deleted | 3 c=z
 here 3 c=z
@@ -882,7 +882,7 @@ here 51 e/ !not-entered | 52 a/
 > exists 1?
 > tell NotEntered e
 
-== another file under the name of one my-drive deleted here before a crash
+== another file under the name of one Asya Drive deleted here before a crash
 base 1 a=x !removing-here
 there 1 a=x !deleted | 2 a=y
 here 52 a=z

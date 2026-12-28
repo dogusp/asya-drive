@@ -6,7 +6,7 @@
 // there is one, and gives a local folder the interceptor must refuse.
 import QtQuick
 import QtTest
-import io.github.dogusp.MyDrive.Testing
+import io.github.dogusp.AsyaDrive.Testing
 
 TestCase {
     id: testCase
@@ -229,7 +229,7 @@ TestCase {
     // The window's own resources load: its fonts are `qrc:`.
     function test_the_window_resources_load() {
         const font = createTemporaryObject(fontComponent, testCase,
-            { source: "qrc:/qt/qml/io/github/dogusp/MyDrive/resources/fonts/Inter-Regular.ttf" })
+            { source: "qrc:/qt/qml/io/github/dogusp/AsyaDrive/resources/fonts/Inter-Regular.ttf" })
         tryCompare(font, "status", FontLoader.Ready, 5000)
     }
 }

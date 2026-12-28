@@ -188,7 +188,7 @@ fn two_files_swap_their_names_and_a_crash_in_between_changes_nothing() {
 fn is_marker(path: &Path) -> bool {
     path.file_name()
         .and_then(OsStr::to_str)
-        .is_some_and(|name| name.starts_with(".my-drive-root"))
+        .is_some_and(|name| name.starts_with(".asya-drive-root"))
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn deletions_are_counted_until_the_user_is_asked_and_those_agreed_to_are_not() {
     let counted = |world: &World| {
         let store = world.database.store();
         store
-            .recent_deletions(world.root, my_drive_state::Side::Local, 0)
+            .recent_deletions(world.root, asya_drive_state::Side::Local, 0)
             .unwrap()
     };
     for (n, id) in ids[..2].iter().enumerate() {
@@ -544,7 +544,7 @@ fn an_edit_at_the_last_moment_is_kept() {
         let over = Rc::new(RefCell::new(None));
         let saved_over = Rc::clone(&over);
         let mut left = after;
-        my_drive_local::on_step(move |_| {
+        asya_drive_local::on_step(move |_| {
             left -= i32::from(left > 0);
             if left == 0 && !new.with_extension("done").exists() {
                 fs::write(&new, content(mine)).unwrap();
@@ -555,7 +555,7 @@ fn an_edit_at_the_last_moment_is_kept() {
             Ok(())
         });
         let _ = worker.cycle();
-        my_drive_local::no_hook();
+        asya_drive_local::no_hook();
         if !world.dir.path().join("saving.done").exists() {
             assert!(after > 10);
             break;
@@ -636,7 +636,7 @@ fn what_was_put_into_a_folder_while_it_goes_stays() {
         let done = Rc::new(RefCell::new(None));
         let saved = Rc::clone(&done);
         let mut left = after;
-        my_drive_local::on_step(move |_| {
+        asya_drive_local::on_step(move |_| {
             left -= 1;
             if left == 0 {
                 *saved.borrow_mut() = Some(fs::write(&path, content(mine)).is_ok());
@@ -644,7 +644,7 @@ fn what_was_put_into_a_folder_while_it_goes_stays() {
             Ok(())
         });
         let _ = worker.cycle();
-        my_drive_local::no_hook();
+        asya_drive_local::no_hook();
         let Some(was_saved) = *done.borrow() else {
             assert!(after > 5);
             break;
@@ -885,7 +885,7 @@ fn a_deletion_cut_short_by_a_crash_is_counted_once() {
         assert!(world.read("a").is_none(), "after {after} steps");
         let store = world.database.store();
         let counted = store
-            .recent_deletions(world.root, my_drive_state::Side::Local, 0)
+            .recent_deletions(world.root, asya_drive_state::Side::Local, 0)
             .unwrap();
         assert_eq!(counted, 1, "after {after} steps");
         if !crashed {
@@ -902,10 +902,10 @@ fn a_place_that_would_make_the_base_a_loop_makes_it_forget_the_item() {
     let inner = world.fake.cloud().add(&outer, "inner", None);
     let mut worker = world.sync();
     worker
-        .record_base(&my_drive_state::BaseUpdate {
+        .record_base(&asya_drive_state::BaseUpdate {
             id: Some(item_id(&outer)),
             place: Some((item_id(&inner), "outer".to_owned())),
-            ..my_drive_state::BaseUpdate::default()
+            ..asya_drive_state::BaseUpdate::default()
         })
         .unwrap();
     let known = |world: &World, id: &str| {
@@ -951,7 +951,7 @@ fn moved_and_copied_back() -> (World, Worker<Fake>, String, usize, usize) {
     let mut worker = world.worker();
     let bound = world.database.store().sync_roots(world.drive).unwrap();
     let record = convert::root_record(&bound[0]);
-    let root = my_drive_local::SyncRoot::open(&bound[0].local_path, record).unwrap();
+    let root = asya_drive_local::SyncRoot::open(&bound[0].local_path, record).unwrap();
     let path = convert::rel_path(Path::new("a")).unwrap();
     let state = *root.look(&path).unwrap().unwrap().as_file().unwrap();
     assert!(worker.hash(&root, &path, &state).unwrap().is_some());

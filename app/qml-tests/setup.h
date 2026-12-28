@@ -24,10 +24,10 @@
 
 #include <utility>
 
-namespace my_drive {
+namespace asya_drive {
 // Defined by the window (`app/cpp/network_guard.cpp`), which this crate links.
 void install_network_guard_allowing(QQmlEngine& engine, const QStringList& writable);
-} // namespace my_drive
+} // namespace asya_drive
 
 // Sends requests through the engine's own network access manager, past the URL interceptor,
 // so the tests check the guard's second layer on its own.
@@ -113,19 +113,19 @@ public Q_SLOTS:
     void qmlEngineAvailable(QQmlEngine* engine)
     {
         for (const char* name :
-             {"MY_DRIVE_QML_TESTS_WRITABLE_FOLDER", "MY_DRIVE_QML_TESTS_READ_ONLY_FOLDER",
-              "MY_DRIVE_QML_TESTS_JUDGED_FOLDER"}) {
+             {"ASYA_DRIVE_QML_TESTS_WRITABLE_FOLDER", "ASYA_DRIVE_QML_TESTS_READ_ONLY_FOLDER",
+              "ASYA_DRIVE_QML_TESTS_JUDGED_FOLDER"}) {
             const QByteArray folder = qgetenv(name);
             if (!folder.isEmpty()) {
                 engine->addImportPath(QString::fromLocal8Bit(folder));
             }
         }
         QStringList allowed{tests_};
-        const QByteArray folder = qgetenv("MY_DRIVE_QML_TESTS_ALLOWED_FOLDER");
+        const QByteArray folder = qgetenv("ASYA_DRIVE_QML_TESTS_ALLOWED_FOLDER");
         if (!folder.isEmpty()) {
             allowed.append(QString::fromLocal8Bit(folder));
         }
-        my_drive::install_network_guard_allowing(*engine, allowed);
+        asya_drive::install_network_guard_allowing(*engine, allowed);
         engine->rootContext()->setContextProperty(QStringLiteral("engineProbe"),
                                                   new EngineProbe(engine));
     }

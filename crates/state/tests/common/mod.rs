@@ -6,7 +6,7 @@
     reason = "each test file uses a part of the helpers"
 )]
 
-use my_drive_state::{
+use asya_drive_state::{
     AccountKey, Answer, Answered, Cursor, DeltaItem, DeltaLink, DeltaPage, DriveId, DriveKey,
     HashKind, ItemId, ItemKind, ItemState, PageLink, Position, RemoteEntry, Store, Tombstone, Tree,
     TreeSummary, fuzzing::all_items,
@@ -107,7 +107,7 @@ pub fn store_in(dir: &std::path::Path) -> (Store, DriveKey) {
 }
 
 /// Applies `page` with the drive's current cursor.
-pub fn apply(store: &mut Store, drive: DriveKey, page: &DeltaPage) -> my_drive_state::Applied {
+pub fn apply(store: &mut Store, drive: DriveKey, page: &DeltaPage) -> asya_drive_state::Applied {
     let cursor = store.cursor(drive).unwrap();
     store.apply_delta_page(drive, &cursor, page).unwrap()
 }

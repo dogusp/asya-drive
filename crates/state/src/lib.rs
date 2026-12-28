@@ -1,4 +1,4 @@
-//! my-drive's state database (ARCHITECTURE §6, "The state database"): for each account, one
+//! Asya Drive's state database (ARCHITECTURE §6, "The state database"): for each account, one
 //! SQLite file holding
 //!
 //! - the **remote tree** as the provider last described it, keyed by item id (parent, name,

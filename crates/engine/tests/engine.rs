@@ -23,16 +23,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use content_host::{Act, Setup, canned};
-use my_drive_engine::{
+use asya_drive_engine::{
     Database, Done, Engine, Group, OneDrive, Settings, State, Trash, View, Waiting,
 };
-use my_drive_local::Places;
-use my_drive_onedrive::{FileHash, FileVersion};
-use my_drive_state::{
+use asya_drive_local::Places;
+use asya_drive_onedrive::{FileHash, FileVersion};
+use asya_drive_state::{
     AccountKey, DeltaItem, DeltaLink, DeltaPage, DriveId, DriveKey, HashKind, ItemId, ItemKind,
     PageLink, RemoteEntry, RootKey, Store, Tombstone,
 };
+use content_host::{Act, Setup, canned};
 use tempfile::TempDir;
 
 const DRIVE: &str = "0a1b2c3d4e5f6a7b";
@@ -60,8 +60,8 @@ impl Machine {
         places.temporary = vec![dir.path().join("temporary")];
         places.refuse_memory = false;
         let path = dir.path().join("home/OneDrive");
-        let checked = my_drive_local::check(&path, &places, &[]).unwrap();
-        let bound = my_drive_local::bind(&checked.token, &checked.found, &places, &[]).unwrap();
+        let checked = asya_drive_local::check(&path, &places, &[]).unwrap();
+        let bound = asya_drive_local::bind(&checked.token, &checked.found, &places, &[]).unwrap();
         let account = AccountKey::new("0123456789abcdef0123456789abcdef").unwrap();
         let mut store = Store::open(&dir.path().join("state"), &account, None)
             .unwrap()
@@ -75,8 +75,8 @@ impl Machine {
                 drive,
                 &ItemId::new(ROOT).unwrap(),
                 bound.path(),
-                my_drive_engine::kept_identity(record.identity),
-                &my_drive_engine::kept_mark(&record),
+                asya_drive_engine::kept_identity(record.identity),
+                &asya_drive_engine::kept_mark(&record),
             )
             .unwrap();
         Self {
@@ -197,7 +197,7 @@ fn left_behind(folder: &Path) -> usize {
             entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with(".my-drive-tmp")
+                .starts_with(".asya-drive-tmp")
         })
         .count()
 }
@@ -211,7 +211,7 @@ async fn a_file_arrives_and_goes_as_the_drive_says() {
     let view = until(&engine, |view| {
         matches!(
             view.state,
-            State::GettingReady(my_drive_engine::Phase::Listing)
+            State::GettingReady(asya_drive_engine::Phase::Listing)
         )
     })
     .await;
@@ -353,7 +353,7 @@ async fn a_folder_that_goes_away_and_comes_back_loses_nothing() {
     let away = machine.dir.path().join("home/away");
     fs::rename(&machine.root_path, &away).unwrap();
     until(&engine, |view| {
-        view.state == State::Folder(my_drive_engine::FolderProblem::Missing)
+        view.state == State::Folder(asya_drive_engine::FolderProblem::Missing)
     })
     .await;
     fs::rename(&away, &machine.root_path).unwrap();

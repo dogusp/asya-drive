@@ -3,7 +3,7 @@
 
 use crate::accounts::format::{Clock, LocalTime};
 
-#[cxx::bridge(namespace = "my_drive")]
+#[cxx::bridge(namespace = "asya_drive")]
 mod ffi {
     /// A moment on the local wall clock.
     struct LocalParts {
@@ -15,7 +15,7 @@ mod ffi {
     }
 
     unsafe extern "C++" {
-        include!("my-drive/cpp/desktop.h");
+        include!("asya-drive/cpp/desktop.h");
 
         /// See `desktop.h`.
         fn copy_text(text: &str, secret: bool);

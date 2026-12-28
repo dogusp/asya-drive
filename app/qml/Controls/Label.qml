@@ -2,7 +2,7 @@
 // outside and must never be read as markup (DESIGN §14, ARCHITECTURE §10).
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.Label {
     id: control

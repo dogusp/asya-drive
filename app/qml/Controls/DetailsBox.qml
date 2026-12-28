@@ -4,7 +4,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 ColumnLayout {
     id: box

@@ -39,12 +39,12 @@ const REFUSAL_KEPT: Duration = Duration::from_secs(3600);
 #[non_exhaustive]
 pub enum UploadProblem {
     /// The permission was not agreed to, or Microsoft wants to see the user for it. The user agrees
-    /// on Microsoft's page, in a sign-in that asks for it. my-drive's sign-in does not ask yet
+    /// on Microsoft's page, in a sign-in that asks for it. Asya Drive's sign-in does not ask yet
     /// (ROADMAP, M4), so until then signing in again changes nothing.
     ConsentMissing,
     /// Only an administrator of the organisation can agree to it.
     AdminApproval,
-    /// The app registration does not list the permission: whoever owns it adds it. my-drive's
+    /// The app registration does not list the permission: whoever owns it adds it. Asya Drive's
     /// maintainer for the built-in client id, the user for one of their own.
     NotRegistered,
     /// The organisation's rules, or how it set up `SharePoint`, refuse it: its administrator can say
@@ -80,7 +80,7 @@ impl fmt::Display for UploadProblem {
 /// and exactly one label under `sharepoint.com`, as every organisation's host is
 /// (`contoso.sharepoint.com`, `contoso-my.sharepoint.com`). In lower case, as [`Url`] keeps hosts.
 ///
-/// The other clouds' domains (`sharepoint.us`, `sharepoint.cn`, …) are not in it: my-drive signs in
+/// The other clouds' domains (`sharepoint.us`, `sharepoint.cn`, …) are not in it: Asya Drive signs in
 /// to the global cloud alone.
 pub(crate) fn token_host(url: &Url, endpoints: &Endpoints) -> Option<String> {
     if let Some((base, host)) = &endpoints.sharepoint

@@ -1,4 +1,4 @@
-//! my-drive's local watcher (ARCHITECTURE §6, "Watching the local side"): inotify over a whole
+//! Asya Drive's local watcher (ARCHITECTURE §6, "Watching the local side"): inotify over a whole
 //! sync folder, turned into "look here again" for the engine.
 //!
 //! What it says is a **hint**, never a source of truth. It never says what happened, only where:

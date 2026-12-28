@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "my-drive/cpp/desktop.h"
+#include "asya-drive/cpp/desktop.h"
 
-#include "my-drive/src/bridge/desktop.cxx.h"
+#include "asya-drive/src/bridge/desktop.cxx.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
@@ -9,7 +9,7 @@
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 
-namespace my_drive {
+namespace asya_drive {
 
 void copy_text(rust::Str text, bool secret)
 {
@@ -45,4 +45,4 @@ bool twelve_hour_clock()
     return false;
 }
 
-} // namespace my_drive
+} // namespace asya_drive

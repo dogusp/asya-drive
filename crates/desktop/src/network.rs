@@ -2,7 +2,7 @@
 //! the system bus, or the `NetworkMonitor` portal in the Flatpak.
 //!
 //! It is a hint, never a permission: without it (a system that uses another network service) the
-//! state is [`NetworkState::Unavailable`], and my-drive simply tries its transfers. What a signal
+//! state is [`NetworkState::Unavailable`], and Asya Drive simply tries its transfers. What a signal
 //! says is not read: a signal only means that the state is asked for again, a moment later, so a
 //! burst of them costs one question.
 

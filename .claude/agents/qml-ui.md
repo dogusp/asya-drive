@@ -1,10 +1,10 @@
 ---
 name: qml-ui
-description: Builds the Qt Quick interface and the cxx-qt bridge of my-drive: our own controls, the Theme tokens, views, models exposed to QML, keyboard and accessibility. Use for app/qml and app/src.
+description: Builds the Qt Quick interface and the cxx-qt bridge of Asya Drive: our own controls, the Theme tokens, views, models exposed to QML, keyboard and accessibility. Use for app/qml and app/src.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
-You work in **my-drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
+You work in **Asya Drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
 a Rust core in a D-Bus daemon with a Qt Quick window. Read `CLAUDE.md`, `docs/ARCHITECTURE.md` and
 `docs/ROADMAP.md` before you start; they are the rules and the plan. Decide by industry standards and by what is easiest for the user; never stop to
 ask.
@@ -38,6 +38,6 @@ Your report: the files you changed; in files shared with others (`Cargo.toml`, `
 
 ## Done means
 For you: the screens, the bridge and their Rust and QML tests are written and read through, and your
-report lists what to look at. Tests that open a window obey `MY_DRIVE_TEST_SCREEN` (`CLAUDE.md`, "On the
+report lists what to look at. Tests that open a window obey `ASYA_DRIVE_TEST_SCREEN` (`CLAUDE.md`, "On the
 computer's own screen"). The main session builds, then runs the changed screens, visibly, on GNOME and KDE
 Plasma (Wayland and X11), in light and dark, with keyboard only.

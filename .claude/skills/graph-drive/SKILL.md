@@ -1,6 +1,6 @@
 ---
 name: graph-drive
-description: Microsoft Graph for OneDrive in my-drive (and notes for Google Drive): sign-in, scopes, delta, downloads, uploads, hashes, throttling, errors. Read before writing or changing any provider call.
+description: Microsoft Graph for OneDrive in Asya Drive (and notes for Google Drive): sign-in, scopes, delta, downloads, uploads, hashes, throttling, errors. Read before writing or changing any provider call.
 ---
 
 # Microsoft Graph: OneDrive

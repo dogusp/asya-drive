@@ -2,7 +2,7 @@
 // while the pointer rests on its parent or the parent has the keyboard focus.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.ToolTip {
     id: control

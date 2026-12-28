@@ -1,7 +1,7 @@
 //! The QML tests: every `tst_*.qml` in `qml/`, run by Qt Quick Test on the offscreen
 //! platform, against the window's own QML module (its controls, pages, `Theme` and `Main`).
 //!
-//! The tests run on a private session bus (`my-drive-test-bus`): the process starts a bus, then
+//! The tests run on a private session bus (`asya-drive-test-bus`): the process starts a bus, then
 //! runs itself again on it, so `Main.qml`'s link to the daemon and `Appearance`'s portal reads
 //! never reach the user's session. On that bus no daemon can be activated, which is what
 //! `tst_main.qml` checks the window does about it, and a fake Settings portal answers.
@@ -11,7 +11,7 @@
 //! tests point images, a font, `XMLHttpRequest`s (one in a `WorkerScript`), remote components
 //! and imports there; the window's network guard must refuse them before they connect, so the
 //! run fails if a single connection arrives. And it makes the files the URL guard must refuse
-//! or allow (see `my_drive_qml_tests::GUARD_FOLDER`), one of them next to its own program.
+//! or allow (see `asya_drive_qml_tests::GUARD_FOLDER`), one of them next to its own program.
 
 #![allow(
     clippy::print_stderr,
@@ -31,18 +31,18 @@ use std::{
     time::Duration,
 };
 
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 
 /// Set in the child process that runs the tests on the private bus.
-const CHILD: &str = "MY_DRIVE_QML_TESTS_ON_PRIVATE_BUS";
+const CHILD: &str = "ASYA_DRIVE_QML_TESTS_ON_PRIVATE_BUS";
 
 fn main() -> ExitCode {
     if std::env::var_os(CHILD).is_none() {
         return run_on_private_bus();
     }
     // Of the arguments `cargo test` passes on, only the names of Qt Quick Test's own tests mean
-    // something to it: `cargo test -p my-drive-qml-tests -- Accounts::test_renaming` runs one.
-    let arguments: Vec<String> = ["my-drive-qml-tests", "-platform", "offscreen"]
+    // something to it: `cargo test -p asya-drive-qml-tests -- Accounts::test_renaming` runs one.
+    let arguments: Vec<String> = ["asya-drive-qml-tests", "-platform", "offscreen"]
         .map(String::from)
         .into_iter()
         .chain(
@@ -51,10 +51,13 @@ fn main() -> ExitCode {
                 .filter(|name| name.contains("::test_")),
         )
         .collect();
-    match my_drive_qml_tests::run(&arguments) {
+    match asya_drive_qml_tests::run(&arguments) {
         Ok(status) => ExitCode::from(u8::try_from(status).unwrap_or(u8::MAX)),
         Err(error) => {
-            eprintln!("cannot run the QML tests: {}", my_drive_log::chain(&error));
+            eprintln!(
+                "cannot run the QML tests: {}",
+                asya_drive_log::chain(&error)
+            );
             ExitCode::FAILURE
         }
     }
@@ -129,9 +132,9 @@ impl Listener {
 /// write the user's own.
 fn state_home() -> std::io::Result<tempfile::TempDir> {
     let home = tempfile::Builder::new()
-        .prefix("my-drive-qml-tests-state-")
+        .prefix("asya-drive-qml-tests-state-")
         .tempdir()?;
-    let folder = home.path().join("my-drive");
+    let folder = home.path().join("asya-drive");
     std::fs::create_dir(&folder)?;
     std::fs::write(
         folder.join("window.toml"),
@@ -140,11 +143,11 @@ fn state_home() -> std::io::Result<tempfile::TempDir> {
     Ok(home)
 }
 
-/// Makes the folder of [`my_drive_qml_tests::GUARD_FOLDER`].
+/// Makes the folder of [`asya_drive_qml_tests::GUARD_FOLDER`].
 fn guard_folders() -> std::io::Result<tempfile::TempDir> {
-    use my_drive_qml_tests::{ALLOWED_COMPONENT, LOCAL_COMPONENT, LOCAL_IMAGE};
+    use asya_drive_qml_tests::{ALLOWED_COMPONENT, LOCAL_COMPONENT, LOCAL_IMAGE};
     let base = tempfile::Builder::new()
-        .prefix("my-drive-qml-tests-guard-")
+        .prefix("asya-drive-qml-tests-guard-")
         .tempdir()?;
     let outside = base.path().join("outside");
     let inner = outside.join("inner");
@@ -179,8 +182,8 @@ fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
-/// A folder of the user's inside one they cannot change ([`my_drive_qml_tests::JUDGED_FOLDER`]),
-/// holding a component ([`my_drive_qml_tests::USERS_FILE`]); removed when dropped.
+/// A folder of the user's inside one they cannot change ([`asya_drive_qml_tests::JUDGED_FOLDER`]),
+/// holding a component ([`asya_drive_qml_tests::USERS_FILE`]); removed when dropped.
 struct InsideJudged {
     /// The folder the user cannot change.
     judged: std::path::PathBuf,
@@ -205,10 +208,10 @@ impl InsideJudged {
                 continue;
             };
             let folder = tempfile::Builder::new()
-                .prefix("my-drive-qml-tests-")
+                .prefix("asya-drive-qml-tests-")
                 .tempdir_in(&own)?;
-            let file = folder.path().join(my_drive_qml_tests::LOCAL_COMPONENT.0);
-            std::fs::write(&file, my_drive_qml_tests::LOCAL_COMPONENT.1)?;
+            let file = folder.path().join(asya_drive_qml_tests::LOCAL_COMPONENT.0);
+            std::fs::write(&file, asya_drive_qml_tests::LOCAL_COMPONENT.1)?;
             let user = std::fs::metadata(&file)?.uid();
             if user == 0 {
                 return Err(std::io::Error::other(
@@ -235,7 +238,7 @@ impl InsideJudged {
     fn file(&self) -> std::path::PathBuf {
         self.folder
             .path()
-            .join(my_drive_qml_tests::LOCAL_COMPONENT.0)
+            .join(asya_drive_qml_tests::LOCAL_COMPONENT.0)
     }
 }
 
@@ -248,7 +251,7 @@ impl NextToProgram {
             .parent()
             .ok_or_else(|| std::io::Error::other("the program has no folder"))?;
         let path = folder.join(format!("NextToProgram{}.qml", std::process::id()));
-        std::fs::write(&path, my_drive_qml_tests::LOCAL_COMPONENT.1)?;
+        std::fs::write(&path, asya_drive_qml_tests::LOCAL_COMPONENT.1)?;
         Ok(Self(path))
     }
 }
@@ -275,19 +278,22 @@ fn child(
         .args(std::env::args_os().skip(1))
         .env(CHILD, "1")
         .env("XDG_STATE_HOME", state)
-        .env(my_drive_qml_tests::LISTENER, listener)
-        .env(my_drive_qml_tests::GUARD_FOLDER, guard)
-        .env(my_drive_qml_tests::ALLOWED_FOLDER, guard.join("allowed"))
-        .env(my_drive_qml_tests::WRITABLE_FOLDER, guard.join("writable"))
+        .env(asya_drive_qml_tests::LISTENER, listener)
+        .env(asya_drive_qml_tests::GUARD_FOLDER, guard)
+        .env(asya_drive_qml_tests::ALLOWED_FOLDER, guard.join("allowed"))
         .env(
-            my_drive_qml_tests::READ_ONLY_FOLDER,
+            asya_drive_qml_tests::WRITABLE_FOLDER,
+            guard.join("writable"),
+        )
+        .env(
+            asya_drive_qml_tests::READ_ONLY_FOLDER,
             guard.join("read-only"),
         )
-        .env(my_drive_qml_tests::NEXT_TO_PROGRAM, next_to_program)
-        .env(my_drive_qml_tests::JUDGED_FOLDER, &inside_judged.judged)
-        .env(my_drive_qml_tests::USERS_FILE, inside_judged.file())
+        .env(asya_drive_qml_tests::NEXT_TO_PROGRAM, next_to_program)
+        .env(asya_drive_qml_tests::JUDGED_FOLDER, &inside_judged.judged)
+        .env(asya_drive_qml_tests::USERS_FILE, inside_judged.file())
         // The fake daemon is no systemd's: the window is told to take any owner on this bus.
-        .env(my_drive_ipc::DEVELOPMENT_VARIABLE, "1")
+        .env(asya_drive_ipc::DEVELOPMENT_VARIABLE, "1")
         // Nothing here may open a browser on the user's desktop: without a portal on this bus
         // the window would try `xdg-open`, which is not on this path.
         .env("PATH", guard)
@@ -307,7 +313,7 @@ fn run_on_private_bus() -> ExitCode {
         Err(error) => {
             eprintln!(
                 "cannot start the test bus: {}",
-                my_drive_test_bus::report(&error)
+                asya_drive_test_bus::report(&error)
             );
             return ExitCode::FAILURE;
         }

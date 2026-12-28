@@ -1,4 +1,4 @@
-//! Fakes for the window's integration tests, served on a private bus (`my-drive-test-bus`).
+//! Fakes for the window's integration tests, served on a private bus (`asya-drive-test-bus`).
 
 #![allow(
     dead_code,

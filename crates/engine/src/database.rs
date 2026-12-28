@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use my_drive_state::Store;
+use asya_drive_state::Store;
 
 /// One account's [`Store`] behind a lock, and whose turn it is to talk with the drive about what is
 /// in it.

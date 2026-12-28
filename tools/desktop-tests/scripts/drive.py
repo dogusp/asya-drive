@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Drives the my-drive window and daemon on a real compositor and checks what happens.
+"""Drives the Asya Drive window and daemon on a real compositor and checks what happens.
 
 Runs inside a desktop-test container, on the session bus `entrypoint.sh` started. It starts the
 compositor (GNOME Shell headless, or KWin on a virtual output), then plays the keyboard scenarios
@@ -37,11 +37,11 @@ def refuse_outside_container() -> None:
     """Exits with status 2 unless this runs in a desktop-test container started by run.sh.
 
     On a real session this script would change the user's appearance settings (gsettings,
-    kdeglobals), start a second compositor and SIGTERM the user's own my-drive daemon. Podman
-    writes /run/.containerenv into every container; run.sh passes MY_DRIVE_DESKTOP_TESTS=1."""
-    if not Path("/run/.containerenv").exists() or os.environ.get("MY_DRIVE_DESKTOP_TESTS") != "1":
+    kdeglobals), start a second compositor and SIGTERM the user's own Asya Drive daemon. Podman
+    writes /run/.containerenv into every container; run.sh passes ASYA_DRIVE_DESKTOP_TESTS=1."""
+    if not Path("/run/.containerenv").exists() or os.environ.get("ASYA_DRIVE_DESKTOP_TESTS") != "1":
         print("drive.py: refusing to run outside a desktop-test container started by run.sh "
-              "(needs /run/.containerenv and MY_DRIVE_DESKTOP_TESTS=1)", file=sys.stderr)
+              "(needs /run/.containerenv and ASYA_DRIVE_DESKTOP_TESTS=1)", file=sys.stderr)
         sys.exit(2)
 
 
@@ -55,16 +55,16 @@ gi.require_version("GLib", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 from PIL import Image, ImageChops  # noqa: E402
 
-WINDOW = "/opt/my-drive/bin/my-drive"
-DAEMON = "/opt/my-drive/bin/my-drived"
-FAKE_DAEMON = "/opt/my-drive/bin/fake_daemon"
-DAEMON_NAME = "io.github.dogusp.MyDrive.Daemon"
+WINDOW = "/opt/asya-drive/bin/asya-drive"
+DAEMON = "/opt/asya-drive/bin/asya-drived"
+FAKE_DAEMON = "/opt/asya-drive/bin/fake_daemon"
+DAEMON_NAME = "io.github.dogusp.AsyaDrive.Daemon"
 # This session has no systemd user manager (entrypoint.sh), so the window's owner check
 # (ARCHITECTURE §4) refuses every owner here (it fails closed): the windows of the scenarios run
 # with the development opt-in, which only a debug build made with the `dev-unchecked-daemon`
 # feature honours; `not_our_service` runs one without it.
-DEVELOPMENT_VARIABLE = "MY_DRIVE_DEV_UNCHECKED_DAEMON"
-APP_ID = "io.github.dogusp.MyDrive"
+DEVELOPMENT_VARIABLE = "ASYA_DRIVE_DEV_UNCHECKED_DAEMON"
+APP_ID = "io.github.dogusp.AsyaDrive"
 
 # Theme.qml: the window's surface and accent colours.
 SURFACE = {"light": (0xFF, 0xFF, 0xFF), "dark": (0x20, 0x23, 0x28)}
@@ -625,7 +625,7 @@ class Kde(Desktop):
         """Runs a KWin script whose last line is `return <expression>;` inside a function, and
         gives back the expression's value: the script prints it to KWin's log."""
         self.probes = getattr(self, "probes", 0) + 1
-        marker = f"my-drive-probe-{self.probes}"
+        marker = f"asya-drive-probe-{self.probes}"
         script = self.out / f".{marker}.js"
         script.write_text(f'print("{marker}=" + (function () {{ {body} }})());\n')
         try:
@@ -942,7 +942,7 @@ class Run:
         self.windows += 1
         log = self.out / f"window-{self.windows:02d}.log"
         env = dict(os.environ)
-        env.update({"QT_QPA_PLATFORM": "wayland", "MY_DRIVE_LOG": "info,my_drive=debug"})
+        env.update({"QT_QPA_PLATFORM": "wayland", "ASYA_DRIVE_LOG": "info,asya_drive=debug"})
         if checked:
             env.pop(DEVELOPMENT_VARIABLE, None)
         else:
@@ -979,7 +979,7 @@ class Run:
     def focus_check(self, window: Window) -> None:
         def focused():
             app = self.desktop.focused_window()
-            return app is None or app == "io.github.dogusp.MyDrive"
+            return app is None or app == "io.github.dogusp.AsyaDrive"
 
         try:
             wait_for(focused, "the window to have keyboard focus", timeout=10)
@@ -1102,7 +1102,7 @@ class Run:
         self.check(f"[{tag}] the daemon keeps running after Ctrl+Q", self.daemon_pid() == pid,
                    f"daemon pid {self.daemon_pid()}")
 
-        # The daemon stops without saying so: "my-drive stopped".
+        # The daemon stops without saying so: "Asya Drive stopped".
         window = self.start_window()
         window.wait_phase("Running")
         self.focus_check(window)
@@ -1166,7 +1166,7 @@ class Run:
         """DESIGN §15: a first account added, its states, Settings and signing out, and the main
         errors, with the keyboard only, at the default and at the smallest window size, against
         the fake daemon."""
-        state_file = Path(os.environ["HOME"]) / ".local/state/my-drive/window.toml"
+        state_file = Path(os.environ["HOME"]) / ".local/state/asya-drive/window.toml"
         for size in ((820, 600), (640, 480)):
             state_file.unlink(missing_ok=True)
             self.stop_daemon()
@@ -1419,7 +1419,7 @@ class Run:
                 self.settle()
                 self.shot(f"{tag}-after-start-from-launcher")
             self.check(f"[{tag}] still one window", len(self.window_pids()) == 1,
-                       f"my-drive processes: {self.window_pids()}", fatal=False)
+                       f"Asya Drive processes: {self.window_pids()}", fatal=False)
         self.focus_check(window)
         self.desktop.keys("ctrl+q")
         window.process.wait(TIMEOUT)
@@ -1462,13 +1462,13 @@ class Run:
                 wait_for(lambda: not self.window_pids(), "the launcher's window to stop")
 
     def window_pids(self) -> list[int]:
-        found = subprocess.run(["pgrep", "-x", "my-drive"], capture_output=True, text=True)
+        found = subprocess.run(["pgrep", "-x", "asya-drive"], capture_output=True, text=True)
         return [int(pid) for pid in found.stdout.split()]
 
     def remembered_size(self, tag: str) -> None:
         """DESIGN §4.1: the window opens at the size it was closed at, maximised if it was, and
         never larger than the screen."""
-        state_file = Path(os.environ["HOME"]) / ".local/state/my-drive/window.toml"
+        state_file = Path(os.environ["HOME"]) / ".local/state/asya-drive/window.toml"
         state_file.unlink(missing_ok=True)
         try:
             window = self.start_window()
@@ -1742,8 +1742,8 @@ def environment(out: Path) -> dict:
     (out / "packages.txt").write_text("\n".join(listed) + "\n")
     qt = subprocess.run(["rpm", "-q", "qt6-qtbase"], capture_output=True, text=True, check=True)
     return {
-        "image": os.environ.get("MY_DRIVE_IMAGE") or "unknown",
-        "base image": os.environ.get("MY_DRIVE_BASE_IMAGE") or "unknown",
+        "image": os.environ.get("ASYA_DRIVE_IMAGE") or "unknown",
+        "base image": os.environ.get("ASYA_DRIVE_BASE_IMAGE") or "unknown",
         "qt6-qtbase": qt.stdout.strip(),
         "packages": f"{len(listed)}, in packages.txt",
     }

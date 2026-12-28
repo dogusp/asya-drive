@@ -2,7 +2,7 @@
 // says which and what it holds.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Dialog {
     id: dialog

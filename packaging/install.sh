@@ -17,11 +17,11 @@ root="$1$2"
 prefix="$2"
 mode="${3:-native}"
 target="${CARGO_TARGET_DIR:-target}/release"
-id=io.github.dogusp.MyDrive
+id=io.github.dogusp.AsyaDrive
 
-install -D -m 0755 "$target/my-drived" "$root/bin/my-drived"
-install -D -m 0755 "$target/my-drive" "$root/bin/my-drive"
-install -D -m 0755 "$target/my-drive-cli" "$root/bin/my-drive-cli"
+install -D -m 0755 "$target/asya-drived" "$root/bin/asya-drived"
+install -D -m 0755 "$target/asya-drive" "$root/bin/asya-drive"
+install -D -m 0755 "$target/asya-drive-cli" "$root/bin/asya-drive-cli"
 
 install -D -m 0644 "packaging/desktop/$id.desktop" "$root/share/applications/$id.desktop"
 install -D -m 0644 "packaging/metainfo/$id.metainfo.xml" "$root/share/metainfo/$id.metainfo.xml"
@@ -36,16 +36,16 @@ done
 activation="$root/share/dbus-1/services/$id.Daemon.service"
 case "$mode" in
     native)
-        install -D -m 0644 packaging/systemd/my-drived.service \
-            "$root/lib/systemd/user/my-drived.service"
+        install -D -m 0644 packaging/systemd/asya-drived.service \
+            "$root/lib/systemd/user/asya-drived.service"
         install -D -m 0644 "packaging/dbus/$id.Daemon.service" "$activation"
-        install -D -m 0644 packaging/man/my-drive.1 "$root/share/man/man1/my-drive.1"
-        install -D -m 0644 packaging/man/my-drived.1 "$root/share/man/man1/my-drived.1"
-        install -D -m 0644 packaging/man/my-drive-cli.1 "$root/share/man/man1/my-drive-cli.1"
+        install -D -m 0644 packaging/man/asya-drive.1 "$root/share/man/man1/asya-drive.1"
+        install -D -m 0644 packaging/man/asya-drived.1 "$root/share/man/man1/asya-drived.1"
+        install -D -m 0644 packaging/man/asya-drive-cli.1 "$root/share/man/man1/asya-drive-cli.1"
         ;;
     flatpak)
         mkdir -p "$(dirname "$activation")"
-        printf '[D-BUS Service]\nName=%s.Daemon\nExec=%s/bin/my-drived\n' "$id" "$prefix" > "$activation"
+        printf '[D-BUS Service]\nName=%s.Daemon\nExec=%s/bin/asya-drived\n' "$id" "$prefix" > "$activation"
         chmod 0644 "$activation"
         for file in LICENSE THIRD-PARTY-LICENSES; do
             install -D -m 0644 "$file" "$root/share/licenses/$id/$file"

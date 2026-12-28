@@ -1,6 +1,6 @@
 //! The fuzz targets' entry points (`fuzz/`) under `proptest`, so `cargo test` exercises them too.
 
-use my_drive_onedrive::fuzzing::{
+use asya_drive_onedrive::fuzzing::{
     PORT, STATE, download_answers, microsoft_json, redirect_request, upload_answers,
 };
 use proptest::prelude::*;
@@ -78,7 +78,7 @@ proptest! {
 }
 
 mod drive_items {
-    use my_drive_onedrive::fuzzing::drive_items;
+    use asya_drive_onedrive::fuzzing::drive_items;
     use proptest::prelude::*;
 
     #[test]

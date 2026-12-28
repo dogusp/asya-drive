@@ -9,10 +9,10 @@
 #   (x11 runs x11_checks.py, which takes no options)
 #
 # Expects, mounted read-only by run.sh:
-#   /opt/my-drive/bin/my-drive, /opt/my-drive/bin/my-drived   the binaries under test
-#   /opt/my-drive/bin/fake_daemon                             the daemon with made-up accounts
-#   /opt/my-drive/share/io.github.dogusp.MyDrive.Daemon.service  the packaged activation file
-#   /opt/my-drive/share/desktop/, /opt/my-drive/share/icons/    the packaged desktop entry and icons
+#   /opt/asya-drive/bin/asya-drive, /opt/asya-drive/bin/asya-drived   the binaries under test
+#   /opt/asya-drive/bin/fake_daemon                             the daemon with made-up accounts
+#   /opt/asya-drive/share/io.github.dogusp.AsyaDrive.Daemon.service  the packaged activation file
+#   /opt/asya-drive/share/desktop/, /opt/asya-drive/share/icons/    the packaged desktop entry and icons
 #   /opt/desktop-tests/                                         this folder
 # and /out, writable, for screenshots and logs.
 set -euo pipefail
@@ -20,9 +20,9 @@ set -euo pipefail
 # Only ever in the throw-away container run.sh starts: as root on a real machine this would
 # remove /run/systemd/seats, start a second system bus and install files under /usr/local.
 # Podman writes /run/.containerenv into every container; run.sh passes the variable.
-if [ ! -e /run/.containerenv ] || [ "${MY_DRIVE_DESKTOP_TESTS:-}" != 1 ]; then
+if [ ! -e /run/.containerenv ] || [ "${ASYA_DRIVE_DESKTOP_TESTS:-}" != 1 ]; then
     echo "entrypoint.sh: refusing to run outside a desktop-test container started by run.sh" \
-        "(needs /run/.containerenv and MY_DRIVE_DESKTOP_TESTS=1)" >&2
+        "(needs /run/.containerenv and ASYA_DRIVE_DESKTOP_TESTS=1)" >&2
     exit 2
 fi
 
@@ -76,22 +76,22 @@ install -d -m 0700 -o "$user" -g "$user" "$runtime"
 # line stays: a dbus-daemon without systemd activation, like this session's, ignores it.
 services=$home/.local/share/dbus-1/services
 install -d -o "$user" -g "$user" "$home/.local" "$home/.local/share" "$home/.local/share/dbus-1" "$services"
-sed 's|^Exec=.*|Exec=/opt/my-drive/bin/my-drived|' \
-    /opt/my-drive/share/io.github.dogusp.MyDrive.Daemon.service \
-    > "$services/io.github.dogusp.MyDrive.Daemon.service"
-chown "$user:$user" "$services/io.github.dogusp.MyDrive.Daemon.service"
+sed 's|^Exec=.*|Exec=/opt/asya-drive/bin/asya-drived|' \
+    /opt/asya-drive/share/io.github.dogusp.AsyaDrive.Daemon.service \
+    > "$services/io.github.dogusp.AsyaDrive.Daemon.service"
+chown "$user:$user" "$services/io.github.dogusp.AsyaDrive.Daemon.service"
 
 # The window as a package installs it, under /usr/local: the binary on PATH, the packaged desktop
-# entry unchanged (Exec=my-drive) and the icons in hicolor, so the compositors and the portal find
+# entry unchanged (Exec=asya-drive) and the icons in hicolor, so the compositors and the portal find
 # the window's name and icon by its app id. Then the caches packages refresh, where the tools are
 # in the image.
-ln -sf /opt/my-drive/bin/my-drive /usr/local/bin/my-drive
-install -D -m 0644 /opt/my-drive/share/desktop/io.github.dogusp.MyDrive.desktop \
-    /usr/local/share/applications/io.github.dogusp.MyDrive.desktop
-install -D -m 0644 /opt/my-drive/share/icons/io.github.dogusp.MyDrive.svg \
-    /usr/local/share/icons/hicolor/scalable/apps/io.github.dogusp.MyDrive.svg
-install -D -m 0644 /opt/my-drive/share/icons/io.github.dogusp.MyDrive-symbolic.svg \
-    /usr/local/share/icons/hicolor/symbolic/apps/io.github.dogusp.MyDrive-symbolic.svg
+ln -sf /opt/asya-drive/bin/asya-drive /usr/local/bin/asya-drive
+install -D -m 0644 /opt/asya-drive/share/desktop/io.github.dogusp.AsyaDrive.desktop \
+    /usr/local/share/applications/io.github.dogusp.AsyaDrive.desktop
+install -D -m 0644 /opt/asya-drive/share/icons/io.github.dogusp.AsyaDrive.svg \
+    /usr/local/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg
+install -D -m 0644 /opt/asya-drive/share/icons/io.github.dogusp.AsyaDrive-symbolic.svg \
+    /usr/local/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg
 cp /usr/share/icons/hicolor/index.theme /usr/local/share/icons/hicolor/index.theme
 if command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache --force --quiet /usr/local/share/icons/hicolor
@@ -115,7 +115,7 @@ exec runuser -u "$user" -- env -i \
     XDG_SESSION_DESKTOP="$desktop" \
     XDG_SESSION_TYPE="$session_type" \
     "${display[@]}" \
-    MY_DRIVE_DESKTOP_TESTS=1 \
-    MY_DRIVE_BASE_IMAGE="${MY_DRIVE_BASE_IMAGE:-}" \
-    MY_DRIVE_IMAGE="${MY_DRIVE_IMAGE:-}" \
+    ASYA_DRIVE_DESKTOP_TESTS=1 \
+    ASYA_DRIVE_BASE_IMAGE="${ASYA_DRIVE_BASE_IMAGE:-}" \
+    ASYA_DRIVE_IMAGE="${ASYA_DRIVE_IMAGE:-}" \
     dbus-run-session -- python3 -I "${checks[@]}" "$@"

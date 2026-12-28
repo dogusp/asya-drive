@@ -3,7 +3,7 @@
 // side's decision, not the button's.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.Button {
     id: control

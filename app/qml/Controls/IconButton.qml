@@ -2,7 +2,7 @@
 // text is also its accessible name.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.AbstractButton {
     id: control

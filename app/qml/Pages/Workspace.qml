@@ -2,7 +2,7 @@
 // pane, the open dialog and the toast; and the keys that work everywhere (§15.7).
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: workspace

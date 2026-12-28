@@ -35,11 +35,11 @@
 
 use std::sync::Arc;
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Event,
     types::{SignOutResult, SignOutStep, StatusReason, WhenStoreUnreachable},
 };
-use my_drive_secrets::{AccountKey, Availability, Error as StoreError};
+use asya_drive_secrets::{AccountKey, Availability, Error as StoreError};
 use tracing::{debug, info, warn};
 use zbus::names::OwnedUniqueName;
 
@@ -142,7 +142,7 @@ fn failed(what: &str, error: &str) -> Outcome {
 }
 
 fn not_written(error: &crate::file::FileError) -> Outcome {
-    failed("writing the account file", &my_drive_log::chain(error))
+    failed("writing the account file", &asya_drive_log::chain(error))
 }
 
 async fn sign_out(
@@ -156,7 +156,7 @@ async fn sign_out(
         if shared.with(|state| state.pending_deletions.len() >= MAX_QUEUED) {
             return failed(
                 "putting the sign-in on the list of those to delete later",
-                "the list is full: the password store has not let my-drive delete thousands of \
+                "the list is full: the password store has not let Asya Drive delete thousands of \
                  sign-ins",
             );
         }
@@ -196,7 +196,7 @@ async fn sign_out(
         // With the mark left in the file, the next start would finish the sign-out and take the
         // account's database too.
         if let Err(error) = shared.persist().await {
-            warn!(error = %my_drive_log::chain(&error), "cannot take a sign-out back in the account file; trying again");
+            warn!(error = %asya_drive_log::chain(&error), "cannot take a sign-out back in the account file; trying again");
             shared.persist_until_written();
         }
     };

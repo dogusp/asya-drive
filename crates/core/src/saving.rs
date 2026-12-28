@@ -1,7 +1,7 @@
 //! Saving a sign-in when the password store may ask the user first, and remembering the prompts
 //! nobody waits for any more.
 //!
-//! A prompt the store showed is never closed by my-drive (ARCHITECTURE §8), so one left behind by
+//! A prompt the store showed is never closed by Asya Drive (ARCHITECTURE §8), so one left behind by
 //! a cancelled sign-in, a sign-out or the end of the daemon can still be accepted, and the store
 //! then saves the sign-in, maybe long after the account was signed out and its sign-in deleted.
 //! So every prompt is counted on the account's record, and the account file written, before the
@@ -12,7 +12,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use my_drive_secrets::{AccountKey, Error as StoreError, ItemLabel, PromptOwner, SecretString};
+use asya_drive_secrets::{AccountKey, Error as StoreError, ItemLabel, PromptOwner, SecretString};
 use tracing::debug;
 
 use crate::{

@@ -3,8 +3,8 @@
 
 #![no_main]
 
+use asya_drive_onedrive::fuzzing::{STATE, redirect_request};
 use libfuzzer_sys::fuzz_target;
-use my_drive_onedrive::fuzzing::{STATE, redirect_request};
 
 fuzz_target!(|head: &[u8]| {
     if redirect_request(head) {

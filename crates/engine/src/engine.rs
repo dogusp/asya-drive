@@ -10,9 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use my_drive_state::{DriveKey, RootKey};
-use my_drive_sync::{Choice, Decision, RemoteId, Side};
-use my_drive_watch::{Kind, Options, Update, Watcher};
+use asya_drive_state::{DriveKey, RootKey};
+use asya_drive_sync::{Choice, Decision, RemoteId, Side};
+use asya_drive_watch::{Kind, Options, Update, Watcher};
 use tokio::{runtime::Handle, sync::watch};
 
 use crate::{
@@ -70,7 +70,7 @@ impl Desk {
     /// that one stays as it is.
     pub(crate) fn stop_for(
         &mut self,
-        stop: Option<&my_drive_sync::Stop>,
+        stop: Option<&asya_drive_sync::Stop>,
         files: impl FnOnce(&[RemoteId]) -> Vec<StopFile>,
     ) -> Option<Stop> {
         let Some(stop) = stop else {
@@ -454,10 +454,10 @@ impl<D: Drive> Running<D> {
         let mut options = Options::new(path.clone());
         options.skip = Arc::new(|name, kind| {
             kind == Kind::Other
-                && my_drive_local::Name::from_disk(name).is_ok_and(|name| name.is_ours())
+                && asya_drive_local::Name::from_disk(name).is_ok_and(|name| name.is_ours())
         });
         let started = std::fs::File::open(&path)
-            .map_err(my_drive_watch::StartError::from)
+            .map_err(asya_drive_watch::StartError::from)
             .and_then(|folder| Watcher::start(options, folder));
         match started {
             Ok((watcher, mut updates)) => {
@@ -530,12 +530,12 @@ impl<D: Drive> Worker<D> {
 
 #[cfg(test)]
 mod tests {
-    use my_drive_sync::StopReason as Why;
+    use asya_drive_sync::StopReason as Why;
 
     use super::*;
 
-    fn stop(files: &[&str], reason: Why) -> my_drive_sync::Stop {
-        my_drive_sync::Stop {
+    fn stop(files: &[&str], reason: Why) -> asya_drive_sync::Stop {
+        asya_drive_sync::Stop {
             side: Side::Local,
             reason,
             files: files.iter().map(|id| RemoteId::new(id)).collect(),
@@ -546,7 +546,7 @@ mod tests {
     fn files(ids: &[RemoteId]) -> Vec<StopFile> {
         ids.iter()
             .map(|id| StopFile {
-                id: my_drive_state::ItemId::new(id.as_str()).unwrap(),
+                id: asya_drive_state::ItemId::new(id.as_str()).unwrap(),
                 path: id.as_str().into(),
             })
             .collect()

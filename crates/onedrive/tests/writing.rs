@@ -15,13 +15,13 @@ mod fake_drive;
 
 use std::sync::{Arc, Mutex};
 
-use fake_drive::{DRIVE, Elsewhere, FakeDrive, Fault, ROOT, WORK_DRIVE};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     Cancelled, Destination, DriveId, Error, FileContent, FileHash, ItemId, ItemKind, ItemName,
     KnownVersion, NameFor, NameProblem, QuickXorHash, Recycled, Relocated, Relocation,
     SMALL_UPLOAD_MAX, Timestamp, Upload, UploadEnd, UploadRecord, UploadSession, UploadSource,
     UploadStart, UploadTo, UploadUrl, WriteRefusal, Written,
 };
+use fake_drive::{DRIVE, Elsewhere, FakeDrive, Fault, ROOT, WORK_DRIVE};
 use proptest::prelude::*;
 
 const UNIT: usize = 320 * 1024;
@@ -131,21 +131,21 @@ fn stored(url: &str, record: &UploadRecord) -> UploadSession {
     UploadSession::stored(UploadUrl::new(url.to_owned()).unwrap(), record.clone())
 }
 
-fn put_there(relocated: Relocated) -> my_drive_onedrive::DriveItem {
+fn put_there(relocated: Relocated) -> asya_drive_onedrive::DriveItem {
     match relocated {
         Relocated::AlreadyThere(item) => *item,
         other => panic!("{other:?}"),
     }
 }
 
-fn done(written: Written) -> my_drive_onedrive::DriveItem {
+fn done(written: Written) -> asya_drive_onedrive::DriveItem {
     match written {
         Written::Done(item) => *item,
         other => panic!("{other:?}"),
     }
 }
 
-fn there(written: Written) -> my_drive_onedrive::DriveItem {
+fn there(written: Written) -> asya_drive_onedrive::DriveItem {
     match written {
         Written::AlreadyThere(item) => *item,
         other => panic!("{other:?}"),

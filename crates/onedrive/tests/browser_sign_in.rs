@@ -11,12 +11,12 @@ mod common;
 
 use std::time::Duration;
 
+use asya_drive_onedrive::{
+    BrowserSignInOptions, ClientId, Error, OAuthClient, SCOPES, TestEndpoints,
+};
 use common::{
     Account, AuthorizeRequest, FakeMicrosoft, PkceMatches, TOKEN_PATH, fixture, form_fields, json,
     token_fixture,
-};
-use my_drive_onedrive::{
-    BrowserSignInOptions, ClientId, Error, OAuthClient, SCOPES, TestEndpoints,
 };
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, Request, Respond, ResponseTemplate};
@@ -489,7 +489,7 @@ async fn an_unreachable_token_endpoint_is_offline() {
     let base = format!("http://127.0.0.1:{}/", closed.local_addr().unwrap().port());
     drop(closed);
     let oauth = OAuthClient::for_tests(
-        my_drive_onedrive::BUILTIN_CLIENT_ID,
+        asya_drive_onedrive::BUILTIN_CLIENT_ID,
         TestEndpoints {
             login: base.clone(),
             graph: base,

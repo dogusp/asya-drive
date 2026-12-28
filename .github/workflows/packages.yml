@@ -1,4 +1,4 @@
-# The packages of my-drive: built, checked, installed, upgraded and removed, each in containers of
+# The packages of Asya Drive: built, checked, installed, upgraded and removed, each in containers of
 # its own distribution, by packaging/run.sh (packaging/README.md). It publishes nothing.
 #
 # Called by ci.yml on every push and pull request, and by release.yml, which alone asks for the

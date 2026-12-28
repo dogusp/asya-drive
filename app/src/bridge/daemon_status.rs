@@ -32,7 +32,7 @@ pub(crate) mod qobject {
         Connecting,
         /// The daemon runs; `daemonVersion` is set.
         Running,
-        /// The daemon is not running: "my-drive stopped", **Start again**.
+        /// The daemon is not running: "Asya Drive stopped", **Start again**.
         Stopped,
         /// **Start again** was pressed and the daemon is starting.
         Starting,
@@ -134,7 +134,7 @@ impl qobject::DaemonStatus {
             }
             Err(error) => {
                 tracing::error!(
-                    error = %my_drive_log::chain(&error),
+                    error = %asya_drive_log::chain(&error),
                     "cannot reach the daemon"
                 );
                 self.apply(&Status {

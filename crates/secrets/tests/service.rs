@@ -15,11 +15,11 @@ mod support;
 
 use std::{future::pending, time::Duration};
 
-use my_drive_secrets::{
+use asya_drive_secrets::{
     APPLICATION, AccountKey, Availability, Error, ExposeSecret, ItemLabel, PromptOwner, SCHEMA,
     SecretStore, SecretString, StoreChanges, Unlocked,
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use support::{Behaviour, ChangeMode, FakeService, ROOT, SessionMode, UnlockMode};
 
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";

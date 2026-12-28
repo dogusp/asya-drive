@@ -9,11 +9,11 @@ use std::{
     time::Duration,
 };
 
-use my_drive_local::{
+use asya_drive_local::{
     Error, FileState, FolderState, Identity, Item, Name, Reading, RelPath, ScanEvent, ScanOptions,
     Scanned, SkipReason, SyncRoot, TempName,
 };
-use my_drive_sync::{
+use asya_drive_sync::{
     Hash, InputError, LocalFacts, LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, Timestamp,
 };
 
@@ -21,7 +21,7 @@ use crate::convert;
 
 /// Who is there cannot be told: no item of a base is this one.
 const NOBODY: LocalFacts = LocalFacts {
-    identity: my_drive_sync::Identity {
+    identity: asya_drive_sync::Identity {
         fs_id: 0,
         inode: 0,
         birth: None,
@@ -189,7 +189,7 @@ impl Found {
     }
 
     /// Everyone who is there.
-    pub(crate) fn identities(&self) -> HashSet<my_drive_sync::Identity> {
+    pub(crate) fn identities(&self) -> HashSet<asya_drive_sync::Identity> {
         let folders = self.folders.values().map(|folder| folder.state.identity);
         let files = self.folders.values().flat_map(|folder| {
             folder.entries.iter().filter_map(|(_, entry)| match entry {

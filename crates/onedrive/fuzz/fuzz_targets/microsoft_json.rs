@@ -6,5 +6,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|body: &[u8]| {
-    my_drive_onedrive::fuzzing::microsoft_json(body);
+    asya_drive_onedrive::fuzzing::microsoft_json(body);
 });

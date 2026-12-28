@@ -20,8 +20,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use asya_drive_local::*;
 use common::*;
-use my_drive_local::*;
 
 fn variable(name: &str) -> PathBuf {
     std::env::var_os(name)
@@ -40,7 +40,7 @@ fn world_at(path: &Path) -> World {
 #[test]
 #[ignore = "needs a small disk: tools/local-tests/run.sh"]
 fn a_full_disk_loses_nothing() {
-    let disk = variable("MY_DRIVE_LOCAL_SMALL");
+    let disk = variable("ASYA_DRIVE_LOCAL_SMALL");
     let dir = tempfile::tempdir_in(&disk).unwrap();
     fs::create_dir(dir.path().join("home")).unwrap();
     let root = bind_at(dir.path(), &dir.path().join("home/OneDrive"));
@@ -90,7 +90,7 @@ fn a_full_disk_loses_nothing() {
 #[test]
 #[ignore = "needs another disk: tools/local-tests/run.sh"]
 fn another_disk_has_its_own_trash() {
-    let disk = variable("MY_DRIVE_LOCAL_OTHER");
+    let disk = variable("ASYA_DRIVE_LOCAL_OTHER");
     let uid = rustix::process::getuid().as_raw();
     // The whole disk is the sync root: its trash is inside, and is not synced.
     let world = world_at(&disk);
@@ -126,7 +126,7 @@ fn another_disk_has_its_own_trash() {
 fn a_disk_mounted_inside_a_root_is_not_entered() {
     // Holds `disk` (another disk), `bind` (another folder of the same disk), and on Btrfs
     // `subvolume`, each with a file `inside`.
-    let folder = variable("MY_DRIVE_LOCAL_MOUNTS");
+    let folder = variable("ASYA_DRIVE_LOCAL_MOUNTS");
     let on_btrfs = folder.join("subvolume").exists();
     for openat2 in [true, false] {
         let mut world = world_at(&folder);
@@ -181,8 +181,8 @@ fn a_disk_mounted_inside_a_root_is_not_entered() {
 fn disks_that_cannot_tell_files_apart_are_refused() {
     let dir = folder_here();
     for (variable_, name) in [
-        ("MY_DRIVE_LOCAL_FAT", "FAT"),
-        ("MY_DRIVE_LOCAL_EXFAT", "exFAT"),
+        ("ASYA_DRIVE_LOCAL_FAT", "FAT"),
+        ("ASYA_DRIVE_LOCAL_EXFAT", "exFAT"),
     ] {
         let path = variable(variable_).join("x");
         match check(&path, &places(dir.path()), &[]) {
@@ -196,7 +196,7 @@ fn disks_that_cannot_tell_files_apart_are_refused() {
 #[test]
 #[ignore = "a part of tools/local-tests/run.sh"]
 fn remounted_1_bound() {
-    let disk = variable("MY_DRIVE_LOCAL_REMOUNTED");
+    let disk = variable("ASYA_DRIVE_LOCAL_REMOUNTED");
     let world = world_at(&disk.join("root"));
     world.write("x", "x");
     let record = world.root.record();
@@ -239,7 +239,7 @@ fn remounted() -> (PathBuf, RootRecord, Identity) {
         disk: (numbers[8] != 0).then(|| DiskId::from_bytes(numbers[8].to_be_bytes())),
         round: small(9),
     };
-    let path = variable("MY_DRIVE_LOCAL_REMOUNTED").join("root");
+    let path = variable("ASYA_DRIVE_LOCAL_REMOUNTED").join("root");
     (path, record, identity(5))
 }
 
@@ -287,7 +287,7 @@ fn remounted_4_a_copy_of_the_disk() {
 #[test]
 #[ignore = "needs a Btrfs disk of its own: tools/local-tests/run.sh"]
 fn a_snapshot_of_the_root_is_a_copy() {
-    let dir = variable("MY_DRIVE_LOCAL_SNAPSHOTS");
+    let dir = variable("ASYA_DRIVE_LOCAL_SNAPSHOTS");
     let btrfs = |arguments: &[&std::ffi::OsStr]| {
         let status = std::process::Command::new("btrfs")
             .arg("subvolume")
@@ -323,7 +323,7 @@ fn a_snapshot_of_the_root_is_a_copy() {
 #[test]
 #[ignore = "needs a damaged disk: tools/local-tests/run.sh"]
 fn names_a_damaged_folder_hides_are_not_absent() {
-    let folder = variable("MY_DRIVE_LOCAL_DAMAGED");
+    let folder = variable("ASYA_DRIVE_LOCAL_DAMAGED");
     let world = world_at(&folder);
     let (seen, scanned) = world.scanned("");
     let hidden: Vec<String> = (0..400)
@@ -358,7 +358,7 @@ fn names_a_damaged_folder_hides_are_not_absent() {
 #[test]
 #[ignore = "a part of tools/local-tests/run.sh"]
 fn power_cut_1_write() {
-    let dir = variable("MY_DRIVE_LOCAL_POWER");
+    let dir = variable("ASYA_DRIVE_LOCAL_POWER");
     let root = dir.join("home/OneDrive");
     if !root.exists() {
         fs::create_dir_all(dir.join("home")).unwrap();
@@ -372,7 +372,7 @@ fn power_cut_1_write() {
 #[test]
 #[ignore = "a part of tools/local-tests/run.sh"]
 fn power_cut_2_check() {
-    let dir = variable("MY_DRIVE_LOCAL_POWER");
+    let dir = variable("ASYA_DRIVE_LOCAL_POWER");
     let shown = check_versions(&dir, &dir.join("home/OneDrive"));
     println!("shows {shown}");
 }

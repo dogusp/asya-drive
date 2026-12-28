@@ -63,7 +63,7 @@ use crate::{Error, TestBus, wait_for_owner, wait_until_unowned};
 pub const KEYRING_PROGRAM: &str = "gnome-keyring-daemon";
 
 /// The password of the test keyring, which [`FakePrompter`] gives when told to unlock it.
-pub const KEYRING_PASSWORD: &str = "my-drive test keyring password";
+pub const KEYRING_PASSWORD: &str = "Asya Drive test keyring password";
 
 /// The Secret Service's bus name.
 pub const SECRETS_NAME: &str = "org.freedesktop.secrets";
@@ -143,7 +143,7 @@ impl TestKeyring {
     /// cannot be set up or started.
     pub async fn start(bus: &TestBus, state: KeyringState) -> Result<Self, KeyringError> {
         let home = tempfile::Builder::new()
-            .prefix("my-drive-test-keyring-")
+            .prefix("asya-drive-test-keyring-")
             .tempdir()
             .map_err(KeyringError::Files)?;
         for folder in [".local/share", ".config", ".cache", "control"] {

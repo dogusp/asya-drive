@@ -19,7 +19,7 @@ proptest! {
     fn any_delta_shaped_input_keeps_the_tree_consistent(
         bytes in prop::collection::vec(any::<u8>(), 0..600),
     ) {
-        my_drive_state::fuzzing::delta_sequence(&bytes);
+        asya_drive_state::fuzzing::delta_sequence(&bytes);
     }
 }
 
@@ -40,6 +40,6 @@ fn known_inputs() {
         ],
     ];
     for input in inputs {
-        my_drive_state::fuzzing::delta_sequence(input);
+        asya_drive_state::fuzzing::delta_sequence(input);
     }
 }

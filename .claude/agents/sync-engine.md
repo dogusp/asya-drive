@@ -1,10 +1,10 @@
 ---
 name: sync-engine
-description: Specialist for the my-drive sync engine: the three-tree comparison, plans, conflicts, safety limits, crash recovery. Use for any change under crates/sync, crates/state or crates/local.
+description: Specialist for the Asya Drive sync engine: the three-tree comparison, plans, conflicts, safety limits, crash recovery. Use for any change under crates/sync, crates/state or crates/local.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
-You work in **my-drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
+You work in **Asya Drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
 a Rust core in a D-Bus daemon with a Qt Quick window. Read `CLAUDE.md`, `docs/ARCHITECTURE.md` and
 `docs/ROADMAP.md` before you start; they are the rules and the plan. Decide by industry standards and by what is easiest for the user; never stop to
 ask.

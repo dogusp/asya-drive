@@ -373,7 +373,7 @@ impl Links {
                     if !equal && state == Seen::Gone && resync == Some(Resync::UploadDifferences) {
                         self.dropped[item] = true;
                     }
-                    // What my-drive deleted there itself was not replaced by anybody.
+                    // What Asya Drive deleted there itself was not replaced by anybody.
                     equal || state == Seen::Gone && known.removing != Some(Side::Remote)
                 }
                 _ => false,
@@ -494,7 +494,7 @@ impl Links {
         }
         // Another file at its place, that is not a synced file moved there: an editor's save by
         // renaming. An identity whose own path still has it is a hard link, no move. What is at
-        // the place of a file my-drive took away is a new file.
+        // the place of a file Asya Drive took away is a new file.
         for item in of_kind(Kind::File) {
             if self.local[item] != NONE || stale[item] || base[item].removing == Some(Side::Local) {
                 continue;
@@ -939,7 +939,7 @@ impl<'a> Merge<'a> {
         }
     }
 
-    /// The side my-drive deleted a file on before a crash, as far as it can be told, when the user
+    /// The side Asya Drive deleted a file on before a crash, as far as it can be told, when the user
     /// was not asked about it.
     pub(crate) fn was_deleted(&self, node: u32) -> Option<Side> {
         let Node {
@@ -1243,7 +1243,7 @@ impl<'a> Merge<'a> {
         }
     }
 
-    /// Whether an item that is absent on one side is kept: the user chose so, or it was my-drive
+    /// Whether an item that is absent on one side is kept: the user chose so, or it was Asya Drive
     /// that deleted it there and it is back on the other. Its base is forgotten at once: from then on
     /// it is new, and nothing can take it for deleted again.
     fn brought_back(&mut self, base: u32, node: &mut Node<'_>) -> bool {

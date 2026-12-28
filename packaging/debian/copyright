@@ -1,17 +1,17 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: my-drive
-Source: https://github.com/dogusp/my-drive
+Upstream-Name: Asya Drive
+Source: https://github.com/dogusp/asya-drive
 Comment:
  The crates in vendor/ are unchanged copies from crates.io (cargo vendor). The
  notices and full licence texts of every one that is built into the programs are
  in THIRD-PARTY-LICENSES, which each package installs in its documentation.
 
 Files: *
-Copyright: 2026 The my-drive contributors
+Copyright: 2026 The Asya Drive contributors
 License: GPL-3+
 
 Files: packaging/metainfo/*
-Copyright: 2026 The my-drive contributors
+Copyright: 2026 The Asya Drive contributors
 License: CC0-1.0
 
 Files: app/resources/fonts/*

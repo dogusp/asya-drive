@@ -18,7 +18,7 @@ use std::{
 use tokio::runtime::{Builder, Handle, Runtime};
 
 /// The name the runtime's thread carries in `top` and in crash reports.
-const THREAD_NAME: &str = "my-drive-bus";
+const THREAD_NAME: &str = "asya-drive-bus";
 
 /// The window's runtime.
 static RUNTIME: Lazy = Lazy::new();

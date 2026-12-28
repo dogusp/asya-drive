@@ -1,8 +1,8 @@
 //! What the window shows of an account, decided here so every client shows the same: the state
 //! when several hold (DESIGN §5.2, "Which state shows") and the storage level (§5.5).
 
-use my_drive_ipc::types::{AccountState, StatusReason, StorageError, StorageLevel};
-use my_drive_onedrive::{Quota, QuotaState};
+use asya_drive_ipc::types::{AccountState, StatusReason, StorageError, StorageLevel};
+use asya_drive_onedrive::{Quota, QuotaState};
 
 /// Why the password store cannot give an account's sign-in right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

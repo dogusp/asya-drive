@@ -4,7 +4,7 @@
 # bus run by dbus-broker, which starts services through systemd (`SystemdService=`), as on every
 # Fedora desktop. tools/desktop-tests/run.sh starts it with `podman run --systemd=always` and
 # runs scripts/systemd_checks.py in it: the packaged user unit and D-Bus activation file, with
-# the window offscreen. Nothing of my-drive is in the image: the binaries are mounted read-only.
+# the window offscreen. Nothing of Asya Drive is in the image: the binaries are mounted read-only.
 ARG FEDORA_RELEASE=45
 FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
 
@@ -22,9 +22,9 @@ RUN dnf --assumeyes --setopt=install_weak_deps=False install \
 
 # The Qt the window runs with here. run.sh compares it with the host's, which the binaries were
 # built against, and rebuilds the image when they differ (README: "The images").
-RUN install -d /usr/share/my-drive-desktop-tests \
+RUN install -d /usr/share/asya-drive-desktop-tests \
     && rpm -q --queryformat '%{VERSION}-%{RELEASE}\n' qt6-qtbase | sort -u \
-        > /usr/share/my-drive-desktop-tests/qt6-qtbase.version
+        > /usr/share/asya-drive-desktop-tests/qt6-qtbase.version
 
 # The user whose user manager runs the daemon.
 RUN useradd --create-home --uid 1000 --user-group tester

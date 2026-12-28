@@ -1,7 +1,7 @@
 // A thin scroll bar that shows while there is more to scroll.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.ScrollBar {
     id: control

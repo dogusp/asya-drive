@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "my-drive/cpp/disk_caches.h"
+#include "asya-drive/cpp/disk_caches.h"
 
 #include <QtCore/QByteArrayView>
 #include <QtCore/QtEnvironmentVariables>
 
-namespace my_drive {
+namespace asya_drive {
 
 void disable_qt_disk_caches()
 {
@@ -12,4 +12,4 @@ void disable_qt_disk_caches()
     qputenv("QML_DISABLE_DISK_CACHE", "1");
 }
 
-} // namespace my_drive
+} // namespace asya_drive

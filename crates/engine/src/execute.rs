@@ -11,15 +11,15 @@ use std::{
     },
 };
 
-use my_drive_local::{
+use asya_drive_local::{
     Error as DiskError, Expected, FileState, Item, Name, NameProblem, ReadyFile, Recovered,
     RelPath, ScanEvent, SyncRoot, TempName,
 };
-use my_drive_onedrive::{MAX_CONCURRENT_DOWNLOADS, QuickXorHash};
-use my_drive_state::{
+use asya_drive_onedrive::{MAX_CONCURRENT_DOWNLOADS, QuickXorHash};
+use asya_drive_state::{
     Answer, BaseFacts, BaseKind, BaseUpdate, Deleted, Interim, ItemId, ItemState, RemoteItem, Side,
 };
-use my_drive_sync::{
+use asya_drive_sync::{
     Action, LocalHash, LocalPath, LocalRef, Plan, RemoteFolder, RemoteRef, Step, Why,
 };
 use tokio::sync::watch;
@@ -45,12 +45,12 @@ use crate::{
 /// with `replaces` when the drive has the item under another. `at` is the time.
 fn update_for(
     step: &Step,
-    now: Option<&my_drive_sync::RemoteId>,
+    now: Option<&asya_drive_sync::RemoteId>,
     facts: Option<BaseFacts>,
     at: i64,
 ) -> Option<BaseUpdate> {
-    let id = |id: &my_drive_sync::RemoteId| ItemId::new(id.as_str()).ok();
-    let some = |of: &Option<my_drive_sync::RemoteId>| match of {
+    let id = |id: &asya_drive_sync::RemoteId| ItemId::new(id.as_str()).ok();
+    let some = |of: &Option<asya_drive_sync::RemoteId>| match of {
         Some(of) => id(of).map(Some),
         None => Some(None),
     };
@@ -72,8 +72,8 @@ fn update_for(
             .collect::<Option<Vec<_>>>()?,
         deleted: step.base.deleted.map(|side| Deleted {
             side: match side {
-                my_drive_sync::Side::Local => Side::Local,
-                my_drive_sync::Side::Remote => Side::Remote,
+                asya_drive_sync::Side::Local => Side::Local,
+                asya_drive_sync::Side::Remote => Side::Remote,
             },
             at,
         }),
@@ -505,7 +505,7 @@ impl<D: Drive> Worker<D> {
             }
             Action::TrashLocal { local, at, why, .. } => {
                 let path = at.path();
-                let id = step.id.as_ref().map(my_drive_sync::RemoteId::as_str);
+                let id = step.id.as_ref().map(asya_drive_sync::RemoteId::as_str);
                 let now = self.now();
                 if self.issues.defers(&key(id, &path), "", now) {
                     return Ok(End::Waits);
@@ -546,7 +546,7 @@ impl<D: Drive> Worker<D> {
         // Exactly what was compared, whatever is there by now: the next scan compares again.
         let here = run.here.tree.get(local);
         let there = run.there.tree.get(remote);
-        let is_file = here.kind == my_drive_sync::LocalKind::File;
+        let is_file = here.kind == asya_drive_sync::LocalKind::File;
         let modified_ms = ItemId::new(there.id.as_str())
             .ok()
             .and_then(|id| self.database.store().tree(self.key.0).item(&id).transpose())
@@ -708,7 +708,7 @@ impl<D: Drive> Worker<D> {
         let id = step
             .id
             .as_ref()
-            .map_or("", my_drive_sync::RemoteId::as_str)
+            .map_or("", asya_drive_sync::RemoteId::as_str)
             .to_owned();
         let now = self.now();
         if self.issues.defers(&key(Some(&id), &from.path()), "", now) {
@@ -1075,7 +1075,7 @@ impl<D: Drive> Worker<D> {
         } = job;
         let Some(update) = update_for(
             step,
-            Some(&my_drive_sync::RemoteId::new(item.id.as_str())),
+            Some(&asya_drive_sync::RemoteId::new(item.id.as_str())),
             None,
             self.now(),
         ) else {
@@ -1201,7 +1201,7 @@ impl<D: Drive> Worker<D> {
         };
         match update_for(
             step,
-            Some(&my_drive_sync::RemoteId::new(item.id.as_str())),
+            Some(&asya_drive_sync::RemoteId::new(item.id.as_str())),
             Some(facts),
             self.now(),
         ) {
@@ -1229,7 +1229,7 @@ impl<D: Drive> Worker<D> {
             let there = run.there.tree.get(*remote).hash.clone();
             let here = self.hash(root, &path, &state)?;
             let is_copy = here.is_some()
-                && here.as_deref() == there.as_ref().map(my_drive_sync::Hash::as_str);
+                && here.as_deref() == there.as_ref().map(asya_drive_sync::Hash::as_str);
             if !is_copy || self.as_seen(run, *remote)?.is_none() {
                 return Ok(End::Not);
             }
@@ -1271,7 +1271,10 @@ impl<D: Drive> Worker<D> {
             self.database
                 .store()
                 .mark_removing(self.root, &update.remove, None)?;
-            let id = step.id.as_ref().map_or("", my_drive_sync::RemoteId::as_str);
+            let id = step
+                .id
+                .as_ref()
+                .map_or("", asya_drive_sync::RemoteId::as_str);
             return self.failed(root, &error, id, &at.path(), "", Group::StillHere);
         }
         self.did(Done::Trashed, at.path());
@@ -1330,7 +1333,10 @@ fn coming(item: &RemoteItem, update: &BaseUpdate, fetched: &Fetched) -> Coming {
     }
 }
 
-type Files = (my_drive_local::TempFile, Option<my_drive_local::LocalFile>);
+type Files = (
+    asya_drive_local::TempFile,
+    Option<asya_drive_local::LocalFile>,
+);
 
 /// The temporary file of `entry`, for writing and, when it holds something, for reading.
 fn open_again(root: &SyncRoot, entry: &Entry) -> Option<Files> {

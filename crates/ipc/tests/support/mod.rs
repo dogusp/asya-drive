@@ -12,11 +12,11 @@
 
 use std::path::{Path, PathBuf};
 
-use my_drive_ipc::{OwnerCheck, SystemBus, UnitFiles};
-use my_drive_test_bus::{Answer, FakeSystemd, FakeUnit, TestBus, UnitFolder};
+use asya_drive_ipc::{OwnerCheck, SystemBus, UnitFiles};
+use asya_drive_test_bus::{Answer, FakeSystemd, FakeUnit, TestBus, UnitFolder};
 
 /// The packaged unit's first line, enough for a file the check only judges by owner and mode.
-pub const UNIT_TEXT: &str = "[Service]\nExecStart=/usr/bin/my-drived\n";
+pub const UNIT_TEXT: &str = "[Service]\nExecStart=/usr/bin/asya-drived\n";
 
 /// A fake systemd on a test bus that names the daemon's unit, loaded from a file in a folder
 /// the check trusts, and a fake system manager on its own bus that vouches for it.
@@ -32,12 +32,12 @@ pub struct Systemd {
 }
 
 impl Systemd {
-    /// Serves the fake on `bus`, answering for every process: `my-drived.service`, not
-    /// transient, active, from `<folder>/my-drived.service`; and the system manager on a new
+    /// Serves the fake on `bus`, answering for every process: `asya-drived.service`, not
+    /// transient, active, from `<folder>/asya-drived.service`; and the system manager on a new
     /// bus.
     pub async fn serve(bus: &TestBus) -> Self {
         let folder = unit_folder();
-        let fragment = folder.write("my-drived.service", UNIT_TEXT).unwrap();
+        let fragment = folder.write("asya-drived.service", UNIT_TEXT).unwrap();
         let fake = FakeSystemd::serve(bus, Answer::Unit(FakeUnit::daemon(path(&fragment))))
             .await
             .unwrap();

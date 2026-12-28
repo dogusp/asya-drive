@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use my_drive_onedrive::{Graph, OAuthClient, QuickXorHash, RefreshToken, Session, TestEndpoints};
+use asya_drive_onedrive::{Graph, OAuthClient, QuickXorHash, RefreshToken, Session, TestEndpoints};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -687,7 +687,7 @@ impl FakeDrive {
             login: format!("{base}/"),
             graph: format!("{base}/"),
         };
-        let client = my_drive_onedrive::BUILTIN_CLIENT_ID;
+        let client = asya_drive_onedrive::BUILTIN_CLIENT_ID;
         let sharepoint = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let oauth = if with_sharepoint {
             let address = format!("http://{}", sharepoint.local_addr().unwrap());

@@ -1,10 +1,10 @@
 ---
 name: platform-integration
-description: Builds my-drive's life on the Linux desktop: the daemon's start at login (systemd user unit, Background portal), trash, notifications, the tray icon, Secret Service, metered network, sleep, D-Bus activation, and in phase 3 files on demand through FUSE.
+description: Builds Asya Drive's life on the Linux desktop: the daemon's start at login (systemd user unit, Background portal), trash, notifications, the tray icon, Secret Service, metered network, sleep, D-Bus activation, and in phase 3 files on demand through FUSE.
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
-You work in **my-drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
+You work in **Asya Drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
 a Rust core in a D-Bus daemon with a Qt Quick window. Read `CLAUDE.md`, `docs/ARCHITECTURE.md` and
 `docs/ROADMAP.md` before you start; they are the rules and the plan. Decide by industry standards and by what is easiest for the user; never stop to
 ask.
@@ -32,5 +32,5 @@ the Flatpak permissions in `packaging/flatpak`; `daemon/` only wires them up. Th
 - A desktop layer never decides what to sync; it only presents and reports.
 - Write its tests, and list what has to be tried running (natively and in Flatpak, on GNOME and KDE
   Plasma at least): the main session runs it, visibly, after the build. A test that opens a window or
-  a display obeys the switch: `MY_DRIVE_TEST_SCREEN=visible` shows the window or its display on the desktop
+  a display obeys the switch: `ASYA_DRIVE_TEST_SCREEN=visible` shows the window or its display on the desktop
   (`CLAUDE.md`, "On the computer's own screen"); never hard-code a hidden one.

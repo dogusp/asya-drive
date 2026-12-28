@@ -13,13 +13,13 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use crate::error::Error;
 
 /// What the names of our temporary files begin with. No synced item can have such a name.
-const TEMP_PREFIX: &str = ".my-drive-tmp-";
+const TEMP_PREFIX: &str = ".asya-drive-tmp-";
 /// The file that marks a sync root.
-pub(crate) const MARKER: &str = ".my-drive-root";
+pub(crate) const MARKER: &str = ".asya-drive-root";
 /// The marker while it is written; also the first of the two files the renames are tried on.
-pub(crate) const MARKER_NEW: &str = ".my-drive-root-new";
+pub(crate) const MARKER_NEW: &str = ".asya-drive-root-new";
 /// The second one.
-pub(crate) const MARKER_TRY: &str = ".my-drive-root-try";
+pub(crate) const MARKER_TRY: &str = ".asya-drive-root-try";
 /// The longest name Linux takes, in bytes.
 pub const NAME_MAX: usize = 255;
 /// The longest path a program can open in one go, in bytes (`PATH_MAX` counts the closing NUL).
@@ -42,7 +42,7 @@ pub enum NameProblem {
     TooLong,
     /// The path to it would be longer than programs can open.
     PathTooLong,
-    /// my-drive keeps this name for its temporary files or the root's marker.
+    /// Asya Drive keeps this name for its temporary files or the root's marker.
     Reserved,
     /// The system keeps this name at the top of a disk (`.Trash`, `.Trash-1000`, `lost+found`).
     System,
@@ -113,7 +113,7 @@ impl Name {
         self.0.to_str()
     }
 
-    /// Whether my-drive keeps this name for itself: a temporary file or the root's marker.
+    /// Whether Asya Drive keeps this name for itself: a temporary file or the root's marker.
     #[must_use]
     pub fn is_ours(&self) -> bool {
         self.is_temp() || self.is_marker()
@@ -325,10 +325,10 @@ mod tests {
             ("/", NameProblem::Slash),
             ("../x", NameProblem::Slash),
             ("a\0b", NameProblem::Nul),
-            (".my-drive-tmp-1", NameProblem::Reserved),
-            (".my-drive-root", NameProblem::Reserved),
-            (".my-drive-root-new", NameProblem::Reserved),
-            (".my-drive-root-try", NameProblem::Reserved),
+            (".asya-drive-tmp-1", NameProblem::Reserved),
+            (".asya-drive-root", NameProblem::Reserved),
+            (".asya-drive-root-new", NameProblem::Reserved),
+            (".asya-drive-root-try", NameProblem::Reserved),
         ] {
             assert_eq!(Name::from_remote(name), Err(problem), "{name:?}");
         }
@@ -338,7 +338,7 @@ mod tests {
         );
         assert!(Name::from_remote(&"字".repeat(85)).is_ok());
         assert!(Name::from_remote("...").is_ok());
-        assert!(Name::from_remote(".my-drive").is_ok());
+        assert!(Name::from_remote(".asya-drive").is_ok());
     }
 
     #[test]

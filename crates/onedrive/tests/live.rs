@@ -2,28 +2,28 @@
 //! Never run them with an account that holds real files.
 //!
 //! They are `#[ignore]`d, so `cargo test` and public CI skip them, and they do nothing unless
-//! `MY_DRIVE_LIVE=1`. With it, `MY_DRIVE_LIVE_ACCOUNT` must name the test account, or every test
+//! `ASYA_DRIVE_LIVE=1`. With it, `ASYA_DRIVE_LIVE_ACCOUNT` must name the test account, or every test
 //! fails saying so. Once per account, sign in through the browser (interactive: the test prints
 //! the address to open and waits up to 10 minutes for the sign-in):
 //!
 //! ```text
-//! MY_DRIVE_LIVE=1 MY_DRIVE_LIVE_ACCOUNT=personal cargo test -p my-drive-onedrive --test live -- --ignored --exact live_browser_sign_in
+//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --exact live_browser_sign_in
 //! ```
 //!
 //! then, for every change, the rest (one at a time: they share the stored refresh token, which
 //! each refresh rotates):
 //!
 //! ```text
-//! MY_DRIVE_LIVE=1 MY_DRIVE_LIVE_ACCOUNT=personal cargo test -p my-drive-onedrive --test live -- --ignored --skip live_browser_sign_in --test-threads=1
-//! MY_DRIVE_LIVE=1 MY_DRIVE_LIVE_ACCOUNT=work     cargo test -p my-drive-onedrive --test live -- --ignored --skip live_browser_sign_in --test-threads=1
+//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --skip live_browser_sign_in --test-threads=1
+//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work     cargo test -p asya-drive-onedrive --test live -- --ignored --skip live_browser_sign_in --test-threads=1
 //! ```
 //!
-//! - `MY_DRIVE_LIVE_ACCOUNT`: `personal` or `work` (work or school), the test account to use.
-//! - `MY_DRIVE_LIVE_CLIENT_ID`: optional, a client id other than the built-in one.
-//! - `MY_DRIVE_LIVE_DELETED_ITEM`: optional, the id of an item deleted by hand; it has to be gone.
+//! - `ASYA_DRIVE_LIVE_ACCOUNT`: `personal` or `work` (work or school), the test account to use.
+//! - `ASYA_DRIVE_LIVE_CLIENT_ID`: optional, a client id other than the built-in one.
+//! - `ASYA_DRIVE_LIVE_DELETED_ITEM`: optional, the id of an item deleted by hand; it has to be gone.
 //!
 //! The refresh token and the account's identity live in the Secret Service only, under the
-//! attributes `application=my-drive-live-tests`, `account={personal|work}` and
+//! attributes `application=asya-drive-live-tests`, `account={personal|work}` and
 //! `item={refresh-token|identity}`, read and written with `secret-tool` (libsecret).
 //! `live_browser_sign_in` stores both; the other tests use them and store every rotated token.
 //! Nothing is written to files. The tests of `live/writing.rs` (`writing::…`) write, in one folder
@@ -49,7 +49,7 @@ use std::sync::mpsc;
 
 use std::collections::BTreeMap;
 
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     AccountIdentity, AccountKind, BrowserSignInOptions, Checked, ChildrenFrom, ClientId,
     DeltaAnswer, DeltaFrom, DeltaPageLink, DownloadError, DriveId, DriveItem, Error, FileHash,
     FileVersion, GoneProof, Graph, GraphLink, ItemAnswer, ItemChange, ItemId, ItemKind,
@@ -57,7 +57,7 @@ use my_drive_onedrive::{
     VERIFICATION_ADDRESSES,
 };
 
-const SECRET_APPLICATION: &str = "my-drive-live-tests";
+const SECRET_APPLICATION: &str = "asya-drive-live-tests";
 
 /// What a live test fails with: a sentence for the person running it.
 type Live = Result<(), String>;
@@ -65,14 +65,14 @@ type Live = Result<(), String>;
 /// `Ok(None)` (and a note) unless live tests are switched on; an error naming the missing
 /// setting when they are but no test account is named.
 fn live_account() -> Result<Option<AccountKind>, String> {
-    if std::env::var("MY_DRIVE_LIVE").as_deref() != Ok("1") {
-        eprintln!("MY_DRIVE_LIVE is not 1: live test not run");
+    if std::env::var("ASYA_DRIVE_LIVE").as_deref() != Ok("1") {
+        eprintln!("ASYA_DRIVE_LIVE is not 1: live test not run");
         return Ok(None);
     }
-    match std::env::var("MY_DRIVE_LIVE_ACCOUNT").as_deref() {
+    match std::env::var("ASYA_DRIVE_LIVE_ACCOUNT").as_deref() {
         Ok("personal") => Ok(Some(AccountKind::Personal)),
         Ok("work") => Ok(Some(AccountKind::WorkOrSchool)),
-        _ => Err("MY_DRIVE_LIVE=1 needs MY_DRIVE_LIVE_ACCOUNT=personal or MY_DRIVE_LIVE_ACCOUNT=work, the test account to use".to_owned()),
+        _ => Err("ASYA_DRIVE_LIVE=1 needs ASYA_DRIVE_LIVE_ACCOUNT=personal or ASYA_DRIVE_LIVE_ACCOUNT=work, the test account to use".to_owned()),
     }
 }
 
@@ -84,8 +84,8 @@ fn account_attribute(kind: AccountKind) -> &'static str {
 }
 
 fn client() -> OAuthClient {
-    let id = match std::env::var("MY_DRIVE_LIVE_CLIENT_ID") {
-        Ok(text) => ClientId::parse(text.trim()).expect("MY_DRIVE_LIVE_CLIENT_ID is not a GUID"),
+    let id = match std::env::var("ASYA_DRIVE_LIVE_CLIENT_ID") {
+        Ok(text) => ClientId::parse(text.trim()).expect("ASYA_DRIVE_LIVE_CLIENT_ID is not a GUID"),
         Err(_) => ClientId::builtin(),
     };
     OAuthClient::new(id).unwrap()
@@ -97,7 +97,7 @@ fn store_secret(kind: AccountKind, item: &str, value: &[u8]) {
             "store",
             "--label",
             &format!(
-                "my-drive live tests: {} account, {item}",
+                "Asya Drive live tests: {} account, {item}",
                 account_attribute(kind)
             ),
             "application",
@@ -161,7 +161,7 @@ fn stored_session(
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1, a test account and a person at the browser"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1, a test account and a person at the browser"]
 async fn live_browser_sign_in() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -200,7 +200,7 @@ async fn live_browser_sign_in() -> Live {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in"]
 async fn live_refresh_rotates_and_the_identity_stays_the_same() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -225,7 +225,7 @@ async fn live_refresh_rotates_and_the_identity_stays_the_same() -> Live {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in"]
 async fn live_quota_has_microsofts_shape() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -244,7 +244,7 @@ async fn live_quota_has_microsofts_shape() -> Live {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1"]
 async fn live_a_made_up_refresh_token_is_sign_in_again() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -275,7 +275,7 @@ async fn live_a_made_up_refresh_token_is_sign_in_again() -> Live {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1"]
 async fn live_device_code_points_at_microsoft() -> Live {
     if live_account()?.is_none() {
         return Ok(());
@@ -357,7 +357,7 @@ fn only_root(items: &BTreeMap<ItemId, ItemChange>) -> Result<ItemId, String> {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in"]
 async fn live_delta_enumerates_the_whole_drive() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -461,7 +461,7 @@ async fn live_delta_enumerates_the_whole_drive() -> Live {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in"]
 async fn live_root_children_agree_with_delta() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -542,7 +542,7 @@ async fn live_root_children_agree_with_delta() -> Live {
 /// such folder, added by hand; what each way lists is printed, and the decision not to send the
 /// header holds only while it changes nothing.
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1, a stored test account sign-in and an added shared folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1, a stored test account sign-in and an added shared folder"]
 async fn live_added_shared_folders_with_and_without_the_header() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -610,7 +610,7 @@ async fn small_files(graph: &Graph, drive: &DriveId) -> Result<Vec<DriveItem>, S
 /// whose content is not what Graph describes (Office files, Live Photos: ARCHITECTURE §5,
 /// "Downloads") is printed by id; were every file so, our hash would be wrong.
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1, a stored test account sign-in and files in the account"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1, a stored test account sign-in and files in the account"]
 async fn live_downloads_match_graphs_hash_and_resume() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -690,9 +690,9 @@ async fn live_downloads_match_graphs_hash_and_resume() -> Live {
 /// One item by id: a listed one is there and the same; a made-up one, near a real id, is gone; and
 /// in a made-up drive nothing is. Graph's codes for a missing item are documented, their use
 /// here is not: this settles them. (An id in use before, of an item deleted by hand, can be given
-/// in `MY_DRIVE_LIVE_DELETED_ITEM`; it has to be gone too.)
+/// in `ASYA_DRIVE_LIVE_DELETED_ITEM`; it has to be gone too.)
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1, a stored test account sign-in and files in the account"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1, a stored test account sign-in and files in the account"]
 async fn live_one_item_is_there_or_gone() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
@@ -729,7 +729,7 @@ async fn live_one_item_is_there_or_gone() -> Live {
     if !files.iter().any(|file| file.id.as_str() == near) {
         missing.push(near);
     }
-    missing.extend(std::env::var("MY_DRIVE_LIVE_DELETED_ITEM"));
+    missing.extend(std::env::var("ASYA_DRIVE_LIVE_DELETED_ITEM"));
     for id in missing {
         let id = ItemId::new(&id).map_err(|error| error.to_string())?;
         match graph.item(&drive, &id).await {

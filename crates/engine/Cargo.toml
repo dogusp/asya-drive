@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-engine"
-description = "my-drive's sync engine: runs the planner's steps on one folder, in an order a crash can interrupt anywhere"
+name = "asya-drive-engine"
+description = "Asya Drive's sync engine: runs the planner's steps on one folder, in an order a crash can interrupt anywhere"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,16 +10,16 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-my-drive-local = { path = "../local" }
-my-drive-onedrive.workspace = true
-my-drive-state.workspace = true
-my-drive-sync = { path = "../sync" }
-my-drive-watch = { path = "../watch" }
+asya-drive-local = { path = "../local" }
+asya-drive-onedrive.workspace = true
+asya-drive-state.workspace = true
+asya-drive-sync = { path = "../sync" }
+asya-drive-watch = { path = "../watch" }
 # Several questions to the drive at a time.
 futures-util.workspace = true
-# The local date in the names of conflict copies; the same crate and data as `my-drive-local`.
+# The local date in the names of conflict copies; the same crate and data as `asya-drive-local`.
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated"] }
-# The journal (`src/journal.rs`): the same bundled SQLite as `my-drive-state`.
+# The journal (`src/journal.rs`): the same bundled SQLite as `asya-drive-state`.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -29,10 +29,10 @@ tracing.workspace = true
 
 [dev-dependencies]
 # Their steps, for tests that stop or fail at every one of them.
-my-drive-local = { path = "../local", features = ["testing"] }
-my-drive-state = { workspace = true, features = ["fuzzing"] }
+asya-drive-local = { path = "../local", features = ["testing"] }
+asya-drive-state = { workspace = true, features = ["fuzzing"] }
 # The fake Microsoft server of its tests.
-my-drive-onedrive = { workspace = true, features = ["test-endpoints"] }
+asya-drive-onedrive = { workspace = true, features = ["test-endpoints"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }

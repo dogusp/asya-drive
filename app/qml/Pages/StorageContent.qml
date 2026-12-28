@@ -2,7 +2,7 @@
 // the bar, the state line and how fresh it is.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 ColumnLayout {
     id: content

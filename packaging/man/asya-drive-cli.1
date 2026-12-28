@@ -1,23 +1,23 @@
 .\" SPDX-License-Identifier: GPL-3.0-or-later
-.TH MY-DRIVE-CLI 1 "" "my-drive" "User Commands"
+.TH ASYA-DRIVE-CLI 1 "" "Asya Drive" "User Commands"
 .SH NAME
-my-drive-cli \- command line of the my-drive cloud drive client
+asya-drive-cli \- command line of the Asya Drive cloud drive client
 .SH SYNOPSIS
-.B my-drive-cli accounts
+.B asya-drive-cli accounts
 .RB [ \-\-json ]
 .br
-.B my-drive-cli folders
+.B asya-drive-cli folders
 .RI [ ACCOUNT ]
 .RI [ PATH ]
 .RB [ \-\-depth
 .IR N ]
 .RB [ \-\-json ]
 .br
-.B my-drive-cli
+.B asya-drive-cli
 .RB [ \-\-help " | " \-\-version ]
 .SH DESCRIPTION
-Shows your accounts and the folders on their drives. It asks the my-drive service,
-.BR my-drived (1),
+Shows your accounts and the folders on their drives. It asks the Asya Drive service,
+.BR asya-drived (1),
 which is started when it is not running, and works without a desktop.
 .PP
 The folders are those the service last read from the drive, so they can be shown without a
@@ -69,7 +69,7 @@ It failed; the reason is printed.
 Wrong command-line arguments, or several accounts and none was named.
 .TP
 .B 3
-The my-drive service cannot be reached.
+The Asya Drive service cannot be reached.
 .TP
 .B 4
 No such account or folder.
@@ -78,7 +78,7 @@ No such account or folder.
 Nothing of the drive was read yet; try again later.
 .SH ENVIRONMENT
 .TP
-.B MY_DRIVE_LOG
+.B ASYA_DRIVE_LOG
 When set, the program also logs to standard error, for example
 .B info
 or
@@ -87,10 +87,10 @@ or
 Two levels of the only account's documents:
 .PP
 .RS
-my\-drive\-cli folders /Documents \-\-depth 2
+asya\-drive\-cli folders /Documents \-\-depth 2
 .RE
 .SH SEE ALSO
-.BR my-drive (1),
-.BR my-drived (1)
+.BR asya-drive (1),
+.BR asya-drived (1)
 .PP
-.I https://github.com/dogusp/my-drive
+.I https://github.com/dogusp/asya-drive

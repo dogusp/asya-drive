@@ -7,7 +7,7 @@
 
 use std::{collections::HashMap, fmt::Write as _};
 
-use my_drive_sync::{
+use asya_drive_sync::{
     Action, Base, BaseItem, Binding, Existence, Hash, Identity, Interim, Kind, Limits, LocalFacts,
     LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, Mode, NameRules, Options, Plan, Question,
     RemoteFolder, RemoteId, RemoteItem, RemoteKind, RemoteRef, RemoteTree, Side, Timestamp, plan,

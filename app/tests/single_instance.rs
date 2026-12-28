@@ -29,14 +29,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::StreamExt as _;
-use my_drive::{
+use asya_drive::{
     APP_ID,
     launch::{ACTIVATION_TOKEN_KEY, LIMIT, STARTUP_ID_KEY},
     signals::PATIENCE,
     single_instance::{INTERFACE, LOG_SPACING, OBJECT_PATH, SHOW_BURST, SHOW_SPACING},
 };
-use my_drive_test_bus::{TestBus, wait_for_owner};
+use asya_drive_test_bus::{TestBus, wait_for_owner};
+use futures_util::StreamExt as _;
 use zbus::{Connection, OwnedVariant, Variant, fdo, interface};
 
 /// How long a window may take to start or to say something.
@@ -63,13 +63,13 @@ struct Window {
 impl Window {
     /// Starts the window on `bus`, offscreen, with its state in `state` and `environment` added.
     fn start(bus: &TestBus, state: &Path, environment: &[(&str, &str)]) -> Self {
-        let mut command: Command = bus.command(env!("CARGO_BIN_EXE_my-drive"));
+        let mut command: Command = bus.command(env!("CARGO_BIN_EXE_asya-drive"));
         command
             .env("QT_QPA_PLATFORM", "offscreen")
             .env("XDG_STATE_HOME", state)
             .env("XDG_CACHE_HOME", state.join("cache"))
             // Every `Activate` is logged at debug, the first of a burst also at info.
-            .env("MY_DRIVE_LOG", "info,my_drive=debug")
+            .env("ASYA_DRIVE_LOG", "info,asya_drive=debug")
             .env_remove("JOURNAL_STREAM")
             .env_remove("XDG_ACTIVATION_TOKEN")
             .env_remove("DESKTOP_STARTUP_ID")
@@ -182,7 +182,7 @@ impl Drop for Window {
     }
 }
 
-/// A program that is not my-drive's window (this test binary) holding the application id: it
+/// A program that is not Asya Drive's window (this test binary) holding the application id: it
 /// records every `Activate` and answers it.
 struct ForeignWindow {
     received: Arc<Mutex<Vec<HashMap<String, OwnedVariant>>>>,
@@ -259,7 +259,7 @@ async fn a_second_start_hands_over_to_the_open_window_and_exits_0() {
 
     // The first window ends: the next start holds the name.
     drop(first);
-    my_drive_test_bus::wait_until_unowned(&client, APP_ID, TIMEOUT)
+    asya_drive_test_bus::wait_until_unowned(&client, APP_ID, TIMEOUT)
         .await
         .unwrap();
     let mut fourth = Window::start(&bus, state.path(), &[]);
@@ -345,7 +345,7 @@ async fn an_owner_that_is_not_this_program_gets_nothing() {
             ("DESKTOP_STARTUP_ID", "secret_TIME1"),
         ],
     );
-    let refused = start.until("is not my-drive's window; nothing is sent to it");
+    let refused = start.until("is not Asya Drive's window; nothing is sent to it");
     let pid = format!(r#"pid="{}""#, std::process::id());
     assert!(refused.contains(&pid), "{refused}");
     assert!(refused.contains("cgroup="), "{refused}");
@@ -354,7 +354,7 @@ async fn an_owner_that_is_not_this_program_gets_nothing() {
         "{refused}"
     );
     let alone = start.until("opening a window of this start's own");
-    assert!(alone.contains("not my-drive's window"), "{alone}");
+    assert!(alone.contains("not Asya Drive's window"), "{alone}");
     start.until("window started");
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(received.lock().unwrap().is_empty());
@@ -507,10 +507,10 @@ async fn a_signal_closes_the_window_and_its_size_is_remembered() {
         let released = at("the window gave its application id up");
         assert!(released < at("window closed"));
         assert!(released < at("the window's size was remembered"));
-        my_drive_test_bus::wait_until_unowned(&client, APP_ID, TIMEOUT)
+        asya_drive_test_bus::wait_until_unowned(&client, APP_ID, TIMEOUT)
             .await
             .unwrap();
-        let saved = std::fs::read_to_string(state.path().join("my-drive/window.toml")).unwrap();
+        let saved = std::fs::read_to_string(state.path().join("asya-drive/window.toml")).unwrap();
         // The default size, 820×600, opened fitted to the 800-pixel-wide screen and never
         // resized: what is remembered is still 820×600, not the fitted size.
         assert!(saved.contains("width = 820"), "{saved}");
@@ -593,9 +593,9 @@ async fn refusals_of_a_closing_window() -> usize {
 }
 
 /// How many times the tests of starts while a window closes go through their delays: once, or
-/// `MY_DRIVE_CLOSING_ROUNDS` times, to measure how often a race is lost.
+/// `ASYA_DRIVE_CLOSING_ROUNDS` times, to measure how often a race is lost.
 fn closing_rounds() -> usize {
-    std::env::var("MY_DRIVE_CLOSING_ROUNDS").map_or(1, |rounds| rounds.parse().unwrap())
+    std::env::var("ASYA_DRIVE_CLOSING_ROUNDS").map_or(1, |rounds| rounds.parse().unwrap())
 }
 
 /// How long after the signal that closes a window the next starts come, in milliseconds.
@@ -893,7 +893,7 @@ fn giving_up_on_a_program_saves_what_its_threads_wait_for() {
 fn without_a_bus_the_window_opens_alone() {
     let state = tempfile::tempdir().unwrap();
     let missing = state.path().join("no-bus");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_my-drive"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_asya-drive"));
     command
         .env("QT_QPA_PLATFORM", "offscreen")
         .env("XDG_STATE_HOME", state.path())
@@ -902,7 +902,7 @@ fn without_a_bus_the_window_opens_alone() {
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}", missing.display()),
         )
-        .env("MY_DRIVE_LOG", "info")
+        .env("ASYA_DRIVE_LOG", "info")
         .env_remove("JOURNAL_STREAM")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -931,7 +931,7 @@ async fn the_window_opens_with_its_remembered_size_fitted_to_the_screen() {
     for (file, width, height, maximized) in cases {
         let bus = TestBus::builder().start_or_fail();
         let state = tempfile::tempdir().unwrap();
-        let folder = state.path().join("my-drive");
+        let folder = state.path().join("asya-drive");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("window.toml"), file).unwrap();
         let mut window = Window::start(&bus, state.path(), &[]);

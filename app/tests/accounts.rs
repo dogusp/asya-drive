@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use my_drive::{
+use asya_drive::{
     accounts::{
         self, Limits, Report,
         format::{Clock, LocalTime},
@@ -26,7 +26,7 @@ use my_drive::{
     },
     connection::{Bus, Link as Connection, Phase, Sessions, Status, Timeouts},
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use support::{
     fake_accounts::{self, BUILT_IN, SECRET_STATE, Served},
     systemd::Systemd,
@@ -36,7 +36,7 @@ use zbus::{OwnedVariant, Variant, interface, object_server::SignalEmitter};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Everything my-drive's own code logged in this program, at every level.
+/// Everything Asya Drive's own code logged in this program, at every level.
 static LOGGED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// Writes to [`LOGGED`].
@@ -59,7 +59,7 @@ fn record_log() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let ours = tracing_subscriber::filter::filter_fn(|metadata| {
-            metadata.target().starts_with("my_drive")
+            metadata.target().starts_with("asya_drive")
         });
         let layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
@@ -367,7 +367,7 @@ async fn refusals_of_a_sign_in_have_their_pages() {
         .await;
     window.act(Action::AddAccount);
     for (refusal, title) in [
-        ("too_many_accounts", "my-drive can't add more accounts"),
+        ("too_many_accounts", "Asya Drive can't add more accounts"),
         ("too_many_sign_ins", "Too many sign-ins at once"),
         ("refused_failed", "Sign-in couldn't start"),
     ] {
@@ -657,7 +657,7 @@ async fn addresses_open_through_the_portal() {
     .unwrap_or_else(|_| panic!("opened only {:?}", addresses.lock().unwrap()));
     let mut opened = addresses.lock().unwrap().clone();
     opened.sort();
-    assert_eq!(opened[0], "https://github.com/dogusp/my-drive");
+    assert_eq!(opened[0], "https://github.com/dogusp/asya-drive");
     assert!(opened[1].starts_with("https://login.microsoftonline.com/common/oauth2/"));
 }
 

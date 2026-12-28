@@ -2,8 +2,8 @@
 // private bus (dark, no high contrast), and TestSupport changes its settings as a user would.
 import QtQuick
 import QtTest
-import io.github.dogusp.MyDrive
-import io.github.dogusp.MyDrive.Testing
+import io.github.dogusp.AsyaDrive
+import io.github.dogusp.AsyaDrive.Testing
 
 TestCase {
     id: testCase

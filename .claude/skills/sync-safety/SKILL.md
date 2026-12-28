@@ -1,6 +1,6 @@
 ---
 name: sync-safety
-description: The invariants of my-drive's sync engine and how to prove a change keeps them. Read before any change to crates/sync, crates/state or crates/local.
+description: The invariants of Asya Drive's sync engine and how to prove a change keeps them. Read before any change to crates/sync, crates/state or crates/local.
 ---
 
 # Sync safety

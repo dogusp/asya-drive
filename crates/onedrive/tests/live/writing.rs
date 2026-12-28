@@ -1,4 +1,4 @@
-//! The live tests that write. **They touch one folder only**: `my-drive live tests` in the root of
+//! The live tests that write. **They touch one folder only**: `asya-drive live tests` in the root of
 //! the test account's drive. Each test makes a folder of its own in it, writes to nothing whose id
 //! it did not get from there, and moves that folder to the recycle bin at the end, also after a
 //! failure. What a killed run leaves is in that one folder.
@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     Cancelled, Destination, DriveId, DriveItem, FileContent, Graph, ItemAnswer, ItemChange, ItemId,
     ItemKind, ItemName, KnownVersion, NameFor, QuickXorHash, Recycled, Relocated, Relocation,
     Timestamp, Upload, UploadEnd, UploadRecord, UploadSession, UploadStart, UploadTo, UploadUrl,
@@ -15,7 +15,7 @@ use my_drive_onedrive::{
 
 use super::{Live, enumerate, live_account, stored_session};
 
-const FOLDER: &str = "my-drive live tests";
+const FOLDER: &str = "Asya Drive live tests";
 
 /// A folder of one test.
 struct Place {
@@ -158,7 +158,7 @@ fn bytes(seed: u64, length: usize) -> Vec<u8> {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_files_arrive_under_the_names_they_were_given() -> Live {
     in_a_folder("names", async |place| {
         let mut wrong = Vec::new();
@@ -197,7 +197,7 @@ async fn live_files_arrive_under_the_names_they_were_given() -> Live {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_nothing_is_overwritten_blindly() -> Live {
     in_a_folder("conditions", async |place| {
         let (one, two, three) = (bytes(1, 900), bytes(2, 700_000), bytes(3, 800));
@@ -276,7 +276,7 @@ fn changed(what: &str, written: &Written) -> Live {
 /// Does the service check a session's `If-Match` again when it completes? Our look before the last
 /// part does not count on it; this prints what it would do without.
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_a_change_during_a_session_wins() -> Live {
     in_a_folder("sessions", async |place| {
         let (one, two, three) = (bytes(1, 900), bytes(2, 700_000), bytes(3, 800));
@@ -307,7 +307,7 @@ async fn live_a_change_during_a_session_wins() -> Live {
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_a_large_upload_goes_on_after_a_restart_and_can_be_cancelled() -> Live {
     in_a_folder("resume", async |place| {
         let data = bytes(1, 25 * 1024 * 1024 + 3);
@@ -351,7 +351,7 @@ async fn live_a_large_upload_goes_on_after_a_restart_and_can_be_cancelled() -> L
 }
 
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_items_move_get_their_time_and_go_to_the_recycle_bin() -> Live {
     in_a_folder("moves", async |place| {
         let folder = at(&place.folder.id, "to");
@@ -403,7 +403,7 @@ async fn live_items_move_get_their_time_and_go_to_the_recycle_bin() -> Live {
 /// Is a `PATCH` onto a taken name refused? Graph documents it for new items only, so
 /// `Graph::relocate` looks first; this asks the service without the look.
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_a_rename_onto_a_taken_name_is_refused_by_the_service() -> Live {
     in_a_folder("taken", async |place| {
         let (one, two) = (bytes(1, 900), bytes(2, 800));
@@ -441,7 +441,7 @@ async fn live_a_rename_onto_a_taken_name_is_refused_by_the_service() -> Live {
 /// drives: the `PUT` with `@microsoft.graph.sourceUrl`, whose page leaves open what this crate
 /// would have to know before it could use it (ARCHITECTURE §5).
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_a_deferred_session_makes_no_file_before_its_commit() -> Live {
     in_a_folder("commit", async |place| {
         let (old, new, theirs) = (bytes(1, 900), bytes(2, 700), bytes(3, 800));
@@ -510,7 +510,7 @@ async fn live_a_deferred_session_makes_no_file_before_its_commit() -> Live {
 /// address, which `SharePoint` then opens only with its own token. Needs the work test account and
 /// its agreement to `MyFiles.Write` (ROADMAP, M4); it says which of the two is missing.
 #[tokio::test]
-#[ignore = "live: needs MY_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_an_upload_address_without_tempauth_opens_with_sharepoints_token() -> Live {
     in_a_folder("sharepoint token", async |place| {
         if place.drive.as_str().len() <= 16 {

@@ -1,5 +1,5 @@
-//! A folder of the window's own under an XDG base folder (`~/.cache/my-drive`,
-//! `~/.local/state/my-drive`), made private (0700) and never followed through a symbolic link.
+//! A folder of the window's own under an XDG base folder (`~/.cache/asya-drive`,
+//! `~/.local/state/asya-drive`), made private (0700) and never followed through a symbolic link.
 
 use std::{
     fs::DirBuilder,
@@ -15,7 +15,7 @@ use rustix::{
 };
 
 /// The folder's name inside each base folder: the application's name, as Qt names it.
-pub const NAME: &str = "my-drive";
+pub const NAME: &str = "asya-drive";
 
 /// The folder's permissions: the user's alone.
 pub const PRIVATE: u32 = 0o700;
@@ -61,7 +61,7 @@ pub fn base(variable: &str, fallback: &str) -> Option<PathBuf> {
     absolute(variable).or_else(|| absolute("HOME").map(|home| home.join(fallback)))
 }
 
-/// Makes `home/my-drive` a private folder (0700) and opens it: creates it so, or, when it
+/// Makes `home/asya-drive` a private folder (0700) and opens it: creates it so, or, when it
 /// exists, changes its mode through a descriptor opened without following a symbolic link,
 /// after checking it is the user's. Creates `home` itself if needed, private too, as the XDG
 /// base directory rules ask, and leaves it as it is when it exists. Returns the folder's path
@@ -96,7 +96,7 @@ pub fn make(home: &Path) -> Result<(PathBuf, OwnedFd), Error> {
     Ok((path, folder))
 }
 
-/// Opens `home/my-drive` as it is, without making or changing anything: only a folder of the
+/// Opens `home/asya-drive` as it is, without making or changing anything: only a folder of the
 /// user's own, never through a symbolic link.
 ///
 /// # Errors

@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-log"
-description = "Logging for my-drive's programs: one escaped, bounded line per event, journal aware"
+name = "asya-drive-log"
+description = "Logging for Asya Drive's programs: one escaped, bounded line per event, journal aware"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

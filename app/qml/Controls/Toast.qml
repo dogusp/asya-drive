@@ -2,7 +2,7 @@
 // after `toastTurn` when another one waits; the pointer on it holds it, and so does `held`. The
 // Rust side keeps it until `finished`. In M1 no toast has an action, so none takes the keyboard focus.
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Rectangle {
     id: toast

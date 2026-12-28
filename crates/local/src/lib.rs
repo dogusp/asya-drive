@@ -1,4 +1,4 @@
-//! my-drive's local side: the only code that touches the user's files (ARCHITECTURE §6, "The
+//! Asya Drive's local side: the only code that touches the user's files (ARCHITECTURE §6, "The
 //! user's files").
 //!
 //! - [`check`](check()) says whether a folder can be a sync root, and [`bind`] makes it one.

@@ -9,7 +9,7 @@
 
 use std::{path::PathBuf, process::Output, sync::Arc, time::Duration};
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     About, CallerPolicy, DEVELOPMENT_VARIABLE, DaemonInterface, serve,
     testing::{FakeAccount, FakeBackend, FakeState, FakeTree},
     types::{
@@ -18,10 +18,10 @@ use my_drive_ipc::{
         TreeProblem,
     },
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use serde_json::Value;
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_my-drive-cli");
+const PROGRAM: &str = env!("CARGO_BIN_EXE_asya-drive-cli");
 
 fn account(n: u8, name: &str, email: &str) -> FakeAccount {
     FakeAccount {
@@ -159,7 +159,7 @@ async fn run(bus: &TestBus, arguments: &[&str], unchecked: bool) -> Ran {
     command
         .args(arguments)
         .env("DBUS_SYSTEM_BUS_ADDRESS", bus.address())
-        .env_remove("MY_DRIVE_LOG")
+        .env_remove("ASYA_DRIVE_LOG")
         // A machine without a desktop.
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
@@ -352,7 +352,7 @@ async fn an_owner_that_is_not_the_daemon_is_refused() {
         let ran = run(&world.bus, arguments, false).await;
         assert_eq!((ran.code, ran.out.as_str()), (3, ""), "{}", ran.err);
         assert!(
-            ran.err.contains("not taken for the my-drive daemon"),
+            ran.err.contains("not taken for the Asya Drive daemon"),
             "{}",
             ran.err
         );
@@ -382,10 +382,10 @@ async fn a_daemon_that_does_not_know_the_program_gives_no_folders() {
     assert_eq!(world.run(&["accounts"]).await.code, 0);
     let ran = world.run(&["folders"]).await;
     assert_eq!((ran.code, ran.out.as_str()), (1, ""));
-    assert!(ran.err.contains("my-drive"), "{}", ran.err);
+    assert!(ran.err.contains("Asya Drive"), "{}", ran.err);
 }
 
-/// `my-drive-cli folders | head`: a reader that has seen enough is no failure.
+/// `asya-drive-cli folders | head`: a reader that has seen enough is no failure.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_output_is_no_failure() {
     let world = World::new(one()).await;

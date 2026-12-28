@@ -17,11 +17,11 @@ mod fake_drive;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
-use fake_drive::{DRIVE, FakeDrive, Fault, ROOT, WORK_DRIVE};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     Destination, DriveId, FileContent, ItemId, ItemName, QuickXorHash, Upload, UploadStart,
     UploadTo,
 };
+use fake_drive::{DRIVE, FakeDrive, Fault, ROOT, WORK_DRIVE};
 use tracing::field::{Field, Visit};
 use tracing::span;
 
@@ -37,7 +37,7 @@ impl Visit for Fields<'_> {
 
 impl tracing::Subscriber for Lines {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("my_drive_onedrive")
+        metadata.target().starts_with("asya_drive_onedrive")
     }
     fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
         span::Id::from_u64(1)

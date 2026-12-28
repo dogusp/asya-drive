@@ -36,7 +36,7 @@ pub const PATIENCE: Duration = Duration::from_secs(3);
 const LOG_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The name of the signals' thread in `top` and in crash reports.
-const THREAD_NAME: &str = "my-drive-signal";
+const THREAD_NAME: &str = "asya-drive-signal";
 
 /// Catches `SIGTERM` and `SIGINT` and calls `quit` for each, from a thread of its own, until it
 /// answers false (the window is gone). A signal that comes [`PATIENCE`] or more after the first
@@ -179,7 +179,7 @@ mod tests {
     use super::*;
 
     /// Set for the child process a test runs its body in.
-    const CHILD: &str = "MY_DRIVE_SIGNALS_TEST_CHILD";
+    const CHILD: &str = "ASYA_DRIVE_SIGNALS_TEST_CHILD";
 
     /// Runs `test` again in a child process of its own (`--exact`) with [`CHILD`] set to
     /// `part`, so the test runner's other tests never see its signals; how the child ended.
@@ -214,7 +214,7 @@ mod tests {
             return;
         };
         let gone = part == "window gone";
-        my_drive_log::init(my_drive_log::Options::default()).unwrap();
+        asya_drive_log::init(asya_drive_log::Options::default()).unwrap();
         let held = (part == "log held").then(|| std::io::stderr().lock());
         catch(PATIENCE, move || !gone).unwrap();
         let me = getpid();

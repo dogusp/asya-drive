@@ -1,10 +1,10 @@
 //! Qt's disk caches, turned off (`app/cpp/disk_caches.*`): defence in depth, so the window
 //! runs nothing it read back from its cache folder.
 
-#[cxx::bridge(namespace = "my_drive")]
+#[cxx::bridge(namespace = "asya_drive")]
 mod ffi {
     unsafe extern "C++" {
-        include!("my-drive/cpp/disk_caches.h");
+        include!("asya-drive/cpp/disk_caches.h");
 
         /// See `disk_caches.h`.
         fn disable_qt_disk_caches();

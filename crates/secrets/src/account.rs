@@ -1,4 +1,4 @@
-//! The two things an item is known by: the account key in its attributes (for my-drive) and its
+//! The two things an item is known by: the account key in its attributes (for Asya Drive) and its
 //! label (for people, in Seahorse, KWalletManager or KeePassXC).
 
 use std::fmt;
@@ -56,8 +56,8 @@ impl fmt::Display for AccountKey {
 }
 
 /// The label of a stored sign-in, as people see it in their password manager:
-/// "my-drive: {provider} sign-in for {email}" (`docs/DESIGN.md` §9.4), for example
-/// "my-drive: OneDrive sign-in for ada@example.com".
+/// "Asya Drive: {provider} sign-in for {email}" (`docs/DESIGN.md` §9.4), for example
+/// "Asya Drive: OneDrive sign-in for ada@example.com".
 ///
 /// The provider's name and the e-mail address come from outside (the e-mail from the provider),
 /// so control characters, bidirectional controls, invisible format characters and line or
@@ -80,9 +80,9 @@ impl ItemLabel {
             provider
         };
         let label = if email.is_empty() {
-            format!("my-drive: {provider} sign-in")
+            format!("Asya Drive: {provider} sign-in")
         } else {
-            format!("my-drive: {provider} sign-in for {email}")
+            format!("Asya Drive: {provider} sign-in for {email}")
         };
         Self(label)
     }
@@ -178,15 +178,15 @@ mod tests {
     fn the_label_follows_the_design() {
         assert_eq!(
             ItemLabel::sign_in("OneDrive", "ada@example.com").as_str(),
-            "my-drive: OneDrive sign-in for ada@example.com"
+            "Asya Drive: OneDrive sign-in for ada@example.com"
         );
         assert_eq!(
             ItemLabel::sign_in("OneDrive", "").as_str(),
-            "my-drive: OneDrive sign-in"
+            "Asya Drive: OneDrive sign-in"
         );
         assert_eq!(
             ItemLabel::sign_in("", "ada@example.com").as_str(),
-            "my-drive: cloud drive sign-in for ada@example.com"
+            "Asya Drive: cloud drive sign-in for ada@example.com"
         );
     }
 
@@ -198,7 +198,7 @@ mod tests {
         );
         assert_eq!(
             label.as_str(),
-            "my-drive: OneDrive sign-in for eve@exa mple.com"
+            "Asya Drive: OneDrive sign-in for eve@exa mple.com"
         );
     }
 
@@ -207,7 +207,7 @@ mod tests {
         let label = ItemLabel::sign_in("OneDrive", &"a".repeat(500));
         let email = label
             .as_str()
-            .strip_prefix("my-drive: OneDrive sign-in for ")
+            .strip_prefix("Asya Drive: OneDrive sign-in for ")
             .unwrap();
         assert_eq!(email.chars().count(), LABEL_NAME_MAX + 1);
         assert!(email.ends_with('…'));
@@ -217,7 +217,7 @@ mod tests {
         #[test]
         fn a_label_never_holds_a_removed_character(provider in ".{0,300}", email in ".{0,300}") {
             let label = ItemLabel::sign_in(&provider, &email);
-            prop_assert!(label.as_str().starts_with("my-drive: "));
+            prop_assert!(label.as_str().starts_with("Asya Drive: "));
             prop_assert!(!label.as_str().chars().any(removed));
             prop_assert!(!label.as_str().contains("  "));
             prop_assert!(label.as_str().chars().count() <= 2 * (LABEL_NAME_MAX + 1) + 40);

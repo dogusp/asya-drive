@@ -27,21 +27,21 @@ edition = "2024"
 # stable; this field makes an older toolchain fail with a clear message instead of odd errors.
 rust-version = "1.89"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/dogusp/my-drive"
-authors = ["The my-drive contributors"]
+repository = "https://github.com/dogusp/asya-drive"
+authors = ["The Asya Drive contributors"]
 publish = false
 
 [workspace.dependencies]
-my-drive-core = { path = "crates/core" }
-my-drive-desktop = { path = "crates/desktop" }
-my-drive-ipc = { path = "crates/ipc" }
-my-drive-log = { path = "crates/log" }
-my-drive-onedrive = { path = "crates/onedrive" }
-my-drive-secrets = { path = "crates/secrets" }
-my-drive-state = { path = "crates/state" }
-my-drive-test-bus = { path = "crates/test-bus" }
-my-drive = { path = "app" }
-my-drived = { path = "daemon" }
+asya-drive-core = { path = "crates/core" }
+asya-drive-desktop = { path = "crates/desktop" }
+asya-drive-ipc = { path = "crates/ipc" }
+asya-drive-log = { path = "crates/log" }
+asya-drive-onedrive = { path = "crates/onedrive" }
+asya-drive-secrets = { path = "crates/secrets" }
+asya-drive-state = { path = "crates/state" }
+asya-drive-test-bus = { path = "crates/test-bus" }
+asya-drive = { path = "app" }
+asya-drived = { path = "daemon" }
 
 # The window's bridge to Qt; one version of each across the window's crates.
 cxx = "1.0.206"

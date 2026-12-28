@@ -1,4 +1,4 @@
-//! `my-drive`: the window. Starts logging, makes sure it is the only window of the session (a
+//! `asya-drive`: the window. Starts logging, makes sure it is the only window of the session (a
 //! second start asks the open window to show itself and exits, DESIGN §4.1), starts Qt, guards
 //! the QML engine against network requests, loads `App.qml` from the window's QML module and runs
 //! until the window is closed (or `SIGTERM` or `SIGINT` closes it), then gives the application id
@@ -9,14 +9,14 @@ use std::{
     process::ExitCode,
 };
 
-use cxx_qt::casting::Upcast as _;
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQmlEngine, QString, QUrl};
-use my_drive::{
+use asya_drive::{
     APP_ID, APP_QML, VERSION, cache, connection, disk_caches, launch, network_guard, qt_messages,
     runtime, signals,
     single_instance::{self, Claim},
     window_state, window_system,
 };
+use cxx_qt::casting::Upcast as _;
+use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQmlEngine, QString, QUrl};
 use tracing::{error, info, warn};
 
 /// The exit status when the window could not be shown.
@@ -25,10 +25,10 @@ const FAILURE: u8 = 1;
 fn main() -> ExitCode {
     // First, while the process has one thread: Qt reads nothing back from its cache folder.
     disk_caches::disable();
-    if let Err(problem) = my_drive_log::init(my_drive_log::Options::default()) {
+    if let Err(problem) = asya_drive_log::init(asya_drive_log::Options::default()) {
         // Only possible if something set a logger before `main`; the window runs on without
         // its own, and says so where it still can.
-        let _ = writeln!(io::stderr().lock(), "my-drive: {problem}");
+        let _ = writeln!(io::stderr().lock(), "Asya Drive: {problem}");
     }
     // Still with one thread: the launch ids leave the environment (`launch`), before Qt or any
     // thread could read them.
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
     let _ = connection::owner_check();
     // Before Qt writes there: the cache folder is the user's alone.
     if let Err(problem) = cache::prepare() {
-        warn!(error = %my_drive_log::chain(&problem), "the cache folder is not private");
+        warn!(error = %asya_drive_log::chain(&problem), "the cache folder is not private");
     }
     // One window per session: a second start hands over to the open window and shows nothing.
     // The name, when ours, is held until the process ends.
@@ -63,12 +63,12 @@ fn main() -> ExitCode {
         },
         // The window still opens, and its link shows the same failure on its page.
         Err(problem) => {
-            warn!(error = %my_drive_log::chain(&problem), "cannot check for an open window");
+            warn!(error = %asya_drive_log::chain(&problem), "cannot check for an open window");
             None
         }
     };
     // Registers the QML module and the bridge's types, which live in the library.
-    cxx_qt::init_crate!(my_drive);
+    cxx_qt::init_crate!(asya_drive);
 
     // The Wayland app id and the desktop file's name, so the desktop shows our icon and name.
     // Before the application: Qt registers it with the portal (host Registry) as it creates its
@@ -81,7 +81,7 @@ fn main() -> ExitCode {
     };
     app_ref
         .as_mut()
-        .set_application_name(&QString::from("my-drive"));
+        .set_application_name(&QString::from("asya-drive"));
     app_ref
         .as_mut()
         .set_application_version(&QString::from(VERSION));

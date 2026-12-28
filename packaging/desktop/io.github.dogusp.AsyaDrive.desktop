@@ -11,11 +11,11 @@
 [Desktop Entry]
 Type=Application
 Version=1.5
-Name=my-drive
+Name=Asya Drive
 GenericName=Cloud Drive
 Comment=Sync a folder on this computer with OneDrive
-Exec=my-drive
-Icon=io.github.dogusp.MyDrive
+Exec=asya-drive
+Icon=io.github.dogusp.AsyaDrive
 Terminal=false
 Categories=Network;FileTransfer;
 Keywords=OneDrive;cloud;sync;drive;storage;files;

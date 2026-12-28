@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 
-use my_drive_log::escape;
+use asya_drive_log::escape;
 
 /// The deepest `--depth`; far more levels than OneDrive's 400 characters of path hold in practice.
 pub(crate) const DEPTH_MAX: u32 = 200;
@@ -20,7 +20,7 @@ pub(crate) enum Command {
     Folders(Folders),
 }
 
-/// `my-drive-cli folders`.
+/// `asya-drive-cli folders`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Folders {
     /// The account's name, e-mail address or id; `None`: the only one.
@@ -131,13 +131,13 @@ fn parse_depth(text: &str) -> Result<u32, UsageError> {
 /// The text `--help` prints.
 pub(crate) fn help() -> String {
     format!(
-        "my-drive-cli {version}
-The my-drive command line. It asks the my-drive service, which is started when needed, and works
+        "asya-drive-cli {version}
+The Asya Drive command line. It asks the Asya Drive service, which is started when needed, and works
 without a desktop.
 
 Usage:
-  my-drive-cli accounts [--json]
-  my-drive-cli folders [ACCOUNT] [PATH] [--depth N] [--json]
+  asya-drive-cli accounts [--json]
+  asya-drive-cli folders [ACCOUNT] [PATH] [--depth N] [--json]
 
 Commands:
   accounts  List the accounts
@@ -158,7 +158,7 @@ Exit status:
   0  done
   1  failed; the reason is printed
   2  wrong command-line arguments
-  3  the my-drive service cannot be reached
+  3  the Asya Drive service cannot be reached
   4  no such account or folder
   5  nothing of the drive was read yet
 ",

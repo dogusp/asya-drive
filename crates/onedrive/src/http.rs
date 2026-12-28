@@ -27,7 +27,7 @@ pub(crate) const MAX_ATTEMPTS: u32 = 4;
 /// The `User-Agent`: the program and its version, nothing about the user or the machine, in the
 /// form Microsoft asks for (`NONISV|company|app/version`; decorated traffic goes first when it
 /// throttles). There is no company: the project's name stands in both places.
-const USER_AGENT: &str = concat!("NONISV|my-drive|my-drive/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("NONISV|asya-drive|asya-drive/", env!("CARGO_PKG_VERSION"));
 
 /// Builds the HTTP client: rustls with the aws-lc-rs provider (post-quantum hybrid key exchange
 /// preferred) and the system's root store

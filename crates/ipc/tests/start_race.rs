@@ -19,8 +19,8 @@ use std::{
     time::Duration,
 };
 
-use my_drive_ipc::{BUS_NAME, DaemonInterface, INTERFACE, OBJECT_PATH, serve};
-use my_drive_test_bus::{TestBus, wait_for_owner};
+use asya_drive_ipc::{BUS_NAME, DaemonInterface, INTERFACE, OBJECT_PATH, serve};
+use asya_drive_test_bus::{TestBus, wait_for_owner};
 use tokio::{net::UnixStream, task::JoinHandle};
 use zbus::{
     connection::Builder,

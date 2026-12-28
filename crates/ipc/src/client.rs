@@ -40,8 +40,8 @@ const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 /// checked owner, and only the tests of the daemon itself address the well-known name. The trait
 /// itself is not meant to be implemented.
 #[proxy(
-    interface = "io.github.dogusp.MyDrive.Daemon1",
-    default_path = "/io/github/dogusp/MyDrive/Daemon"
+    interface = "io.github.dogusp.AsyaDrive.Daemon1",
+    default_path = "/io/github/dogusp/AsyaDrive/Daemon"
 )]
 pub trait Daemon {
     /// The daemon's version, as in its `Cargo.toml`. It never changes while a daemon runs.
@@ -202,7 +202,7 @@ pub trait Daemon {
     #[zbus(no_autostart)]
     fn download_again(&self, account: &str) -> zbus::Result<SetupAnswer>;
 
-    /// Goes on with the account's folder, which lost only my-drive's marker (DESIGN §5.6).
+    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6).
     #[zbus(no_autostart)]
     fn continue_with_folder(&self, account: &str) -> zbus::Result<SetupAnswer>;
 
@@ -895,7 +895,7 @@ impl DaemonClient {
         self.call("DownloadAgain", &(account,)).await
     }
 
-    /// Goes on with the account's folder, which lost only my-drive's marker (DESIGN §5.6) (own).
+    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6) (own).
     ///
     /// # Errors
     ///
@@ -1338,7 +1338,7 @@ mod tests {
     /// An error reply with `name`, as zbus gives it to a caller.
     fn reply(name: &str) -> zbus::Error {
         let call = zbus::message::Message::method_call("/", "Get")
-            .destination("io.github.dogusp.MyDrive.Daemon")
+            .destination("io.github.dogusp.AsyaDrive.Daemon")
             .build(&())
             .unwrap();
         let reply = zbus::message::Message::error(&call.header(), name)
@@ -1414,14 +1414,14 @@ mod tests {
         // The bus answers StartServiceByName itself: even these are its own.
         ("org.freedesktop.DBus.Error.UnknownMethod", "Refused"),
         ("org.freedesktop.DBus.Error.InvalidArgs", "Refused"),
-        ("io.github.dogusp.MyDrive.Error.Failed", "Call"),
+        ("io.github.dogusp.AsyaDrive.Error.Failed", "Call"),
     ];
 
     /// `connect_on` is bounded as a whole: here a system manager that never answers holds the
     /// owner check, whose own bound is set far beyond the connect's.
     #[tokio::test]
     async fn connecting_is_bounded_as_a_whole() {
-        use my_drive_test_bus::{Answer, FakeSystemd, TestBus};
+        use asya_drive_test_bus::{Answer, FakeSystemd, TestBus};
 
         use crate::{DaemonInterface, OwnerCheck, SystemBus, UnitFiles};
 
@@ -1501,9 +1501,9 @@ mod tests {
         ("org.freedesktop.DBus.Error.UnknownObject", "Call"),
         ("org.freedesktop.DBus.Error.UnknownInterface", "Call"),
         ("org.freedesktop.DBus.Error.InvalidArgs", "Call"),
-        ("io.github.dogusp.MyDrive.Error.Unknown", "Call"),
-        ("io.github.dogusp.MyDrive.Error.Failed", "Call"),
-        ("io.github.dogusp.MyDrive.Error.NotAllowed", "NotAllowed"),
+        ("io.github.dogusp.AsyaDrive.Error.Unknown", "Call"),
+        ("io.github.dogusp.AsyaDrive.Error.Failed", "Call"),
+        ("io.github.dogusp.AsyaDrive.Error.NotAllowed", "NotAllowed"),
         ("org.freedesktop.systemd1.NoSuchUnit", "Call"),
     ];
 

@@ -2,7 +2,7 @@
 // the view exist, so Tab from one card to the next is handed over here.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 ListView {
     id: list

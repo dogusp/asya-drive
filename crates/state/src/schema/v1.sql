@@ -1,4 +1,4 @@
--- Schema version 1 of my-drive's state database (ARCHITECTURE §6, "The state database").
+-- Schema version 1 of Asya Drive's state database (ARCHITECTURE §6, "The state database").
 -- A migration is never edited once released: a change is a new file, v2.sql and on. Until the
 -- first release this one is edited in place.
 -- Every table is STRICT, so a value of the wrong type is an error, never silently converted.
@@ -249,7 +249,7 @@ CREATE TABLE base_item (
     local_hash TEXT,
     local_mtime_sec INTEGER NOT NULL,
     local_mtime_nsec INTEGER NOT NULL CHECK (local_mtime_nsec BETWEEN 0 AND 999999999),
-    -- A name my-drive itself gave the item for a moment, and on which side, to let two items swap
+    -- A name Asya Drive itself gave the item for a moment, and on which side, to let two items swap
     -- names. Written down before the renaming, so it is not taken for the user's after a crash.
     interim_side TEXT CHECK (interim_side IN ('local', 'remote')),
     interim_name TEXT,
@@ -258,7 +258,7 @@ CREATE TABLE base_item (
     interim_inode INTEGER,
     interim_birth_sec INTEGER,
     interim_birth_nsec INTEGER CHECK (interim_birth_nsec BETWEEN 0 AND 999999999),
-    -- The side my-drive itself began to delete it on. Written down before that, so after a crash its
+    -- The side Asya Drive itself began to delete it on. Written down before that, so after a crash its
     -- absence there is known for our own doing.
     removing TEXT CHECK (removing IN ('local', 'remote')),
     PRIMARY KEY (root_key, item_id),
@@ -282,7 +282,7 @@ CREATE INDEX base_item_children ON base_item (root_key, parent_id, name);
 -- Hard links share an inode, so this index is not unique (ARCHITECTURE §6).
 CREATE INDEX base_item_local ON base_item (root_key, local_fs_id, local_inode);
 
--- What my-drive deleted lately, so that its safety limits count what several plans delete
+-- What Asya Drive deleted lately, so that its safety limits count what several plans delete
 -- together. The time is the clock's, in seconds since 1970, and may be ahead of it later.
 CREATE TABLE recent_deletion (
     root_key INTEGER NOT NULL REFERENCES sync_root (root_key) ON DELETE CASCADE,

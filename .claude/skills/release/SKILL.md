@@ -1,6 +1,6 @@
 ---
 name: release
-description: How my-drive is versioned, built in CI and released: GitHub Actions, Flatpak, .rpm and .deb, changelog, tags. Linux only. Read before changing CI or cutting a release.
+description: How Asya Drive is versioned, built in CI and released: GitHub Actions, Flatpak, .rpm and .deb, changelog, tags. Linux only. Read before changing CI or cutting a release.
 ---
 
 # CI and releases
@@ -47,7 +47,7 @@ description: How my-drive is versioned, built in CI and released: GitHub Actions
   - `systemd-analyze --user verify` on a copy of the unit whose only change is `ExecStart=`
     pointing at a stand-in executable (building the daemon in this job would add a toolchain and a
     full build to prove a path the package creates; the build jobs prove it builds), plus checks
-    that the real `ExecStart=` is `/usr/bin/my-drived` and `Slice=` is a slice systemd ships;
+    that the real `ExecStart=` is `/usr/bin/asya-drived` and `Slice=` is a slice systemd ships;
   - `systemd-analyze --user security --offline=yes --threshold=61`: the unit's exposure score on
     Fedora 45 (6.1) as a regression guard. **Re-measure it when the Fedora image is bumped**, lower
     it when hardening is added, never raise it without a reason in the unit file;
@@ -106,7 +106,7 @@ be prepared in advance.
 - Our programs statically link Rust crates under MIT, Apache-2.0, BSD, ISC, Zlib, Unicode and
   other licences that require their notices to travel with the binary, and the window bundles
   Inter (OFL-1.1) and Lucide (ISC). `THIRD-PARTY-LICENSES` at the top of the repository holds all
-  of them: what is built into `my-drive` and `my-drived` (normal and build dependencies, proc
+  of them: what is built into `asya-drive` and `asya-drived` (normal and build dependencies, proc
   macros included; dev-dependencies and the test-only crates excluded), each with its licence's
   full text. How to regenerate it: docs/DEVELOPMENT.md, "Third-party licences".
 - **Committed, and checked by CI, not generated at package build time** (2026-12-15). Reasons:
@@ -130,6 +130,6 @@ be prepared in advance.
 ## Packages
 - Flatpak (`packaging/flatpak/`, KDE runtime), submitted to Flathub at the first release.
 - `.rpm` (`packaging/rpm/`: Fedora, openSUSE) and `.deb` (`packaging/debian/`: Debian 13, Ubuntu
-  26.04), each built against its system's own Qt: `my-drive-daemon` (with the systemd user unit
-  and the D-Bus activation file), `my-drive` and `my-drive-cli`; the only packages with files on
+  26.04), each built against its system's own Qt: `asya-drive-daemon` (with the systemd user unit
+  and the D-Bus activation file), `asya-drive` and `asya-drive-cli`; the only packages with files on
   demand (FUSE, phase 3).

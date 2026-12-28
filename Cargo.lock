@@ -55,6 +55,317 @@ dependencies = [
 ]
 
 [[package]]
+name = "asya-drive"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-desktop",
+ "asya-drive-ipc",
+ "asya-drive-log",
+ "asya-drive-test-bus",
+ "asya-drived",
+ "cc",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "futures-util",
+ "proptest",
+ "rustix",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-cli"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-ipc",
+ "asya-drive-log",
+ "asya-drive-test-bus",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-core"
+version = "0.1.0-dev"
+dependencies = [
+ "aes",
+ "asya-drive-core",
+ "asya-drive-desktop",
+ "asya-drive-ipc",
+ "asya-drive-log",
+ "asya-drive-onedrive",
+ "asya-drive-secrets",
+ "asya-drive-state",
+ "asya-drive-test-bus",
+ "base64 0.23.1",
+ "cbc",
+ "crypto-bigint",
+ "form_urlencoded",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hkdf",
+ "proptest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-desktop"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-test-bus",
+ "futures-util",
+ "getrandom 0.4.4",
+ "proptest",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-engine"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-local",
+ "asya-drive-onedrive",
+ "asya-drive-state",
+ "asya-drive-sync",
+ "asya-drive-watch",
+ "base64 0.23.1",
+ "form_urlencoded",
+ "futures-util",
+ "jiff",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "asya-drive-ipc"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-ipc",
+ "asya-drive-test-bus",
+ "futures-core",
+ "futures-util",
+ "proptest",
+ "rustix",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-local"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-local",
+ "getrandom 0.4.4",
+ "icu_normalizer",
+ "jiff",
+ "libc",
+ "proptest",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "asya-drive-log"
+version = "0.1.0-dev"
+dependencies = [
+ "icu_properties",
+ "proptest",
+ "rustix",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-onedrive"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-onedrive",
+ "base64 0.23.1",
+ "bytes",
+ "form_urlencoded",
+ "getrandom 0.4.4",
+ "http-body",
+ "httpdate",
+ "proptest",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
+name = "asya-drive-qml-tests"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive",
+ "asya-drive-ipc",
+ "asya-drive-log",
+ "asya-drive-test-bus",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-secrets"
+version = "0.1.0-dev"
+dependencies = [
+ "aes",
+ "asya-drive-test-bus",
+ "cbc",
+ "crypto-bigint",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hkdf",
+ "hmac",
+ "proptest",
+ "secrecy",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "asya-drive-state"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-onedrive",
+ "asya-drive-state",
+ "getrandom 0.4.4",
+ "proptest",
+ "rusqlite",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
+name = "asya-drive-sync"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-sync",
+ "proptest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "asya-drive-test-bus"
+version = "0.1.0-dev"
+dependencies = [
+ "aes",
+ "base64 0.23.1",
+ "cbc",
+ "crypto-bigint",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hkdf",
+ "proptest",
+ "rustix",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "asya-drive-watch"
+version = "0.1.0-dev"
+dependencies = [
+ "proptest",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "asya-drived"
+version = "0.1.0-dev"
+dependencies = [
+ "asya-drive-core",
+ "asya-drive-desktop",
+ "asya-drive-ipc",
+ "asya-drive-log",
+ "asya-drive-onedrive",
+ "asya-drive-secrets",
+ "asya-drive-test-bus",
+ "futures-util",
+ "proptest",
+ "rustix",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1288,317 +1599,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "my-drive"
-version = "0.1.0-dev"
-dependencies = [
- "cc",
- "cxx",
- "cxx-qt",
- "cxx-qt-build",
- "cxx-qt-lib",
- "futures-util",
- "my-drive-desktop",
- "my-drive-ipc",
- "my-drive-log",
- "my-drive-test-bus",
- "my-drived",
- "proptest",
- "rustix",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml_edit",
- "tracing",
- "tracing-subscriber",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-cli"
-version = "0.1.0-dev"
-dependencies = [
- "my-drive-ipc",
- "my-drive-log",
- "my-drive-test-bus",
- "proptest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-core"
-version = "0.1.0-dev"
-dependencies = [
- "aes",
- "base64 0.23.1",
- "cbc",
- "crypto-bigint",
- "form_urlencoded",
- "futures-util",
- "getrandom 0.4.4",
- "hkdf",
- "my-drive-core",
- "my-drive-desktop",
- "my-drive-ipc",
- "my-drive-log",
- "my-drive-onedrive",
- "my-drive-secrets",
- "my-drive-state",
- "my-drive-test-bus",
- "proptest",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
- "wiremock",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-desktop"
-version = "0.1.0-dev"
-dependencies = [
- "futures-util",
- "getrandom 0.4.4",
- "my-drive-test-bus",
- "proptest",
- "rustix",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-engine"
-version = "0.1.0-dev"
-dependencies = [
- "base64 0.23.1",
- "form_urlencoded",
- "futures-util",
- "jiff",
- "my-drive-local",
- "my-drive-onedrive",
- "my-drive-state",
- "my-drive-sync",
- "my-drive-watch",
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
- "wiremock",
-]
-
-[[package]]
-name = "my-drive-ipc"
-version = "0.1.0-dev"
-dependencies = [
- "futures-core",
- "futures-util",
- "my-drive-ipc",
- "my-drive-test-bus",
- "proptest",
- "rustix",
- "serde",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-local"
-version = "0.1.0-dev"
-dependencies = [
- "getrandom 0.4.4",
- "icu_normalizer",
- "jiff",
- "libc",
- "my-drive-local",
- "proptest",
- "rustix",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "my-drive-log"
-version = "0.1.0-dev"
-dependencies = [
- "icu_properties",
- "proptest",
- "rustix",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-onedrive"
-version = "0.1.0-dev"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "form_urlencoded",
- "getrandom 0.4.4",
- "http-body",
- "httpdate",
- "my-drive-onedrive",
- "proptest",
- "reqwest",
- "rustls",
- "rustls-platform-verifier",
- "secrecy",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
- "wiremock",
- "zeroize",
-]
-
-[[package]]
-name = "my-drive-qml-tests"
-version = "0.1.0-dev"
-dependencies = [
- "cxx",
- "cxx-qt",
- "cxx-qt-build",
- "cxx-qt-lib",
- "my-drive",
- "my-drive-ipc",
- "my-drive-log",
- "my-drive-test-bus",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-secrets"
-version = "0.1.0-dev"
-dependencies = [
- "aes",
- "cbc",
- "crypto-bigint",
- "futures-util",
- "getrandom 0.4.4",
- "hkdf",
- "hmac",
- "my-drive-test-bus",
- "proptest",
- "secrecy",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "zbus",
- "zeroize",
-]
-
-[[package]]
-name = "my-drive-state"
-version = "0.1.0-dev"
-dependencies = [
- "getrandom 0.4.4",
- "my-drive-onedrive",
- "my-drive-state",
- "proptest",
- "rusqlite",
- "rustix",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "wiremock",
-]
-
-[[package]]
-name = "my-drive-sync"
-version = "0.1.0-dev"
-dependencies = [
- "my-drive-sync",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "my-drive-test-bus"
-version = "0.1.0-dev"
-dependencies = [
- "aes",
- "base64 0.23.1",
- "cbc",
- "crypto-bigint",
- "futures-util",
- "getrandom 0.4.4",
- "hkdf",
- "proptest",
- "rustix",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "zbus",
-]
-
-[[package]]
-name = "my-drive-watch"
-version = "0.1.0-dev"
-dependencies = [
- "proptest",
- "rustix",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "my-drived"
-version = "0.1.0-dev"
-dependencies = [
- "futures-util",
- "my-drive-core",
- "my-drive-desktop",
- "my-drive-ipc",
- "my-drive-log",
- "my-drive-onedrive",
- "my-drive-secrets",
- "my-drive-test-bus",
- "proptest",
- "rustix",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "zbus",
 ]
 
 [[package]]

@@ -50,8 +50,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use asya_drive_ipc::CallerPolicy;
 use futures_util::StreamExt as _;
-use my_drive_ipc::CallerPolicy;
 use tokio::{sync::oneshot, time::timeout_at};
 use tracing::{debug, info, warn};
 use zbus::{
@@ -70,7 +70,7 @@ use crate::{
 
 /// Where the window serves `org.freedesktop.Application`: the application id as a path, as the
 /// specification asks.
-pub const OBJECT_PATH: &str = "/io/github/dogusp/MyDrive";
+pub const OBJECT_PATH: &str = "/io/github/dogusp/AsyaDrive";
 
 /// The interface the window serves.
 pub const INTERFACE: &str = "org.freedesktop.Application";
@@ -156,7 +156,7 @@ pub enum Alone {
     Refused(String),
     /// The name is held by a program that is not this window (see [`check_owner`]); nothing
     /// was sent to it.
-    #[error("the application id is held by a program that is not my-drive's window: {0}")]
+    #[error("the application id is held by a program that is not Asya Drive's window: {0}")]
     NotOurs(String),
     /// The name is held by a program that did not answer `Activate` in time.
     #[error("the application id is held by a program that doesn't answer")]
@@ -295,7 +295,7 @@ impl Application {
     ) -> fdo::Result<()> {
         let _ = (uris, platform_data);
         Err(fdo::Error::NotSupported(
-            "my-drive opens no files".to_owned(),
+            "Asya Drive opens no files".to_owned(),
         ))
     }
 
@@ -308,7 +308,7 @@ impl Application {
     ) -> fdo::Result<()> {
         let _ = (action_name, parameter, platform_data);
         Err(fdo::Error::NotSupported(
-            "my-drive has no actions".to_owned(),
+            "Asya Drive has no actions".to_owned(),
         ))
     }
 }
@@ -396,7 +396,7 @@ const PING_AGAIN_AFTER: Duration = Duration::from_millis(50);
 
 /// Waits until calls to `connection` are answered, by calling itself through the bus: zbus takes
 /// calls in a task of its own and drops those that arrive before it has begun, so the name is
-/// asked for only after this (as `my_drive_ipc::serve` does for the daemon). The caller limits
+/// asked for only after this (as `asya_drive_ipc::serve` does for the daemon). The caller limits
 /// the time.
 async fn takes_calls(connection: &Connection) -> zbus::Result<()> {
     let Some(this) = connection.unique_name() else {
@@ -586,7 +586,7 @@ async fn hand_over(
                 pid = refusal.pid,
                 cgroup = refusal.cgroup.as_deref().unwrap_or(""),
                 reason = %refusal.reason,
-                "the application id is held by a program that is not my-drive's window; \
+                "the application id is held by a program that is not Asya Drive's window; \
                  nothing is sent to it"
             );
             return Err(Alone::NotOurs(refusal.reason));
@@ -681,7 +681,7 @@ pub async fn check_owner(
         return Err(refuse(
             Some(facts.pid),
             facts.cgroup,
-            my_drive_log::chain(&refusal),
+            asya_drive_log::chain(&refusal),
         ));
     }
     if !facts.same_executable {
@@ -1403,7 +1403,7 @@ mod tests {
     /// the whole process (`tracing` caches that while there is one subscriber).
     #[tokio::test]
     async fn dropped_ids_of_a_flood_are_warned_about_once() {
-        const CHILD: &str = "MY_DRIVE_DROPPED_IDS_TEST_CHILD";
+        const CHILD: &str = "ASYA_DRIVE_DROPPED_IDS_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -1513,29 +1513,29 @@ mod tests {
     fn the_same_file_or_the_file_an_upgrade_replaced_is_this_program() {
         let ours = Executable {
             identity: (1, 10),
-            path: "/usr/bin/my-drive".into(),
+            path: "/usr/bin/asya-drive".into(),
         };
         let same = |identity, path: &str| Executable {
             identity,
             path: path.into(),
         };
-        assert!(same_program(&same((1, 10), "/usr/bin/my-drive"), &ours));
+        assert!(same_program(&same((1, 10), "/usr/bin/asya-drive"), &ours));
         // Hard link elsewhere: the same file.
         assert!(same_program(&same((1, 10), "/opt/x"), &ours));
         // Replaced by an upgrade while running.
         assert!(same_program(
-            &same((1, 9), "/usr/bin/my-drive (deleted)"),
+            &same((1, 9), "/usr/bin/asya-drive (deleted)"),
             &ours
         ));
         // Another file, at our path or elsewhere, deleted or not.
-        assert!(!same_program(&same((1, 9), "/usr/bin/my-drive"), &ours));
-        assert!(!same_program(&same((2, 10), "/tmp/my-drive"), &ours));
+        assert!(!same_program(&same((1, 9), "/usr/bin/asya-drive"), &ours));
+        assert!(!same_program(&same((2, 10), "/tmp/asya-drive"), &ours));
         assert!(!same_program(
-            &same((1, 9), "/tmp/my-drive (deleted)"),
+            &same((1, 9), "/tmp/asya-drive (deleted)"),
             &ours
         ));
         assert!(!same_program(
-            &same((1, 9), "/usr/bin/my-drive-cli (deleted)"),
+            &same((1, 9), "/usr/bin/asya-drive-cli (deleted)"),
             &ours
         ));
     }
@@ -1564,7 +1564,7 @@ mod tests {
 
     /// An owner of the application id on `bus`, and the ids it received.
     async fn owner(
-        bus: &my_drive_test_bus::TestBus,
+        bus: &asya_drive_test_bus::TestBus,
         behaviour: Owner,
     ) -> (Connection, Arc<Mutex<Vec<LaunchIds>>>) {
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -1590,7 +1590,7 @@ mod tests {
         (connection, received)
     }
 
-    fn address(bus: &my_drive_test_bus::TestBus) -> Bus {
+    fn address(bus: &asya_drive_test_bus::TestBus) -> Bus {
         Bus::Address(bus.address().to_owned())
     }
 
@@ -1601,7 +1601,7 @@ mod tests {
     /// calls has begun on a busy machine; its call must still be answered.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_that_asks_the_moment_the_name_is_taken_is_answered() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let connection = zbus::connection::Builder::address(bus.address())
             .runtime(late_object_server::LateObjectServer)
             .build()
@@ -1612,7 +1612,7 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let claiming = claim_with(connection, &ids, deadline, Arc::new(|_| Err(Closing)));
         let call = async {
-            my_drive_test_bus::wait_for_owner(&client, APP_ID, Duration::from_secs(10))
+            asya_drive_test_bus::wait_for_owner(&client, APP_ID, Duration::from_secs(10))
                 .await
                 .unwrap();
             let nothing: (HashMap<&str, zbus::Variant<'_>>,) = (HashMap::new(),);
@@ -1639,7 +1639,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_hands_its_usable_ids_to_the_window_it_checked() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let (_owner, received) = owner(&bus, Owner::Answers).await;
         let longest = "t".repeat(crate::launch::LIMIT);
         let too_long = "t".repeat(crate::launch::LIMIT + 1);
@@ -1672,7 +1672,7 @@ mod tests {
     /// which another program could own by the time the call arrives.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_request_goes_to_the_checked_connection_by_its_unique_name() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let (owner, _) = owner(&bus, Owner::Answers).await;
         let mut incoming = zbus::MessageStream::from(&owner);
         let handed = claim(
@@ -1718,7 +1718,7 @@ mod tests {
     /// that and holds the name then, instead of living on without it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_waits_for_a_closing_window_to_give_the_name_up() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let (owner, _) = owner(&bus, Owner::Closing).await;
         let releases = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(700)).await;
@@ -1742,7 +1742,7 @@ mod tests {
     /// asked to show itself.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_start_hands_over_to_the_one_that_took_the_name_first() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let (closing, _) = owner(&bus, Owner::Closing).await;
         // In the bus's queue for the name: it has it the moment it is given up.
         let received = Arc::new(Mutex::new(Vec::new()));
@@ -1780,7 +1780,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_name_is_asked_for_again_after_an_owner_that_does_not_answer() {
         for before_the_deadline in [SECOND_REQUEST * 2, SECOND_REQUEST / 2] {
-            let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+            let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
             let (owner, _) = owner(&bus, Owner::Silent).await;
             let deadline = Duration::from_secs(2);
             let releases = tokio::spawn(async move {
@@ -1803,7 +1803,7 @@ mod tests {
     /// A closing window that never gives the name up costs the claim's one deadline.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closing_window_is_not_handed_over_to() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let (owner, _) = owner(&bus, Owner::Closing).await;
         let deadline = Duration::from_millis(1500);
         let started = Instant::now();
@@ -1826,7 +1826,7 @@ mod tests {
     /// The whole claim takes at most its one deadline, however the time is spent.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_silent_owner_costs_one_deadline_in_all() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let (_owner, _) = owner(&bus, Owner::Silent).await;
         let deadline = Duration::from_millis(1500);
         let started = Instant::now();
@@ -1846,7 +1846,7 @@ mod tests {
     /// name up, the next start holds it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_window_refuses_once_closed_and_gives_the_name_up() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let deliveries = Arc::new(Deliveries::new());
         deliveries.open(WindowSystem::Other, || {});
         let first = {

@@ -21,7 +21,7 @@
 //! (`sign_in_again`), another account, the organisation requires approval or a policy blocks
 //! it, a permission is no longer granted, and any other refresh error Microsoft sends as a
 //! client error (`invalid_client`, `unauthorized_client`). It is the session's own rule (see
-//! `my_drive_onedrive::Session`), applied here to what each stage returned. Offline, throttled
+//! `asya_drive_onedrive::Session`), applied here to what each stage returned. Offline, throttled
 //! and server errors are waited out, doubling the wait each time.
 //!
 //! # Background work never prompts
@@ -57,13 +57,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use my_drive_ipc::types::StorageError;
-use my_drive_log::chain;
-use my_drive_onedrive::{
+use asya_drive_ipc::types::StorageError;
+use asya_drive_log::chain;
+use asya_drive_onedrive::{
     AccountIdentity, ClientId, Error as ProviderError, Graph, IdentityParts, Quota, RefreshToken,
     Session,
 };
-use my_drive_secrets::{
+use asya_drive_secrets::{
     AccountKey, Availability, Error as StoreError, ExposeSecret as _, ItemLabel, SecretString,
 };
 use tokio::sync::watch;
@@ -333,7 +333,7 @@ impl Task {
         if given {
             // Until now what was wrong with the check was what the tree showed.
             self.shared
-                .emit(my_drive_ipc::Event::FolderTreeChanged(self.id.clone()));
+                .emit(asya_drive_ipc::Event::FolderTreeChanged(self.id.clone()));
         }
     }
 
@@ -492,7 +492,7 @@ impl Task {
         if moved {
             self.runtime.feed_wake.notify_one();
             self.shared
-                .emit(my_drive_ipc::Event::FolderTreeChanged(self.id.clone()));
+                .emit(asya_drive_ipc::Event::FolderTreeChanged(self.id.clone()));
         }
         self.shared.persist_or_log().await;
         true
@@ -836,7 +836,7 @@ async fn write(
 
 #[cfg(test)]
 mod tests {
-    use my_drive_onedrive::ProviderDetails;
+    use asya_drive_onedrive::ProviderDetails;
 
     use super::*;
 
@@ -914,7 +914,7 @@ mod tests {
     struct NoBrowser;
 
     impl crate::OpenBrowser for NoBrowser {
-        fn open<'a>(&'a self, _: &'a str) -> my_drive_ipc::BoxFuture<'a, bool> {
+        fn open<'a>(&'a self, _: &'a str) -> asya_drive_ipc::BoxFuture<'a, bool> {
             Box::pin(std::future::ready(false))
         }
     }
@@ -923,10 +923,10 @@ mod tests {
     /// was: every change it makes looks for the stop under the lock it is made in.
     #[tokio::test]
     async fn a_stopped_task_changes_nothing() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let folder = tempfile::tempdir().unwrap();
         let env = crate::Environment {
-            store: my_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
+            store: asya_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
             browser: Arc::new(NoBrowser),
             microsoft: Arc::new(crate::MicrosoftOnline),
             state_folder: folder.path().to_owned(),

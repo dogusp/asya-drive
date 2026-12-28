@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-core"
-description = "The my-drive daemon's core: accounts, signing in and out, and the work it schedules"
+name = "asya-drive-core"
+description = "The Asya Drive daemon's core: accounts, signing in and out, and the work it schedules"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,14 +15,14 @@ publish.workspace = true
 fuzzing = []
 
 [dependencies]
-my-drive-desktop.workspace = true
-my-drive-ipc.workspace = true
+asya-drive-desktop.workspace = true
+asya-drive-ipc.workspace = true
 # Error chains in log lines.
-my-drive-log.workspace = true
-my-drive-onedrive.workspace = true
-my-drive-secrets.workspace = true
+asya-drive-log.workspace = true
+asya-drive-onedrive.workspace = true
+asya-drive-secrets.workspace = true
 # Each account's folder tree and, later, its sync state (ARCHITECTURE §6).
-my-drive-state.workspace = true
+asya-drive-state.workspace = true
 # Several questions to the drive under way at once (src/feed.rs).
 futures-util.workspace = true
 # Account and operation ids: 128 bits from the operating system's CSPRNG.
@@ -39,11 +39,11 @@ zbus.workspace = true
 
 [dev-dependencies]
 # The crate itself with its fuzz entry point, for `tests/fuzz_entry_points.rs`.
-my-drive-core = { path = ".", features = ["fuzzing"] }
-my-drive-ipc = { workspace = true, features = ["test-support"] }
+asya-drive-core = { path = ".", features = ["fuzzing"] }
+asya-drive-ipc = { workspace = true, features = ["test-support"] }
 # The fake Microsoft server: `OAuthClient::for_tests` (a debug-only feature, never in a program).
-my-drive-onedrive = { workspace = true, features = ["test-endpoints"] }
-my-drive-test-bus.workspace = true
+asya-drive-onedrive = { workspace = true, features = ["test-endpoints"] }
+asya-drive-test-bus.workspace = true
 base64 = "0.23.1"
 form_urlencoded = "1.2.3"
 proptest.workspace = true

@@ -1,7 +1,7 @@
 // A row of text tabs (DESIGN §12.18): one stop for Tab, Left and Right move inside it.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: bar

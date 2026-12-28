@@ -10,10 +10,10 @@ use std::{
     process::{Command, ExitStatus},
 };
 
-use my_drive::launch::{self, ACTIVATION_TOKEN_VARIABLE, STARTUP_ID_VARIABLE};
+use asya_drive::launch::{self, ACTIVATION_TOKEN_VARIABLE, STARTUP_ID_VARIABLE};
 
 /// Set for the child that takes the ids.
-const CHILD: &str = "MY_DRIVE_LAUNCH_TEST_CHILD";
+const CHILD: &str = "ASYA_DRIVE_LAUNCH_TEST_CHILD";
 
 #[allow(
     unsafe_code,

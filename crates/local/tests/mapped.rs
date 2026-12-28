@@ -12,8 +12,8 @@ mod common;
 
 use std::{fs::File, path::Path};
 
+use asya_drive_local::*;
 use common::*;
-use my_drive_local::*;
 use rustix::mm::{MapFlags, ProtFlags};
 
 const LEN: usize = 8192;

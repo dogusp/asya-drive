@@ -1,4 +1,4 @@
-# Fuzz target of `my-drive-state`
+# Fuzz target of `asya-drive-state`
 
 | Target | Input |
 | --- | --- |
@@ -22,5 +22,5 @@ cargo +nightly fuzz run delta_sequence --target-dir ../../../target/fuzz -- -max
 ```
 
 This folder is a workspace of its own, so the project's `cargo test --workspace` does not build
-it. The same entry point (`my_drive_state::fuzzing::delta_sequence`) also runs under `proptest`
+it. The same entry point (`asya_drive_state::fuzzing::delta_sequence`) also runs under `proptest`
 in `../tests/fuzz_entry_points.rs`, which `cargo test` does run.

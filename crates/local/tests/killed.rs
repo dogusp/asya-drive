@@ -19,7 +19,7 @@ use std::{
 use common::*;
 
 /// Set in this test program's environment when it runs itself as the writer that is killed.
-const WRITER: &str = "MY_DRIVE_LOCAL_TEST_WRITER";
+const WRITER: &str = "ASYA_DRIVE_LOCAL_TEST_WRITER";
 #[test]
 fn a_killed_writer_leaves_one_whole_version_and_loses_none() {
     if let Some(dir) = std::env::var_os(WRITER) {

@@ -15,8 +15,8 @@ use std::{
     path::Path,
 };
 
+use asya_drive_local::*;
 use common::*;
-use my_drive_local::*;
 
 fn umask() -> u32 {
     let status = fs::read_to_string("/proc/self/status").unwrap();
@@ -84,7 +84,7 @@ fn a_name_that_is_taken_is_never_replaced_by_a_new_file() {
     assert!(matches!(
         world
             .root
-            .place(&world.ready("", "x"), &name(".my-drive-root")),
+            .place(&world.ready("", "x"), &name(".asya-drive-root")),
         Err(Error::Name)
     ));
 }
@@ -311,7 +311,7 @@ fn replace_x(world: &World, expected: &FileState) -> Result<Replaced, Error> {
     Ok(done)
 }
 
-/// The base may hold only what is under the name as my-drive wrote it: whatever else is there has
+/// The base may hold only what is under the name as Asya Drive wrote it: whatever else is there has
 /// to look different, or the user's edit would never be uploaded.
 fn expect_the_edit_is_seen(world: &World, new: &Placed, place: &str) {
     let base = new.synced.state();
@@ -477,7 +477,7 @@ fn only_what_is_certainly_as_expected_goes_to_the_trash() {
     }
 }
 
-/// my-drive itself is no program that writes to the file it placed, however long it keeps what it
+/// Asya Drive itself is no program that writes to the file it placed, however long it keeps what it
 /// knows of it.
 #[test]
 fn a_file_just_placed_can_be_trashed_and_replaced() {
@@ -666,7 +666,7 @@ fn a_crash_at_any_step_leaves_the_old_or_the_new_file_and_can_be_finished() {
     assert!(outcomes.iter().all(|count| *count > 0), "{outcomes:?}");
 }
 
-/// The computer stops, starts again, and the user edits the file before my-drive gets to it.
+/// The computer stops, starts again, and the user edits the file before Asya Drive gets to it.
 #[test]
 fn an_edit_between_a_crash_and_the_next_start_is_never_lost() {
     let mut outcomes = [0; 4];

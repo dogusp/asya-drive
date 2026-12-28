@@ -3,10 +3,10 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use my_drive_desktop::{Browser, NotOpened, SignInAddress};
-use my_drive_ipc::BoxFuture;
-use my_drive_onedrive::{ClientId, Error as ProviderError, OAuthClient};
-use my_drive_secrets::SecretStore;
+use asya_drive_desktop::{Browser, NotOpened, SignInAddress};
+use asya_drive_ipc::BoxFuture;
+use asya_drive_onedrive::{ClientId, Error as ProviderError, OAuthClient};
+use asya_drive_secrets::SecretStore;
 use tracing::{debug, info};
 
 /// Opens a sign-in address in the user's browser.
@@ -131,7 +131,7 @@ pub struct Environment {
     pub browser: Arc<dyn OpenBrowser>,
     /// Microsoft's endpoints.
     pub microsoft: Arc<dyn Microsoft>,
-    /// The state folder, `$XDG_STATE_HOME/my-drive`.
+    /// The state folder, `$XDG_STATE_HOME/asya-drive`.
     pub state_folder: PathBuf,
     /// How often things happen.
     pub timing: Timing,
@@ -146,8 +146,8 @@ impl std::fmt::Debug for Environment {
     }
 }
 
-/// The state folder from the environment: `$XDG_STATE_HOME/my-drive` when `XDG_STATE_HOME` is
-/// an absolute path, otherwise `$HOME/.local/state/my-drive` (the XDG base directory rules: a
+/// The state folder from the environment: `$XDG_STATE_HOME/asya-drive` when `XDG_STATE_HOME` is
+/// an absolute path, otherwise `$HOME/.local/state/asya-drive` (the XDG base directory rules: a
 /// relative path is ignored). `None` without either.
 #[must_use]
 pub fn state_folder() -> Option<PathBuf> {
@@ -158,5 +158,5 @@ pub fn state_folder() -> Option<PathBuf> {
     };
     absolute("XDG_STATE_HOME")
         .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
-        .map(|base| base.join("my-drive"))
+        .map(|base| base.join("asya-drive"))
 }

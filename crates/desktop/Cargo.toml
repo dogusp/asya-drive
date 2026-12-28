@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-desktop"
-description = "my-drive on the Linux desktop: freedesktop standards and portals"
+name = "asya-drive-desktop"
+description = "Asya Drive on the Linux desktop: freedesktop standards and portals"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,7 @@ tracing.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
-my-drive-test-bus.workspace = true
+asya-drive-test-bus.workspace = true
 proptest.workspace = true
 # What the portal looks at in the files it is given (tests/files.rs).
 rustix = { workspace = true, features = ["fs"] }

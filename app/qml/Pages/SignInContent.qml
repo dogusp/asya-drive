@@ -3,7 +3,7 @@
 // dialog's own buttons do what `actions` does here.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 ColumnLayout {
     id: content

@@ -2,7 +2,7 @@
 // size and its accounts.
 // Tests create Main themselves with a stand-in for `status` and, when they need one, for `memory`.
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Main {
     status: DaemonStatus {}

@@ -18,7 +18,7 @@ pub(crate) type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub enum Error {
     /// The SQLite library this program runs with is older than the oldest it supports (only
     /// possible when a distribution links its own library).
-    #[error("the SQLite library is {found}; my-drive needs {required} or newer")]
+    #[error("the SQLite library is {found}; Asya Drive needs {required} or newer")]
     SqliteTooOld {
         /// The library's version.
         found: String,
@@ -33,7 +33,7 @@ pub enum Error {
         path: PathBuf,
     },
     /// The file is an SQLite database of some other program; it is left as it is.
-    #[error("{path} is not a my-drive state database; it is left as it is")]
+    #[error("{path} is not an Asya Drive state database; it is left as it is")]
     Foreign {
         /// The file.
         path: PathBuf,
@@ -46,14 +46,14 @@ pub enum Error {
         path: PathBuf,
     },
     /// Another process, or another [`crate::Store`] of this one, has the account's database open.
-    #[error("the state database {path} is in use by another my-drive")]
+    #[error("the state database {path} is in use by another Asya Drive")]
     InUse {
         /// The database.
         path: PathBuf,
     },
-    /// A newer version of my-drive wrote the database; this one does not change it.
+    /// A newer version of Asya Drive wrote the database; this one does not change it.
     #[error(
-        "{path} was written by a newer my-drive (schema {found}, this one reads up to \
+        "{path} was written by a newer Asya Drive (schema {found}, this one reads up to \
          {supported}); start the newer version"
     )]
     Newer {

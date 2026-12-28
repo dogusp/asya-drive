@@ -23,9 +23,9 @@ use crate::{
     sys::disk_uuid,
 };
 
-const MARKER_HEAD: &str = "my-drive sync root 1\n";
+const MARKER_HEAD: &str = "asya-drive sync root 1\n";
 const MARKER_TAIL: &str =
-    "\nmy-drive keeps this folder in sync and knows it by this file. Please leave it here.\n";
+    "\nasya-drive keeps this folder in sync and knows it by this file. Please leave it here.\n";
 
 /// A sync root's own random number, kept in the state database and in the root's marker file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,7 +72,7 @@ impl DiskId {
     }
 }
 
-/// A round from here on was not counted by my-drive: one a second would take millions of years. A
+/// A round from here on was not counted by Asya Drive: one a second would take millions of years. A
 /// marker with such a number was written by somebody else, and could soon be counted no further.
 const IMPLAUSIBLE: u64 = 1 << 48;
 
@@ -129,7 +129,7 @@ pub enum RootProblem {
     /// place of any folder.
     #[error("other users can write to the sync folder")]
     OthersWrite,
-    /// It is on a file system my-drive cannot use.
+    /// It is on a file system Asya Drive cannot use.
     #[error("the sync folder is on {0}")]
     FileSystem(&'static str),
     /// It cannot be looked at.
@@ -165,10 +165,10 @@ pub struct SyncRoot {
 
 impl SyncRoot {
     /// Makes the folder `folder` (opened, checked by [`check`](crate::check())) at `path` a sync
-    /// root: tries the renames my-drive needs, and marks it.
+    /// root: tries the renames Asya Drive needs, and marks it.
     ///
-    /// A marker already there, from a my-drive whose database is gone, is kept; but when the folder
-    /// is a copy of `original`, or the marker's round is not one my-drive can have counted, it gets
+    /// A marker already there, from an Asya Drive whose database is gone, is kept; but when the folder
+    /// is a copy of `original`, or the marker's round is not one Asya Drive can have counted, it gets
     /// a new one.
     pub(crate) fn bind(
         path: PathBuf,

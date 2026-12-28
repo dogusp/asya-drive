@@ -2,7 +2,7 @@
 //! error and result (§5.2, §5.5, §7.3, §9.4, §15). Pure functions from what the daemon said to
 //! the [`super::view`] values; the machine decides when they show.
 
-use my_drive_ipc::types::{
+use asya_drive_ipc::types::{
     AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
     AccountSummary, RenameResult, SignInError, SignOutResult, StatusReason, StorageError,
     StorageLevel, codes,
@@ -168,7 +168,7 @@ fn header(
             CLOUD,
             Tone::Muted,
             "Not syncing yet",
-            "This version of my-drive signs in and shows your storage; syncing comes later. \
+            "This version of Asya Drive signs in and shows your storage; syncing comes later. \
              Nothing on OneDrive is changed."
                 .to_owned(),
             none(),
@@ -178,7 +178,7 @@ fn header(
             KEY,
             Tone::Muted,
             "Waiting for your keyring",
-            "my-drive keeps your sign-in in your keyring, and it's locked. Unlock it so my-drive \
+            "Asya Drive keeps your sign-in in your keyring, and it's locked. Unlock it so Asya Drive \
              can read and save your sign-in."
                 .to_owned(),
             none(),
@@ -187,19 +187,19 @@ fn header(
         AccountState::SecretStoreMissing => {
             let (title, detail) = match status.reason {
                 Some(StatusReason::NotRunning) => (
-                    "my-drive can't reach your password store",
-                    "my-drive keeps your sign-in in your system's password store, and none is \
+                    "Asya Drive can't reach your password store",
+                    "Asya Drive keeps your sign-in in your system's password store, and none is \
                      running. Start it, or log out and back in.",
                 ),
                 Some(StatusReason::NoEncryption) => (
-                    "my-drive can't use your password store",
+                    "Asya Drive can't use your password store",
                     "The password store running here only takes sign-ins sent unencrypted, which \
-                     other programs could read on the way, so my-drive won't use it. Switch to \
+                     other programs could read on the way, so Asya Drive won't use it. Switch to \
                      one that encrypts them, such as GNOME Keyring, KWallet or KeePassXC.",
                 ),
                 _ => (
-                    "my-drive can't reach your password store",
-                    "my-drive keeps your sign-in in your system's password store, and it isn't \
+                    "Asya Drive can't reach your password store",
+                    "Asya Drive keeps your sign-in in your system's password store, and it isn't \
                      answering. Try again, or log out and back in.",
                 ),
             };
@@ -215,7 +215,7 @@ fn header(
         AccountState::NoDefaultKeyring => show(
             KEY,
             Tone::Warning,
-            "my-drive can't find your keyring",
+            "Asya Drive can't find your keyring",
             format!(
                 "Your sign-in for {email} is kept in your password store's default keyring, and \
                  none is set. In the app that manages your passwords, make the keyring that \
@@ -241,7 +241,7 @@ fn header(
         AccountState::DriveReplaced | AccountState::Unknown => show(
             CLOUD,
             Tone::Muted,
-            "my-drive can't show this account's state",
+            "Asya Drive can't show this account's state",
             "The background service is a newer version than this window. Close this window and \
              open it again."
                 .to_owned(),
@@ -290,7 +290,7 @@ fn signed_out(
             SIGN_IN,
             "You're signed out",
             format!(
-                "The saved sign-in for {email} belongs to a different account, so my-drive \
+                "The saved sign-in for {email} belongs to a different account, so Asya Drive \
                  stopped using it. Sign in to continue."
             ),
         ),
@@ -298,7 +298,7 @@ fn signed_out(
             secondary: Button::new(TRY_AGAIN, Action::CheckNow),
             ..row(
                 KEY,
-                "my-drive can't find your sign-in",
+                "Asya Drive can't find your sign-in",
                 format!(
                     "Your password store's default keyring has no sign-in for {email}. If you \
                      changed your default keyring, make the old one the default again and try \
@@ -310,10 +310,10 @@ fn signed_out(
             secondary: Button::new(COPY_REQUEST, Action::CopyRequest),
             ..row(
                 SHIELD,
-                "Your organisation has to approve my-drive",
+                "Your organisation has to approve Asya Drive",
                 format!(
-                    "{} now lets only approved apps reach work files, so my-drive can't reach \
-                     the files of {email}. Ask your IT administrator to approve my-drive, then \
+                    "{} now lets only approved apps reach work files, so Asya Drive can't reach \
+                     the files of {email}. Ask your IT administrator to approve Asya Drive, then \
                      sign in again.",
                     organisation.start
                 ),
@@ -334,10 +334,10 @@ fn signed_out(
         },
         (Some(StatusReason::PermissionsNotGranted), _) => row(
             SHIELD,
-            "my-drive lost permissions it needs",
+            "Asya Drive lost permissions it needs",
             format!(
-                "The sign-in for {email} no longer gives my-drive every permission it needs. \
-                 Sign in again and accept every permission my-drive asks for. If your \
+                "The sign-in for {email} no longer gives Asya Drive every permission it needs. \
+                 Sign in again and accept every permission Asya Drive asks for. If your \
                  organisation decides which permissions apps get, your IT administrator can \
                  grant them."
             ),
@@ -348,9 +348,9 @@ fn signed_out(
                 report: true,
                 ..row(
                     SHIELD,
-                    "Microsoft refused my-drive's sign-in",
+                    "Microsoft refused Asya Drive's sign-in",
                     format!(
-                        "Microsoft no longer accepts the sign-in my-drive uses for {email}. Sign \
+                        "Microsoft no longer accepts the sign-in Asya Drive uses for {email}. Sign \
                          in again; if that fails too, use a client ID of your own and report the \
                          problem."
                     ),
@@ -369,7 +369,7 @@ fn signed_out(
                 format!(
                     "{email} signs in with a client ID of your own, and Microsoft no longer \
                      accepts it: it may have been deleted or changed in the Microsoft Entra \
-                     admin center. Sign in with my-drive's built-in ID, or change the client ID."
+                     admin center. Sign in with Asya Drive's built-in ID, or change the client ID."
                 ),
             )
         },
@@ -377,7 +377,7 @@ fn signed_out(
         _ => row(
             SIGN_IN,
             "You're signed out",
-            format!("my-drive can't use the sign-in for {email} any more. Sign in to continue."),
+            format!("Asya Drive can't use the sign-in for {email} any more. Sign in to continue."),
         ),
     }
 }
@@ -420,7 +420,7 @@ pub fn administrator_request(client_id: Option<&str>, address: Option<&str>) -> 
         |(address, _)| format!("Approve it here: {address}"),
     );
     format!(
-        "Please approve the app my-drive{who} for our organisation. It syncs OneDrive files on \
+        "Please approve the app Asya Drive{who} for our organisation. It syncs OneDrive files on \
          Linux and asks for: read and write the user's files, read the user's profile, stay \
          signed in. {how}"
     )
@@ -455,7 +455,7 @@ pub fn storage(storage: Option<&AccountStorage>, checking: bool, clock: &dyn Clo
         Some(StorageError::Offline) => "You're offline.",
         Some(StorageError::Provider) => "Microsoft didn't answer.",
         Some(StorageError::Throttled) => {
-            "Microsoft asked my-drive to wait; it tries again by itself."
+            "Microsoft asked Asya Drive to wait; it tries again by itself."
         }
         _ => "",
     };
@@ -572,7 +572,7 @@ pub struct Purpose<'a> {
 pub fn failed_sign_in(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> SignInView {
     let row = failure_row(error, purpose, clock);
     let details = if error.details.trim().is_empty() {
-        format!("my-drive error: {}", error.code)
+        format!("Asya Drive error: {}", error.code)
     } else {
         error.details.clone()
     };
@@ -634,8 +634,8 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
             Some(StatusReason::NotRunning) => row(
                 KEY,
                 Tone::Warning,
-                "my-drive needs a password store",
-                "To keep you signed in, my-drive stores a key in your system's password store \
+                "Asya Drive needs a password store",
+                "To keep you signed in, Asya Drive stores a key in your system's password store \
                  (the Secret Service), and none is running. Install one of these, log out and \
                  back in, then try again: GNOME Keyring (gnome-keyring), KWallet (kwalletd6), or \
                  KeePassXC with its Secret Service integration turned on.",
@@ -644,7 +644,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 KEY,
                 Tone::Warning,
                 "Your password store can't take your sign-in safely",
-                "my-drive sends your sign-in to the password store only encrypted, and the one \
+                "Asya Drive sends your sign-in to the password store only encrypted, and the one \
                  running here doesn't accept that: other programs could read an unencrypted one \
                  on its way. Use a password store that does, such as GNOME Keyring, KWallet or \
                  KeePassXC, then try again.",
@@ -652,8 +652,8 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
             _ => row(
                 KEY,
                 Tone::Warning,
-                "my-drive couldn't use your password store",
-                "Your system's password store didn't answer as expected, so my-drive couldn't \
+                "Asya Drive couldn't use your password store",
+                "Your system's password store didn't answer as expected, so Asya Drive couldn't \
                  save your sign-in. Try again; if it keeps happening, log out and back in.",
             ),
         },
@@ -663,7 +663,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 KEY,
                 Tone::Warning,
                 "The keyring is still locked",
-                "my-drive can't save your sign-in until it is unlocked.",
+                "Asya Drive can't save your sign-in until it is unlocked.",
             )
         },
         codes::NO_KEYRING_OPEN => Failure {
@@ -672,14 +672,14 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 KEY,
                 Tone::Warning,
                 "No keyring is open",
-                "my-drive can't save your sign-in until your password store has a keyring open.",
+                "Asya Drive can't save your sign-in until your password store has a keyring open.",
             )
         },
         codes::NO_DEFAULT_KEYRING => row(
             KEY,
             Tone::Warning,
             "Choose a default keyring",
-            "my-drive saves your sign-in in your password store's default keyring, and none is \
+            "Asya Drive saves your sign-in in your password store's default keyring, and none is \
              set. In the app that manages your passwords, make one of your keyrings the default, \
              then try again.",
         ),
@@ -689,10 +689,10 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
             ..row(
                 SHIELD,
                 Tone::Warning,
-                "Your organisation has to approve my-drive",
+                "Your organisation has to approve Asya Drive",
                 &format!(
                     "{} lets only approved apps reach work files. Ask your IT administrator to \
-                     approve my-drive, or use a client ID of your own {}.",
+                     approve Asya Drive, or use a client ID of your own {}.",
                     organisation(error.organisation.as_deref()).start,
                     if purpose.again.is_some() {
                         "in Settings › Accounts"
@@ -740,7 +740,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 Tone::Muted,
                 "This account is already added",
                 &purpose.added.map_or_else(
-                    || "my-drive already has this account.".to_owned(),
+                    || "Asya Drive already has this account.".to_owned(),
                     |email| format!("{} is already added.", isolated(email)),
                 ),
             )
@@ -777,9 +777,9 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
         codes::THROTTLED => row(
             "clock",
             Tone::Muted,
-            "Microsoft asked my-drive to wait",
+            "Microsoft asked Asya Drive to wait",
             &format!(
-                "Microsoft is handling too many requests and asked my-drive to wait before \
+                "Microsoft is handling too many requests and asked Asya Drive to wait before \
                  signing in. {}",
                 error.retry_at.map_or_else(
                     || "Try again in a few minutes.".to_owned(),
@@ -792,10 +792,10 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
             ..row(
                 SHIELD,
                 Tone::Warning,
-                "my-drive didn't get the permissions it needs",
+                "Asya Drive didn't get the permissions it needs",
                 &format!(
                     "The sign-in finished without permission to {}. Try again and accept every \
-                     permission my-drive asks for. If your organisation decides which \
+                     permission Asya Drive asks for. If your organisation decides which \
                      permissions apps get, your IT administrator can grant them.",
                     missing_permissions(error.missing.as_deref().unwrap_or_default())
                 ),
@@ -808,7 +808,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 CIRCLE,
                 Tone::Danger,
                 "Sign-in didn't work",
-                "Microsoft's answer wasn't what my-drive expected. Try again; if it happens \
+                "Microsoft's answer wasn't what Asya Drive expected. Try again; if it happens \
                  again, copy the details and report the problem.",
             )
         },
@@ -835,15 +835,15 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
         TOO_MANY_ACCOUNTS => row(
             TRIANGLE,
             Tone::Warning,
-            "my-drive can't add more accounts",
-            "my-drive keeps at most 1,000 accounts, and that many are added. Sign out of one you \
+            "Asya Drive can't add more accounts",
+            "Asya Drive keeps at most 1,000 accounts, and that many are added. Sign out of one you \
              no longer use, then try again.",
         ),
         TOO_MANY_SIGN_INS => row(
             SIGN_IN,
             Tone::Muted,
             "Too many sign-ins at once",
-            "Other my-drive windows or the command line are signing in right now. Finish or \
+            "Other Asya Drive windows or the command line are signing in right now. Finish or \
              cancel one of those sign-ins, then try again.",
         ),
         BUSY => row(
@@ -855,7 +855,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                     .again
                     .map_or_else(|| "The account".to_owned(), |(name, _)| isolated(name))
             ),
-            "Another my-drive window or the command line is signing in to this account or \
+            "Another Asya Drive window or the command line is signing in to this account or \
              signing out of it. Finish or cancel it there, then try again.",
         ),
         _ => Failure {
@@ -864,7 +864,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 CIRCLE,
                 Tone::Danger,
                 "Sign-in didn't work",
-                "my-drive ran into a problem it can't describe here. The details below say what \
+                "Asya Drive ran into a problem it can't describe here. The details below say what \
                  it was.",
             )
         },
@@ -915,7 +915,7 @@ pub fn sign_out_details(result: SignOutResult, reason: Option<StatusReason>) -> 
         }
         _ => "",
     };
-    format!("my-drive error: {code}{reason}")
+    format!("Asya Drive error: {code}{reason}")
 }
 
 /// What Settings says under a Name field whose text was not taken (DESIGN §9.4); empty when it
@@ -929,7 +929,7 @@ pub fn rename(result: RenameResult) -> &'static str {
         RenameResult::ForbiddenCharacter => {
             "A name can't contain control or text-direction characters."
         }
-        RenameResult::Unknown => "my-drive can't use this name.",
+        RenameResult::Unknown => "Asya Drive can't use this name.",
     }
 }
 
@@ -979,7 +979,7 @@ mod tests {
 
     fn with_details() -> AccountProblem {
         AccountProblem {
-            details: Some("my-drive error: x\nAADSTS1".to_owned()),
+            details: Some("Asya Drive error: x\nAADSTS1".to_owned()),
             ..AccountProblem::default()
         }
     }
@@ -1017,7 +1017,7 @@ mod tests {
                 true,
                 "key-round",
                 Tone::Warning,
-                "my-drive can't reach your password store",
+                "Asya Drive can't reach your password store",
                 "",
                 "Try again",
             ),
@@ -1027,7 +1027,7 @@ mod tests {
                 true,
                 "key-round",
                 Tone::Warning,
-                "my-drive can't reach your password store",
+                "Asya Drive can't reach your password store",
                 "",
                 "Try again",
             ),
@@ -1037,7 +1037,7 @@ mod tests {
                 true,
                 "key-round",
                 Tone::Warning,
-                "my-drive can't use your password store",
+                "Asya Drive can't use your password store",
                 "",
                 "Try again",
             ),
@@ -1047,7 +1047,7 @@ mod tests {
                 true,
                 "key-round",
                 Tone::Warning,
-                "my-drive can't find your keyring",
+                "Asya Drive can't find your keyring",
                 "",
                 "Try again",
             ),
@@ -1077,7 +1077,7 @@ mod tests {
                 true,
                 "key-round",
                 Tone::Warning,
-                "my-drive can't find your sign-in",
+                "Asya Drive can't find your sign-in",
                 "Try again",
                 "Sign in",
             ),
@@ -1087,7 +1087,7 @@ mod tests {
                 true,
                 "shield-exclamation-point",
                 Tone::Warning,
-                "Your organisation has to approve my-drive",
+                "Your organisation has to approve Asya Drive",
                 "Copy a request for your administrator",
                 "Sign in",
             ),
@@ -1107,7 +1107,7 @@ mod tests {
                 true,
                 "shield-exclamation-point",
                 Tone::Warning,
-                "my-drive lost permissions it needs",
+                "Asya Drive lost permissions it needs",
                 "",
                 "Sign in",
             ),
@@ -1127,7 +1127,7 @@ mod tests {
                 true,
                 "shield-exclamation-point",
                 Tone::Warning,
-                "Microsoft refused my-drive's sign-in",
+                "Microsoft refused Asya Drive's sign-in",
                 "Use your own client ID…",
                 "Sign in",
             ),
@@ -1378,7 +1378,7 @@ mod tests {
     fn failure(code: &str) -> SignInError {
         SignInError {
             code: code.to_owned(),
-            details: format!("my-drive error: {code}\nmore"),
+            details: format!("Asya Drive error: {code}\nmore"),
             ..SignInError::default()
         }
     }
@@ -1395,7 +1395,7 @@ mod tests {
         let cases = [
             (
                 "no_secret_store",
-                "my-drive couldn't use your password store",
+                "Asya Drive couldn't use your password store",
                 "key-round",
                 Tone::Warning,
                 "",
@@ -1427,7 +1427,7 @@ mod tests {
             ),
             (
                 "admin_consent_required",
-                "Your organisation has to approve my-drive",
+                "Your organisation has to approve Asya Drive",
                 "shield-exclamation-point",
                 Tone::Warning,
                 "Copy a request for your administrator",
@@ -1483,7 +1483,7 @@ mod tests {
             ),
             (
                 "throttled",
-                "Microsoft asked my-drive to wait",
+                "Microsoft asked Asya Drive to wait",
                 "clock",
                 Tone::Muted,
                 "",
@@ -1491,7 +1491,7 @@ mod tests {
             ),
             (
                 "permissions_not_granted",
-                "my-drive didn't get the permissions it needs",
+                "Asya Drive didn't get the permissions it needs",
                 "shield-exclamation-point",
                 Tone::Warning,
                 "Copy details",
@@ -1523,7 +1523,7 @@ mod tests {
             ),
             (
                 "too_many_accounts",
-                "my-drive can't add more accounts",
+                "Asya Drive can't add more accounts",
                 "triangle-exclamation-point",
                 Tone::Warning,
                 "",
@@ -1554,7 +1554,7 @@ mod tests {
             assert_eq!(view.secondary.text, secondary, "{code}");
             assert_eq!(view.primary.text, "Try again", "{code}");
             assert_eq!(view.report, report, "{code}");
-            assert_eq!(view.details, format!("my-drive error: {code}\nmore"));
+            assert_eq!(view.details, format!("Asya Drive error: {code}\nmore"));
             let advanced = matches!(code, "admin_consent_required" | "blocked_by_policy");
             assert_eq!(view.advanced, advanced, "{code}");
             let dismissed = matches!(code, "keyring_still_locked" | "no_keyring_open");
@@ -1578,13 +1578,13 @@ mod tests {
         };
         assert_eq!(
             body(Some(StatusReason::NotRunning)),
-            "my-drive needs a password store"
+            "Asya Drive needs a password store"
         );
         assert_eq!(
             body(Some(StatusReason::NoEncryption)),
             "Your password store can't take your sign-in safely"
         );
-        assert_eq!(body(None), "my-drive couldn't use your password store");
+        assert_eq!(body(None), "Asya Drive couldn't use your password store");
     }
 
     #[test]
@@ -1664,7 +1664,7 @@ mod tests {
         };
         assert_eq!(
             failed_sign_in(&error, ADDING, &clock()).details,
-            "my-drive error: odd\\u{202E}"
+            "Asya Drive error: odd\\u{202E}"
         );
     }
 
@@ -1686,7 +1686,7 @@ mod tests {
         assert_eq!(
             administrator_request(Some(CLIENT), Some(&good)),
             format!(
-                "Please approve the app my-drive (client ID {CLIENT}) for our organisation. It \
+                "Please approve the app Asya Drive (client ID {CLIENT}) for our organisation. It \
                  syncs OneDrive files on Linux and asks for: read and write the user's files, \
                  read the user's profile, stay signed in. Approve it here: {good}"
             )
@@ -1728,11 +1728,11 @@ mod tests {
         assert_eq!(undeletable(Result::Failed, None), None);
         assert_eq!(
             sign_out_details(Result::NoSecretStore, Some(StatusReason::NotRunning)),
-            "my-drive error: no_secret_store\nReason: not_running"
+            "Asya Drive error: no_secret_store\nReason: not_running"
         );
         assert_eq!(
             sign_out_details(Result::KeyringStillLocked, None),
-            "my-drive error: keyring_still_locked"
+            "Asya Drive error: keyring_still_locked"
         );
     }
 

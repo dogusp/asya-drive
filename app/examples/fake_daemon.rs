@@ -7,7 +7,7 @@
 //! prints the calls the window made, `view` what it last said it shows. It ends with its input.
 //!
 //! An example, so no package holds it: it is built with
-//! `cargo build -p my-drive --example fake_daemon`.
+//! `cargo build -p asya-drive --example fake_daemon`.
 
 #![allow(
     clippy::print_stdout,

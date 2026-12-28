@@ -2,7 +2,7 @@
 // rectangle, which must have `radiusDialog`.
 import QtQuick
 import QtQuick.Effects
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 MultiEffect {
     z: -1

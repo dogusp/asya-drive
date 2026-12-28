@@ -140,7 +140,7 @@ impl Portal {
                 "the system's random number generator failed".to_owned(),
             ))
         })?;
-        let token = format!("my_drive_{token}");
+        let token = format!("asya_drive_{token}");
         let expected = self.request_path(&token).map_err(bus_error)?;
         options.insert("handle_token", Variant::from(token));
         // Subscribe before asking, so the response cannot come first (the portal's own

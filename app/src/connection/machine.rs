@@ -6,7 +6,7 @@
 //!
 //! - the daemon is **activated once**, when the window starts (the first [`Effect::Activate`]
 //!   follows a successful [`Input::Connected`]), and afterwards **only when the user asks**
-//!   ([`Input::StartRequested`] on the "my-drive stopped" page);
+//!   ([`Input::StartRequested`] on the "Asya Drive stopped" page);
 //! - everything else reads without activation ([`Effect::ReadVersion`] is sent with the bus's
 //!   "no auto-start" flag);
 //! - when the daemon's name loses its owner the window shows [`Phase::Stopped`], and leaves it
@@ -26,7 +26,7 @@
 //! to [`crate::text::OUTSIDE_TEXT_LIMIT`] characters and escaped for display (DESIGN §14)
 //! before it is stored, by [`Problem`]'s constructors and here.
 
-pub(crate) use my_drive_ipc::Started;
+pub(crate) use asya_drive_ipc::Started;
 
 use crate::text::{escape_for_display, from_outside, is_valid_version};
 
@@ -37,13 +37,13 @@ pub enum Phase {
     Connecting,
     /// The daemon runs and answered; its version is known.
     Running,
-    /// The daemon is not running: the "my-drive stopped" page with **Start again**.
+    /// The daemon is not running: the "Asya Drive stopped" page with **Start again**.
     Stopped,
     /// The user pressed **Start again** and the bus is starting the daemon.
     Starting,
     /// The session bus cannot be reached at all; **Try again** connects again.
     NoBus,
-    /// The daemon owns its name but does not answer: "my-drive isn't answering", with **Try
+    /// The daemon owns its name but does not answer: "Asya Drive isn't answering", with **Try
     /// again**, which asks again without starting anything.
     NotAnswering,
     /// "Not our service" (DESIGN §4.5): a program owns the daemon's name but failed the owner
@@ -174,13 +174,13 @@ impl Problem {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Distrust {
-    /// It runs in another unit than `my-drived.service` (a terminal's scope, a transient unit),
+    /// It runs in another unit than `asya-drived.service` (a terminal's scope, a transient unit),
     /// in none, from a unit without a file, in a unit unloaded while it was checked, or as
     /// another user.
-    #[error("It wasn't started by your session's systemd as my-drived.service.")]
+    #[error("It wasn't started by your session's systemd as asya-drived.service.")]
     NotOurUnit,
-    /// It runs inside `my-drived.service` but is not the unit's main process.
-    #[error("It runs inside my-drived.service but isn't the service's own program.")]
+    /// It runs inside `asya-drived.service` but is not the unit's main process.
+    #[error("It runs inside asya-drived.service but isn't the service's own program.")]
     NotMainProcess,
     /// The first unit file or drop-in that failed, as systemd named it.
     #[error(
@@ -189,46 +189,46 @@ pub enum Distrust {
         isolate(.0)
     )]
     UntrustedFile(String),
-    /// `my-drived.service` is not active (stopping, reloading, failed): most often our own
+    /// `asya-drived.service` is not active (stopping, reloading, failed): most often our own
     /// daemon on its way out. Its `ActiveState`, as systemd named it.
     #[error(
-        "my-drived.service isn't running right now (systemd says {}), so my-drive can't check it.",
+        "asya-drived.service isn't running right now (systemd says {}), so Asya Drive can't check it.",
         isolate(.0)
     )]
     NotActive(String),
     /// No systemd user manager answers on the session bus.
-    #[error("This session has no systemd user manager, so my-drive can't check it.")]
+    #[error("This session has no systemd user manager, so Asya Drive can't check it.")]
     NoSystemd,
     /// The user manager is older than systemd 253 (no `GetUnitByPIDFD`).
-    #[error("Your systemd is older than version 253, so my-drive can't check it.")]
+    #[error("Your systemd is older than version 253, so Asya Drive can't check it.")]
     OldSystemd,
     /// The program that answers as the session's systemd is not the user manager the system
     /// started.
     #[error(
         "The program answering as your session's systemd isn't the one your system started, so \
-         my-drive can't trust its answers."
+         Asya Drive can't trust its answers."
     )]
     ManagerNotVouched,
     /// The bus gives no pidfd for the owner or the user manager.
     #[error(
         "Your session's message bus can't name the program safely (that needs dbus 1.15.8 or \
-         dbus-broker 34, and Linux 6.5), so my-drive can't check it."
+         dbus-broker 34, and Linux 6.5), so Asya Drive can't check it."
     )]
     NoProcessFd,
     /// The check did not finish within its bound.
     #[error("The check didn't finish in time: systemd or the message bus didn't answer.")]
     TimedOut,
     /// The system bus could not be reached or failed a question: its error.
-    #[error("my-drive couldn't ask the system's message bus: {}", isolate(.0))]
+    #[error("Asya Drive couldn't ask the system's message bus: {}", isolate(.0))]
     SystemBus(String),
     /// The checked owner was checked on another connection to the bus.
     #[error(
-        "my-drive couldn't check it: the check was made on another connection to the message bus."
+        "Asya Drive couldn't check it: the check was made on another connection to the message bus."
     )]
     OtherBus,
     /// The check itself failed otherwise: the session bus's or systemd's error, the check's
     /// own, or the text of a reason added later.
-    #[error("my-drive couldn't check it: {}", isolate(.0))]
+    #[error("Asya Drive couldn't check it: {}", isolate(.0))]
     CouldNotCheck(String),
 }
 
@@ -247,11 +247,11 @@ impl Body {
     pub const fn text(self) -> &'static str {
         match self {
             Self::Isnt => {
-                "The program answering in its place isn't the my-drive service installed on \
+                "The program answering in its place isn't the Asya Drive service installed on \
                  this system, so this window sends it nothing: no sign-in, no settings."
             }
             Self::CouldNotMakeSure => {
-                "my-drive couldn't make sure the program answering in its place is the my-drive \
+                "Asya Drive couldn't make sure the program answering in its place is the Asya Drive \
                  service installed on this system, so this window sends it nothing: no sign-in, \
                  no settings."
             }
@@ -1167,7 +1167,7 @@ mod tests {
     }
 
     /// The bus refused the activation, or could not start the daemon: with nobody owning the
-    /// name nothing says a daemon runs, so the page is "my-drive stopped", with the bus's
+    /// name nothing says a daemon runs, so the page is "Asya Drive stopped", with the bus's
     /// reason.
     #[test]
     fn an_activation_the_bus_refused_is_stopped_with_the_reason() {
@@ -1287,27 +1287,27 @@ mod tests {
         // DESIGN §4.5's detail lines of the Not our service page.
         assert_eq!(
             Problem::NotOurs(Distrust::NotOurUnit).to_string(),
-            "It wasn't started by your session's systemd as my-drived.service."
+            "It wasn't started by your session's systemd as asya-drived.service."
         );
         assert_eq!(
             Problem::NotOurs(Distrust::untrusted_file(
-                "/home/user/.config/systemd/user/my-drived.service"
+                "/home/user/.config/systemd/user/asya-drived.service"
             ))
             .to_string(),
             "Its service file isn't one your system installed, or someone other than root can \
-             change it: \u{2068}/home/user/.config/systemd/user/my-drived.service\u{2069}."
+             change it: \u{2068}/home/user/.config/systemd/user/asya-drived.service\u{2069}."
         );
         assert_eq!(
             Problem::NotOurs(Distrust::NoSystemd).to_string(),
-            "This session has no systemd user manager, so my-drive can't check it."
+            "This session has no systemd user manager, so Asya Drive can't check it."
         );
         assert_eq!(
             Problem::NotOurs(Distrust::OldSystemd).to_string(),
-            "Your systemd is older than version 253, so my-drive can't check it."
+            "Your systemd is older than version 253, so Asya Drive can't check it."
         );
         assert_eq!(
             Problem::NotOurs(Distrust::could_not_check("timed out\n")).to_string(),
-            "my-drive couldn't check it: \u{2068}timed out\\u{000A}\u{2069}"
+            "Asya Drive couldn't check it: \u{2068}timed out\\u{000A}\u{2069}"
         );
         // A detail standing alone is escaped, not isolated.
         assert_eq!(
@@ -1418,12 +1418,12 @@ mod tests {
     fn the_two_bodies_read_as_designed() {
         assert_eq!(
             Body::Isnt.text(),
-            "The program answering in its place isn't the my-drive service installed on this \
+            "The program answering in its place isn't the Asya Drive service installed on this \
              system, so this window sends it nothing: no sign-in, no settings."
         );
         assert_eq!(
             Body::CouldNotMakeSure.text(),
-            "my-drive couldn't make sure the program answering in its place is the my-drive \
+            "Asya Drive couldn't make sure the program answering in its place is the Asya Drive \
              service installed on this system, so this window sends it nothing: no sign-in, no \
              settings."
         );

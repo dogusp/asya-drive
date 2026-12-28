@@ -1,4 +1,4 @@
-use my_drive_ipc::types::{AccountKind, StorageError, StorageLevel};
+use asya_drive_ipc::types::{AccountKind, StorageError, StorageLevel};
 use proptest::prelude::*;
 
 use super::*;
@@ -258,7 +258,7 @@ fn a_list_that_cannot_be_loaded_never_shows_welcome() {
     }
     let copied = machine.handle(Input::Act(Action::CopyDetails));
     assert!(matches!(&copied[..], [Effect::Copy(text)]
-        if text.starts_with("my-drive error: accounts_unavailable\naccounts.toml")));
+        if text.starts_with("Asya Drive error: accounts_unavailable\naccounts.toml")));
 
     // Try again asks once, and says it is busy; a second failure ends that.
     let again = machine.handle(Input::Act(Action::LoadAccounts));
@@ -379,11 +379,11 @@ fn a_state_change_reaches_the_sidebar_and_the_header() {
         view.account.title, "Not syncing yet",
         "another account shows"
     );
-    daemon.problem.details = Some("my-drive error: ended".to_owned());
+    daemon.problem.details = Some("Asya Drive error: ended".to_owned());
     daemon.input(Input::Show(id(2)));
     let view = daemon.view();
     assert_eq!(view.account.title, "You're signed out");
-    assert_eq!(view.account.details, "my-drive error: ended");
+    assert_eq!(view.account.details, "Asya Drive error: ended");
     // Signed in again elsewhere: the old details leave with the old state.
     daemon.accounts[1].state = AccountState::SetupNotFinished;
     daemon.reason = None;
@@ -602,7 +602,7 @@ fn every_refusal_to_start_has_its_row() {
     for (error, title) in [
         (
             DaemonError::TooManyAccounts("m".to_owned()),
-            "my-drive can't add more accounts",
+            "Asya Drive can't add more accounts",
         ),
         (
             DaemonError::TooManySignIns("m".to_owned()),
@@ -1137,7 +1137,7 @@ fn a_name_is_checked_before_it_is_sent() {
     daemon.refuse(DaemonError::Failed(String::new()));
     assert_eq!(
         daemon.view().rows[0].name_error,
-        "my-drive couldn't save the name. Try again."
+        "Asya Drive couldn't save the name. Try again."
     );
 }
 
@@ -1321,7 +1321,7 @@ fn a_refused_name_never_takes_the_place_of_an_open_dialog() {
     assert_eq!(view.dialog.kind, DialogKind::SignOut);
     assert_eq!(
         view.rows[0].name_error,
-        "my-drive couldn't save the name. Try again."
+        "Asya Drive couldn't save the name. Try again."
     );
 }
 

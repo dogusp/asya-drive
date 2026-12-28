@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-qml-tests"
-description = "The QML tests of the my-drive window, run by Qt Quick Test"
+name = "asya-drive-qml-tests"
+description = "The QML tests of the Asya Drive window, run by Qt Quick Test"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ authors.workspace = true
 publish.workspace = true
 
 # A crate of its own so that Qt Quick Test is linked into the test runner only, never into the
-# `my-drive` binary.
+# `asya-drive` binary.
 
 [lib]
 path = "src/lib.rs"
@@ -26,15 +26,15 @@ cxx.workspace = true
 cxx-qt.workspace = true
 cxx-qt-lib.workspace = true
 # The window accepts the fake daemon of the tests' private bus, which no systemd vouches for.
-my-drive = { workspace = true, features = ["dev-unchecked-daemon"] }
-my-drive-ipc = { workspace = true, features = ["test-support"] }
+asya-drive = { workspace = true, features = ["dev-unchecked-daemon"] }
+asya-drive-ipc = { workspace = true, features = ["test-support"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
 zbus.workspace = true
 
 [dev-dependencies]
-my-drive-log.workspace = true
-my-drive-test-bus.workspace = true
+asya-drive-log.workspace = true
+asya-drive-test-bus.workspace = true
 tempfile.workspace = true
 
 [build-dependencies]

@@ -22,7 +22,7 @@ use std::{
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
 /// The QML module's URI; the window loads `App` from it.
-const URI: &str = "io.github.dogusp.MyDrive";
+const URI: &str = "io.github.dogusp.AsyaDrive";
 
 /// Every QML file of the module. A file whose name starts with a capital letter is a type of
 /// the module, named after the file.
@@ -80,7 +80,7 @@ const QML: &[&str] = &[
 /// Singletons of the module.
 const QML_SINGLETONS: &[&str] = &["qml/Theme.qml"];
 
-/// Files bundled as resources under the module's prefix (`qrc:/qt/qml/io/github/dogusp/MyDrive/`).
+/// Files bundled as resources under the module's prefix (`qrc:/qt/qml/io/github/dogusp/AsyaDrive/`).
 const RESOURCES: &[&str] = &[
     "resources/fonts/Inter-Regular.ttf",
     "resources/fonts/Inter-SemiBold.ttf",
@@ -195,7 +195,7 @@ fn wayland_protocols(out: &Path) {
         );
         // For the test that the README records the same hash.
         let variable = protocol.to_uppercase().replace('-', "_");
-        println!("cargo::rustc-env=MY_DRIVE_PROTOCOL_SHA256_{variable}={recorded}");
+        println!("cargo::rustc-env=ASYA_DRIVE_PROTOCOL_SHA256_{variable}={recorded}");
         for (kind, file) in [
             ("client-header", format!("{protocol}-client-protocol.h")),
             ("private-code", format!("{protocol}-protocol.c")),
@@ -215,7 +215,7 @@ fn wayland_protocols(out: &Path) {
         }
         code.file(out.join(format!("{protocol}-protocol.c")));
     }
-    code.warnings(true).compile("my-drive-wayland-protocols");
+    code.warnings(true).compile("asya-drive-wayland-protocols");
     println!("cargo::rustc-link-lib=wayland-client");
 }
 

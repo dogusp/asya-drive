@@ -26,7 +26,7 @@
 //! names are never reused on a bus, so the window may call that name without checking again
 //! until the name's owner changes.
 //!
-//! A daemon started by hand at a terminal (`target/debug/my-drived`) runs in the terminal's
+//! A daemon started by hand at a terminal (`target/debug/asya-drived`) runs in the terminal's
 //! scope, not in [`UNIT`], and is refused. Development builds alone have a way around that,
 //! [`OwnerCheck::for_this_program`] with [`DEVELOPMENT_VARIABLE`]: it exists only in a debug
 //! build made with the `dev-unchecked-daemon` feature.
@@ -48,13 +48,13 @@ use zbus::{
 use crate::{BUS_NAME, error::error_name};
 
 /// The systemd user unit the daemon must run in, as packages install it.
-pub const UNIT: &str = "my-drived.service";
+pub const UNIT: &str = "asya-drived.service";
 
 /// Set to `1` in the window's or the CLI's environment to accept a daemon without checking its
 /// unit: one started by hand from a build tree. Only a debug build made with the
 /// `dev-unchecked-daemon` feature reads it; every other build ignores it and says so in its
 /// log. See [`OwnerCheck::for_this_program`].
-pub const DEVELOPMENT_VARIABLE: &str = "MY_DRIVE_DEV_UNCHECKED_DAEMON";
+pub const DEVELOPMENT_VARIABLE: &str = "ASYA_DRIVE_DEV_UNCHECKED_DAEMON";
 
 /// The name of systemd's managers, the user's on the session bus and the system's on the
 /// system bus.
@@ -190,7 +190,7 @@ impl CheckedOwner {
 #[non_exhaustive]
 pub enum OwnerError {
     /// Nobody owns the name (any more), or its process is gone.
-    #[error("the my-drive daemon is not running")]
+    #[error("the Asya Drive daemon is not running")]
     NotRunning,
     /// The bus failed a question about the owner.
     #[error("the session bus did not say who owns the daemon's name")]

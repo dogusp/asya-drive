@@ -12,11 +12,11 @@ mod support;
 
 use std::time::Duration;
 
-use my_drive::{
+use asya_drive::{
     appearance::{Appearance, Desktop, Scheme, Watch},
     connection::Bus,
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use support::fake_portal::FakePortal;
 use tokio::sync::mpsc;
 

@@ -59,8 +59,8 @@ pub struct Trashed {
     pub name: OsString,
     /// What it is.
     pub item: Item,
-    /// How many bytes its files hold. my-drive puts every replaced version in the trash and never
-    /// empties it, so the sum of these is what the window shows as "in the trash by my-drive".
+    /// How many bytes its files hold. Asya Drive puts every replaced version in the trash and never
+    /// empties it, so the sum of these is what the window shows as "in the trash by Asya Drive".
     pub bytes: u64,
     /// Whether it is as the caller expected. If not, it was changed at the last moment and could
     /// not be put back, because something else had its name by then.

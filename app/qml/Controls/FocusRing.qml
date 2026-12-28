@@ -1,7 +1,7 @@
 // The visible focus ring (DESIGN §3.3 `focusRing`): `accent`, outside the control, shown while
 // the control has keyboard focus. Put it inside the control's background and set `target`.
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Rectangle {
     id: ring

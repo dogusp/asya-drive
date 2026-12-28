@@ -2,7 +2,7 @@
 // the keyboard.
 import QtQuick
 import QtTest
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 TestCase {
     id: testCase
@@ -106,10 +106,10 @@ TestCase {
     function test_the_stopped_page_says_what_happened_and_offers_start_again() {
         const page = createTemporaryObject(stoppedComponent, testCase)
         const shown = texts(page)
-        verify(shown.indexOf("my-drive stopped") >= 0, shown)
-        verify(shown.indexOf("The part of my-drive that syncs in the background isn't running, "
+        verify(shown.indexOf("Asya Drive stopped") >= 0, shown)
+        verify(shown.indexOf("The part of Asya Drive that syncs in the background isn't running, "
                              + "so nothing is syncing.") >= 0, shown)
-        compare(page.Accessible.name, "my-drive stopped")
+        compare(page.Accessible.name, "Asya Drive stopped")
         // The window gives the page focus (Main.qml); the page hands it to its action.
         page.forceActiveFocus()
         const button = findChild(page, "startAgain")
@@ -152,19 +152,19 @@ TestCase {
 
     function test_connecting_says_so() {
         const page = createTemporaryObject(connectingComponent, testCase)
-        verify(texts(page).indexOf("Connecting to my-drive…") >= 0)
-        compare(page.Accessible.name, "Connecting to my-drive…")
+        verify(texts(page).indexOf("Connecting to Asya Drive…") >= 0)
+        compare(page.Accessible.name, "Connecting to Asya Drive…")
     }
 
     // At the smallest window everything fits inside the page, centred, and nothing is cut off.
     function test_pages_fit_the_smallest_window_data() {
         return [
-            { tag: "stopped", component: stoppedComponent, text: "my-drive stopped" },
-            { tag: "no bus", component: noBusComponent, text: "my-drive can't be reached" },
+            { tag: "stopped", component: stoppedComponent, text: "Asya Drive stopped" },
+            { tag: "no bus", component: noBusComponent, text: "Asya Drive can't be reached" },
             { tag: "not answering", component: notAnsweringComponent,
-              text: "my-drive isn't answering" },
+              text: "Asya Drive isn't answering" },
             { tag: "not our service", component: notOurServiceComponent,
-              text: "my-drive can't trust its background service" }
+              text: "Asya Drive can't trust its background service" }
         ]
     }
 
@@ -203,8 +203,8 @@ TestCase {
         const page = createTemporaryObject(notAnsweringComponent, testCase,
                                            { detail: "It didn't answer in time." })
         const shown = texts(page)
-        verify(shown.indexOf("my-drive isn't answering") >= 0, shown)
-        verify(shown.indexOf("The part of my-drive that syncs in the background is running but "
+        verify(shown.indexOf("Asya Drive isn't answering") >= 0, shown)
+        verify(shown.indexOf("The part of Asya Drive that syncs in the background is running but "
                              + "doesn't answer.") >= 0, shown)
         verify(shown.indexOf("It didn't answer in time.") >= 0, shown)
         page.forceActiveFocus()
@@ -220,11 +220,11 @@ TestCase {
     }
 
     // The two bodies of the Not our service page, as DaemonStatus gives them (DESIGN §4.5).
-    readonly property string bodyIsnt: "The program answering in its place isn't the my-drive "
+    readonly property string bodyIsnt: "The program answering in its place isn't the Asya Drive "
         + "service installed on this system, so this window sends it nothing: no sign-in, no "
         + "settings."
-    readonly property string bodyCouldNotMakeSure: "my-drive couldn't make sure the program "
-        + "answering in its place is the my-drive service installed on this system, so this "
+    readonly property string bodyCouldNotMakeSure: "Asya Drive couldn't make sure the program "
+        + "answering in its place is the Asya Drive service installed on this system, so this "
         + "window sends it nothing: no sign-in, no settings."
 
     // DESIGN §4.5: the owner of the daemon's name failed the owner check. The page says so,
@@ -235,10 +235,10 @@ TestCase {
             { tag: "proved not ours (A)", body: bodyIsnt,
               detail: "Its service file isn't one your system installed, or someone other than "
                       + "root can change it: "
-                      + "\u2068/home/user/.config/systemd/user/my-drived.service\u2069." },
+                      + "\u2068/home/user/.config/systemd/user/asya-drived.service\u2069." },
             { tag: "could not check (B)", body: bodyCouldNotMakeSure,
-              detail: "my-drived.service isn't running right now (systemd says "
-                      + "\u2068deactivating\u2069), so my-drive can't check it." }
+              detail: "asya-drived.service isn't running right now (systemd says "
+                      + "\u2068deactivating\u2069), so Asya Drive can't check it." }
         ]
     }
 
@@ -246,15 +246,15 @@ TestCase {
         const page = createTemporaryObject(notOurServiceComponent, testCase,
                                            { body: data.body, detail: data.detail })
         const shown = texts(page)
-        verify(shown.indexOf("my-drive can't trust its background service") >= 0, shown)
+        verify(shown.indexOf("Asya Drive can't trust its background service") >= 0, shown)
         verify(shown.indexOf(data.body) >= 0, shown)
         verify(shown.indexOf(data.detail) >= 0, shown)
         // Only the body it was given: never both.
         const other = data.body === bodyIsnt ? bodyCouldNotMakeSure : bodyIsnt
         verify(shown.indexOf(other) < 0, shown)
-        compare(page.Accessible.name, "my-drive can't trust its background service")
+        compare(page.Accessible.name, "Asya Drive can't trust its background service")
         compare(page.Accessible.description, data.body + " " + data.detail)
-        compare(page.announcement, "my-drive can't trust its background service. " + data.detail)
+        compare(page.announcement, "Asya Drive can't trust its background service. " + data.detail)
         compare(page.iconName, "shield-exclamation-point")
         verify(IconSet.path(page.iconName).length > 0)
         page.forceActiveFocus()
@@ -275,10 +275,10 @@ TestCase {
     // A page without a detail line describes itself with its body alone.
     function test_the_description_is_the_body_without_a_detail() {
         const page = createTemporaryObject(stoppedComponent, testCase)
-        compare(page.Accessible.description, "The part of my-drive that syncs in the background "
+        compare(page.Accessible.description, "The part of Asya Drive that syncs in the background "
                                              + "isn't running, so nothing is syncing.")
         page.detail = "It started but stopped again right away."
-        compare(page.Accessible.description, "The part of my-drive that syncs in the background "
+        compare(page.Accessible.description, "The part of Asya Drive that syncs in the background "
                                              + "isn't running, so nothing is syncing. It started "
                                              + "but stopped again right away.")
     }
@@ -314,19 +314,19 @@ TestCase {
     // What a screen reader is told: the title, and the detail when there is one.
     function test_each_page_announces_its_title_and_detail() {
         const page = createTemporaryObject(stoppedComponent, testCase)
-        compare(page.announcement, "my-drive stopped")
+        compare(page.announcement, "Asya Drive stopped")
         page.detail = "It started but stopped again right away."
-        compare(page.announcement, "my-drive stopped. It started but stopped again right away.")
+        compare(page.announcement, "Asya Drive stopped. It started but stopped again right away.")
     }
 
     // The page is announced as it appears, with its detail.
     function test_a_page_is_announced_when_it_appears() {
         announcedOnShow = []
         createTemporaryObject(announcingStoppedComponent, testCase)
-        compare(announcedOnShow, ["my-drive stopped"])
+        compare(announcedOnShow, ["Asya Drive stopped"])
         createTemporaryObject(announcingNotAnsweringComponent, testCase)
-        compare(announcedOnShow, ["my-drive stopped",
-                                  "my-drive isn't answering. It didn't answer in time."])
+        compare(announcedOnShow, ["Asya Drive stopped",
+                                  "Asya Drive isn't answering. It didn't answer in time."])
     }
 
     // A new detail is announced; a detail and the end of the action that change together are
@@ -340,7 +340,7 @@ TestCase {
         announcements.wait(1000)
         compare(announcements.count, 1)
         compare(announcements.signalArguments[0][0],
-                "my-drive stopped. It couldn't be started: exited")
+                "Asya Drive stopped. It couldn't be started: exited")
         wait(50)
         compare(announcements.count, 1)
     }
@@ -359,7 +359,7 @@ TestCase {
         announcements.wait(1000)
         compare(announcements.count, 1)
         compare(announcements.signalArguments[0][0],
-                "my-drive isn't answering. It didn't answer in time.")
+                "Asya Drive isn't answering. It didn't answer in time.")
     }
 
     Component {
@@ -378,7 +378,7 @@ TestCase {
             accounts: versions
         })
         const label = findChild(page, "version")
-        compare(label.text, "my-drive 0.1.0-dev")
+        compare(label.text, "Asya Drive 0.1.0-dev")
         verify(!("tnum" in label.font.features), JSON.stringify(label.font.features))
         const plain = createTemporaryObject(plainLabelComponent, testCase, { text: "0.1.0-dev" })
         const tabular = createTemporaryObject(plainLabelComponent, testCase,

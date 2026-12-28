@@ -31,14 +31,14 @@ use std::{
     time::Duration,
 };
 
-use my_drive_local::{Places, Trash};
-use my_drive_onedrive::{Partial, QuickXorHash};
-use my_drive_state::{
+use asya_drive_local::{Places, Trash};
+use asya_drive_onedrive::{Partial, QuickXorHash};
+use asya_drive_state::{
     AccountKey, Answer, DeltaItem, DeltaLink, DeltaPage, DriveId, DriveKey, HashKind, ItemId,
     ItemKind, PageLink, RemoteEntry, RootKey, Store, Tombstone,
     fuzzing::{Crashed, Stop as StateStop, never_stopped, stop_after},
 };
-use my_drive_sync::Limits;
+use asya_drive_sync::Limits;
 use proptest::prelude::*;
 use tempfile::TempDir;
 use tokio::{
@@ -415,7 +415,7 @@ fn below(folder: &Path, found: &mut Vec<PathBuf>) {
 fn is_ours(path: &Path) -> bool {
     path.file_name()
         .and_then(OsStr::to_str)
-        .is_some_and(|name| name.starts_with(".my-drive"))
+        .is_some_and(|name| name.starts_with(".asya-drive"))
 }
 
 /// Without waiting for the engine, which may hold a lease on it.
@@ -625,7 +625,7 @@ struct World {
     script: Script,
     database: Arc<Database>,
     shared: Arc<Shared>,
-    decided: Vec<my_drive_sync::Decision>,
+    decided: Vec<asya_drive_sync::Decision>,
     drive: DriveKey,
     root: RootKey,
     now: Arc<Mutex<i64>>,
@@ -651,8 +651,8 @@ impl World {
             .unwrap();
         let path = dir.path().join("home/OneDrive");
         let places = places(dir.path());
-        let checked = my_drive_local::check(&path, &places, &[]).unwrap();
-        let bound = my_drive_local::bind(&checked.token, &checked.found, &places, &[]).unwrap();
+        let checked = asya_drive_local::check(&path, &places, &[]).unwrap();
+        let bound = asya_drive_local::bind(&checked.token, &checked.found, &places, &[]).unwrap();
         let mut store = Store::open(&dir.path().join("state"), &account(), None)
             .unwrap()
             .store;
@@ -1037,7 +1037,7 @@ impl World {
         if let Some(left) = paths.iter().find(|path| {
             path.file_name()
                 .and_then(OsStr::to_str)
-                .is_some_and(|name| name.starts_with(".my-drive-tmp"))
+                .is_some_and(|name| name.starts_with(".asya-drive-tmp"))
         }) {
             return Err(format!("{} was left behind", left.display()));
         }
@@ -1088,9 +1088,9 @@ impl World {
         Ok(())
     }
 
-    fn bound_id(&self) -> my_drive_local::RootId {
+    fn bound_id(&self) -> asya_drive_local::RootId {
         let root = self.database.store().sync_roots(self.drive).unwrap();
-        my_drive_local::RootId::from_bytes(root[0].mark.id)
+        asya_drive_local::RootId::from_bytes(root[0].mark.id)
     }
 
     /// At the step `after` from now, `event`.
@@ -1119,7 +1119,7 @@ impl World {
         let hook = Rc::new(hook);
         let ours = Rc::clone(&hook);
         crate::STEPS.set(Some(Box::new(move |what| ours(what))));
-        my_drive_local::on_step(move |what| {
+        asya_drive_local::on_step(move |what| {
             hook(what).map_err(|what| {
                 let code = match event {
                     Event::Refuses(code) => code,
@@ -1144,7 +1144,7 @@ enum Event {
 
 fn unhook() {
     crate::STEPS.set(None);
-    my_drive_local::no_hook();
+    asya_drive_local::no_hook();
     let _ = never_stopped();
 }
 
@@ -1210,7 +1210,7 @@ fn play(seed: u64) -> Result<(), String> {
     Err(format!("seed {seed}: {problem}\n{log}"))
 }
 
-/// `ENGINE_SEED=1234 cargo test -p my-drive-engine -- --ignored one_course --nocapture`.
+/// `ENGINE_SEED=1234 cargo test -p asya-drive-engine -- --ignored one_course --nocapture`.
 #[test]
 #[ignore = "plays the one course its environment names"]
 fn one_course() {

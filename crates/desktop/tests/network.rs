@@ -17,11 +17,11 @@ use std::{
     time::Duration,
 };
 
-use my_drive_desktop::{
+use asya_drive_desktop::{
     Surroundings, Unavailable,
     network::{Connectivity, Metered, Network, NetworkMonitor, NetworkState},
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use support::{Answer, Fake, member, refuse, reply, settle, until};
 use zbus::{Connection, Variant};
 

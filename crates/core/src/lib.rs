@@ -1,10 +1,10 @@
-//! The my-drive daemon's core (ARCHITECTURE §3, "the engine host"): its accounts, signing in and
+//! The Asya Drive daemon's core (ARCHITECTURE §3, "the engine host"): its accounts, signing in and
 //! out, checking each account's sign-in and storage, and the queue of sign-ins to delete. It
-//! takes commands through [`my_drive_ipc::Backend`], which the daemon's D-Bus object calls after
-//! checking the caller and the arguments, and sends [`my_drive_ipc::Event`]s out for the daemon
+//! takes commands through [`asya_drive_ipc::Backend`], which the daemon's D-Bus object calls after
+//! checking the caller and the arguments, and sends [`asya_drive_ipc::Event`]s out for the daemon
 //! to turn into signals. It holds no Qt and no bus object of its own.
 //!
-//! What it keeps between runs is the account file (`file`, `$XDG_STATE_HOME/my-drive/accounts.json`):
+//! What it keeps between runs is the account file (`file`, `$XDG_STATE_HOME/asya-drive/accounts.json`):
 //! never a token, which lives only in the Secret Service (ARCHITECTURE §8).
 //!
 //! # Tasks
@@ -43,7 +43,7 @@ mod waiting;
 
 use std::{sync::Arc, time::Duration};
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Backend, BoxFuture, DaemonError, Event,
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
@@ -52,8 +52,8 @@ use my_drive_ipc::{
         UnusableItemPage, WhenStoreUnreachable,
     },
 };
-use my_drive_onedrive::ClientId;
-use my_drive_secrets::Availability;
+use asya_drive_onedrive::ClientId;
+use asya_drive_secrets::Availability;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 use zbus::names::OwnedUniqueName;
@@ -219,7 +219,7 @@ impl Core {
         let watch = match pending.env.store.watch().await {
             Ok(watch) => Some(watch),
             Err(error) => {
-                warn!(error = %my_drive_log::chain(&error), "cannot watch the password store; only looking at it now and then");
+                warn!(error = %asya_drive_log::chain(&error), "cannot watch the password store; only looking at it now and then");
                 None
             }
         };
@@ -439,7 +439,7 @@ impl Running {
                     shared.user_acted();
                 }
                 Err(error) => {
-                    info!(error = %my_drive_log::chain(&error), "the keyring was not unlocked");
+                    info!(error = %asya_drive_log::chain(&error), "the keyring was not unlocked");
                 }
             }
             drop(work);
@@ -478,14 +478,14 @@ impl Running {
                 .count();
             if account.is_none() && state.accounts.len() + adding >= file::MAX_ACCOUNTS {
                 return Err(DaemonError::TooManyAccounts(format!(
-                    "my-drive keeps at most {} accounts; remove one first",
+                    "Asya Drive keeps at most {} accounts; remove one first",
                     file::MAX_ACCOUNTS
                 )));
             }
             // An addition cut short queues its sign-in for deletion, and there must be room.
             if account.is_none() && state.pending_deletions.len() >= file::MAX_QUEUED {
                 return Err(DaemonError::Failed(
-                    "the password store has not let my-drive delete thousands of sign-ins of \
+                    "the password store has not let Asya Drive delete thousands of sign-ins of \
                      removed accounts; no account can be added until it does"
                         .to_owned(),
                 ));
@@ -614,7 +614,7 @@ impl Running {
             });
             return Err(DaemonError::Failed(format!(
                 "cannot write the account file: {}",
-                my_drive_log::chain(&error)
+                asya_drive_log::chain(&error)
             )));
         }
         Ok(RenameResult::Ok)
@@ -774,7 +774,7 @@ impl Backend for Core {
                 Ok(running) => running.check_secret_store().await,
                 Err(_) => SecretStoreState {
                     state: SecretStoreAvailability::Missing,
-                    reason: Some(my_drive_ipc::types::StatusReason::NotAnswering),
+                    reason: Some(asya_drive_ipc::types::StatusReason::NotAnswering),
                 },
             }
         })

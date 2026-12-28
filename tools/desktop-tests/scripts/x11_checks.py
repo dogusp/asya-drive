@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Checks the my-drive window's X11 path under Xvfb and Openbox (DESIGN §4.1).
+"""Checks the Asya Drive window's X11 path under Xvfb and Openbox (DESIGN §4.1).
 
 Runs as the test user inside the X11 test container (x11.Containerfile), started by run.sh through
 entrypoint.sh on a fresh session bus. It starts Xvfb on :1 (1280×800) and Openbox, then runs the
@@ -51,10 +51,10 @@ from Xlib.ext import xtest
 
 DISPLAY = ":1"
 SCREEN = (1280, 800)
-WINDOW = "/opt/my-drive/bin/my-drive"
-FAKE_DAEMON = "/opt/my-drive/bin/fake_daemon"
+WINDOW = "/opt/asya-drive/bin/asya-drive"
+FAKE_DAEMON = "/opt/asya-drive/bin/fake_daemon"
 # A debug build accepts a daemon systemd does not vouch for with this set to 1.
-DEVELOPMENT_VARIABLE = "MY_DRIVE_DEV_UNCHECKED_DAEMON"
+DEVELOPMENT_VARIABLE = "ASYA_DRIVE_DEV_UNCHECKED_DAEMON"
 OUT = Path("/out/x11")
 STATE = Path.home() / ".local/state"
 TIMEOUT = 30.0
@@ -71,9 +71,9 @@ class CheckFailed(Exception):
 
 def refuse_outside_container() -> None:
     """Exits with status 2 unless this runs in the X11 test container started by run.sh."""
-    if not Path("/run/.containerenv").exists() or os.environ.get("MY_DRIVE_DESKTOP_TESTS") != "1":
+    if not Path("/run/.containerenv").exists() or os.environ.get("ASYA_DRIVE_DESKTOP_TESTS") != "1":
         print("x11_checks.py: refusing to run outside the X11 test container started by run.sh "
-              "(needs /run/.containerenv and MY_DRIVE_DESKTOP_TESTS=1)", file=sys.stderr)
+              "(needs /run/.containerenv and ASYA_DRIVE_DESKTOP_TESTS=1)", file=sys.stderr)
         sys.exit(2)
 
 
@@ -144,7 +144,7 @@ class Session:
         """The X server's current time, from a property change on a window of our own."""
         window = self.root.create_window(0, 0, 1, 1, 0, X.CopyFromParent,
                                          event_mask=X.PropertyChangeMask)
-        window.change_property(self.atom("MY_DRIVE_TIME"), Xatom.STRING, 8, b"t")
+        window.change_property(self.atom("ASYA_DRIVE_TIME"), Xatom.STRING, 8, b"t")
         self.x.flush()
         try:
             while True:
@@ -304,7 +304,7 @@ class StartupMessages:
 # --- the window ---------------------------------------------------------------------------------
 
 class Window:
-    """A my-drive process, its log in the output folder."""
+    """An Asya Drive process, its log in the output folder."""
 
     count = 0
     every: list[Window] = []
@@ -317,7 +317,7 @@ class Window:
                                       "WAYLAND_DISPLAY")}
         environment.update({
             "QT_QPA_PLATFORM": "xcb",
-            "MY_DRIVE_LOG": "info,my_drive=debug",
+            "ASYA_DRIVE_LOG": "info,asya_drive=debug",
             "XDG_STATE_HOME": str(STATE),
         })
         if startup_id is not None:
@@ -387,7 +387,7 @@ def closed(session: Session, window: Window, managed) -> None:
 
 
 def remembered() -> str:
-    path = STATE / "my-drive" / "window.toml"
+    path = STATE / "asya-drive" / "window.toml"
     return path.read_text() if path.exists() else ""
 
 
@@ -395,7 +395,7 @@ def remembered() -> str:
 
 def startup_and_single_instance(session: Session, messages: StartupMessages) -> None:
     launched = session.server_time()
-    first_id = f"my-drive-x11-first_TIME{launched}"
+    first_id = f"asya-drive-x11-first_TIME{launched}"
     window, managed = started(session, first_id)
     user_time = session.user_time(managed)
     check("the window's user time is its own launch's",
@@ -418,7 +418,7 @@ def startup_and_single_instance(session: Session, messages: StartupMessages) -> 
     wait_for(lambda: session.wm_state(managed) == ICONIC_STATE, "the window to be minimised")
     check("the window is minimised (WM_STATE iconic)", True)
 
-    second_id = f"my-drive-x11-second_TIME{session.server_time()}"
+    second_id = f"asya-drive-x11-second_TIME{session.server_time()}"
     second = Window(second_id)
     status = second.wait(timeout=10)
     took = time.monotonic() - second.started
@@ -466,7 +466,7 @@ def startup_and_single_instance(session: Session, messages: StartupMessages) -> 
              "the window to be minimised again")
     before = session.user_time(managed)
     future = session.server_time() + 100_000_000
-    future_id = f"my-drive-x11-future_TIME{future}"
+    future_id = f"asya-drive-x11-future_TIME{future}"
     fourth = Window(future_id)
     status = fourth.wait(timeout=10)
     fourth.stop()
@@ -493,8 +493,8 @@ def owner_in_a_container(session: Session) -> None:
           inside.process.poll() is None, inside.text()[-300:] if inside.process.poll() is not None
           else "started with unshare --user")
     wait_for(lambda: inside.said("window started"), "the window in a user namespace to start")
-    window, managed = started(session, "my-drive-x11-secret_TIME1")
-    refused = window.said("is not my-drive's window; nothing is sent to it")
+    window, managed = started(session, "asya-drive-x11-secret_TIME1")
+    refused = window.said("is not Asya Drive's window; nothing is sent to it")
     line = window.line("nothing is sent to it") if refused else window.text()[-500:]
     check("a start refuses it, says why and opens its own window",
           refused and "user namespace" in line, line)
@@ -575,9 +575,9 @@ def accounts(session: Session) -> None:
     """DESIGN §15 on X11, with the keyboard only and the fake daemon: an account added, an error,
     signed out."""
     # The real daemon, started by the windows before, holds the name.
-    subprocess.run(["pkill", "-x", "my-drived"], check=False)
+    subprocess.run(["pkill", "-x", "asya-drived"], check=False)
     # Without the zombies: nobody in this container waits for a process whose parent has left.
-    wait_for(lambda: subprocess.run(["pgrep", "-x", "-r", "D,R,S,T", "my-drived"], check=False,
+    wait_for(lambda: subprocess.run(["pgrep", "-x", "-r", "D,R,S,T", "asya-drived"], check=False,
                                     stdout=subprocess.DEVNULL).returncode != 0,
              "the real daemon to stop")
     os.environ[DEVELOPMENT_VARIABLE] = "1"
@@ -601,7 +601,7 @@ def accounts(session: Session) -> None:
             pass
         check(what, ask("calls").count(call) > before, call)
 
-    (STATE / "my-drive" / "window.toml").unlink(missing_ok=True)
+    (STATE / "asya-drive" / "window.toml").unlink(missing_ok=True)
     try:
         check("the fake daemon runs", fake.stdout.readline().strip() == "ready")
         window, managed = started(session)
@@ -653,8 +653,8 @@ def main() -> int:
     try:
         session.start()
         check("environment", True, json.dumps({
-            "image": os.environ.get("MY_DRIVE_IMAGE") or "unknown",
-            "base image": os.environ.get("MY_DRIVE_BASE_IMAGE") or "unknown",
+            "image": os.environ.get("ASYA_DRIVE_IMAGE") or "unknown",
+            "base image": os.environ.get("ASYA_DRIVE_BASE_IMAGE") or "unknown",
             "qt6-qtbase": subprocess.run(["rpm", "-q", "qt6-qtbase"], capture_output=True,
                                          text=True, check=True).stdout.strip(),
             "openbox": subprocess.run(["rpm", "-q", "openbox"], capture_output=True,

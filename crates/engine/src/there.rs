@@ -5,11 +5,11 @@ use std::{
     path::PathBuf,
 };
 
-use my_drive_state::{
+use asya_drive_state::{
     Error, Fate, ItemId, ItemKind, ItemState, ResyncKind, SettledTree, Side, Store, SyncRoot,
     UnusableReason,
 };
-use my_drive_sync::{
+use asya_drive_sync::{
     Base, BaseItem, Binding, Existence, Kind, Lately, NameRules, RemoteId, RemoteItem, RemoteKind,
     RemoteTree,
 };
@@ -58,7 +58,7 @@ impl From<Error> for NotNow {
     }
 }
 
-/// How far back the safety limits count, in seconds (`my_drive_sync::Lately`).
+/// How far back the safety limits count, in seconds (`asya_drive_sync::Lately`).
 const LATELY: i64 = 24 * 60 * 60;
 
 /// Reads them, `now`. `asked` is what the drive said of items its tree has never had.
@@ -101,7 +101,7 @@ pub(crate) fn read(
         tracing::warn!("the drive has no top folder");
     }
     let (status, top, (items, mut odd), base, lately) = there?;
-    let input = |error: my_drive_sync::InputError| NotNow::Database(error.to_string());
+    let input = |error: asya_drive_sync::InputError| NotNow::Database(error.to_string());
     let base = Base::new(
         Binding {
             remote_root: convert::remote_id(&root.remote_folder),
@@ -179,7 +179,7 @@ fn remote_items(tree: &SettledTree<'_>, top: &ItemId) -> Result<(Items, Vec<Item
     }
 }
 
-fn unusable(item: &my_drive_state::RemoteItem, reason: UnusableReason) -> Odd {
+fn unusable(item: &asya_drive_state::RemoteItem, reason: UnusableReason) -> Odd {
     let (group, detail) = match reason {
         UnusableReason::Name => (
             Group::RenameThere,
@@ -211,7 +211,7 @@ fn base_items(store: &Store, root: &SyncRoot, folders: &[ItemId]) -> Result<Vec<
             continue;
         }
         for item in store.base_children(root.key, &folder)? {
-            if item.kind == my_drive_state::BaseKind::Folder {
+            if item.kind == asya_drive_state::BaseKind::Folder {
                 todo.push(item.id.clone());
             }
             items.push(convert::base_item(&item));

@@ -1,17 +1,17 @@
 # Packaging
 
-Files that tie the daemon `my-drived` and the window `my-drive` into a Linux session, and the
+Files that tie the daemon `asya-drived` and the window `asya-drive` into a Linux session, and the
 generator of the third-party licence notices; and what builds the packages: the .rpm spec, the
 Debian packaging, the Flatpak manifest and the containers they are built and tested in ("Building
 the packages", below).
 
 | File | What it is | Installed by native packages as |
 | --- | --- | --- |
-| `systemd/my-drived.service` | The systemd **user** unit that runs the daemon: `Type=dbus` on `io.github.dogusp.MyDrive.Daemon`, restart on failure with a rate limit, no core dumps, and the hardening a user unit can apply on every distribution (each option, and each one left out, is explained in the file) | `/usr/lib/systemd/user/my-drived.service` |
-| `dbus/io.github.dogusp.MyDrive.Daemon.service` | The session-bus activation file. It names `SystemdService=my-drived.service`, so when the window or the CLI calls the daemon and it is not running, the bus asks systemd to start the same unit that runs at login | `/usr/share/dbus-1/services/io.github.dogusp.MyDrive.Daemon.service` |
+| `systemd/asya-drived.service` | The systemd **user** unit that runs the daemon: `Type=dbus` on `io.github.dogusp.AsyaDrive.Daemon`, restart on failure with a rate limit, no core dumps, and the hardening a user unit can apply on every distribution (each option, and each one left out, is explained in the file) | `/usr/lib/systemd/user/asya-drived.service` |
+| `dbus/io.github.dogusp.AsyaDrive.Daemon.service` | The session-bus activation file. It names `SystemdService=asya-drived.service`, so when the window or the CLI calls the daemon and it is not running, the bus asks systemd to start the same unit that runs at login | `/usr/share/dbus-1/services/io.github.dogusp.AsyaDrive.Daemon.service` |
 
-The daemon itself is installed as `/usr/bin/my-drived`, and the command line, a package of its own
-without Qt, as `/usr/bin/my-drive-cli`: in the same folder, by which the daemon knows it as its own
+The daemon itself is installed as `/usr/bin/asya-drived`, and the command line, a package of its own
+without Qt, as `/usr/bin/asya-drive-cli`: in the same folder, by which the daemon knows it as its own
 (ARCHITECTURE §4).
 
 ## The window's Qt dependency
@@ -32,17 +32,17 @@ Fedora's are).
 
 ## The window in the application menu
 
-The desktop file id is `io.github.dogusp.MyDrive`: the app id, which is also the Flatpak's id and
+The desktop file id is `io.github.dogusp.AsyaDrive`: the app id, which is also the Flatpak's id and
 the window's Wayland `app_id` (the window calls `QGuiApplication::setDesktopFileName` with it).
 Compositors and docks find the window's name and icon by matching that `app_id` to a desktop file
 of the same name; without one, KWin and GNOME Shell show a generic icon. The window is installed as
-`/usr/bin/my-drive`.
+`/usr/bin/asya-drive`.
 
 | File | What it is | Native packages | Flatpak |
 | --- | --- | --- | --- |
-| `desktop/io.github.dogusp.MyDrive.desktop` | The desktop entry: name, plain-English description, `Exec=my-drive`, icon, categories `Network;FileTransfer;`, search keywords, `StartupNotify`, `SingleMainWindow` (one window, so no "New window" action). Not `DBusActivatable`: the open window serves `org.freedesktop.Application` (single instance, DESIGN §4.1) but the bus never starts it, so every desktop starts it through `Exec` and a second start hands over to the open window | `/usr/share/applications/io.github.dogusp.MyDrive.desktop` | `/app/share/applications/io.github.dogusp.MyDrive.desktop` |
-| `icons/io.github.dogusp.MyDrive.svg` | The app icon, 128×128 scalable SVG drawn for this project: a white folder with two blue arrows going round, on a tile in the accent blue (docs/DESIGN.md §3.1). Plain shapes and one gradient, no embedded images or external references; it stays legible at 16 px | `/usr/share/icons/hicolor/scalable/apps/io.github.dogusp.MyDrive.svg` | `/app/share/icons/hicolor/scalable/apps/io.github.dogusp.MyDrive.svg` |
-| `icons/io.github.dogusp.MyDrive-symbolic.svg` | The symbolic icon, 16×16, one colour: the same folder with the arrows cut out. Filled shapes only, painted with `currentColor` under the `ColorScheme-Text` class, so GTK and KDE both recolour it to the panel's text colour | `/usr/share/icons/hicolor/symbolic/apps/io.github.dogusp.MyDrive-symbolic.svg` | `/app/share/icons/hicolor/symbolic/apps/io.github.dogusp.MyDrive-symbolic.svg` |
+| `desktop/io.github.dogusp.AsyaDrive.desktop` | The desktop entry: name, plain-English description, `Exec=asya-drive`, icon, categories `Network;FileTransfer;`, search keywords, `StartupNotify`, `SingleMainWindow` (one window, so no "New window" action). Not `DBusActivatable`: the open window serves `org.freedesktop.Application` (single instance, DESIGN §4.1) but the bus never starts it, so every desktop starts it through `Exec` and a second start hands over to the open window | `/usr/share/applications/io.github.dogusp.AsyaDrive.desktop` | `/app/share/applications/io.github.dogusp.AsyaDrive.desktop` |
+| `icons/io.github.dogusp.AsyaDrive.svg` | The app icon, 128×128 scalable SVG drawn for this project: a white folder with two blue arrows going round, on a tile in the accent blue (docs/DESIGN.md §3.1). Plain shapes and one gradient, no embedded images or external references; it stays legible at 16 px | `/usr/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` | `/app/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` |
+| `icons/io.github.dogusp.AsyaDrive-symbolic.svg` | The symbolic icon, 16×16, one colour: the same folder with the arrows cut out. Filled shapes only, painted with `currentColor` under the `ColorScheme-Text` class, so GTK and KDE both recolour it to the panel's text colour | `/usr/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` | `/app/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` |
 
 The four tray icons (`crates/desktop/icons/`, one for each state, next to the code that draws the
 same shapes for trays without icon themes) are installed beside the symbolic one, in the daemon's
@@ -54,7 +54,7 @@ the rest), so no fixed-size PNGs are shipped. Packages that install icons refres
 (`gtk-update-icon-cache`) and the desktop database (`update-desktop-database`); Fedora and Debian
 run both through file triggers, so the packages need no scriptlets of their own.
 
-The AppStream metainfo (`metainfo/io.github.dogusp.MyDrive.metainfo.xml`, installed to
+The AppStream metainfo (`metainfo/io.github.dogusp.AsyaDrive.metainfo.xml`, installed to
 `share/metainfo/`) is what software centres and Flathub show. It says only what the app does today:
 its description changes in the same change as a feature. Its releases are `CHANGELOG.md`'s, written
 by `package.py bump` and compared by `package.py check`. Screenshots are still missing: they are
@@ -62,7 +62,7 @@ taken from the finished window, at addresses that name the release's tag. The pa
 `appstreamcli validate` on it, the Flatpak build Flathub's linter.
 
 Every package (native and Flatpak) installs two licence files under
-`/usr/share/licenses/my-drive/` (Flatpak: `/app/share/licenses/io.github.dogusp.MyDrive/`): the
+`/usr/share/licenses/asya-drive/` (Flatpak: `/app/share/licenses/io.github.dogusp.AsyaDrive/`): the
 project's own `LICENSE` (GPL-3.0-or-later) and `THIRD-PARTY-LICENSES`, the notices of everything
 built into the two programs, each with its licence's full text: the Rust crates they statically
 link (MIT, Apache-2.0, Zlib, Unicode and others, whose notices must travel with the binary), the
@@ -81,20 +81,20 @@ vectors); a distribution's copyright file that covers the source package (such a
 
 | File | What it is | Installed by every package as |
 | --- | --- | --- |
-| `../THIRD-PARTY-LICENSES` | The third-party notices (above) | `/usr/share/licenses/my-drive/THIRD-PARTY-LICENSES` (Flatpak: `/app/share/licenses/io.github.dogusp.MyDrive/THIRD-PARTY-LICENSES`) |
+| `../THIRD-PARTY-LICENSES` | The third-party notices (above) | `/usr/share/licenses/asya-drive/THIRD-PARTY-LICENSES` (Flatpak: `/app/share/licenses/io.github.dogusp.AsyaDrive/THIRD-PARTY-LICENSES`) |
 | `licenses/generate.py`, `../about.toml` | The generator and cargo-about's configuration; not installed | |
 
 ## How the daemon starts
 
-- **On demand:** the window or the CLI calls `io.github.dogusp.MyDrive.Daemon`; the bus activates
-  `my-drived.service`. Nothing has to be enabled for this.
+- **On demand:** the window or the CLI calls `io.github.dogusp.AsyaDrive.Daemon`; the bus activates
+  `asya-drived.service`. Nothing has to be enabled for this.
 - **At login:** "Start at login" in the app's settings enables the unit for the user (the
-  equivalent of `systemctl --user enable my-drived.service`, which links it into
+  equivalent of `systemctl --user enable asya-drived.service`, which links it into
   `default.target`). Packages never enable it for every user: Debian's preset for user units is
   "enable all", so the Debian packaging must install it with `dh_installsystemduser --no-enable`;
   Fedora's user preset already leaves it disabled.
 - **Without systemd** (a distribution with another init system and `dbus-daemon`): the bus runs
-  the activation file's `Exec=/usr/bin/my-drived` directly. The daemon then lacks the unit's
+  the activation file's `Exec=/usr/bin/asya-drived` directly. The daemon then lacks the unit's
   sandbox, but keeps the protections it applies to itself (no core dumps, ARCHITECTURE §12).
 
 ## Checking the files
@@ -107,7 +107,7 @@ fails on **any** output, not only on the exit status. To run a check by hand (th
 Debian):
 
 ```bash
-desktop-file-validate --warn-kde packaging/desktop/io.github.dogusp.MyDrive.desktop
+desktop-file-validate --warn-kde packaging/desktop/io.github.dogusp.AsyaDrive.desktop
 ```
 
 Prints nothing when the entry is valid. `--warn-kde` also flags KDE-only keys: the entry has to
@@ -116,7 +116,7 @@ work the same on every desktop.
 ```bash
 xmllint --noout packaging/icons/*.svg
 grep -n -i -E 'href|<image|data:|<script|<foreignObject|@import|url\([^#]|[[:space:]]on[a-z]+[[:space:]]*=' packaging/icons/*.svg
-rsvg-convert --width 16 --height 16 --output /tmp/icon-16.png packaging/icons/io.github.dogusp.MyDrive.svg
+rsvg-convert --width 16 --height 16 --output /tmp/icon-16.png packaging/icons/io.github.dogusp.AsyaDrive.svg
 ```
 
 The icons must be well-formed and self-contained: no links, embedded images, `data:` URIs,
@@ -127,16 +127,16 @@ and 256 px. Rendering proves a renderer accepts them; whether they look right is
 render them and look at the 16 px one first.
 
 ```bash
-systemd-analyze --user verify packaging/systemd/my-drived.service
-systemd-analyze --user security --offline=yes packaging/systemd/my-drived.service
+systemd-analyze --user verify packaging/systemd/asya-drived.service
+systemd-analyze --user security --offline=yes packaging/systemd/asya-drived.service
 ```
 
 Run as a user (with `XDG_RUNTIME_DIR` set; a container without a session needs one made with
-`mktemp -d`). `verify` reports that `/usr/bin/my-drived` does not exist until the daemon is
+`mktemp -d`). `verify` reports that `/usr/bin/asya-drived` does not exist until the daemon is
 installed; every other message is a real problem. CI does not build the daemon to satisfy that
 check: it verifies a copy of the unit in a temporary directory whose only change is `ExecStart=`
-pointing at a stand-in executable named `my-drived`, and checks the real `ExecStart=` as text
-(below). The build jobs already prove the daemon builds, and whether `/usr/bin/my-drived` exists
+pointing at a stand-in executable named `asya-drived`, and checks the real `ExecStart=` as text
+(below). The build jobs already prove the daemon builds, and whether `/usr/bin/asya-drived` exists
 is a property of the installed package, not of this file. `verify` also accepts a `Slice=` that
 does not exist (systemd would create it), so CI checks that `background.slice` is a slice systemd
 ships.
@@ -179,7 +179,7 @@ CI's `packages` job (`.github/workflows/packages.yml`) runs the same script. For
 3. checks them: `desktop-file-validate`, `appstreamcli validate`, then `rpmlint`, `lintian` or
    Flathub's linter. Every accepted finding is listed with its reason (`rpm/rpmlint.toml`,
    `debian/*.lintian-overrides`, `tests/flatpak_lint.py`);
-4. installs them in a second, booted container that has neither my-drive nor Qt, and runs
+4. installs them in a second, booted container that has neither Asya Drive nor Qt, and runs
    `tests/installed_checks.py`: installed without Qt where none is needed, nothing enabled, the
    daemon started by the session bus through the installed unit, the window accepting it as the
    real service, the upgrade, the removal, the user's files untouched. For the Flatpak,
@@ -192,9 +192,9 @@ CI's `packages` job (`.github/workflows/packages.yml`) runs the same script. For
 | `package.py` | the version, its checks, `bump` and the sources; tests: `python3 -I -m unittest discover -s packaging/tests -p 'test_*.py'` |
 | `run.sh`, `containers/` | the steps above, and the containers they run in |
 | `build-programs.sh`, `install.sh` | the build and the installed layout, the same for every package |
-| `rpm/my-drive.spec` | Fedora and openSUSE. `@…@` is filled in by `package.py sources` |
+| `rpm/asya-drive.spec` | Fedora and openSUSE. `@…@` is filled in by `package.py sources` |
 | `debian/` | Debian and Ubuntu, copied to the top of the source as `debian/`. Not there in git, so that a Debian maintainer's own is never in the way |
-| `flatpak/io.github.dogusp.MyDrive.yml` | the Flatpak manifest |
+| `flatpak/io.github.dogusp.AsyaDrive.yml` | the Flatpak manifest |
 | `man/` | the manual pages of the native packages |
 
 **The version** stands in `Cargo.toml` only. `package.py check` fails when `Cargo.lock`,
@@ -204,7 +204,7 @@ missing from the Debian dependencies, or when the spec's `License:` is not what
 
 **Upgrade and removal** (2026-12-22): on Fedora and openSUSE systemd's rpm macros restart the
 running daemons and stop them on removal. debhelper does neither for a user unit that is not
-enabled for everybody, so `debian/my-drive-daemon.postinst`, `.prerm` and `.postrm` do it, for every
+enabled for everybody, so `debian/asya-drive-daemon.postinst`, `.prerm` and `.postrm` do it, for every
 logged-in user whose daemon runs and nobody else's.
 
 **When `Cargo.lock` changes** (or a bundled font, icon or protocol), whoever commits it regenerates
@@ -212,13 +212,13 @@ the notices in the same commit; CI's `licenses` job fails otherwise. With the ca
 CI pins, unpacked in a folder of your own, not installed:
 
 ```bash
-mkdir -p ~/.cache/my-drive-tools && cd ~/.cache/my-drive-tools
+mkdir -p ~/.cache/asya-drive-tools && cd ~/.cache/asya-drive-tools
 name=cargo-about-0.9.3-x86_64-unknown-linux-musl     # ABOUT_VERSION and ABOUT_SHA256 in ci.yml
 curl --proto '=https' --tlsv1.2 -sSfLO "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$name.tar.gz"
 echo "3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  $name.tar.gz" | sha256sum --check --strict
 tar -xzf "$name.tar.gz" --strip-components=1 "$name/cargo-about"
 cd -                                                 # back to the top of the repository
-python3 -I packaging/licenses/generate.py --cargo-about ~/.cache/my-drive-tools/cargo-about
+python3 -I packaging/licenses/generate.py --cargo-about ~/.cache/asya-drive-tools/cargo-about
 python3 -I packaging/package.py check                # names the spec's License: if it must change
 git add Cargo.lock THIRD-PARTY-LICENSES
 ```
@@ -232,7 +232,7 @@ Flatpak manifest and `build-flatpak.sh` when a new one is out.
 
 ## Flatpak
 
-The Flatpak (`io.github.dogusp.MyDrive`, sync-folder mode) has no systemd unit. It exports an
+The Flatpak (`io.github.dogusp.AsyaDrive`, sync-folder mode) has no systemd unit. It exports an
 activation file without `SystemdService=`, so the host's session bus starts the daemon in the
 sandbox when the window asks for it; at login the Background portal will (M6).
 

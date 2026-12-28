@@ -76,7 +76,7 @@ pub enum Availability {
     /// one, which shows the service's own window.
     NoKeyring,
     /// The service has keyrings but none is its default: the user chooses one in their password
-    /// manager. my-drive does not create another (it would be a second database next to the
+    /// manager. Asya Drive does not create another (it would be a second database next to the
     /// user's own); [`SecretStore::unlock`] returns [`Error::NoKeyring`].
     NoDefaultKeyring,
 }
@@ -144,13 +144,13 @@ impl StoreChanges {
     }
 }
 
-/// The refresh tokens of my-drive's accounts in the user's Secret Service (GNOME Keyring,
+/// The refresh tokens of Asya Drive's accounts in the user's Secret Service (GNOME Keyring,
 /// KWallet, KeePassXC, oo7…), and nowhere else (ARCHITECTURE §8).
 ///
 /// # Items
 ///
 /// Each account has one item in the default collection, labelled for people
-/// ([`ItemLabel::sign_in`]: "my-drive: OneDrive sign-in for ada@example.com") and carrying three
+/// ([`ItemLabel::sign_in`]: "Asya Drive: OneDrive sign-in for ada@example.com") and carrying three
 /// attributes: `xdg:schema` = [`SCHEMA`], `application` = [`APPLICATION`] and `account` = the
 /// [`AccountKey`]. The token is only ever the item's secret, never an attribute or the label.
 /// An unlocked item is ours only when its attributes, read back, hold all three (extra ones are
@@ -1867,7 +1867,7 @@ mod tests {
     /// stores and reads back a token, which another padding would break.
     #[tokio::test]
     async fn a_session_whose_shared_value_starts_with_zero_works_with_gnome_keyring() {
-        use my_drive_test_bus::{
+        use asya_drive_test_bus::{
             TestBus,
             keyring::{KeyringState, TestKeyring},
         };

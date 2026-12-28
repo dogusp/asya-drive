@@ -1,4 +1,4 @@
-//! The window's link to the daemon end to end: the real `my-drived` on a private session bus,
+//! The window's link to the daemon end to end: the real `asya-drived` on a private session bus,
 //! started by D-Bus activation, stopped by signals, started again, and buses that fail.
 //!
 //! Each test watches the statuses the link reports, as `DaemonStatus` shows them to QML.
@@ -19,9 +19,9 @@ use std::{
     time::Duration,
 };
 
-use my_drive::connection::{Bus, Distrust, Link, Phase, Problem, Status, Timeouts};
-use my_drive_ipc::{BUS_NAME, OwnerCheck};
-use my_drive_test_bus::{
+use asya_drive::connection::{Bus, Distrust, Link, Phase, Problem, Status, Timeouts};
+use asya_drive_ipc::{BUS_NAME, OwnerCheck};
+use asya_drive_test_bus::{
     Answer as SystemdAnswer, FakeSystemd, FakeUnit, SilentListener, TestBus, UnitFolder,
     wait_for_owner, wait_until_unowned,
 };
@@ -40,29 +40,29 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_millis(1500);
 
 /// The real daemon, built once per test run into a target folder of its own, so the outer
-/// `cargo test` keeps its lock and `cargo test -p my-drive` works on its own too.
+/// `cargo test` keeps its lock and `cargo test -p asya-drive` works on its own too.
 fn daemon_program() -> PathBuf {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
     PROGRAM
         .get_or_init(|| {
-            let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("my-drived");
+            let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("asya-drived");
             let status = Command::new(env!("CARGO"))
                 .args([
                     "build",
                     "--quiet",
                     "--locked",
                     "-p",
-                    "my-drived",
+                    "asya-drived",
                     "--bin",
-                    "my-drived",
+                    "asya-drived",
                 ])
                 .arg("--target-dir")
                 .arg(&target)
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .status()
-                .expect("cannot run cargo to build my-drived");
-            assert!(status.success(), "building my-drived failed: {status}");
-            target.join("debug").join("my-drived")
+                .expect("cannot run cargo to build asya-drived");
+            assert!(status.success(), "building asya-drived failed: {status}");
+            target.join("debug").join("asya-drived")
         })
         .clone()
 }
@@ -143,7 +143,7 @@ fn address(bus: &TestBus) -> Bus {
     Bus::Address(bus.address().to_owned())
 }
 
-/// A fake systemd user manager on `bus` that places every process in `my-drived.service`.
+/// A fake systemd user manager on `bus` that places every process in `asya-drived.service`.
 async fn systemd(bus: &TestBus) -> Systemd {
     Systemd::serve(bus, Path::new(env!("CARGO_TARGET_TMPDIR"))).await
 }
@@ -179,7 +179,7 @@ impl ByHand {
     fn start(bus: &TestBus) -> Self {
         let child = bus
             .command(daemon_program())
-            .env_remove("MY_DRIVE_LOG")
+            .env_remove("ASYA_DRIVE_LOG")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -207,7 +207,10 @@ async fn the_window_starts_the_daemon_once_and_shows_its_version() {
     let first = statuses.until(Phase::Connecting).await;
     assert_eq!(first.daemon_version, None);
     let running = statuses.until(Phase::Running).await;
-    assert_eq!(running.daemon_version.as_deref(), Some(my_drived::VERSION));
+    assert_eq!(
+        running.daemon_version.as_deref(),
+        Some(asya_drived::VERSION)
+    );
     assert_eq!(running.problem, None);
     // Activation started it: the bus's own child, not anything the test started.
     assert!(owner_pid(&client).await > 0);
@@ -249,7 +252,10 @@ async fn start_again_starts_the_daemon_again() {
     link.start_again();
     statuses.until(Phase::Starting).await;
     let running = statuses.until(Phase::Running).await;
-    assert_eq!(running.daemon_version.as_deref(), Some(my_drived::VERSION));
+    assert_eq!(
+        running.daemon_version.as_deref(),
+        Some(asya_drived::VERSION)
+    );
     assert_ne!(owner_pid(&client).await, first);
 }
 
@@ -269,7 +275,10 @@ async fn the_stopped_page_leaves_by_itself_when_the_daemon_comes_back() {
     // As when systemd restarts it, or the user runs it at a terminal.
     let by_hand = ByHand::start(&bus);
     let running = statuses.until(Phase::Running).await;
-    assert_eq!(running.daemon_version.as_deref(), Some(my_drived::VERSION));
+    assert_eq!(
+        running.daemon_version.as_deref(),
+        Some(asya_drived::VERSION)
+    );
     assert_eq!(owner_pid(&client).await, by_hand.0.id());
 }
 
@@ -283,7 +292,10 @@ async fn a_running_daemon_is_used_as_it_is() {
 
     let (_link, mut statuses) = Statuses::link(address(&bus), systemd.check());
     let running = statuses.until(Phase::Running).await;
-    assert_eq!(running.daemon_version.as_deref(), Some(my_drived::VERSION));
+    assert_eq!(
+        running.daemon_version.as_deref(),
+        Some(asya_drived::VERSION)
+    );
     assert_eq!(owner_pid(&client).await, by_hand.0.id());
 }
 
@@ -332,7 +344,7 @@ async fn a_daemon_that_fails_to_start_says_why() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_bus_try_again_connects_again() {
     let missing = std::env::temp_dir()
-        .join("my-drive-no-such-bus")
+        .join("asya-drive-no-such-bus")
         .join("bus");
     let (link, mut statuses) = Statuses::link(
         Bus::Address(format!("unix:path={}", missing.display())),
@@ -424,7 +436,10 @@ async fn a_daemon_that_never_answers_is_not_answering_until_a_real_one_runs() {
     // A real daemon comes later: running, by itself.
     let by_hand = ByHand::start(&bus);
     let running = statuses.until(Phase::Running).await;
-    assert_eq!(running.daemon_version.as_deref(), Some(my_drived::VERSION));
+    assert_eq!(
+        running.daemon_version.as_deref(),
+        Some(asya_drived::VERSION)
+    );
     assert_eq!(owner_pid(&client).await, by_hand.0.id());
 }
 
@@ -521,11 +536,11 @@ async fn hostile_answers_are_refused_or_cut_and_escaped() {
     };
     assert!(detail.ends_with('…'), "{detail}");
     assert!(
-        detail.chars().count() <= my_drive::text::OUTSIDE_TEXT_LIMIT * 8,
+        detail.chars().count() <= asya_drive::text::OUTSIDE_TEXT_LIMIT * 8,
         "{}",
         detail.chars().count()
     );
-    assert!(!detail.chars().any(my_drive::text::is_escaped));
+    assert!(!detail.chars().any(asya_drive::text::is_escaped));
 
     // A real version: running.
     fake.answer(Answer::Text("1.2.3+build.4".to_owned()));
@@ -537,13 +552,13 @@ async fn hostile_answers_are_refused_or_cut_and_escaped() {
 #[tokio::test(flavor = "multi_thread")]
 async fn try_again_reaches_a_bus_that_came_up_meanwhile() {
     let folder = tempfile::Builder::new()
-        .prefix("my-drive-bus-later-")
+        .prefix("asya-drive-bus-later-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
         .unwrap();
     let path = folder.path().join("bus");
     // The unit folder the systemd on that bus will name, known to the window from the start.
     let units = UnitFolder::new_in(Path::new(env!("CARGO_TARGET_TMPDIR"))).unwrap();
-    let fragment = units.write("my-drived.service", "[Service]\n").unwrap();
+    let fragment = units.write("asya-drived.service", "[Service]\n").unwrap();
     let system = SystemManager::start().await;
     let (link, mut statuses) = Statuses::link(
         Bus::Address(format!("unix:path={}", path.display())),
@@ -563,20 +578,23 @@ async fn try_again_reaches_a_bus_that_came_up_meanwhile() {
     link.start_again();
     statuses.until(Phase::Connecting).await;
     let running = statuses.until(Phase::Running).await;
-    assert_eq!(running.daemon_version.as_deref(), Some(my_drived::VERSION));
+    assert_eq!(
+        running.daemon_version.as_deref(),
+        Some(asya_drived::VERSION)
+    );
 }
 
 /// Set in the child process of [`a_hostile_error_is_logged_as_one_bounded_line`] to the bus
 /// address it runs the link on.
-const LOG_CHILD: &str = "MY_DRIVE_TEST_LOG_CHILD";
+const LOG_CHILD: &str = "ASYA_DRIVE_TEST_LOG_CHILD";
 
 /// The unit folder the child's owner check trusts, and its owners (comma-separated).
-const LOG_CHILD_UNITS: &str = "MY_DRIVE_TEST_LOG_CHILD_UNITS";
-const LOG_CHILD_OWNERS: &str = "MY_DRIVE_TEST_LOG_CHILD_OWNERS";
+const LOG_CHILD_UNITS: &str = "ASYA_DRIVE_TEST_LOG_CHILD_UNITS";
+const LOG_CHILD_OWNERS: &str = "ASYA_DRIVE_TEST_LOG_CHILD_OWNERS";
 /// The address of the bus standing in for the system bus, for the child's owner check.
-const LOG_CHILD_SYSTEM: &str = "MY_DRIVE_TEST_LOG_CHILD_SYSTEM_BUS";
+const LOG_CHILD_SYSTEM: &str = "ASYA_DRIVE_TEST_LOG_CHILD_SYSTEM_BUS";
 
-/// The window logs through `my_drive_log`: an error from the bus carrying a megabyte of line
+/// The window logs through `asya_drive_log`: an error from the bus carrying a megabyte of line
 /// breaks and escapes is exactly one line, within the log's line cap, and forges nothing.
 /// Logging is set up once per process, so the link runs in a child process whose standard
 /// error is read here.
@@ -611,7 +629,7 @@ fn a_hostile_error_is_logged_as_one_bounded_line() {
         .env(LOG_CHILD_UNITS, systemd.folder.path())
         .env(LOG_CHILD_OWNERS, owners.join(","))
         .env(LOG_CHILD_SYSTEM, systemd.system.bus.address())
-        .env("MY_DRIVE_LOG", "info")
+        .env("ASYA_DRIVE_LOG", "info")
         .env_remove("JOURNAL_STREAM")
         .output()
         .unwrap();
@@ -624,9 +642,9 @@ fn a_hostile_error_is_logged_as_one_bounded_line() {
         .filter(|line| line.contains("reading the daemon's version failed"))
         .count();
     assert_eq!(failures, 1, "{lines:#?}");
-    const { assert!(my_drive_log::LINE_CAP <= 16 * 1024) };
+    const { assert!(asya_drive_log::LINE_CAP <= 16 * 1024) };
     for line in &lines {
-        assert!(line.len() <= my_drive_log::LINE_CAP, "{}", line.len());
+        assert!(line.len() <= asya_drive_log::LINE_CAP, "{}", line.len());
         assert!(
             !line.starts_with("<3>") && !line.starts_with("FORGED"),
             "{line}"
@@ -641,9 +659,9 @@ fn a_hostile_error_is_logged_as_one_bounded_line() {
 /// The child of [`a_hostile_error_is_logged_as_one_bounded_line`]: logs as the window does and
 /// runs the link until the daemon is found not answering.
 fn log_child(address: &str) {
-    my_drive_log::init(my_drive_log::Options {
+    asya_drive_log::init(asya_drive_log::Options {
         directives: Some("info".to_owned()),
-        format: Some(my_drive_log::Format::Terminal),
+        format: Some(asya_drive_log::Format::Terminal),
     })
     .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -659,7 +677,7 @@ fn log_child(address: &str) {
             check_trusting(
                 &folder,
                 &owners,
-                my_drive_ipc::SystemBus::at(
+                asya_drive_ipc::SystemBus::at(
                     std::env::var(LOG_CHILD_SYSTEM).unwrap(),
                     [rustix::process::geteuid().as_raw()],
                 ),
@@ -669,7 +687,7 @@ fn log_child(address: &str) {
     });
 }
 
-/// ARCHITECTURE §4, DESIGN §4.5: the owner of the daemon's name runs outside `my-drived.service`.
+/// ARCHITECTURE §4, DESIGN §4.5: the owner of the daemon's name runs outside `asya-drived.service`.
 /// The window shows "Not our service" with the reason and sends it nothing at all: not even the
 /// start (which goes to the bus) or a read of its version. Try again checks again; once the
 /// check passes, the window reads from it.
@@ -722,7 +740,7 @@ async fn an_owner_outside_the_unit_is_not_our_service_and_is_sent_nothing() {
 
 /// A program of ours that owns `org.freedesktop.systemd1` on the session bus, which the system
 /// manager does not vouch for, is not asked anything about the daemon, and the daemon's name's
-/// owner is sent nothing: "my-drive couldn't check it".
+/// owner is sent nothing: "Asya Drive couldn't check it".
 #[tokio::test(flavor = "multi_thread")]
 async fn a_user_manager_the_system_does_not_vouch_for_is_not_believed() {
     let bus = TestBus::builder().start_or_fail();
@@ -752,7 +770,7 @@ async fn every_failed_check_says_why() {
     let fake = FakeDaemon::start(bus.address(), Answer::Text("1.0".to_owned()))
         .await
         .unwrap();
-    let outside = std::env::temp_dir().join("my-drived.service");
+    let outside = std::env::temp_dir().join("asya-drived.service");
     let cases = [
         (
             SystemdAnswer::Unit(FakeUnit {
@@ -831,7 +849,7 @@ async fn a_session_without_systemd_is_not_our_service() {
 
 /// A new owner is checked again, and Connecting shows until it passes: our daemon stops, a
 /// program outside the unit takes the name, the window refuses it; it goes, and the window is
-/// back on "my-drive stopped".
+/// back on "Asya Drive stopped".
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_owner_is_checked_again() {
     let bus = bus_with_daemon();
@@ -869,7 +887,7 @@ async fn a_new_owner_is_checked_again() {
     assert_eq!(stopped.problem, None);
 }
 
-/// A debug build may skip the check (`MY_DRIVE_DEV_UNCHECKED_DAEMON=1`, ARCHITECTURE §4): a
+/// A debug build may skip the check (`ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1`, ARCHITECTURE §4): a
 /// daemon started by hand on a bus with no systemd at all is then read.
 #[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread")]
@@ -881,5 +899,8 @@ async fn a_development_build_can_use_a_daemon_started_by_hand() {
     let (_link, mut statuses) =
         Statuses::link(address(&bus), OwnerCheck::unchecked_for_development());
     let running = statuses.until(Phase::Running).await;
-    assert_eq!(running.daemon_version.as_deref(), Some(my_drived::VERSION));
+    assert_eq!(
+        running.daemon_version.as_deref(),
+        Some(asya_drived::VERSION)
+    );
 }

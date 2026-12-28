@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-watch"
-description = "my-drive's local watcher: inotify over a whole sync folder, telling the engine where to look again; a hint, never the truth"
+name = "asya-drive-watch"
+description = "Asya Drive's local watcher: inotify over a whole sync folder, telling the engine where to look again; a hint, never the truth"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

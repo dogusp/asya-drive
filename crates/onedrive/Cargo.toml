@@ -1,5 +1,5 @@
 [package]
-name = "my-drive-onedrive"
+name = "asya-drive-onedrive"
 description = "OneDrive through Microsoft Graph: Microsoft sign-in (PKCE with a loopback redirect, device code), tokens, account identity and quota, the drive's items (children and delta), QuickXorHash"
 version.workspace = true
 edition.workspace = true
@@ -50,7 +50,7 @@ zeroize = "1.9.2"
 
 [dev-dependencies]
 # The crate itself with the test-only features, for the integration tests in `tests/`.
-my-drive-onedrive = { path = ".", features = ["test-endpoints", "fuzzing"] }
+asya-drive-onedrive = { path = ".", features = ["test-endpoints", "fuzzing"] }
 proptest.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 # The fake Microsoft server of the integration tests.

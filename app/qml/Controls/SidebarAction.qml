@@ -3,7 +3,7 @@
 import QtQuick
 import QtQuick.Shapes
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.AbstractButton {
     id: control

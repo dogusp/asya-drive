@@ -10,7 +10,7 @@
 //!    another one ends as `different_account`, and the same person with another drive is taken.
 //!    The tokens of a refused sign-in are dropped (they zeroise), never stored.
 //! 4. A new account is written to the account file marked as being added, its sign-in stored in
-//!    the password store (labelled "my-drive: OneDrive sign-in for {email}"), then the mark
+//!    the password store (labelled "Asya Drive: OneDrive sign-in for {email}"), then the mark
 //!    removed: a crash in between never leaves half an account (see `crate::file`). Signing in
 //!    again replaces the stored sign-in, and with it the client id when it changed.
 //!
@@ -21,12 +21,12 @@
 
 use std::{pin::pin, sync::Arc};
 
-use my_drive_ipc::{Event, types::SignInStep};
-use my_drive_onedrive::{
+use asya_drive_ipc::{Event, types::SignInStep};
+use asya_drive_onedrive::{
     AccountIdentity, BrowserSignIn, BrowserSignInOptions, ClientId, Error as ProviderError, Graph,
     Session, TokenSet,
 };
-use my_drive_secrets::{
+use asya_drive_secrets::{
     AccountKey, Availability, Error as StoreError, ExposeSecret as _, ItemLabel, SecretString,
 };
 use tracing::{debug, info};
@@ -357,7 +357,7 @@ async fn add(
             .take_default(&identity);
         state.accounts.push(Live::new(AccountRecord {
             id: id.clone(),
-            provider: my_drive_ipc::types::PROVIDER_ONEDRIVE.to_owned(),
+            provider: asya_drive_ipc::types::PROVIDER_ONEDRIVE.to_owned(),
             name,
             identity,
             client_id,

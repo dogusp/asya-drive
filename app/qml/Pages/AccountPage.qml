@@ -1,7 +1,7 @@
 // An account's page in M1 (DESIGN §5.1, §15.5): who it is, how it is, and its storage.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: page

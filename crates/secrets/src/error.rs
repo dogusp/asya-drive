@@ -1,4 +1,4 @@
-//! What can go wrong between my-drive and the Secret Service.
+//! What can go wrong between Asya Drive and the Secret Service.
 
 use crate::crypto::CryptoError;
 
@@ -106,7 +106,7 @@ pub enum Error {
     BusClosed(#[source] Option<zbus::Error>),
 
     /// The service cannot encrypt secrets in transit (it refused the
-    /// `dh-ietf1024-sha256-aes128-cbc-pkcs7` session). my-drive never sends a token in the clear,
+    /// `dh-ietf1024-sha256-aes128-cbc-pkcs7` session). Asya Drive never sends a token in the clear,
     /// so it cannot use this service.
     #[error("the Secret Service does not support encrypted sessions")]
     EncryptionUnsupported(#[source] zbus::Error),

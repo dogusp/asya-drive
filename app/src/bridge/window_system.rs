@@ -18,7 +18,7 @@ use crate::{
     single_instance::{Answer, Closing, Deliveries, LogSpacing, Next, WindowSystem},
 };
 
-#[cxx::bridge(namespace = "my_drive")]
+#[cxx::bridge(namespace = "asya_drive")]
 mod ffi {
     /// What the window is shown with for another start; empty strings for none.
     #[derive(Debug, Default)]
@@ -87,7 +87,7 @@ mod ffi {
 
     unsafe extern "C++" {
         include!("cxx-qt-lib/qqmlengine.h");
-        include!("my-drive/cpp/window_system.h");
+        include!("asya-drive/cpp/window_system.h");
 
         /// Qt's QML engine.
         #[namespace = ""]
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn the_protocol_hash_checked_is_the_one_recorded() {
         let readme = include_str!("../../cpp/protocols/README.md");
-        let checked = env!("MY_DRIVE_PROTOCOL_SHA256_XDG_ACTIVATION_V1");
+        let checked = env!("ASYA_DRIVE_PROTOCOL_SHA256_XDG_ACTIVATION_V1");
         assert_eq!(checked.len(), 64);
         assert!(
             readme.contains(&format!("| `xdg-activation-v1.xml` | `{checked}` |")),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "my-drive/cpp/qt_messages.h"
+#include "asya-drive/cpp/qt_messages.h"
 
-#include "my-drive/src/bridge/qt_messages.cxx.h"
+#include "asya-drive/src/bridge/qt_messages.cxx.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QString>
@@ -12,21 +12,21 @@
 
 namespace {
 
-my_drive::QtLevel level(QtMsgType type)
+asya_drive::QtLevel level(QtMsgType type)
 {
     switch (type) {
     case QtDebugMsg:
-        return my_drive::QtLevel::Debug;
+        return asya_drive::QtLevel::Debug;
     case QtInfoMsg:
-        return my_drive::QtLevel::Info;
+        return asya_drive::QtLevel::Info;
     case QtWarningMsg:
-        return my_drive::QtLevel::Warning;
+        return asya_drive::QtLevel::Warning;
     case QtCriticalMsg:
-        return my_drive::QtLevel::Critical;
+        return asya_drive::QtLevel::Critical;
     case QtFatalMsg:
-        return my_drive::QtLevel::Fatal;
+        return asya_drive::QtLevel::Fatal;
     }
-    return my_drive::QtLevel::Warning;
+    return asya_drive::QtLevel::Warning;
 }
 
 rust::Slice<const std::uint8_t> bytes(const char* text, std::size_t size)
@@ -43,18 +43,18 @@ void forward(QtMsgType type, const QMessageLogContext& context, const QString& m
     // The QML file the message comes from, when it comes from QML code (the engine passes it);
     // empty for Qt's own C++, whose release builds pass no file.
     const char* file = context.file != nullptr ? context.file : "";
-    my_drive::forward_qt_message(level(type), bytes(category, std::strlen(category)),
+    asya_drive::forward_qt_message(level(type), bytes(category, std::strlen(category)),
                                  bytes(file, std::strlen(file)), context.line,
                                  bytes(text.constData(), static_cast<std::size_t>(text.size())));
 }
 
 } // namespace
 
-namespace my_drive {
+namespace asya_drive {
 
 void install_qt_message_handler()
 {
     qInstallMessageHandler(forward);
 }
 
-} // namespace my_drive
+} // namespace asya_drive

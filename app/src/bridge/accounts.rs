@@ -669,9 +669,9 @@ mod tests {
     #[test]
     fn the_install_kind_is_told_from_where_the_program_is() {
         let of = |flatpak, path: &str| installed(flatpak, Path::new(path));
-        assert_eq!(of(true, "/app/bin/my-drive"), "Installed as a Flatpak");
-        assert_eq!(of(false, "/usr/bin/my-drive"), "Installed from a package");
-        assert_eq!(of(false, "/home/a/my-drive"), "A development build");
-        assert_eq!(of(false, "/usrlocal/my-drive"), "A development build");
+        assert_eq!(of(true, "/app/bin/asya-drive"), "Installed as a Flatpak");
+        assert_eq!(of(false, "/usr/bin/asya-drive"), "Installed from a package");
+        assert_eq!(of(false, "/home/a/asya-drive"), "A development build");
+        assert_eq!(of(false, "/usrlocal/asya-drive"), "A development build");
     }
 }

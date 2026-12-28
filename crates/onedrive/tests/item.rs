@@ -8,10 +8,10 @@
 
 mod common;
 
-use common::{Account, FakeMicrosoft, fixture, json, token_fixture};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     DriveId, Error, FileHash, GoneProof, Graph, ItemAnswer, ItemId, ItemKind, UnusableReason,
 };
+use common::{Account, FakeMicrosoft, fixture, json, token_fixture};
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
 

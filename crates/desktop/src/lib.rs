@@ -1,4 +1,4 @@
-//! my-drive on the Linux desktop: freedesktop standards and portals only, nothing tied to one
+//! Asya Drive on the Linux desktop: freedesktop standards and portals only, nothing tied to one
 //! desktop (ARCHITECTURE §8). The daemon wires these in; none of them decides what to sync.
 //!
 //! - [`browser`]: opening the sign-in page in the user's browser (the OpenURI portal, then
@@ -10,7 +10,7 @@
 //! - [`autostart`]: starting the daemon when the user logs in.
 //! - [`files`]: opening a folder in the file manager, or showing a file in it.
 //!
-//! What a desktop lacks is a typed reason ([`Unavailable`]), never a failure of my-drive. The
+//! What a desktop lacks is a typed reason ([`Unavailable`]), never a failure of Asya Drive. The
 //! services that run in the background need a Tokio runtime, never wait on the bus for longer than
 //! their call timeout, and stop when their handle is dropped.
 //!
@@ -40,7 +40,7 @@ pub use text::Sentence;
 pub use token::ActivationToken;
 
 /// The application's id: its desktop file, its icons and its place in the desktop's settings.
-pub const APPLICATION_ID: &str = "io.github.dogusp.MyDrive";
+pub const APPLICATION_ID: &str = "io.github.dogusp.AsyaDrive";
 
 /// Where the program runs, which decides between the portals and the services behind them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

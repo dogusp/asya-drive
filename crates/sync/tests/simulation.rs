@@ -1,9 +1,9 @@
-//! Random courses of events on both sides ([`my_drive_sync::simulation`]): nothing is lost and
+//! Random courses of events on both sides ([`asya_drive_sync::simulation`]): nothing is lost and
 //! both sides come to rest, and the same courses find every fault planted on purpose.
 
 #![allow(clippy::panic, reason = "a panic is how a test fails")]
 
-use my_drive_sync::simulation::{Bug, Seen, run};
+use asya_drive_sync::simulation::{Bug, Seen, run};
 use proptest::prelude::*;
 
 proptest! {

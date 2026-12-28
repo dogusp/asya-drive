@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds, checks and tests my-drive's packages, each in containers of its own distribution. CI
+# Builds, checks and tests Asya Drive's packages, each in containers of its own distribution. CI
 # (.github/workflows/packages.yml) runs this same script. It installs nothing on this machine,
 # needs no root, and signs, uploads and publishes nothing.
 #
@@ -69,10 +69,10 @@ sources="$out/sources"
 [ -d "$sources" ] || python3 -I "$here/package.py" sources --out "$sources" --commit "$commit"
 
 installed_test() {
-    local target="$1" kind="$2" image="localhost/my-drive-package-test-$1"
+    local target="$1" kind="$2" image="localhost/asya-drive-package-test-$1"
     podman build --pull=newer --quiet --tag "$image" --build-arg "BASE=$(base_image "$target")" \
         --file "$here/containers/test-$kind.Containerfile" "$here/containers"
-    container="my-drive-package-test-$target-$$"
+    container="asya-drive-package-test-$target-$$"
     # SYS_PTRACE: the daemon hides itself (it is not dumpable), and the checks, as the container's
     # root, look at which file it runs.
     podman run --detach --name "$container" --systemd=always --timeout 1800 "${options[@]}" \
@@ -83,7 +83,7 @@ installed_test() {
     podman exec "$container" timeout 120 sh -c \
         'until [ -S /run/systemd/private ]; do sleep 0.2; done; systemctl is-system-running --wait' \
         || true
-    podman exec --env MY_DRIVE_PACKAGE_TESTS=1 --env "MY_DRIVE_VERSION=$(cat "$sources/VERSION")" \
+    podman exec --env ASYA_DRIVE_PACKAGE_TESTS=1 --env "ASYA_DRIVE_VERSION=$(cat "$sources/VERSION")" \
         "$container" python3 -I /tests/installed_checks.py
     cleanup
 }
@@ -96,7 +96,7 @@ for target in "${targets[@]}"; do
         debian13 | ubuntu26.04) kind=deb context="$sources" ;;
         flatpak) kind=flatpak context="$here/containers" ;;
     esac
-    image="localhost/my-drive-package-build-$target"
+    image="localhost/asya-drive-package-build-$target"
     podman build --pull=newer --tag "$image" --build-arg "BASE=$(base_image "$target")" \
         --build-arg "SYSTEM=$target" --ignorefile "$here/containers/build.containerignore" \
         --file "$here/containers/$kind.Containerfile" "$context"

@@ -6,7 +6,7 @@ Graph: `user`, `drive`, `quota`, `organization`, error responses). No value in t
 account: every id, name, address and token is a placeholder (`example.com`, `contoso.example`,
 `11111111-2222-3333-4444-555555555555`, `fake-…`). The real constants are
 `9188040d-6c67-4c5b-b112-36a304b66dad`, Microsoft's documented tenant of all personal accounts,
-which no organisation owns, and my-drive's own public client id (`BUILTIN_CLIENT_ID`), which is in
+which no organisation owns, and Asya Drive's own public client id (`BUILTIN_CLIENT_ID`), which is in
 the source anyway.
 
 Personal ids are written the way Graph writes them at its least tidy (`me-personal.json` and

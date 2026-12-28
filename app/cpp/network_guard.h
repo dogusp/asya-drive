@@ -25,7 +25,7 @@
 #include <QtCore/QStringList>
 #include <QtQml/QQmlEngine>
 
-namespace my_drive {
+namespace asya_drive {
 
 // Installs the guard on `engine`: removes the program's folder from its import path, then
 // installs both layers. Call it before the engine loads anything, after its import path is
@@ -39,4 +39,4 @@ void install_network_guard(QQmlEngine& engine);
 // tests only, whose test files live in the source tree; the window never calls it.
 void install_network_guard_allowing(QQmlEngine& engine, const QStringList& writable);
 
-} // namespace my_drive
+} // namespace asya_drive

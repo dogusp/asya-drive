@@ -14,11 +14,11 @@ use std::{
     time::Duration,
 };
 
-use my_drive_desktop::{
+use asya_drive_desktop::{
     ActivationToken, Sentence, Surroundings, Unavailable,
     notifications::{Activated, MOST_SHOWN, Notification, NotificationKey, Notifications, Pressed},
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use support::{Answer, Fake, Options, member, next, refuse, reply, settle, text};
 use tokio::sync::mpsc::Receiver;
 use zbus::{Connection, OwnedVariant, Variant, message::Message};
@@ -119,16 +119,16 @@ async fn a_notification_is_shown_replaced_and_withdrawn() {
     notifications.show(key("a"), conflict()).await.unwrap();
     let calls: Vec<Notify> = server.calls("Notify").iter().map(notify).collect();
     let (app, replaces, icon, title, body, actions, hints, expires) = &calls[0];
-    assert_eq!(app, "my-drive");
-    assert_eq!(icon, "io.github.dogusp.MyDrive");
+    assert_eq!(app, "Asya Drive");
+    assert_eq!(icon, "io.github.dogusp.AsyaDrive");
     // The title is never markup; the body is, with this server.
     assert_eq!(title, "\u{2068}R&D <plan>.md\u{2069} changed in two places");
     assert_eq!(
         body,
         "Both copies were kept in \u{2068}&lt;b&gt;&amp;\u{2069}."
     );
-    assert_eq!(actions, &["default", "Open my-drive", "button", "Review"]);
-    assert_eq!(text(hints, "desktop-entry"), "io.github.dogusp.MyDrive");
+    assert_eq!(actions, &["default", "Open Asya Drive", "button", "Review"]);
+    assert_eq!(text(hints, "desktop-entry"), "io.github.dogusp.AsyaDrive");
     assert_eq!((*replaces, *expires), (0, -1));
     assert_eq!((calls[1].1, calls[2].1), (0, 7));
     // Asked once for as long as the server runs.

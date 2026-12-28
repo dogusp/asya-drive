@@ -1,7 +1,7 @@
 //! Microsoft sign-in: the authorisation code flow with PKCE through the system browser and a
 //! loopback redirect, the device code flow, and token refresh (ARCHITECTURE §5).
 //!
-//! my-drive is a public client: no request carries a client secret.
+//! Asya Drive is a public client: no request carries a client secret.
 
 use std::fmt;
 use std::sync::Arc;
@@ -326,7 +326,7 @@ impl OAuthClient {
                 })
             }
             Err(error) => {
-                // An answer without the scopes my-drive needs will not get better by asking
+                // An answer without the scopes Asya Drive needs will not get better by asking
                 // again: consent was reduced, and only a new sign-in asks for it.
                 let terminal = matches!(error, Error::PermissionsNotGranted { .. });
                 Err(RefreshFailure { error, terminal })
@@ -794,7 +794,7 @@ pub(crate) enum Resource<'a> {
 }
 
 impl Resource<'_> {
-    /// What my-drive needs there and `scope`, the scopes granted, does not have.
+    /// What Asya Drive needs there and `scope`, the scopes granted, does not have.
     fn missing(self, scope: &str) -> Vec<&'static str> {
         let required: &[&'static str] = match self {
             Self::Graph => REQUIRED_SCOPES,
@@ -813,7 +813,7 @@ impl Resource<'_> {
 }
 
 /// Parses a token endpoint success answer: a `Bearer` token, its lifetime, the scopes granted
-/// (every one my-drive needs of `resource`), the refresh token and the ID token's claims.
+/// (every one Asya Drive needs of `resource`), the refresh token and the ID token's claims.
 pub(crate) fn parse_token_response(
     body: &[u8],
     client_id: &ClientId,

@@ -1,6 +1,6 @@
 # Design
 
-How my-drive's window looks, reads and behaves. `qml-ui` builds from this file; `app/qml/Theme.qml`
+How Asya Drive's window looks, reads and behaves. `qml-ui` builds from this file; `app/qml/Theme.qml`
 holds the same tokens. When the code and this file disagree, one of them is wrong: fix it in the
 same change.
 
@@ -86,8 +86,8 @@ Wording and keys
   right. GNOME's order, chosen over KDE's because forward is always bottom-right in the flow.
 - **Ctrl+, opens Settings** (GNOME's shortcut); Ctrl+Shift+, (KDE's) works too.
 - **Ctrl+Q and Ctrl+W close the window; sync carries on.** Stopping the daemon is the explicit
-  "Quit my-drive" in Settings and the tray, so nobody stops syncing by habit.
-- **"Quit my-drive" closes the window too, and the window never starts the daemon again by
+  "Quit Asya Drive" in Settings and the tray, so nobody stops syncing by habit.
+- **"Quit Asya Drive" closes the window too, and the window never starts the daemon again by
   itself**: only a new start of the app does (§4.5), so a Quit means quit.
 - **Ctrl+Z belongs to a focused text field first**; elsewhere it undoes the toast's action.
 
@@ -237,7 +237,7 @@ design.
   sign-out finds no key in an open keyring (2026-12-22, §9.4): it may be in another, closed one.
 - **Signing out from Settings stays in Settings**: the user is managing accounts there; jumping to
   another account's page loses their place. The welcome page shows when no account is left.
-- **The password store item is labelled "my-drive: OneDrive sign-in for {email}"**: what users see
+- **The password store item is labelled "Asya Drive: OneDrive sign-in for {email}"**: what users see
   in Seahorse or KWalletManager says what it is and whose.
 - **A work account without a OneDrive is refused at sign-in with its own message**: Microsoft
   creates a work OneDrive only on its first visit, and "Sign-in didn't work" would hide the fix.
@@ -246,16 +246,16 @@ design.
   brings an existing window to the front. The token goes only to a holder of the name proven to be
   this very program: whoever holds a token can take the focus with it.
 - **The window remembers its normal size, maximised state and the account shown last** in
-  `$XDG_STATE_HOME/my-drive/window.toml`, written on close; a stored size larger than the screen
+  `$XDG_STATE_HOME/asya-drive/window.toml`, written on close; a stored size larger than the screen
   is shrunk to fit, without forgetting the stored size. Window state is the window's, not the
   daemon's.
-- **A daemon that fails the owner check gets its own connection page**, "my-drive can't trust its
+- **A daemon that fails the owner check gets its own connection page**, "Asya Drive can't trust its
   background service", with the reason, and the window sends it nothing: the check is pointless if
   the window goes on talking.
 - **After a sign-in in the browser the window asks for the desktop's attention**
-  (`QWindow::alert`): the user is in the browser; GNOME shows "my-drive is ready", Plasma
+  (`QWindow::alert`): the user is in the browser; GNOME shows "Asya Drive is ready", Plasma
   highlights the task. The window cannot take focus by itself on Wayland, and should not.
-- **The browser's reply page is static, our colours, no logo**, and says to go back to my-drive.
+- **The browser's reply page is static, our colours, no logo**, and says to go back to Asya Drive.
 - **Numbers are written the English way whatever the system locale** ("1,204", "5.3 GB"): the
   interface is English only, and a German "5,3 GB" inside an English sentence reads wrong.
 - **Settings shows only the tabs whose settings exist**: M1 has Accounts and About; General and
@@ -278,19 +278,19 @@ the owner check in `crates/ipc`):
   synced there is nothing to protect and no choice to make, so a question would be noise.
 - **A saved sign-in that turns out to belong to another account reads as "signed out", with its own
   sentence** (§5.2): the action is the same (sign in as this account), only the cause differs.
-- **No keyring yet: my-drive asks the password store to create one at once**, as libsecret does,
+- **No keyring yet: Asya Drive asks the password store to create one at once**, as libsecret does,
   with a page saying why a "new keyring" window appeared (§7.3): pressing **Sign in with browser**
   was the decision, so a second button would be one more step for nothing.
-- **No default keyring: the user picks one**, and my-drive never creates a second keyring next to
+- **No default keyring: the user picks one**, and Asya Drive never creates a second keyring next to
   theirs (§7.3, §5.2): which of their keyrings should hold passwords is theirs to say.
 - **A password store that only takes unencrypted messages is refused with its own reason** (§7.3,
   §5.2), naming stores that work: a token sent in the clear could be read by any program on the
   session bus.
 - **"None is running" is said only when none is**: a store that runs but fails or doesn't answer
   has its own sentence (§7.3, §5.2, §9.4), so the user is not told to install what they have.
-- **my-drive never closes the desktop's unlock window** (§7.3, §9.4): GNOME Keyring before 51
+- **Asya Drive never closes the desktop's unlock window** (§7.3, §9.4): GNOME Keyring before 51
   crashes when an app dismisses its prompt, taking the user's whole keyring down; **Cancel** stops
-  my-drive waiting, the window stays until the user answers it, and the page says so.
+  Asya Drive waiting, the window stays until the user answers it, and the page says so.
 - **"Not our service" has two bodies** (§4.5): "isn't" when the check proved the owner is not our
   service, "couldn't make sure" when the check could not be made; every reason has its own detail
   line. Saying "isn't" about a daemon we merely could not check would accuse our own service.
@@ -300,7 +300,7 @@ Added the same day, for the states the daemon reports (ARCHITECTURE §4, "The in
 
 - **Every way an account can end up signed out says why and what fixes it** (§5.2): Microsoft
   ended the sign-in, it belongs to another account, the password store no longer has it, the
-  organisation must approve my-drive, a policy blocks it, permissions were withdrawn, Microsoft
+  organisation must approve Asya Drive, a policy blocks it, permissions were withdrawn, Microsoft
   refuses the client ID. "Sign in" alone fixes only some of these, and a sign-in missing from the
   password store is never blamed on Microsoft.
 - **A status that comes from an error has Show details with its code** (§5.2), like the sign-in
@@ -321,7 +321,7 @@ Added the same day, for the states the daemon reports (ARCHITECTURE §4, "The in
   `TooManySignIns` (2026-12-22; before, both were `Busy` and the window counted accounts, which
   is wrong while others are being added).
 - **An account that is already signing in or out elsewhere says where to finish it** (§5.2, §9.4):
-  another my-drive window or the command line; the user is not left with a dead button.
+  another Asya Drive window or the command line; the user is not left with a dead button.
 
 ### Decided by ux-designer for M3 to M5 (2026-12-22)
 
@@ -338,7 +338,7 @@ Problems, and how loud they are
 - **What waits by itself becomes "To fix" after 24 hours**: a file open in a program is normal, one
   that has not synced for a day is news.
 - **A single failed check is not shown**; one that lasts 10 minutes is (§5.6). Networks fail for
-  seconds all the time and my-drive tries again by itself.
+  seconds all the time and Asya Drive tries again by itself.
 - **An account that has not synced for 24 hours for a reason that isn't the user's gives one
   notification** (§11.1), so a quiet waiting state can't last for weeks unseen.
 
@@ -352,18 +352,18 @@ The folder on this computer
 - **A folder others can write to stops syncing** and says how to change that: whatever they put in
   it would be uploaded in the user's name.
 - **A place without a usable trash is refused** when it is chosen (§7.4), with the command that makes
-  one where there is one. my-drive replaces and removes nothing without the trash, so a folder there
+  one where there is one. Asya Drive replaces and removes nothing without the trash, so a folder there
   would only half sync. When the trash is lost later, those changes wait and one banner says so.
-- **"Not enough disk space", not "The disk is full"**: my-drive stops while a little is still free,
+- **"Not enough disk space", not "The disk is full"**: Asya Drive stops while a little is still free,
   and leaves that to other programs.
-- **The space my-drive uses in the trash is shown** where space is the question and in Settings ›
-  Accounts; my-drive never empties the trash. It is the user's, and holds other programs' files too.
+- **The space Asya Drive uses in the trash is shown** where space is the question and in Settings ›
+  Accounts; Asya Drive never empties the trash. It is the user's, and holds other programs' files too.
 - **Unchecking folders says that the space comes back only when the trash is emptied** (§8.4):
   people do it to free space, and would otherwise think it didn't work.
 
 OneDrive's side
 
-- **When my-drive's record of an account was lost, the account asks for its folder and its folder
+- **When Asya Drive's record of an account was lost, the account asks for its folder and its folder
   choice again before it syncs** (§5.6): the folders left out were only in that record, and
   downloading all of them unasked could fill the disk.
 - **Files OneDrive sends differently are synced and explained once** (§10.6): they are usable, so
@@ -385,10 +385,10 @@ Choosing folders
 
 - **Choosing folders and starting don't wait for the first listing to end** (§8.5): on a large
   drive it takes minutes, and everything not unchecked syncs anyway.
-- **Files are shown in their folder, never opened, by my-drive** (§10.1; replaces "Open" and the
+- **Files are shown in their folder, never opened, by Asya Drive** (§10.1; replaces "Open" and the
   2026-12-15 rule on opening files): `crates/desktop` opens only folders, because opening could
   run something, and one button that always does the same is easier than two that depend on the file.
-- **Early versions say what they don't do** (§17): while my-drive only downloads, the folder step and
+- **Early versions say what they don't do** (§17): while Asya Drive only downloads, the folder step and
   the account page say that changes made here are not uploaded.
 
 ## 3. Tokens
@@ -537,11 +537,11 @@ while another one waits).
 
 ### 4.1 Frame and size
 
-- The frame and title ("my-drive") are the desktop's. The window title does not change per page.
+- The frame and title ("Asya Drive") are the desktop's. The window title does not change per page.
 - Default 820×600; minimum 640×480; remembers size and maximised state (kept by the window's Rust
-  side under `$XDG_STATE_HOME/my-drive/`, never in the daemon's database).
+  side under `$XDG_STATE_HOME/asya-drive/`, never in the daemon's database).
 - **What is remembered, and how** (2026-12-15). The window's Rust side keeps
-  `$XDG_STATE_HOME/my-drive/window.toml` (in the Flatpak, the sandbox's own state folder): `width`
+  `$XDG_STATE_HOME/asya-drive/window.toml` (in the Flatpak, the sandbox's own state folder): `width`
   and `height`, the last *normal* (not maximised) size in logical pixels, so a change of display
   scale does not change it; `maximized`; and `account`, the id of the account shown last (an
   opaque id, never an address). The folder is created 0700 and the file 0600, written whole to a
@@ -579,8 +579,8 @@ while another one waits).
   opens the window maximised; un-maximising returns to the stored size. The account shown first
   is `account` when it still exists, otherwise the first in the sidebar.
 - **Single instance** (2026-12-15): starting the app again raises the open window (ARCHITECTURE
-  §4). The window serves `org.freedesktop.Application` at `/io/github/dogusp/MyDrive`, then asks
-  for `io.github.dogusp.MyDrive` on the session bus without queueing (serving first, so an
+  §4). The window serves `org.freedesktop.Application` at `/io/github/dogusp/AsyaDrive`, then asks
+  for `io.github.dogusp.AsyaDrive` on the session bus without queueing (serving first, so an
   `Activate` that arrives the moment the name is its own is answered; one that arrives before the
   window exists is kept and carried out once it does). A second start that finds the name taken
   first **checks its holder** (2026-12-15, the security review): the bus's
@@ -595,13 +595,13 @@ while another one waits).
   anything. The running window, on `Activate`: shows itself if minimised, keeps the page it
   shows, and asks for focus with the token it received (xdg-activation on Wayland, the startup id
   on X11). Without a usable token the desktop decides, as it does for every app: GNOME shows
-  "my-drive is ready", Plasma highlights the task. Tokens longer than the limit or with other
+  "Asya Drive is ready", Plasma highlights the task. Tokens longer than the limit or with other
   characters are dropped, never passed on. `Open` and `ActivateAction` answer with an error (the
   window opens no files and has no actions).
 - **When the holder is not the window** (2026-12-15). The whole claim, from connecting to the bus
   to the holder's answer, has one deadline of 5 seconds. A holder that fails the check gets
   nothing, not even the token, and the log says who it is (unique name, pid, control group) and
-  why ("held by a program that is not my-drive's window"); a holder that does not answer within
+  why ("held by a program that is not Asya Drive's window"); a holder that does not answer within
   the deadline is "held by a program that doesn't answer"; one that answers with an error is
   "held by a program that answered with an error" (a window that is closing answers so). In each
   case the start asks for the name again (the holder may just have quit) and, still taken when it
@@ -661,7 +661,7 @@ while another one waits).
   the bus gives the holder's credentials as the sandbox's and `/proc/<pid>/exe` cannot be compared
   with a host file, so the check above cannot prove the holder. There, the second start proves it
   with the app-private runtime folder instead: the window writes a random 32-byte key to
-  `$XDG_RUNTIME_DIR/app/io.github.dogusp.MyDrive/` (0600, only this app's sandboxes see that
+  `$XDG_RUNTIME_DIR/app/io.github.dogusp.AsyaDrive/` (0600, only this app's sandboxes see that
   folder), and a second start sends a random challenge and accepts the holder only if it answers
   with the challenge's HMAC-SHA-256 under that key, before any launch id is sent.
 - **How the launch ids reach the window system** (2026-12-15, decided when single instance was
@@ -774,7 +774,7 @@ announced. Focus is always visible (`focusRing`), including on list rows.
 
 ### 4.4 Where GNOME and KDE differ, and what we chose
 
-| Topic | GNOME HIG | KDE HIG | my-drive |
+| Topic | GNOME HIG | KDE HIG | Asya Drive |
 | --- | --- | --- | --- |
 | Capitalisation | header case on buttons | title case | sentence case (§2) |
 | Dialog buttons | Cancel left, action right | OK, Cancel at right | Cancel left, action right |
@@ -795,11 +795,11 @@ These rules apply to every "What the daemon provides" table below. Names there a
   such as a CLI run inside toolbox or distrobox, which is told to run on the host. In the Flatpak
   each sandbox has its own pid namespace, so our window and CLI identify themselves once per
   connection by proving they hold the random token the daemon wrote at start to
-  `$XDG_RUNTIME_DIR/app/io.github.dogusp.MyDrive/` (a mutual `Hello`/`Prove` handshake that never
+  `$XDG_RUNTIME_DIR/app/io.github.dogusp.AsyaDrive/` (a mutual `Hello`/`Prove` handshake that never
   sends the token itself, ARCHITECTURE §4). Of the callers it admits:
   - **own**: our own window and CLI only. This guards against mistakes and against other sandboxed
     apps; it is **not** a wall against the user's own unsandboxed programs, which can run
-    `my-drive-cli` like the user can.
+    `asya-drive-cli` like the user can.
   - **any**: any admitted caller.
   - The rule for "own": a call is "own" when it adds, moves or re-points a sync folder; changes a
     sign-in, a client ID or the safety limits; removes or uploads files (including changing what is
@@ -839,8 +839,8 @@ These rules apply to every "What the daemon provides" table below. Names there a
 - **No automatic restart.** The window starts the daemon (D-Bus activation) only once, when the
   window itself starts. Every later call is sent with the bus's "no auto-start" flag. When the
   daemon announces `Quitting` (Quit from the tray, the CLI or Settings), the window closes too. When
-  the daemon disappears without announcing it, the window shows a full-pane page: title **my-drive
-  stopped**, body "The part of my-drive that syncs in the background isn't running, so nothing is
+  the daemon disappears without announcing it, the window shows a full-pane page: title **Asya Drive
+  stopped**, body "The part of Asya Drive that syncs in the background isn't running, so nothing is
   syncing.", primary **Start again** (the one explicit way to start it from an open window). The
   page watches the bus's `NameOwnerChanged` and leaves by itself when the daemon's name has an owner
   again (for example when systemd restarted it).
@@ -849,11 +849,11 @@ These rules apply to every "What the daemon provides" table below. Names there a
 
   | Page | Title | Body | Action |
   | --- | --- | --- | --- |
-  | Connecting | Connecting to my-drive… | (a spinner) | none |
-  | my-drive stopped | my-drive stopped | The part of my-drive that syncs in the background isn't running, so nothing is syncing. | **Start again** (reads "Starting…" while it starts) |
-  | my-drive isn't answering | my-drive isn't answering | The part of my-drive that syncs in the background is running but doesn't answer. | **Try again** (asks again, never starts anything; the page leaves by itself on an answer or when the daemon changes) |
-  | No session bus | my-drive can't be reached | The window talks to the part of my-drive that syncs over your session's message bus, and the bus can't be reached. | **Try again** |
-  | Not our service (2026-12-15) | my-drive can't trust its background service | (A) The program answering in its place isn't the my-drive service installed on this system, so this window sends it nothing: no sign-in, no settings. (B) my-drive couldn't make sure the program answering in its place is the my-drive service installed on this system, so this window sends it nothing: no sign-in, no settings. Which body shows depends on the reason (the owner check, below). | **Try again** (checks the owner again; never starts anything) |
+  | Connecting | Connecting to Asya Drive… | (a spinner) | none |
+  | Asya Drive stopped | Asya Drive stopped | The part of Asya Drive that syncs in the background isn't running, so nothing is syncing. | **Start again** (reads "Starting…" while it starts) |
+  | Asya Drive isn't answering | Asya Drive isn't answering | The part of Asya Drive that syncs in the background is running but doesn't answer. | **Try again** (asks again, never starts anything; the page leaves by itself on an answer or when the daemon changes) |
+  | No session bus | Asya Drive can't be reached | The window talks to the part of Asya Drive that syncs over your session's message bus, and the bus can't be reached. | **Try again** |
+  | Not our service (2026-12-15) | Asya Drive can't trust its background service | (A) The program answering in its place isn't the Asya Drive service installed on this system, so this window sends it nothing: no sign-in, no settings. (B) Asya Drive couldn't make sure the program answering in its place is the Asya Drive service installed on this system, so this window sends it nothing: no sign-in, no settings. Which body shows depends on the reason (the owner check, below). | **Try again** (checks the owner again; never starts anything) |
 
   Under the body, one detail line says why, in plain text, with any text from the bus escaped
   (§14): "It isn't installed for this session, so it can't be started from here.", "It couldn't be
@@ -865,7 +865,7 @@ These rules apply to every "What the daemon provides" table below. Names there a
   user actions, so they may start a daemon the user had quit. Text from the bus is cut to 512
   characters before it is escaped, and the version is shown only when it looks like a version
   (letters, digits, `.`, `+`, `-`, at most 64 characters); anything else counts as no answer.
-  M0's page "my-drive is running" is gone from M1 on: when the daemon answers, the window shows
+  M0's page "Asya Drive is running" is gone from M1 on: when the daemon answers, the window shows
   the accounts (§15.2), and both versions are in Settings › About (§9.5).
 - **When the accounts can't be loaded** (2026-12-15). `ListAccounts` answers `Failed` when the
   daemon's core could not start (its state folder can't be used, its account file can't be read).
@@ -874,14 +874,14 @@ These rules apply to every "What the daemon provides" table below. Names there a
 
   | Page | Title | Body | Action |
   | --- | --- | --- | --- |
-  | Accounts couldn't be loaded | my-drive can't load your accounts | Nothing was changed. The part of my-drive that syncs in the background couldn't read its list of accounts, so this window shows none rather than an empty list. | **Try again** (calls `ListAccounts` again; reads "Trying…" while it runs) |
+  | Accounts couldn't be loaded | Asya Drive can't load your accounts | Nothing was changed. The part of Asya Drive that syncs in the background couldn't read its list of accounts, so this window shows none rather than an empty list. | **Try again** (calls `ListAccounts` again; reads "Trying…" while it runs) |
 
   Under the body, the detail line "Details: {message}" (the daemon's message, cut, escaped and
-  isolated as on the other pages) and a quiet **Copy details**, whose text is "my-drive error:
+  isolated as on the other pages) and a quiet **Copy details**, whose text is "Asya Drive error:
   accounts_unavailable", a line break and the message. The sidebar is hidden. The page leaves by
   itself when the daemon's name changes owner (the window then starts again from Connecting and
   the owner check) and when **Try again** gets the list. A daemon that stops after the failure (the
-  M1 daemon exits when its core can't start) shows **my-drive stopped** instead, as any daemon
+  M1 daemon exits when its core can't start) shows **Asya Drive stopped** instead, as any daemon
   that disappears. `ListAccounts` failing with anything else (no answer, a bus error) shows the
   matching page above. Icon `circle-alert` in a `dangerTint` circle.
 - **The owner check** (ARCHITECTURE §4, 2026-12-15). Before its first call, and again whenever
@@ -890,9 +890,9 @@ These rules apply to every "What the daemon provides" table below. Names there a
   page above. The page leaves by itself when the name gets an owner that passes.
 
   **Every failure of the check shows Not our service** (2026-12-15), the bus's own errors and the
-  check's internal ones included, never "my-drive isn't answering": the owner was asked nothing,
+  check's internal ones included, never "Asya Drive isn't answering": the owner was asked nothing,
   so the window cannot say it didn't answer. Only `NotRunning` (nobody owns the name, or its
-  process is gone) leads elsewhere, to **my-drive stopped**.
+  process is gone) leads elsewhere, to **Asya Drive stopped**.
 
   **Body and detail line per reason** (`OwnerError` in `crates/ipc/src/owner/mod.rs`; 2026-12-15).
   Body A says the check proved the owner is not our service; body B says the check could not be
@@ -902,30 +902,30 @@ These rules apply to every "What the daemon provides" table below. Names there a
 
   | `OwnerError` | Body | Detail line |
   | --- | --- | --- |
-  | `OtherUser`, `NoUnit`, `WrongUnit`, `Transient`, `NoUnitFile`, `UnitGone` | A | It wasn't started by your session's systemd as my-drived.service. |
-  | `NotMainProcess` | A | It runs inside my-drived.service but isn't the service's own program. |
+  | `OtherUser`, `NoUnit`, `WrongUnit`, `Transient`, `NoUnitFile`, `UnitGone` | A | It wasn't started by your session's systemd as asya-drived.service. |
+  | `NotMainProcess` | A | It runs inside asya-drived.service but isn't the service's own program. |
   | `UntrustedFile { path }` | A | Its service file isn't one your system installed, or someone other than root can change it: {path}. |
-  | (the Flatpak handshake, not built yet) | A | It didn't prove it belongs to my-drive. |
-  | `NotActive { state }` | B | my-drived.service isn't running right now (systemd says {state}), so my-drive can't check it. |
-  | `NoSystemd` | B | This session has no systemd user manager, so my-drive can't check it. |
-  | `SystemdTooOld` | B | Your systemd is older than version 253, so my-drive can't check it. |
-  | `ManagerNotVouched` | B | The program answering as your session's systemd isn't the one your system started, so my-drive can't trust its answers. |
-  | `NoProcessFd` | B | Your session's message bus can't name the program safely (that needs dbus 1.15.8 or dbus-broker 34, and Linux 6.5), so my-drive can't check it. |
+  | (the Flatpak handshake, not built yet) | A | It didn't prove it belongs to Asya Drive. |
+  | `NotActive { state }` | B | asya-drived.service isn't running right now (systemd says {state}), so Asya Drive can't check it. |
+  | `NoSystemd` | B | This session has no systemd user manager, so Asya Drive can't check it. |
+  | `SystemdTooOld` | B | Your systemd is older than version 253, so Asya Drive can't check it. |
+  | `ManagerNotVouched` | B | The program answering as your session's systemd isn't the one your system started, so Asya Drive can't trust its answers. |
+  | `NoProcessFd` | B | Your session's message bus can't name the program safely (that needs dbus 1.15.8 or dbus-broker 34, and Linux 6.5), so Asya Drive can't check it. |
   | `TimedOut` | B | The check didn't finish in time: systemd or the message bus didn't answer. |
-  | `SystemBus(error)` | B | my-drive couldn't ask the system's message bus: {error} |
-  | `Bus(error)`, `Systemd(error)` | B | my-drive couldn't check it: {error} |
-  | `Internal(text)` | B | my-drive couldn't check it: {text} |
-  | `OtherBus` | B | my-drive couldn't check it: the check was made on another connection to the message bus. |
-  | any reason added later | B | my-drive couldn't check it: {the reason's own text} |
+  | `SystemBus(error)` | B | Asya Drive couldn't ask the system's message bus: {error} |
+  | `Bus(error)`, `Systemd(error)` | B | Asya Drive couldn't check it: {error} |
+  | `Internal(text)` | B | Asya Drive couldn't check it: {text} |
+  | `OtherBus` | B | Asya Drive couldn't check it: the check was made on another connection to the message bus. |
+  | any reason added later | B | Asya Drive couldn't check it: {the reason's own text} |
 
   `NotActive` takes body B: a unit that is stopping or reloading is most often our own daemon on
   its way out, and the page leaves by itself when the name changes owner. `{error}` is the bus's
   or systemd's error as the window already words it for the other pages (its name and message).
   The page's accessible description is the body followed by the detail line.
-- **A call the daemon refuses as not ours** (`io.github.dogusp.MyDrive.Error.NotAllowed`, which
-  our installed window never gets): a dialog **my-drive's background service refused this** —
-  "It accepts this only from the my-drive installed on this system. If you started this window
-  another way, start my-drive from your applications menu instead." — with **Close**. Nothing
+- **A call the daemon refuses as not ours** (`io.github.dogusp.AsyaDrive.Error.NotAllowed`, which
+  our installed window never gets): a dialog **Asya Drive's background service refused this** —
+  "It accepts this only from the Asya Drive installed on this system. If you started this window
+  another way, start Asya Drive from your applications menu instead." — with **Close**. Nothing
   else changes.
 - **One keyring prompt at a time.** The daemon keeps at most one Secret Service unlock prompt open
   (2026-12-22: and stops waiting for one of its background work as soon as the user signs in, signs
@@ -982,27 +982,27 @@ Storage card spans both columns. The page is then: identity line, status header,
 | Metered | muted | Waiting for an unmetered network | Small changes still sync; large files wait. | Sync anyway, **Open folder** |
 | Offline | muted | Offline | Changes will sync when you're back online. | **Open folder** |
 | Safety stop | warning | Syncing stopped to keep your files safe | {n} files would be deleted. Nothing was deleted. | Open folder, **Review** |
-| OneDrive looks empty | warning | Syncing stopped: OneDrive suddenly looks empty | my-drive deleted nothing on this computer. This often passes; my-drive checks again every few minutes. | Review, **Check again** |
+| OneDrive looks empty | warning | Syncing stopped: OneDrive suddenly looks empty | Asya Drive deleted nothing on this computer. This often passes; Asya Drive checks again every few minutes. | Review, **Check again** |
 | Signed out | warning | Sign in to keep syncing | Microsoft ended the sign-in for {email}. Your files are safe. | Open folder, **Sign in** |
-| Keyring locked | muted | Waiting for your keyring | Unlock it so my-drive can keep syncing. | **Unlock** |
+| Keyring locked | muted | Waiting for your keyring | Unlock it so Asya Drive can keep syncing. | **Unlock** |
 | Folder missing | warning | Your OneDrive folder is missing | {path} isn't there. If it's on a disk that isn't connected, connect it. Nothing was deleted on OneDrive. | Download again, **Locate folder…** |
-| Disk full (reworded 2026-12-22, §5.6) | warning | Not enough disk space | Syncing waits: too little is free on the disk with {path}, and my-drive leaves the last of it to other programs. Nothing was deleted. | Choose folders…, **Check again** |
+| Disk full (reworded 2026-12-22, §5.6) | warning | Not enough disk space | Syncing waits: too little is free on the disk with {path}, and Asya Drive leaves the last of it to other programs. Nothing was deleted. | Choose folders…, **Check again** |
 | Setup not finished | muted | Finish setting up | Choose where your files go. | **Continue setup** |
-| Password store missing (2026-12-15) | warning | my-drive can't reach your password store | my-drive keeps your sign-in in your system's password store, and none is running. Start it, or log out and back in. | **Try again** |
+| Password store missing (2026-12-15) | warning | Asya Drive can't reach your password store | Asya Drive keeps your sign-in in your system's password store, and none is running. Start it, or log out and back in. | **Try again** |
 | Signed out, no folder yet (2026-12-15) | warning | You're signed out | Microsoft ended the sign-in for {email}. Sign in to continue. | **Sign in** |
-| Keyring locked, no folder yet (2026-12-15; reworded the same day) | muted | Waiting for your keyring | my-drive keeps your sign-in in your keyring, and it's locked. Unlock it so my-drive can read and save your sign-in. | **Unlock** |
-| Signed out, saved sign-in of another account (2026-12-15) | warning | Sign in to keep syncing | The saved sign-in for {email} belongs to a different account, so my-drive stopped using it. Sign in to keep syncing; your files are safe. | Open folder, **Sign in** |
-| The same, no folder yet (2026-12-15) | warning | You're signed out | The saved sign-in for {email} belongs to a different account, so my-drive stopped using it. Sign in to continue. | **Sign in** |
-| Signed out, sign-in missing from the password store (2026-12-15; `missing`) | warning | my-drive can't find your sign-in | Your password store's default keyring has no sign-in for {email}. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
-| Signed out, the organisation must approve (2026-12-15; `admin_consent_required`) | warning | Your organisation has to approve my-drive | {Organisation} now lets only approved apps reach work files, so my-drive can't reach the files of {email}. Ask your IT administrator to approve my-drive, then sign in again. | Copy a request for your administrator, **Sign in** |
+| Keyring locked, no folder yet (2026-12-15; reworded the same day) | muted | Waiting for your keyring | Asya Drive keeps your sign-in in your keyring, and it's locked. Unlock it so Asya Drive can read and save your sign-in. | **Unlock** |
+| Signed out, saved sign-in of another account (2026-12-15) | warning | Sign in to keep syncing | The saved sign-in for {email} belongs to a different account, so Asya Drive stopped using it. Sign in to keep syncing; your files are safe. | Open folder, **Sign in** |
+| The same, no folder yet (2026-12-15) | warning | You're signed out | The saved sign-in for {email} belongs to a different account, so Asya Drive stopped using it. Sign in to continue. | **Sign in** |
+| Signed out, sign-in missing from the password store (2026-12-15; `missing`) | warning | Asya Drive can't find your sign-in | Your password store's default keyring has no sign-in for {email}. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
+| Signed out, the organisation must approve (2026-12-15; `admin_consent_required`) | warning | Your organisation has to approve Asya Drive | {Organisation} now lets only approved apps reach work files, so Asya Drive can't reach the files of {email}. Ask your IT administrator to approve Asya Drive, then sign in again. | Copy a request for your administrator, **Sign in** |
 | Signed out, blocked by policy (2026-12-15; `blocked_by_policy`) | warning | Your organisation blocked the sign-in | A rule of {organisation} no longer lets {email} sign in from this app or this device. Your IT administrator can tell you why, and the details help them; then sign in again. | Copy details, **Sign in** |
-| Signed out, permissions withdrawn (2026-12-15; `permissions_not_granted`) | warning | my-drive lost permissions it needs | The sign-in for {email} no longer gives my-drive every permission it needs. Sign in again and accept every permission my-drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | **Sign in** |
-| Signed out, own client ID refused (2026-12-15; `client_refused`, the account uses its own client ID) | warning | Microsoft refused your client ID | {email} signs in with a client ID of your own, and Microsoft no longer accepts it: it may have been deleted or changed in the Microsoft Entra admin center. Sign in with my-drive's built-in ID, or change the client ID. | Change client ID…, **Sign in with the built-in ID** |
-| Signed out, built-in client ID refused (2026-12-15; `client_refused`, the account uses the built-in ID) | warning | Microsoft refused my-drive's sign-in | Microsoft no longer accepts the sign-in my-drive uses for {email}. Sign in again; if that fails too, use a client ID of your own and report the problem. | Use your own client ID…, **Sign in** |
-| Signed out, a reason this window doesn't know (2026-12-15; a newer daemon) | warning | You're signed out | my-drive can't use the sign-in for {email} any more. Sign in to continue. | **Sign in** |
-| Password store not answering (2026-12-15) | warning | my-drive can't reach your password store | my-drive keeps your sign-in in your system's password store, and it isn't answering. Try again, or log out and back in. | **Try again** |
-| Password store can't encrypt (2026-12-15) | warning | my-drive can't use your password store | The password store running here only takes sign-ins sent unencrypted, which other programs could read on the way, so my-drive won't use it. Switch to one that encrypts them, such as GNOME Keyring, KWallet or KeePassXC. | **Try again** |
-| No default keyring (2026-12-15) | warning | my-drive can't find your keyring | Your sign-in for {email} is kept in your password store's default keyring, and none is set. In the app that manages your passwords, make the keyring that holds it the default, then try again. | **Try again** |
+| Signed out, permissions withdrawn (2026-12-15; `permissions_not_granted`) | warning | Asya Drive lost permissions it needs | The sign-in for {email} no longer gives Asya Drive every permission it needs. Sign in again and accept every permission Asya Drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | **Sign in** |
+| Signed out, own client ID refused (2026-12-15; `client_refused`, the account uses its own client ID) | warning | Microsoft refused your client ID | {email} signs in with a client ID of your own, and Microsoft no longer accepts it: it may have been deleted or changed in the Microsoft Entra admin center. Sign in with Asya Drive's built-in ID, or change the client ID. | Change client ID…, **Sign in with the built-in ID** |
+| Signed out, built-in client ID refused (2026-12-15; `client_refused`, the account uses the built-in ID) | warning | Microsoft refused Asya Drive's sign-in | Microsoft no longer accepts the sign-in Asya Drive uses for {email}. Sign in again; if that fails too, use a client ID of your own and report the problem. | Use your own client ID…, **Sign in** |
+| Signed out, a reason this window doesn't know (2026-12-15; a newer daemon) | warning | You're signed out | Asya Drive can't use the sign-in for {email} any more. Sign in to continue. | **Sign in** |
+| Password store not answering (2026-12-15) | warning | Asya Drive can't reach your password store | Asya Drive keeps your sign-in in your system's password store, and it isn't answering. Try again, or log out and back in. | **Try again** |
+| Password store can't encrypt (2026-12-15) | warning | Asya Drive can't use your password store | The password store running here only takes sign-ins sent unencrypted, which other programs could read on the way, so Asya Drive won't use it. Switch to one that encrypts them, such as GNOME Keyring, KWallet or KeePassXC. | **Try again** |
+| No default keyring (2026-12-15) | warning | Asya Drive can't find your keyring | Your sign-in for {email} is kept in your password store's default keyring, and none is set. In the app that manages your passwords, make the keyring that holds it the default, then try again. | **Try again** |
 | OneDrive replaced (2026-12-15; accounts with a folder only) | warning | Your OneDrive was replaced | {email} now has a different OneDrive from the one {path} syncs with; your organisation may have recreated it. Syncing stopped to keep your files safe. Nothing was deleted. | Open folder, **Sync with the new OneDrive…** |
 
 The circle's fill is the matching tint (`successTint`, `accentTint`, `warningTint`; `subtle` for
@@ -1036,7 +1036,7 @@ has its own fix:
 | --- | --- | --- |
 | `ended` | Microsoft's `sign_in_again` at a renewal: expired, revoked, password changed, consent withdrawn | Signed out (with or without a folder) |
 | `account_mismatch` | the renewed sign-in names another account | Signed out, saved sign-in of another account |
-| `missing` | the password store answers, its default keyring is open, and it holds no sign-in for the account: deleted there (Seahorse, KWalletManager), or kept in a keyring that is no longer the default (my-drive reads only the default keyring, ARCHITECTURE §8). This is the store's answer, not Microsoft's, so the row never names Microsoft | Signed out, sign-in missing |
+| `missing` | the password store answers, its default keyring is open, and it holds no sign-in for the account: deleted there (Seahorse, KWalletManager), or kept in a keyring that is no longer the default (Asya Drive reads only the default keyring, ARCHITECTURE §8). This is the store's answer, not Microsoft's, so the row never names Microsoft | Signed out, sign-in missing |
 | `admin_consent_required` | Microsoft, at a renewal: the organisation now requires an administrator to approve the app | Signed out, the organisation must approve |
 | `blocked_by_policy` | Microsoft, at a renewal: a Conditional Access or other policy refuses it | Signed out, blocked by policy |
 | `permissions_not_granted` | Microsoft, at a renewal: the token no longer carries `Files.ReadWrite.All` or `User.Read` | Signed out, permissions withdrawn |
@@ -1062,14 +1062,14 @@ has its own fix:
   **Change client ID…** and **Use your own client ID…** open the dialog **Use your own client ID**
   of §9.4 for this account.
 - **Report a problem** shows on the built-in client ID row only, as a quiet link beside **Show
-  details** (§7.3's link): there the fault may be my-drive's own registration.
+  details** (§7.3's link): there the fault may be Asya Drive's own registration.
 
 **Show details on the status header** (2026-12-15). Every row that comes from an error (every
 signed-out row, the password store rows, no default keyring, OneDrive replaced) has a quiet **Show
 details** expander (§12.16) under the detail line, as the sign-in error pages do (§7.3). Open, it
 shows the details as plain, selectable text in a read-only box the width of the title column, at
 most 12 lines tall before it scrolls, with a quiet **Copy details** under it. The text is the
-daemon's (first line "my-drive error: {code}", then Microsoft's answer or the store's error, as
+daemon's (first line "Asya Drive error: {code}", then Microsoft's answer or the store's error, as
 §7.3); the window adds nothing. When the daemon sends none (a newer reason without details, or an
 older daemon), the expander is not shown. The expander is closed whenever the account page opens
 or the state changes. The details come from the own-only call `AccountProblem` (§5.4), never from
@@ -1085,7 +1085,7 @@ start never opens the store's unlock window: the daemon hands the store's prompt
 waits. **Unlock** (`UnlockKeyring`) is the user's own request, and only then does the store's
 window appear; a sign-in or a sign-out that reaches the store releases the waiting work the same
 way. While a renewed sign-in waits, the account works from the copy in memory (the storage figure
-stays fresh) and the saved one is not lost: it is the one used if my-drive stops before the user
+stays fresh) and the saved one is not lost: it is the one used if Asya Drive stops before the user
 unlocks. One state and one sentence for both, because a second sentence would ask the user to
 tell apart two things that need the same click.
 
@@ -1106,7 +1106,7 @@ and when a sign-in renews the account (ARCHITECTURE §5).
   always; the existing account's own check finds the new drive.
 
 **Sync with the new OneDrive…** opens a dialog (`dialogWidth`) titled **Sync with the new
-OneDrive?** — "my-drive will treat {path} as a new folder and merge it with the new OneDrive:
+OneDrive?** — "Asya Drive will treat {path} as a new folder and merge it with the new OneDrive:
 nothing is deleted on either side, and files that differ are both kept. The {n} files in it will
 be uploaded to the new OneDrive. Folders you chose not to sync were on the old OneDrive, so every
 folder syncs." (the upload sentence only when the folder holds files; the last sentence only when
@@ -1163,11 +1163,11 @@ at once. If the window is not the active window when the sign-in succeeds, it as
 desktop's attention (`QWindow::alert`), as after adding an account (§7.3).
 
 **Already signing in or out elsewhere** (2026-12-15). When `ReauthenticateAccount` or `SetClientId`
-answers `Busy` (the account is signing in, or being signed out, from another my-drive window or
+answers `Busy` (the account is signing in, or being signed out, from another Asya Drive window or
 the command line), the dialog shows, in the layout of §7.3's errors with a `subtle` circle and
-`log-in`: title **{account} is busy**, body "Another my-drive window or the command line is
+`log-in`: title **{account} is busy**, body "Another Asya Drive window or the command line is
 signing in to this account or signing out of it. Finish or cancel it there, then try again.",
-**Cancel**, **Try again** (primary), and **Show details** with "my-drive error: busy" and the
+**Cancel**, **Try again** (primary), and **Show details** with "Asya Drive error: busy" and the
 daemon's message. If the account was signed out meanwhile it leaves the sidebar and the dialog
 closes with it (§15.2).
 
@@ -1175,14 +1175,14 @@ closes with it (§15.2).
 of §7.4 and returns a check token bound to the folder's identity, then:
 - the folder has the stored identity (file system id, inode, birth time): syncing resumes there;
   toast "Found {path}. Syncing again.";
-- it is another folder: a dialog **Use this folder instead?** — "This isn't the folder my-drive
-  synced before. my-drive will treat it as a new folder and merge it with OneDrive: nothing on
+- it is another folder: a dialog **Use this folder instead?** — "This isn't the folder Asya Drive
+  synced before. Asya Drive will treat it as a new folder and merge it with OneDrive: nothing on
   OneDrive is deleted, and files that differ are both kept. Files deleted since the last sync may
   come back. The {n} files in it will be uploaded to OneDrive." (the last sentence only when it holds
   files; the one before it since 2026-12-22, §5.6) — **Cancel**, **Use this folder**. The
   daemon repeats every check when **Use this folder** sends the token back.
 
-**Download again** opens a dialog **Download again into {path}?** — "my-drive creates this folder
+**Download again** opens a dialog **Download again into {path}?** — "Asya Drive creates this folder
 again and downloads your chosen folders into it. If this folder is on a disk that isn't connected,
 connect it instead." — **Cancel** (focused), **Download again**. The path is checked with the rules
 of §7.4 first; the folder starts from an empty record of what was synced, so nothing is deleted on
@@ -1200,28 +1200,28 @@ is the recommended action.
   They're safe on this computer, and downloads go on. Free up space on OneDrive (its recycle bin
   counts too) or get more storage from Microsoft." · **Check again**. It leaves when the uploads go
   on. The files are not listed one by one.
-- No usable trash (warning, 2026-12-22, M3): "my-drive can't use the trash on this disk, so {n}
+- No usable trash (warning, 2026-12-22, M3): "Asya Drive can't use the trash on this disk, so {n}
   changes from OneDrive that would replace or remove files here are waiting. New files still
   arrive." · **Check again**, with **Show details**. Nothing is replaced or removed until the trash
   works.
 - Little space (warning, 2026-12-22, M3; under 10 % of the disk or 2 GB free, as §8.4, and still
   syncing): "Only {free} is left on this disk." and, from 100 MB, "{size} is in the trash from
-  my-drive; emptying the trash frees it." · **Check again**
+  Asya Drive; emptying the trash frees it." · **Check again**
 - Live Photos (info, 2026-12-22, M3; news, see below): "OneDrive sent only the still picture of {n}
   Live Photos. The moving part is only on OneDrive, so don't delete them there if you want to keep
   it." · **Got it**
-- Watch limit (info; M4): "my-drive looks for changes in this folder every 5 minutes instead of at
+- Watch limit (info; M4): "Asya Drive looks for changes in this folder every 5 minutes instead of at
   once, because your system's limit on watched folders is reached. Nothing is missed, it only takes
   longer. To raise the limit, run:" (reworded 2026-12-22) then the command the daemon built in a
   read-only field, · **Copy**. The banner leaves by itself once the limit was raised. When
-  following changes fails for another reason and a new try fails too, the banner is "my-drive looks
+  following changes fails for another reason and a new try fails too, the banner is "Asya Drive looks
   for changes in this folder every 5 minutes, because it couldn't follow them as they happen." with
   **Show details**. The daemon names the limit that was reached
   (`fs.inotify.max_user_watches`, `fs.inotify.max_user_instances`, or both), each with an integer
   above the current value, in one command that writes one file with both lines (for a limit that
   was not reached, the larger of its current value and the one already in the file, so an earlier
   setting is never lost):
-  `printf 'fs.inotify.max_user_watches=<integer>\nfs.inotify.max_user_instances=<integer>\n' | sudo tee /etc/sysctl.d/90-my-drive.conf && sudo sysctl --system`
+  `printf 'fs.inotify.max_user_watches=<integer>\nfs.inotify.max_user_instances=<integer>\n' | sudo tee /etc/sysctl.d/90-asya-drive.conf && sudo sysctl --system`
 
 **Which banners show** (2026-12-22). At most two, in this order: OneDrive full, no usable trash,
 little space, files that can't sync, conflicts, watch limit, news. When there are more, the rest
@@ -1234,7 +1234,7 @@ back only when more such files arrive. Every other banner stays while its cause 
 | Kind | Name | Caller | Carries |
 | --- | --- | --- | --- |
 | property | `AccountStatus(account)` | any | `{state, detail_values, last_checked, transfers: [{name, done, size, queued}], more_transfers}`; with 2026-12-15's rows, `state` adds `no_default_keyring` and `drive_replaced`, `signed_out` carries `reason: ended\|account_mismatch\|missing\|admin_consent_required\|blocked_by_policy\|permissions_not_granted\|client_refused` (the last five added later that day), and `secret_store_missing` carries `reason: not_running\|not_answering\|no_encryption` (§5.2); the window reads an unknown reason as §5.2's "a reason this window doesn't know" |
-| method | `AccountProblem(account)` (2026-12-15) | own | for the status header's **Show details** and the signed-out rows' buttons (§5.2): `{details?, organisation?, admin_consent_address?}`; `details` the text of §7.3 (first line "my-drive error: {code}") for every state that comes from an error, kept with the reason across restarts; `organisation` the stored display name (work or school accounts); `admin_consent_address` for `admin_consent_required` only, built from fixed parts (§7.3). Own-only: it carries Microsoft's messages (§4.5) |
+| method | `AccountProblem(account)` (2026-12-15) | own | for the status header's **Show details** and the signed-out rows' buttons (§5.2): `{details?, organisation?, admin_consent_address?}`; `details` the text of §7.3 (first line "Asya Drive error: {code}") for every state that comes from an error, kept with the reason across restarts; `organisation` the stored display name (work or school accounts); `admin_consent_address` for `admin_consent_required` only, built from fixed parts (§7.3). Own-only: it carries Microsoft's messages (§4.5) |
 | property | `AccountStorage(account)` | any | `{used?, total?, level: normal\|nearly_full\|full\|over\|no_limit, updated_at?, checking, last_error?: offline\|throttled\|provider\|needs_sign_in\|keyring_locked\|no_secret_store\|no_default_keyring\|drive_replaced}` (§5.5); `used` and `total` in bytes, `updated_at` the time of the last successful check; absent `used` means never checked |
 | method | `Pause(account)`, `Resume(account)` | any | |
 | method | `SyncAnyway(account)` | any | lets large transfers run on the metered network until the queue is empty |
@@ -1290,7 +1290,7 @@ written: the bar shows it, and OneDrive's own figure is the size.
 | Checked, the last check failed or cannot run | the last figure, and the freshness line "Last updated {when}. {reason}" |
 
 Reasons (`last_error`): `offline` "You're offline." · `provider` "Microsoft didn't answer." ·
-`throttled` "Microsoft asked my-drive to wait; it tries again by itself." · `needs_sign_in`,
+`throttled` "Microsoft asked Asya Drive to wait; it tries again by itself." · `needs_sign_in`,
 `keyring_locked`, `no_secret_store`, and from 2026-12-15 `no_default_keyring` and
 `drive_replaced` (the figure stays the old drive's until the user chooses): no reason (the status
 header says it and offers the action), so the line is "Last updated {when}." alone. **Try again** shows for `offline` and `provider` only,
@@ -1317,24 +1317,24 @@ them leaves by itself when its cause does; **Check again** calls `CheckNow` and 
 while it runs. "Details" means **Show details** (§5.2).
 
 **The folder on this computer** (`folder_problem` with a reason; `RootProblem` in `crates/local`,
-`RootLost` in `crates/watch`). In all of them my-drive has deleted nothing, here or on OneDrive.
+`RootLost` in `crates/watch`). In all of them Asya Drive has deleted nothing, here or on OneDrive.
 
 | Reason | Circle, icon | Title | Detail | Buttons |
 | --- | --- | --- | --- | --- |
 | `missing` | `warningTint`, `folder-x` | Your OneDrive folder is missing | {path} isn't there. If it's on a disk that isn't connected, connect it. Nothing was deleted on OneDrive. | Download again, **Locate folder…** (§5.2) |
 | `disk_not_connected` (the folder's disk is known not to be there) | `subtle`, `hard-drive` | The disk with your OneDrive folder isn't connected | Syncing goes on by itself when you connect it. Nothing was deleted on OneDrive. | Locate folder…, **Check again** |
-| `replaced` (also a marker of another folder, a link or a file in its place, or an unsuitable file system) | `warningTint`, `folder-x` | Another folder is in its place | What is at {path} isn't the folder my-drive synced. A disk may not be connected, or the folder may come from a backup. Nothing was changed in it or on OneDrive. | Use this folder…, **Locate folder…** |
-| `other_time` (`Older`, `Newer`) | `warningTint`, `folder-x` | Your folder and my-drive's record don't match | {path} and what my-drive remembers of it are from different times, as after restoring a backup. Syncing stopped so that nothing is deleted by mistake. | Locate folder…, **Use this folder…** |
-| `emptied` (the same folder, without its marker and without files) | `warningTint`, `folder-x` | Your OneDrive folder is empty | Everything in {path} is gone, so syncing stopped. my-drive deleted nothing on OneDrive. | Open folder, **Download again** |
-| `unmarked` (the same folder, with files, without its marker) | `warningTint`, `folder-x` | Is this still your OneDrive folder? | The file my-drive knows {path} by, .my-drive-root, was deleted. If this is the folder you have been syncing, go on with it. Nothing was changed. | Locate folder…, **Go on with this folder** |
+| `replaced` (also a marker of another folder, a link or a file in its place, or an unsuitable file system) | `warningTint`, `folder-x` | Another folder is in its place | What is at {path} isn't the folder Asya Drive synced. A disk may not be connected, or the folder may come from a backup. Nothing was changed in it or on OneDrive. | Use this folder…, **Locate folder…** |
+| `other_time` (`Older`, `Newer`) | `warningTint`, `folder-x` | Your folder and Asya Drive's record don't match | {path} and what Asya Drive remembers of it are from different times, as after restoring a backup. Syncing stopped so that nothing is deleted by mistake. | Locate folder…, **Use this folder…** |
+| `emptied` (the same folder, without its marker and without files) | `warningTint`, `folder-x` | Your OneDrive folder is empty | Everything in {path} is gone, so syncing stopped. Asya Drive deleted nothing on OneDrive. | Open folder, **Download again** |
+| `unmarked` (the same folder, with files, without its marker) | `warningTint`, `folder-x` | Is this still your OneDrive folder? | The file Asya Drive knows {path} by, .asya-drive-root, was deleted. If this is the folder you have been syncing, go on with it. Nothing was changed. | Locate folder…, **Go on with this folder** |
 | `others_can_write` | `warningTint`, `shield-alert` | Other people can change your OneDrive folder | Other users of this computer can write to {path}, and what they put there would be uploaded as yours. In your file manager, open the folder's properties and let only you change it. | Open folder, **Check again** |
-| `unreadable` | `warningTint`, `folder-x` | my-drive can't open your OneDrive folder | {You don't have permission to open {path}. \| The system reported an error when my-drive opened {path}.} Syncing waits, and nothing was deleted. | **Check again**; details |
+| `unreadable` | `warningTint`, `folder-x` | Asya Drive can't open your OneDrive folder | {You don't have permission to open {path}. \| The system reported an error when Asya Drive opened {path}.} Syncing waits, and nothing was deleted. | **Check again**; details |
 | `read_only` | `warningTint`, `hard-drive` | Your OneDrive folder can't be changed | The disk with {path} is read-only at the moment; Linux does that after a disk error, for example. Syncing waits. | Open folder, **Check again** |
 
 - **Use this folder…** opens §5.2's dialog **Use this folder instead?** for the folder at {path};
   its body gains, for every way into it, "Files deleted since the last sync may come back." (a merge
   can't know what was deleted). **Locate folder…** and **Download again** are §5.2's.
-- **Download again** on `emptied` has its own body: "my-drive downloads your files into {path}
+- **Download again** on `emptied` has its own body: "Asya Drive downloads your files into {path}
   again. If you also want them gone from OneDrive, delete them on OneDrive's website." The files are
   downloaded into the folder that is there; it is not created again.
 - **Go on with this folder** marks the folder again (`mark_again`), without a dialog: what was
@@ -1346,29 +1346,29 @@ while it runs. "Details" means **Show details** (§5.2).
 
 | State | Circle, icon | Title | Detail | Buttons |
 | --- | --- | --- | --- | --- |
-| `disk_full` (`NoSpace`) | `warningTint`, `hard-drive` | Not enough disk space | Syncing waits: too little is free on the disk with {path}, and my-drive leaves the last of it to other programs. Nothing was deleted. When my-drive has put 100 MB or more in the trash of this disk, also: "{size} is in the trash from my-drive; emptying the trash frees it." | Choose folders… (from M5; before, Open folder), **Check again** |
+| `disk_full` (`NoSpace`) | `warningTint`, `hard-drive` | Not enough disk space | Syncing waits: too little is free on the disk with {path}, and Asya Drive leaves the last of it to other programs. Nothing was deleted. When Asya Drive has put 100 MB or more in the trash of this disk, also: "{size} is in the trash from Asya Drive; emptying the trash frees it." | Choose folders… (from M5; before, Open folder), **Check again** |
 
 It goes on by itself within a minute of space being there. No usable trash is a banner (§5.3), not a
 state: everything else goes on.
 
-**OneDrive and my-drive's record of it** (`TreeProblem` and `TreeNotice` of `FolderTreeStatus`)
+**OneDrive and Asya Drive's record of it** (`TreeProblem` and `TreeNotice` of `FolderTreeStatus`)
 
 | Problem | Circle, icon | Title | Detail | Buttons |
 | --- | --- | --- | --- | --- |
-| `changes_unreadable` | `subtle`, `clock` | Waiting to check OneDrive again | my-drive couldn't read Microsoft's list of changes to its end several times, so it waits before it asks again, at {time}. Your files stay as they are; changes sync after that. | Open folder, **Check now** |
-| `listed_too_often` | `subtle`, `clock` | Waiting to check OneDrive again | OneDrive kept asking my-drive to list all your files from the start, so it waits before it does, until {time}. Your files stay as they are; changes sync after that. | Open folder, **Check now** |
-| `throttled`, when the wait is over a minute | `subtle`, `clock` | Waiting for Microsoft | Microsoft asked my-drive to slow down. Syncing goes on by itself at {time}. | **Open folder** |
-| `provider`, after 10 minutes | `subtle`, `cloud-off` | Waiting for Microsoft | Microsoft keeps answering with an error. my-drive tries again by itself; your files stay as they are. | Open folder, **Check again**; details |
-| `drive_not_found` | `warningTint`, `cloud-exclamation-point` | Microsoft can't find your OneDrive | Microsoft says the OneDrive of {email} isn't there. That can pass; if it doesn't, {it may have been closed \| your organisation may have removed it}. my-drive deleted nothing on this computer and keeps checking. | Open folder, **Check again**; details |
-| `database` | `warningTint`, `triangle-alert` | my-drive can't use its record of your files | It is a file on this computer; the disk may be full, or its folder not writable. Nothing syncs until my-drive can use it, and your files stay as they are. | Open folder, **Try again**; details |
-| `database_newer` | `warningTint`, `triangle-alert` | This account needs a newer my-drive | A newer version of my-drive has synced it, and this one can't read what it left. Update my-drive to go on. Nothing was changed. | **Open folder** |
-| a problem the window doesn't know | `warningTint`, `triangle-alert` | Syncing is waiting | my-drive ran into a problem it can't describe here. Your files stay as they are. | Open folder, **Check again**; details |
+| `changes_unreadable` | `subtle`, `clock` | Waiting to check OneDrive again | Asya Drive couldn't read Microsoft's list of changes to its end several times, so it waits before it asks again, at {time}. Your files stay as they are; changes sync after that. | Open folder, **Check now** |
+| `listed_too_often` | `subtle`, `clock` | Waiting to check OneDrive again | OneDrive kept asking Asya Drive to list all your files from the start, so it waits before it does, until {time}. Your files stay as they are; changes sync after that. | Open folder, **Check now** |
+| `throttled`, when the wait is over a minute | `subtle`, `clock` | Waiting for Microsoft | Microsoft asked Asya Drive to slow down. Syncing goes on by itself at {time}. | **Open folder** |
+| `provider`, after 10 minutes | `subtle`, `cloud-off` | Waiting for Microsoft | Microsoft keeps answering with an error. Asya Drive tries again by itself; your files stay as they are. | Open folder, **Check again**; details |
+| `drive_not_found` | `warningTint`, `cloud-exclamation-point` | Microsoft can't find your OneDrive | Microsoft says the OneDrive of {email} isn't there. That can pass; if it doesn't, {it may have been closed \| your organisation may have removed it}. Asya Drive deleted nothing on this computer and keeps checking. | Open folder, **Check again**; details |
+| `database` | `warningTint`, `triangle-alert` | Asya Drive can't use its record of your files | It is a file on this computer; the disk may be full, or its folder not writable. Nothing syncs until Asya Drive can use it, and your files stay as they are. | Open folder, **Try again**; details |
+| `database_newer` | `warningTint`, `triangle-alert` | This account needs a newer Asya Drive | A newer version of Asya Drive has synced it, and this one can't read what it left. Update Asya Drive to go on. Nothing was changed. | **Open folder** |
+| a problem the window doesn't know | `warningTint`, `triangle-alert` | Syncing is waiting | Asya Drive ran into a problem it can't describe here. Your files stay as they are. | Open folder, **Check again**; details |
 
 - `offline` is §5.2's Offline; `needs_sign_in` and the password store's are §5.2's rows.
 - "{time}" is §7.3's ("10:24", "tomorrow at 10:24"), from `retry_at`; without one, "in a few hours"
   for the first two and "in a few minutes" for `throttled`.
 - **Check now** ends a rest, at most once in 5 minutes. When it changes nothing within 3 seconds the
-  toast says "my-drive checked a few minutes ago. It checks again at {time}."
+  toast says "Asya Drive checked a few minutes ago. It checks again at {time}."
 
 **Setting up again** (`setup_again`, when `notice` is there and the account had a folder). Circle
 `warningTint`, icon `folder`. Title **Check your folders to go on**. The detail begins by `notice`,
@@ -1377,9 +1377,9 @@ and syncing goes on.":
 
 | `notice` | First sentence |
 | --- | --- |
-| `replaced` | my-drive's record of this account couldn't be read, so it was set aside and a new one was started. |
-| `lost`, or one the window doesn't know | my-drive's record of this account was gone, so a new one was started. |
-| `exchanged` | my-drive's record of this account was replaced by another, such as an old copy from a backup. |
+| `replaced` | Asya Drive's record of this account couldn't be read, so it was set aside and a new one was started. |
+| `lost`, or one the window doesn't know | Asya Drive's record of this account was gone, so a new one was started. |
+| `exchanged` | Asya Drive's record of this account was replaced by another, such as an old copy from a backup. |
 
 Button **Continue setup**: the Folder step (§7.4) with the folder of before proposed when the daemon
 knows it, whose merge line says what will happen, then (from M5) Choose folders (§8). There the
@@ -1440,7 +1440,7 @@ until the desktop answered, at most 2 seconds, then free again. When it fails (`
 | `Gone`, `NotAFolder` | {name} isn't there any more. |
 | `Unreadable` | You don't have permission to open {name}. |
 | `PortalTimedOut` | Your desktop hasn't opened the folder yet. If nothing appears, try again. |
-| `Failed` | my-drive couldn't open a file manager. The folder is {path}. · **Copy path** |
+| `Failed` | Asya Drive couldn't open a file manager. The folder is {path}. · **Copy path** |
 | `Cancelled` | none: the user closed the desktop's own question |
 
 For the account's own folder `Gone` shows no toast: the daemon checks the folder and the page shows
@@ -1454,7 +1454,7 @@ A sub-page of the account, opened from **Review** or the notification. Layout, t
 1. **Header**: the `statusCircle` in `warningTint` with a shield icon in `warning`; `space4`; the
    title **Syncing stopped to keep your files safe** (`title`) and a paragraph (`body`, `textSoft`,
    `paragraphWidth`): "{n} files disappeared on this computer, most of them from **{folder}**. That
-   is {percent} of the files in your OneDrive folder, far more than usual, so my-drive deleted
+   is {percent} of the files in your OneDrive folder, far more than usual, so Asya Drive deleted
    nothing on OneDrive and is waiting for you."
 2. **Two choice cards** side by side (`space4` apart; stacked in the narrow layout), padding
    `space4`, `space2` between their lines:
@@ -1472,13 +1472,13 @@ A sub-page of the account, opened from **Review** or the notification. Layout, t
    as fit (at least four): name (`small`, `text`), folder (`small`, `muted`, `columnFolder`), size
    (`small`, `muted`, `columnSize`, right-aligned). **Review all** opens the full list on its own
    page, sortable by name, folder and size.
-4. **Footnote** (`caption`, `muted`), with the live values: "my-drive stops when one sync would
+4. **Footnote** (`caption`, `muted`), with the live values: "Asya Drive stops when one sync would
    delete more than {percent}% of the files in your OneDrive folder or more than {files} files.
    Change it in [Settings › Sync] (opens the Safety section). Esc closes, nothing changes."
 
 **The remote-side variant** (files disappeared on OneDrive): paragraph "{n} files disappeared from
 OneDrive, most of them from **{folder}**. That is {percent} of the files in your OneDrive folder,
-far more than usual, so my-drive deleted nothing on this computer and is waiting for you.";
+far more than usual, so Asya Drive deleted nothing on this computer and is waiting for you.";
 **Bring them back** — "Upload the {n} files from this computer to OneDrive again. Choose this if
 they were deleted by mistake or on another device." — **Upload {n} files**; **Delete them here
 too** — "They go to the trash on this computer. Choose this if you removed them on purpose." —
@@ -1486,12 +1486,12 @@ too** — "They go to the trash on this computer. Choose this if you removed the
 
 **OneDrive suddenly looks empty** (reason `looks_empty`): title **Syncing stopped: OneDrive
 suddenly looks empty**; paragraph "OneDrive answered as if your files were gone. That is usually a
-passing fault at Microsoft's end, so my-drive deleted nothing on this computer and checks again
+passing fault at Microsoft's end, so Asya Drive deleted nothing on this computer and checks again
 every few minutes." Instead of the two cards: primary **Check again** (recommended, focused) and,
 below it, a plain card **Upload them again** — "Only if you know your OneDrive was emptied. The
 {n} files on this computer are uploaded to OneDrive again." — secondary **Upload {n} files**.
 Deleting the local copies is not offered (the daemon refuses `ApplyDeletions` for this reason).
-Footnote: "my-drive always stops when OneDrive suddenly looks empty. Esc closes, nothing changes."
+Footnote: "Asya Drive always stops when OneDrive suddenly looks empty. Esc closes, nothing changes."
 
 **The approval covers only what is listed.** The stop's set of files is frozen when the stop is
 raised; deletions that arrive later wait for the next sync cycle and are checked against the
@@ -1506,14 +1506,14 @@ at once (no Undo toast: both choices are themselves reversible, from the trash o
 and the account page shows the result.
 
 **More cases** (2026-12-22):
-- **Before the page can ask.** my-drive raises a stop only for files it is sure about; while it
+- **Before the page can ask.** Asya Drive raises a stop only for files it is sure about; while it
   still asks OneDrive about some of them nothing is deleted, and the account page reads Syncing with
   the detail "Checking with OneDrive whether {n} files were really deleted".
 - **Both sides at once.** The page shows the stop of this computer first and the other after it was
   answered, with the line "One more to look at." above the header. Nothing syncs until both are.
 - **While the choice is applied** both buttons are disabled and the chosen one is busy; when the
   daemon can't be asked, the line "Nothing was changed. Try again." shows above the cards.
-- **While my-drive only downloads (M3 only)** there is only the remote-side variant, and nothing can
+- **While Asya Drive only downloads (M3 only)** there is only the remote-side variant, and nothing can
   be uploaded. **Keep them here** (recommended) — "The {n} files stay on this computer and no longer
   sync. Choose this if they were deleted by mistake or on another device." — **Keep {n} files**;
   **Delete them here too** as above. "OneDrive suddenly looks empty" has **Check again** only. The
@@ -1571,21 +1571,21 @@ another account** does the same removal and returns to Sign in (ready).
 
 ### 7.2 Welcome (first run only)
 
-- App icon (`appIconLarge`), title **Welcome to my-drive**.
-- Body: "my-drive keeps a folder on this computer in step with your OneDrive. It works quietly in
-  the background. Anything my-drive removes goes to the trash or the recycle bin first."
+- App icon (`appIconLarge`), title **Welcome to Asya Drive**.
+- Body: "Asya Drive keeps a folder on this computer in step with your OneDrive. It works quietly in
+  the background. Anything Asya Drive removes goes to the trash or the recycle bin first."
 - Primary button **Add account** (focused; Enter).
-- Accessible name of the page: "Welcome to my-drive".
+- Accessible name of the page: "Welcome to Asya Drive".
 
 ### 7.3 Sign in
 
 **Ready.** Step "Step 1 of 3". Title **Sign in to OneDrive**. Body: "Personal, work and school
-accounts all work. You sign in on Microsoft's own page in your browser; my-drive never sees your
+accounts all work. You sign in on Microsoft's own page in your browser; Asya Drive never sees your
 password." Primary **Sign in with browser** (focused). Below it a collapsed expander **Advanced**
 holding:
 
 - Text field **Your own client ID** (placeholder `00000000-0000-0000-0000-000000000000`), help:
-  "Only needed when your organisation blocks the built-in one. Leave it empty to use my-drive's.
+  "Only needed when your organisation blocks the built-in one. Leave it empty to use Asya Drive's.
   It applies to this account only. [How to create one]" (the link opens a read-only help variant of
   the client ID dialog of §9.4: the same list of Entra settings and the redirect address, with only
   a **Close** button, since there is no account yet to save it to).
@@ -1606,32 +1606,32 @@ login.microsoftonline.com opened in your browser. Come back here when you're don
 marked secret, `x-kde-passwordManagerHint` = `secret`, so clipboard managers do not keep it in
 their history). Secondary button
 **Cancel** (Esc) stops this attempt and returns to Ready. When the browser could not be started at
-all, the body reads "my-drive couldn't open a browser. Copy the sign-in address and paste it into
+all, the body reads "Asya Drive couldn't open a browser. Copy the sign-in address and paste it into
 one." and the copy button is primary.
 
-**Keyring locked.** Title **Unlock your keyring**. Body: "my-drive keeps your sign-in in your
+**Keyring locked.** Title **Unlock your keyring**. Body: "Asya Drive keeps your sign-in in your
 system's password store, and it is locked. Unlock it in the window your desktop opened." Spinner,
 **Cancel**. If the user dismisses the unlock prompt: title **The keyring is still locked**, body
-"my-drive can't save your sign-in until it is unlocked.", **Try again** (primary), **Cancel**.
+"Asya Drive can't save your sign-in until it is unlocked.", **Try again** (primary), **Cancel**.
 
 **No keyring yet** (2026-12-15; the store shows no keyring at all: GNOME Keyring before its first
 keyring, KWallet without a wallet, KeePassXC with its database closed, which looks the same over
 the bus). The daemon asks the store to create its default keyring at once (ARCHITECTURE §8), and
 the store shows its own window: GNOME Keyring and KWallet ask for a new keyring's password,
-KeePassXC asks to open or create its database. Title **Set up your keyring**. Body: "my-drive
+KeePassXC asks to open or create its database. Title **Set up your keyring**. Body: "Asya Drive
 keeps your sign-in in your system's password store, and it has no keyring open yet. Create one, or
 unlock your existing one, in the window your desktop opened." Spinner (accessible name "Waiting for
 your keyring"), **Cancel**. When the keyring exists, the flow goes on with no page of its own
 (the browser opens, or the sign-in is saved). If the user closes the store's window: title **No
-keyring is open**, body "my-drive can't save your sign-in until your password store has a keyring
+keyring is open**, body "Asya Drive can't save your sign-in until your password store has a keyring
 open.", **Try again** (primary), **Cancel**. If the store then says it has keyrings but none is
 the default, the "No default keyring" error below shows.
 
-**Cancel while the desktop's window is open** (2026-12-15). my-drive never closes the window the
+**Cancel while the desktop's window is open** (2026-12-15). Asya Drive never closes the window the
 password store opened (it never sends `Prompt.Dismiss` for a prompt that was shown): GNOME Keyring
 before version 51 crashes when an app dismisses its prompt, and takes the user's keyring down with
 it (ARCHITECTURE §8). So **Cancel** on **Unlock your keyring** and **Set up your keyring** stops
-my-drive waiting and returns to Ready, and the store's window stays until the user answers or closes
+Asya Drive waiting and returns to Ready, and the store's window stays until the user answers or closes
 it there. Whatever they answer there still counts for the store (a keyring unlocked or created there
 stays so), but this sign-in attempt is over: nothing of it is kept, and if the store saves the
 sign-in after all, the daemon deletes it again. Under **Cancel** on both pages, one line (`caption`,
@@ -1643,7 +1643,7 @@ prompt at a time, §4.5); a store other than GNOME Keyring may show a second win
 **Success.** No page of its own: the flow moves to the folder step, whose first line reads "Signed
 in as {email} · {personal account | work or school account}". If the window is not the active
 window at that moment (the user is still in the browser), it asks for the desktop's attention with
-`QWindow::alert` (2026-12-15): GNOME shows "my-drive is ready", Plasma highlights the task. It
+`QWindow::alert` (2026-12-15): GNOME shows "Asya Drive is ready", Plasma highlights the task. It
 never tries to take focus by itself.
 
 **The browser's reply page** (2026-12-15), served by the daemon's loopback listener once Microsoft
@@ -1651,12 +1651,12 @@ sends the browser back. A static page: no script, no image, no font or style fro
 (headers `Content-Security-Policy: default-src 'none'; style-src 'sha256-…'` naming only the hash of the page's own style, ARCHITECTURE §5,
 `Cache-Control: no-store`, `Referrer-Policy: no-referrer`), `<meta name="color-scheme"
 content="light dark">`, the system's sans-serif font, a centred column 480 px wide, our `text`,
-`muted` and `surface` colours for light and dark (`prefers-color-scheme`), HTML title "my-drive".
+`muted` and `surface` colours for light and dark (`prefers-color-scheme`), HTML title "Asya Drive".
 
 | Case | Heading | Text |
 | --- | --- | --- |
-| Signed in | You're signed in | You can close this tab and go back to my-drive. |
-| Microsoft sent an error | Sign-in didn't finish | Go back to my-drive to see what happened and try again. Then, in `muted`: "Microsoft said: {error}: {error_description}" (HTML-escaped, cut to 1,000 characters) |
+| Signed in | You're signed in | You can close this tab and go back to Asya Drive. |
+| Microsoft sent an error | Sign-in didn't finish | Go back to Asya Drive to see what happened and try again. Then, in `muted`: "Microsoft said: {error}: {error_description}" (HTML-escaped, cut to 1,000 characters) |
 
 The page says nothing about the account: the window does, once the daemon has checked it.
 
@@ -1669,7 +1669,7 @@ selectable, with **Copy details**.
 daemon's own codes below for the password store and this computer) and a `details` text: for an
 answer from Microsoft, Microsoft's code, `AADSTS` numbers, message, HTTP status, trace and
 correlation ids and time; for anything else, what failed and the system's error. The window shows
-`details` exactly, as plain text (§14); its first line is always "my-drive error: {code}", added
+`details` exactly, as plain text (§14); its first line is always "Asya Drive error: {code}", added
 by the daemon, so a copied report names the case even when Microsoft's text is long or missing.
 The daemon builds `details` from fields that are not meant to hold a secret (never a token, code,
 verifier or address with a query). Microsoft's message is still text from outside, so the daemon
@@ -1700,18 +1700,18 @@ the characters that hide themselves or turn the direction of text (2026-12-22, A
 | `too_many_accounts` (2026-12-22: the call answered the D-Bus error `TooManyAccounts`, so no sign-in started) | Too many accounts |
 | `too_many_sign_ins` (2026-12-22: the D-Bus error `TooManySignIns`, from `BeginSignIn`, `ReauthenticateAccount` or `SetClientId`; no sign-in started) | Too many sign-ins at once |
 | `busy` (the D-Bus error `Busy`, only from the Sign in dialog of an existing account) | §5.2's "Already signing in or out elsewhere" |
-| any code the window doesn't know (a newer daemon) | Any other, with the body "my-drive ran into a problem it can't describe here. The details below say what it was." |
+| any code the window doesn't know (a newer daemon) | Any other, with the body "Asya Drive ran into a problem it can't describe here. The details below say what it was." |
 
 Only `provider_error` uses the words "Microsoft answered with an error": a fault on this computer
 or in the password store never says Microsoft did it.
 
 | Error | Title | Body | Actions |
 | --- | --- | --- | --- |
-| No password store (`reason: not_running`) | my-drive needs a password store | To keep you signed in, my-drive stores a key in your system's password store (the Secret Service), and none is running. Install one of these, log out and back in, then try again: GNOME Keyring (`gnome-keyring`), KWallet (`kwalletd6`), or KeePassXC with its Secret Service integration turned on. | **Try again** |
-| Password store not answering (`reason: not_answering`, 2026-12-15) | my-drive couldn't use your password store | Your system's password store didn't answer as expected, so my-drive couldn't save your sign-in. Try again; if it keeps happening, log out and back in. | **Try again** |
-| Password store can't encrypt (`reason: no_encryption`, 2026-12-15) | Your password store can't take your sign-in safely | my-drive sends your sign-in to the password store only encrypted, and the one running here doesn't accept that: other programs could read an unencrypted one on its way. Use a password store that does, such as GNOME Keyring, KWallet or KeePassXC, then try again. | **Try again** |
-| No default keyring (2026-12-15) | Choose a default keyring | my-drive saves your sign-in in your password store's default keyring, and none is set. In the app that manages your passwords, make one of your keyrings the default, then try again. | **Try again** |
-| Organisation must approve | Your organisation has to approve my-drive | {Organisation} lets only approved apps reach work files. Ask your IT administrator to approve my-drive, or use a client ID of your own under Advanced. | **Copy a request for your administrator**, Try again; Advanced opens by itself |
+| No password store (`reason: not_running`) | Asya Drive needs a password store | To keep you signed in, Asya Drive stores a key in your system's password store (the Secret Service), and none is running. Install one of these, log out and back in, then try again: GNOME Keyring (`gnome-keyring`), KWallet (`kwalletd6`), or KeePassXC with its Secret Service integration turned on. | **Try again** |
+| Password store not answering (`reason: not_answering`, 2026-12-15) | Asya Drive couldn't use your password store | Your system's password store didn't answer as expected, so Asya Drive couldn't save your sign-in. Try again; if it keeps happening, log out and back in. | **Try again** |
+| Password store can't encrypt (`reason: no_encryption`, 2026-12-15) | Your password store can't take your sign-in safely | Asya Drive sends your sign-in to the password store only encrypted, and the one running here doesn't accept that: other programs could read an unencrypted one on its way. Use a password store that does, such as GNOME Keyring, KWallet or KeePassXC, then try again. | **Try again** |
+| No default keyring (2026-12-15) | Choose a default keyring | Asya Drive saves your sign-in in your password store's default keyring, and none is set. In the app that manages your passwords, make one of your keyrings the default, then try again. | **Try again** |
+| Organisation must approve | Your organisation has to approve Asya Drive | {Organisation} lets only approved apps reach work files. Ask your IT administrator to approve Asya Drive, or use a client ID of your own under Advanced. | **Copy a request for your administrator**, Try again; Advanced opens by itself |
 | Blocked by policy | Your organisation blocked this sign-in | Its rules don't allow signing in from this app or this device. Your IT administrator can tell you why; the details below help them. | Copy details, **Try again**; Advanced opens by itself |
 | Cancelled in the browser | Sign-in was cancelled | Nothing was changed. You can try again whenever you like. | **Try again** |
 | Took too long (10 minutes) | Sign-in took too long | The sign-in page stopped waiting after 10 minutes. Start again to get a new one. | **Try again** |
@@ -1720,17 +1720,17 @@ or in the password store never says Microsoft did it.
 | Already added, setup not finished | This account is already added | {email} is already added; its setup isn't finished. | **Continue setup** |
 | No OneDrive (work or school, 2026-12-15) | This account has no OneDrive yet | Microsoft creates a work or school OneDrive the first time it is opened. Open OneDrive on the web once with {email}, then try again. If your organisation doesn't give you OneDrive, your IT administrator can tell you. | **Try again** |
 | Different account (signing in again only) | That's a different account | You signed in as {other}. Sign in as {email} to continue. | **Try again** |
-| Microsoft asked to wait (2026-12-15; `Retry-After` longer than the 5 minutes my-drive waits by itself) | Microsoft asked my-drive to wait | Microsoft is handling too many requests and asked my-drive to wait before signing in. Try again after {time}. ("Try again in a few minutes." when Microsoft gave no time) | **Try again** |
-| Permissions missing (2026-12-15) | my-drive didn't get the permissions it needs | The sign-in finished without permission to {what}. Try again and accept every permission my-drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | Copy details, **Try again** |
-| Unreadable answer (2026-12-15) | Sign-in didn't work | Microsoft's answer wasn't what my-drive expected. Try again; if it happens again, copy the details and report the problem. | Copy details, Report a problem, **Try again** |
+| Microsoft asked to wait (2026-12-15; `Retry-After` longer than the 5 minutes Asya Drive waits by itself) | Microsoft asked Asya Drive to wait | Microsoft is handling too many requests and asked Asya Drive to wait before signing in. Try again after {time}. ("Try again in a few minutes." when Microsoft gave no time) | **Try again** |
+| Permissions missing (2026-12-15) | Asya Drive didn't get the permissions it needs | The sign-in finished without permission to {what}. Try again and accept every permission Asya Drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | Copy details, **Try again** |
+| Unreadable answer (2026-12-15) | Sign-in didn't work | Microsoft's answer wasn't what Asya Drive expected. Try again; if it happens again, copy the details and report the problem. | Copy details, Report a problem, **Try again** |
 | Couldn't start (2026-12-15; `local_failure`) | Sign-in couldn't start | The problem is on this computer, not at Microsoft. Try again; if it happens again, copy the details and report the problem. | Copy details, Report a problem, **Try again** |
 | Any other (`provider_error` only) | Sign-in didn't work | Microsoft answered with an error. The details below say what it was. | Copy details, **Try again** |
-| Too many accounts (2026-12-15; `too_many_accounts`) | my-drive can't add more accounts | my-drive keeps at most 1,000 accounts, and that many are added. Sign out of one you no longer use, then try again. | **Try again** |
-| Too many sign-ins at once (2026-12-15; `too_many_sign_ins`) | Too many sign-ins at once | Other my-drive windows or the command line are signing in right now. Finish or cancel one of those sign-ins, then try again. | **Try again** |
+| Too many accounts (2026-12-15; `too_many_accounts`) | Asya Drive can't add more accounts | Asya Drive keeps at most 1,000 accounts, and that many are added. Sign out of one you no longer use, then try again. | **Try again** |
+| Too many sign-ins at once (2026-12-15; `too_many_sign_ins`) | Too many sign-ins at once | Other Asya Drive windows or the command line are signing in right now. Finish or cancel one of those sign-ins, then try again. | **Try again** |
 
 Neither "too many" row sends anything to Microsoft, and its details, made by the window since no
-sign-in exists to carry them, read "my-drive error: too_many_accounts" or
-"my-drive error: too_many_sign_ins" and the daemon's message. The limit is
+sign-in exists to carry them, read "Asya Drive error: too_many_accounts" or
+"Asya Drive error: too_many_sign_ins" and the daemon's message. The limit is
 the daemon's (ARCHITECTURE §4, the account file holds at most 1,000 accounts); nobody is expected
 to reach it, so it is only said when it happens, not shown in advance.
 
@@ -1745,7 +1745,7 @@ and change your files, and read your profile". The scope names themselves are in
 
 **Report a problem** is a quiet link that opens the project's fixed issue address through the
 OpenURI portal, as in Settings › About (§9.5); its tooltip and accessible description are the
-address. It shows only on the two rows where the fault may be my-drive's own, and on the account
+address. It shows only on the two rows where the fault may be Asya Drive's own, and on the account
 page's "built-in client ID refused" row (§5.2, 2026-12-15).
 
 A locally caused failure (`local_failure`) comes from opening the sign-in listener, the random
@@ -1754,7 +1754,7 @@ read "What failed: {the crate's fixed sentence}", "System error: {error}" and th
 
 "{Organisation}" comes only from a structured field Microsoft returns (the organisation's display
 name), never parsed out of an error message; without it the sentence starts "Your organisation".
-The administrator request copied to the clipboard is plain text: "Please approve the app my-drive
+The administrator request copied to the clipboard is plain text: "Please approve the app Asya Drive
 (client ID {id}) for our organisation. It syncs OneDrive files on Linux and asks for: read and write
 the user's files, read the user's profile, stay signed in. Approve it here: {admin consent
 address}". The daemon builds that address from fixed parts only,
@@ -1780,7 +1780,7 @@ upload; the new account's address is shown at once in the toast "Signed in as {e
 page's identity line (§15.3), so a sign-in finished by someone else's account is visible there and
 can be removed with **Sign out**.
 
-Title **Where should your files go?** Body: "my-drive keeps a copy of your OneDrive in this folder."
+Title **Where should your files go?** Body: "Asya Drive keeps a copy of your OneDrive in this folder."
 
 Field **Folder**: an editable text field holding the proposed path (shown with `~` for the home
 folder) and a secondary button **Choose…** that opens the desktop's folder chooser (FileChooser
@@ -1790,13 +1790,13 @@ and at once after **Choose…**; under the field one line shows the result:
 | Result | Line (icon, colour) | Continue |
 | --- | --- | --- |
 | Checking | "Checking…" (spinner, `muted`) | disabled |
-| New folder | "my-drive will create this folder, readable only by you." (`muted`) | enabled |
+| New folder | "Asya Drive will create this folder, readable only by you." (`muted`) | enabled |
 | Empty folder | "This folder is empty and ready." (success icon, `text`) | enabled |
 | Holds files | Warning banner: "This folder already holds {n} files. They will be merged with your OneDrive: files that exist in both places and differ are both kept, and nothing is overwritten. The {n} files in it will be uploaded to OneDrive." When the count was ended (2026-12-22, `more`): "more than 100,000 files" and "The files in it will be uploaded to OneDrive." | enabled |
 | Holds folders but no files (2026-12-22) | "This folder holds folders but no files. They will be merged with your OneDrive." (`muted`) | enabled |
-| Link | "This is a link to {target}; my-drive will use {target}." (`muted`); then the target is checked | per target |
+| Link | "This is a link to {target}; Asya Drive will use {target}." (`muted`); then the target is checked | per target |
 | Refused | the reason below (danger icon, `danger` text) | disabled |
-| Couldn't be checked (2026-12-22, `Failed`) | "my-drive couldn't look at this folder." (danger icon, `danger` text) with **Try again** and **Show details** (the system's error) | disabled |
+| Couldn't be checked (2026-12-22, `Failed`) | "Asya Drive couldn't look at this folder." (danger icon, `danger` text) with **Try again** and **Show details** (the system's error) | disabled |
 
 **Space** (2026-12-22). When the folder can be used, one more line under the result, from the same
 check (`free_bytes`, and `needed_bytes`: what has to be downloaded, less what is there already):
@@ -1806,46 +1806,46 @@ check (`free_bytes`, and `needed_bytes`: what has to be downloaded, less what is
 | It fits | "Downloads {needed} · {free} free on this disk" (`muted`) | enabled |
 | Tight (§8.4's limits) | Warning line: "Downloads {needed}, which leaves only {left} free on this disk." | enabled |
 | It doesn't fit | Warning line: "Your OneDrive needs {needed} and only {free} is free on this disk. You can leave folders out in the next step." While there is no such step (M3, M4), an error line instead: "Your OneDrive needs {needed} and only {free} is free on this disk. Choose a folder on a bigger disk." | enabled; disabled in M3 and M4 |
-| The size isn't known, because the first listing isn't complete | "my-drive is still listing your OneDrive, so its size isn't known yet. {free} is free on this disk." (`muted`); it changes into one of the others by itself | enabled |
+| The size isn't known, because the first listing isn't complete | "Asya Drive is still listing your OneDrive, so its size isn't known yet. {free} is free on this disk." (`muted`); it changes into one of the others by itself | enabled |
 
 | Refused because | Wording |
 | --- | --- |
 | It is the home folder | This is your home folder. Choose a folder inside it, such as ~/OneDrive. |
 | It contains the home folder | This folder contains your home folder. Choose a folder inside your home folder. |
-| Settings or programs (`$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, `~/.local/bin`, `~/.var`, inside or around them) | This folder holds settings and programs. Files from the cloud placed here could change what runs when you log in, so my-drive won't sync here. |
-| A hidden folder in home (`~/.*`) or inside one, also when it is reached through a link or is where a hidden name in home leads (2026-12-22: then the first sentence is "A hidden folder in your home folder leads here, where settings and programs live.") | This is a hidden folder, where settings and programs live. Files from the cloud placed here could change what runs on your computer, so my-drive won't sync here. |
-| `~/bin` or a folder on `$PATH`, inside one, or containing one (the user's login `$PATH` from systemd's user environment, not the sandbox's; empty, relative, `/` and `$HOME` entries ignored) | This folder holds programs you can run by name. Files from the cloud placed here could run in their place, so my-drive won't sync here. |
+| Settings or programs (`$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, `~/.local/bin`, `~/.var`, inside or around them) | This folder holds settings and programs. Files from the cloud placed here could change what runs when you log in, so Asya Drive won't sync here. |
+| A hidden folder in home (`~/.*`) or inside one, also when it is reached through a link or is where a hidden name in home leads (2026-12-22: then the first sentence is "A hidden folder in your home folder leads here, where settings and programs live.") | This is a hidden folder, where settings and programs live. Files from the cloud placed here could change what runs on your computer, so Asya Drive won't sync here. |
+| `~/bin` or a folder on `$PATH`, inside one, or containing one (the user's login `$PATH` from systemd's user environment, not the sandbox's; empty, relative, `/` and `$HOME` entries ignored) | This folder holds programs you can run by name. Files from the cloud placed here could run in their place, so Asya Drive won't sync here. |
 | A temporary folder (`/tmp`, `/var/tmp`, `/dev/shm`, or inside one) | This is a temporary folder that the system empties. Choose a folder that stays. |
 | Not owned by you | This folder belongs to another user. Choose a folder of your own. |
 | A parent other users can write to (other than a root-owned folder with the sticky bit) | Other users can change a folder above this one, so they could swap it for another. Choose a folder inside your home folder. |
 | Other users can write to it (2026-12-22, `OthersWrite`) | Other users of this computer can write to this folder, and what they put there would be uploaded as yours. Choose another folder, or let only you change this one in its properties in your file manager. |
-| No usable trash for it (2026-12-22, `TrashProblem::NoneHere`) | my-drive removes and replaces files only through the trash, and this disk has none it can use. Choose a folder inside your home folder, or make a trash on this disk with this command, then try again: (read-only field with the command the daemon built, **Copy**; without a command the sentence ends at "home folder.") |
-| In a Btrfs subvolume without a trash of its own (2026-12-22, `TrashProblem::Subvolume`) | my-drive removes and replaces files only through the trash, and files in this place (a Btrfs subvolume) can't be moved there. Choose another folder inside your home folder. |
+| No usable trash for it (2026-12-22, `TrashProblem::NoneHere`) | Asya Drive removes and replaces files only through the trash, and this disk has none it can use. Choose a folder inside your home folder, or make a trash on this disk with this command, then try again: (read-only field with the command the daemon built, **Copy**; without a command the sentence ends at "home folder.") |
+| In a Btrfs subvolume without a trash of its own (2026-12-22, `TrashProblem::Subvolume`) | Asya Drive removes and replaces files only through the trash, and files in this place (a Btrfs subvolume) can't be moved there. Choose another folder inside your home folder. |
 | A link that leads nowhere (2026-12-22) | This is a link to a place that isn't there. |
-| A file named .my-drive-root in it isn't my-drive's (2026-12-22, `OtherMarker`) | This folder holds a file named .my-drive-root that my-drive can't read, and it needs that name. Choose another folder, or move the file away. |
-| Path not valid UTF-8, or longer than the system allows | my-drive can't use this path: its name isn't valid text, or it is too long. Choose another folder. |
-| Keys (`~/.ssh`, `~/.gnupg`, inside or around them) | This folder holds your private keys. my-drive won't sync here: they would be uploaded, and files from the cloud could replace them. |
+| A file named .asya-drive-root in it isn't Asya Drive's (2026-12-22, `OtherMarker`) | This folder holds a file named .asya-drive-root that Asya Drive can't read, and it needs that name. Choose another folder, or move the file away. |
+| Path not valid UTF-8, or longer than the system allows | Asya Drive can't use this path: its name isn't valid text, or it is too long. Choose another folder. |
+| Keys (`~/.ssh`, `~/.gnupg`, inside or around them) | This folder holds your private keys. Asya Drive won't sync here: they would be uploaded, and files from the cloud could replace them. |
 | A trash folder | This is a trash folder. Choose another one. |
-| my-drive's own data | my-drive keeps its own data here. Choose another folder. |
+| Asya Drive's own data | Asya Drive keeps its own data here. Choose another folder. |
 | Same as another account | This folder is already synced for {account}. |
 | Inside another account's folder | This folder is inside the folder of {account}. |
 | Contains another account's folder | This folder contains the folder of {account}. |
-| Network or virtual file system (NFS, SMB, sshfs, FUSE) | This folder is on a network or virtual drive ({fs}). my-drive can't see changes made to it from elsewhere, so it couldn't keep it safely in step. |
-| FAT, exFAT, and since 2026-12-22 NTFS, OverlayFS, eCryptfs (`Unsuitable`) and a disk without the kinds of rename my-drive needs (`Unsupported`) | This disk uses {fs}, where my-drive can't sync safely. Choose a folder on a Linux disk (ext4, Btrfs or XFS). |
+| Network or virtual file system (NFS, SMB, sshfs, FUSE) | This folder is on a network or virtual drive ({fs}). Asya Drive can't see changes made to it from elsewhere, so it couldn't keep it safely in step. |
+| FAT, exFAT, and since 2026-12-22 NTFS, OverlayFS, eCryptfs (`Unsuitable`) and a disk without the kinds of rename Asya Drive needs (`Unsupported`) | This disk uses {fs}, where Asya Drive can't sync safely. Choose a folder on a Linux disk (ext4, Btrfs or XFS). |
 | Not writable | You can't write to this folder. |
 | A file | This is a file, not a folder. |
 | Not a full path | Enter a full path, such as ~/OneDrive. |
-| Outside home in the Flatpak | my-drive can reach only your home folder. To use this place, run this command, then try again: (read-only field with the command the daemon built, **Copy**) |
-| Outside home in the Flatpak, path can't be given safely | my-drive can reach only your home folder, and this path can't be given to Flatpak safely. Choose a folder whose name has no ' \ : or control characters, or one inside your home folder. |
+| Outside home in the Flatpak | Asya Drive can reach only your home folder. To use this place, run this command, then try again: (read-only field with the command the daemon built, **Copy**) |
+| Outside home in the Flatpak, path can't be given safely | Asya Drive can reach only your home folder, and this path can't be given to Flatpak safely. Choose a folder whose name has no ' \ : or control characters, or one inside your home folder. |
 
 When several reasons apply, the most specific one shows (keys before hidden folders, for example). A
-reason the window doesn't know reads "my-drive can't use this folder. Choose another one."
+reason the window doesn't know reads "Asya Drive can't use this folder. Choose another one."
 
 The trash command (2026-12-22) is `sudo install -d -m 700 -o {uid} -g {gid} '{top}/.Trash-{uid}'`, `{top}`
 being the top of that disk. The daemon builds it under the rules of the Flatpak command below, and
 only for `NoneHere` on a disk that is not the one of the home folder.
 
-The Flatpak command is `flatpak override --user --filesystem='{path}' io.github.dogusp.MyDrive`. The
+The Flatpak command is `flatpak override --user --filesystem='{path}' io.github.dogusp.AsyaDrive`. The
 daemon builds it only when the path is valid UTF-8, holds no `'`, `\`, `:` or control character,
 and is a path on the host (not a portal document path); otherwise the second Flatpak line shows.
 
@@ -1910,7 +1910,7 @@ change (a polite live region).
 | method | `CancelSignIn(id)` | own | |
 | signal | `SignInProgress(id, step)` | | `CheckingStore`, `WaitingForKeyring`, `CreatingKeyring` (2026-12-15: **Set up your keyring**), `BrowserOpened{host}`, `BrowserFailed`, `Succeeded{account_id}`, `Failed{error}` |
 | method | `SignInAddress(id)` | own | the authorisation address for Copy (it holds the client id, PKCE challenge and state only; nothing pre-authenticated) |
-| enum | `SignInError` (extended 2026-12-15) | | every variant is sent as `{code, details, …}`: `code` the stable code of §7.3's table, `details` the plain text for **Show details** (first line "my-drive error: {code}"). Variants: `NoSecretStore{reason: not_running\|not_answering\|no_encryption}` (`no_secret_store`), `KeyringStillLocked` (`keyring_still_locked`), `NoKeyringOpen` (`no_keyring_open`: the store's window to create one was closed), `NoDefaultKeyring` (`no_default_keyring`), `AdminConsentRequired{organisation?, admin_consent_address?}` (address built from fixed parts, §7.3), `BlockedByPolicy`, `CancelledByUser`, `TimedOut`, `Offline`, `Throttled{retry_at?}` (`throttled`; unix seconds, when Microsoft gave a time), `PermissionsNotGranted{missing: [scope]}`, `AlreadyAdded{account_id, path?}` (no path while setup isn't finished), `DifferentAccount{other_email}`, `NoDrive{email}` (a work or school account whose `/me/drive` does not exist yet; its tokens are discarded, never stored), `InvalidResponse` (`invalid_response`), `LocalFailure` (`local_failure`), `Provider` (`provider_error`; Microsoft's code and message are in `details`, shown as plain text). Codes not listed with a variant are the snake-case of its name (`admin_consent_required`, `blocked_by_policy`, `cancelled_by_user`, `timed_out`, `offline`, `permissions_not_granted`, `already_added`, `different_account`, `no_drive`). The window must accept a code it doesn't know (§7.3, "Which row shows") |
+| enum | `SignInError` (extended 2026-12-15) | | every variant is sent as `{code, details, …}`: `code` the stable code of §7.3's table, `details` the plain text for **Show details** (first line "Asya Drive error: {code}"). Variants: `NoSecretStore{reason: not_running\|not_answering\|no_encryption}` (`no_secret_store`), `KeyringStillLocked` (`keyring_still_locked`), `NoKeyringOpen` (`no_keyring_open`: the store's window to create one was closed), `NoDefaultKeyring` (`no_default_keyring`), `AdminConsentRequired{organisation?, admin_consent_address?}` (address built from fixed parts, §7.3), `BlockedByPolicy`, `CancelledByUser`, `TimedOut`, `Offline`, `Throttled{retry_at?}` (`throttled`; unix seconds, when Microsoft gave a time), `PermissionsNotGranted{missing: [scope]}`, `AlreadyAdded{account_id, path?}` (no path while setup isn't finished), `DifferentAccount{other_email}`, `NoDrive{email}` (a work or school account whose `/me/drive` does not exist yet; its tokens are discarded, never stored), `InvalidResponse` (`invalid_response`), `LocalFailure` (`local_failure`), `Provider` (`provider_error`; Microsoft's code and message are in `details`, shown as plain text). Codes not listed with a variant are the snake-case of its name (`admin_consent_required`, `blocked_by_policy`, `cancelled_by_user`, `timed_out`, `offline`, `permissions_not_granted`, `already_added`, `different_account`, `no_drive`). The window must accept a code it doesn't know (§7.3, "Which row shows") |
 | method | `ProposedSyncRoot(account)` | own | the default path (§7.4) |
 | method | `CheckSyncRoot(account, path)` | own | `New{check_token}`, `Empty{check_token}`, `HoldsFiles{count, check_token}`, `Link{target, then}`, `Refused{reason, detail, command?}`; `detail` is the other account's name or the file system type, `command` the Flatpak command. Since 2026-12-22 also `folders`, `more`, `free_bytes`, `disk_bytes`, `needed_bytes?` (absent until the size is known) with every result that can be used, the new reasons of §7.4 (`others_can_write`, `no_trash` with its `command?`, `trash_out_of_reach`, `dead_link`, `foreign_marker`), and `Failed{details}` |
 | method | `FinishSetup(account, check_token, excluded_folder_ids)` | own | repeats every check, creates the folder (0700) if needed, stores the selection, starts the sync; `Changed{result}` when the folder no longer matches the token |
@@ -1950,8 +1950,8 @@ user scrolls, ending in the row "Loading more…".
 
 **What isn't synced yet** (2026-12-22). A folder someone shared with the user and a OneNote notebook
 have a row at their place in the tree, without a check box, dimmed to `muted`, with their own icon
-(`users`, `notebook`), and a `caption` after the name: "Shared folder · my-drive doesn't sync these
-yet", "OneNote notebook · open it on the web". Anything else my-drive doesn't know reads "my-drive
+(`users`, `notebook`), and a `caption` after the name: "Shared folder · Asya Drive doesn't sync these
+yet", "OneNote notebook · open it on the web". Anything else Asya Drive doesn't know reads "Asya Drive
 can't sync this". They can be reached with the arrow keys; Space does nothing. They don't count in
 sizes or totals, and nothing in them is ever changed.
 
@@ -1998,8 +1998,8 @@ One line in `body`, live as boxes change, then more lines in `caption` when they
 | Some unchecked | Removes {n} folders ({size}) from this computer | They stay on OneDrive. The copies on this computer go to the trash; empty it to get the space back. (The last clause since 2026-12-22: the trash is on the same disk.) |
 | Both | Downloads {size} more and removes {n} folders ({size}) from this computer | As above. "Doesn't fit" counts without the space in the trash. |
 | Working it out (2026-12-22) | Working out the sizes… (small spinner) | Apply stays enabled |
-| Sizes not known yet, because the first listing isn't complete (2026-12-22) | {free} free on this disk | my-drive is still listing your OneDrive, so sizes aren't known yet. If the disk gets too full, my-drive stops and tells you. |
-| Changes not uploaded yet in an unchecked folder | (as above) | Warning line: "{folder} has {n} changes that aren't uploaded yet. my-drive uploads them first, then removes the folder." |
+| Sizes not known yet, because the first listing isn't complete (2026-12-22) | {free} free on this disk | Asya Drive is still listing your OneDrive, so sizes aren't known yet. If the disk gets too full, Asya Drive stops and tells you. |
+| Changes not uploaded yet in an unchecked folder | (as above) | Warning line: "{folder} has {n} changes that aren't uploaded yet. Asya Drive uploads them first, then removes the folder." |
 | Files only on this computer in an unchecked folder | (as above) | Line: "{n} files in {folder} exist only on this computer and stay where they are." |
 | Doesn't fit | Error banner: "Not enough space: {size} to download, {free} free. Uncheck some folders, or move the folder to a bigger disk." | Apply disabled |
 | Tight (less than 10 % of the disk or 2 GB would be left) | Warning line: "This leaves only {left} free on this disk." | Apply enabled |
@@ -2013,7 +2013,7 @@ One line in `body`, live as boxes change, then more lines in `caption` when they
   sync." **Start syncing** / **Apply** stay enabled.
 - **Error (top level)**: in the card, "Couldn't load your folders." with **Try again**, and the
   reason in `caption`: "You're offline." / "Microsoft didn't answer. Try again in a minute."
-- **Throttled**: in the card (or the row, for a subfolder), "Microsoft asked my-drive to slow down.
+- **Throttled**: in the card (or the row, for a subfolder), "Microsoft asked Asya Drive to slow down.
   Trying again in {n} seconds." with a countdown; it retries by itself, and **Try again** is
   disabled until the time is up.
 - **Error (subfolder)**: an inline row "Couldn't load this folder · Try again".
@@ -2029,13 +2029,13 @@ One line in `body`, live as boxes change, then more lines in `caption` when they
 - **Maybe out of date** (2026-12-22; `complete` without `up_to_date`): the same line reads "Checking
   for changes…" while `reading`; otherwise "As of {when}. {reason}" with {when} as §5.5, from
   `checked_at` (left out without one), and {reason}: `offline` "You're offline.", `throttled`
-  "Microsoft asked my-drive to wait.", `provider`, `changes_unreadable`, `listed_too_often` and
-  anything unknown "my-drive checks again by itself.", none for the rest. Everything can still be
+  "Microsoft asked Asya Drive to wait.", `provider`, `changes_unreadable`, `listed_too_often` and
+  anything unknown "Asya Drive checks again by itself.", none for the rest. Everything can still be
   chosen: a choice names folders, not a moment.
 - **Busy** (2026-12-22; the daemon answers `Busy`): the window asks again every second and shows
-  what it showed. Only after 10 seconds the row or card reads "my-drive is busy with your files.
+  what it showed. Only after 10 seconds the row or card reads "Asya Drive is busy with your files.
   Trying again…".
-- **my-drive's record can't be read** (2026-12-22; `database`, `database_newer`): the card shows
+- **Asya Drive's record can't be read** (2026-12-22; `database`, `database_newer`): the card shows
   §5.6's title and detail, with **Try again** for the first; Apply is disabled.
 - **Changed while the page is open** (2026-12-22). A folder that was renamed or moved shows its new
   place and keeps its choice; one that was deleted leaves. When the choice was changed elsewhere (the
@@ -2098,7 +2098,7 @@ Rewritten 2026-12-22 to what `crates/ipc` has since M2 (signatures in its `src/l
 | keys | in each of `subfolders` | own | `partly`: a folder below it is excluded (the dash). The window can't work it out: the ids in `Selection` don't say where those folders are |
 | keys | in `ListRemoteFolders` | own | `others: [{id, name, kind: shared_folder\|notebook\|unknown}]` with its own paging: what §8.1 shows without a check box |
 
-Sizes are my-drive's own sums of the files it lists (2026-12-22; earlier planned from the folder sizes
+Sizes are Asya Drive's own sums of the files it lists (2026-12-22; earlier planned from the folder sizes
 OneDrive states). They are absent until the drive was listed whole once and leave out what can't be
 synced, so they may differ a little from what OneDrive's website shows; the page doesn't explain it.
 
@@ -2120,30 +2120,30 @@ first one shown. M1 shows **Accounts · About** (§15.6).
 
 | Row | Control | Description |
 | --- | --- | --- |
-| Start my-drive when you log in | Switch (on after the first account) | Keeps your files in step after you close this window. |
+| Start Asya Drive when you log in | Switch (on after the first account) | Keeps your files in step after you close this window. |
 | Show in the system tray | Switch (on) | Where your desktop has a tray. The window and notifications always work. |
 | Appearance | ComboBox: Follow system · Light · Dark | |
 | Name of this computer in conflict copies | text field (default: the first label of the host name, such as "laptop") | Shown in the names of conflict copies, such as "Recipes (conflict, laptop, 2026-12-15).md". Other people who share the folder can see it. |
-| Quit my-drive | Secondary button **Quit** | Stops syncing and closes this window until you open my-drive or log in again. |
+| Quit Asya Drive | Secondary button **Quit** | Stops syncing and closes this window until you open Asya Drive or log in again. |
 
 If the desktop refuses start at login (Background portal), the switch goes back off and a line
-under it reads "Your desktop didn't allow my-drive to start at login. You can allow it in your
+under it reads "Your desktop didn't allow Asya Drive to start at login. You can allow it in your
 desktop's settings for background apps."
 
 **Every answer of the desktop** (2026-12-22, M6; `AutostartError` in `crates/desktop`). The line
 stands under the switch (`caption`; `warning` icon where it says so) and stays until the switch is
-used again or the state changes. my-drive syncs the same while it runs, whatever the answer.
+used again or the state changes. Asya Drive syncs the same while it runs, whatever the answer.
 
 | Answer | Switch | Line |
 | --- | --- | --- |
 | Asked, no answer yet | where it was, busy | after 2 seconds: "Waiting for your desktop's answer. It may be asking you in a window of its own." |
 | `Denied` | off | the sentence above, `warning` |
 | `Unanswered` (5 minutes) | where it was | Your desktop didn't answer. If it still asks, answer there and this changes by itself; otherwise try again. |
-| `NotTurnedOff` | on | my-drive couldn't turn this off, because your desktop doesn't let it run in the background. Turn it off in your desktop's settings for background apps. |
+| `NotTurnedOff` | on | Asya Drive couldn't turn this off, because your desktop doesn't let it run in the background. Turn it off in your desktop's settings for background apps. |
 | `OnForEveryone` | on, disabled | Turned on for every user of this computer by its administrator. |
-| `Masked` | off, disabled | The service my-drived is blocked (masked) on this computer, so it can't start by itself. |
-| `Systemd` unavailable | off, disabled | This system has no systemd for your user, which my-drive needs to start at login. Open my-drive after you log in, or start my-drived from your desktop's autostart settings. |
-| `NotInstalled` | off, disabled | This is a development build. Start at login works once my-drive is installed. |
+| `Masked` | off, disabled | The service asya-drived is blocked (masked) on this computer, so it can't start by itself. |
+| `Systemd` unavailable | off, disabled | This system has no systemd for your user, which Asya Drive needs to start at login. Open Asya Drive after you log in, or start asya-drived from your desktop's autostart settings. |
+| `NotInstalled` | off, disabled | This is a development build. Start at login works once Asya Drive is installed. |
 | `NoEffect`, `Portal`, anything unknown | where it was | This couldn't be changed. **Show details** · **Try again** |
 | `Untold` (the desktop doesn't say) | what was last set | none |
 
@@ -2166,7 +2166,7 @@ limit, kilobytes per second" and "Upload limit, kilobytes per second".
 
 **Safety** (the section the safety stop links to)
 
-Description above the card: "When one sync would delete more than either of these, my-drive
+Description above the card: "When one sync would delete more than either of these, Asya Drive
 deletes nothing and asks you first. It also always stops when your OneDrive folder itself
 disappears (for example a disk that isn't connected) or OneDrive suddenly looks empty. These checks
 can't be turned off."
@@ -2185,7 +2185,7 @@ Undo", a pending change).
 Description: "Files and folders matching these are neither uploaded nor downloaded. Nothing is
 deleted: copies that already exist stay where they are, on this computer and on OneDrive."
 
-**Ignoring is never a deletion.** A newly ignored item stays on both sides exactly as it is; my-drive
+**Ignoring is never a deletion.** A newly ignored item stays on both sides exactly as it is; Asya Drive
 only stops syncing it. Removing a pattern makes matching files sync again, so they may be uploaded.
 
 - One row per pattern: the pattern (plain text), an icon button **Remove** (accessible name
@@ -2197,7 +2197,7 @@ only stops syncing it. Removing a pattern makes matching files sync again, so th
   too long." A line break is refused: "A pattern is one line." At 1,000 patterns the field is
   disabled with "The list is full: at most 1,000 patterns."
 - A collapsed expander **Always skipped** lists the built-in patterns (editor temporary and lock
-  files), read-only, with "my-drive always skips temporary and lock files of common editors."
+  files), read-only, with "Asya Drive always skips temporary and lock files of common editors."
 - Pattern rules (under the field, `caption`): "`*` matches any characters, `?` one character, `**`
   any folders. A pattern without `/` matches a name anywhere; with `/` it matches a path from the
   top of the folder. End it with `/` to match folders only."
@@ -2214,7 +2214,7 @@ One card per account, in sidebar order. Card header: avatar, name (`heading`), "
 | Folder | the path, then secondary **Open** and **Move…** | |
 | Folders on this computer | "{kept} of {total} folders", secondary **Choose folders…** | opens §8 |
 | Storage | "{used} of {total} used" with a progress bar | |
-| In the trash (2026-12-22, M3; shown from 1 MB) | "About {size}", secondary **Open trash** where the desktop can show it | "Older versions and removed files my-drive put there. my-drive never empties the trash; emptying it frees the space." |
+| In the trash (2026-12-22, M3; shown from 1 MB) | "About {size}", secondary **Open trash** where the desktop can show it | "Older versions and removed files Asya Drive put there. Asya Drive never empties the trash; emptying it frees the space." |
 | Advanced (expander) → Client ID | "Built-in" or this account's own ID, secondary **Change…** | per account |
 | | danger quiet button **Sign out** at the card's foot | |
 
@@ -2242,16 +2242,16 @@ accounts in any organizational directory and personal Microsoft accounts" · "Pl
 desktop applications, redirect URI {redirect}" (the value the daemon uses, copyable) · "Allow
 public client flows: Yes" · "API permissions (delegated): Files.ReadWrite.All, User.Read,
 offline_access". Field **Application (client) ID** with the validation of §7.3. Caption: "You'll
-sign in again with the new ID, as {email}. Until that works, my-drive keeps using the current
+sign in again with the new ID, as {email}. Until that works, Asya Drive keeps using the current
 sign-in." (2026-12-15: the earlier "keeps syncing" promised syncing to accounts that have no folder.)
 Buttons: quiet **Use the built-in ID** (left, shown when an own ID is set), **Cancel**, primary
 **Save and sign in**. The sign-in then runs inside the dialog with the states of §7.3, including
 "That's a different account"; the stored sign-in and ID are replaced only when the new sign-in
 succeeds as the same account.
 
-**Sign out** (dialog): title **Sign out of {account}?** Body: "my-drive stops syncing {path}. The
+**Sign out** (dialog): title **Sign out of {account}?** Body: "Asya Drive stops syncing {path}. The
 files stay on this computer and on OneDrive; nothing is deleted." For an account without a folder
-(2026-12-15): "my-drive forgets this account and deletes its sign-in from your password store.
+(2026-12-15): "Asya Drive forgets this account and deletes its sign-in from your password store.
 Nothing on OneDrive changes." When changes are waiting to
 upload, a warning line: "{n} changes haven't been uploaded yet. They stay in the folder but won't
 reach OneDrive." Buttons **Cancel** (focused), **Sign out** (danger). Signing out cancels the
@@ -2269,10 +2269,10 @@ in the daemon's memory zeroised.
 
 **While it runs** the action button reads "Signing out…" and both buttons are disabled. When the
 keyring is locked, the daemon asks the Secret Service to unlock it (one prompt at a time, §4.5) and
-the dialog shows title **Unlock your keyring**, body "my-drive needs your keyring unlocked to delete
+the dialog shows title **Unlock your keyring**, body "Asya Drive needs your keyring unlocked to delete
 the sign-in. Unlock it in the window your desktop opened.", a spinner (accessible name "Waiting for
 your keyring") and **Cancel**, which leaves the account as it was. Under **Cancel**, the line of
-§7.3 (2026-12-15): "If you cancel, your desktop's window stays open; close it there." my-drive
+§7.3 (2026-12-15): "If you cancel, your desktop's window stays open; close it there." Asya Drive
 never closes the store's window (§7.3), and what the user answers there still counts: a keyring
 unlocked there stays unlocked, and a store that was asking to allow the deletion may still carry
 it out; the account then stays and shows as signed out, and signing out again finishes it. A store
@@ -2281,7 +2281,7 @@ daemon asks it to open one and the dialog shows these texts. When the keyring st
 the password store can't be used, the dialog shows title **The sign-in couldn't be deleted**, body
 "{Your keyring is still locked. | No password store is running. | Your password store isn't
 answering. | Your password store has no default keyring.} Try again, or remove {account}
-now: my-drive deletes its sign-in from the password store the next time it can reach it." (the
+now: Asya Drive deletes its sign-in from the password store the next time it can reach it." (the
 four sentences answer `KeyringStillLocked`, `NoSecretStore{not_running}`,
 `NoSecretStore{not_answering}` and `NoDefaultKeyring`, §9.7). Buttons
 **Cancel**, **Remove anyway** (quiet, danger), **Try again** (primary, focused). **Remove anyway**
@@ -2314,16 +2314,16 @@ connection receives:
 | `finished` `no_secret_store` `not_running` / `not_answering` | **The sign-in couldn't be deleted**, "No password store is running." / "Your password store isn't answering." | Cancel, Remove anyway, **Try again** |
 | `finished` `no_default_keyring` | **The sign-in couldn't be deleted**, "Your password store has no default keyring." | Cancel, Remove anyway, **Try again** |
 | `finished` `cancelled` | closes, after the user's own **Cancel**; the account stays as it was, no toast | — |
-| `finished` `failed` (the account list couldn't be saved; or, 2026-12-22, the list of sign-ins to delete is full, which the details say) | **Couldn't sign out of {account}**, "Nothing was changed: my-drive couldn't save its list of accounts on this computer, so {account} stays as it was. Try again; if it happens again, copy the details and report the problem." | Cancel, **Try again**; Report a problem beside Show details |
-| `finished` with a result this window doesn't know (a newer daemon) | if the account has left `ListAccounts`, as `ok`; otherwise **Couldn't sign out of {account}**, "my-drive couldn't finish signing out. The details below say what it was." | Cancel, **Try again** |
-| the call itself answers `Busy` (the account is being signed out already, from another my-drive window or the command line) | **{account} is busy**, "Another my-drive window or the command line is signing out of this account already. When it's done, the account leaves this list." | **Close** |
+| `finished` `failed` (the account list couldn't be saved; or, 2026-12-22, the list of sign-ins to delete is full, which the details say) | **Couldn't sign out of {account}**, "Nothing was changed: Asya Drive couldn't save its list of accounts on this computer, so {account} stays as it was. Try again; if it happens again, copy the details and report the problem." | Cancel, **Try again**; Report a problem beside Show details |
+| `finished` with a result this window doesn't know (a newer daemon) | if the account has left `ListAccounts`, as `ok`; otherwise **Couldn't sign out of {account}**, "Asya Drive couldn't finish signing out. The details below say what it was." | Cancel, **Try again** |
+| the call itself answers `Busy` (the account is being signed out already, from another Asya Drive window or the command line) | **{account} is busy**, "Another Asya Drive window or the command line is signing out of this account already. When it's done, the account leaves this list." | **Close** |
 
 - **Try again** sends `SignOut` again with the same choice (`refuse`, or `defer` after **Remove
   anyway**); **Remove anyway** sends `defer`. A `failed` after **Remove anyway** shows the same
   "Couldn't sign out" state: nothing was removed and nothing queued.
 - **Show details** (a quiet expander, §7.3) is on every state but the confirmation, the waiting
-  state and `ok`. Its text is the daemon's `details` when it sends one (`failed` does: "my-drive
-  error: local_failure" and what failed); otherwise the window writes "my-drive error: {result}"
+  state and `ok`. Its text is the daemon's `details` when it sends one (`failed` does: "Asya Drive
+  error: local_failure" and what failed); otherwise the window writes "Asya Drive error: {result}"
   and, when there is one, "Reason: {reason}" on the next line (`keyring_still_locked`,
   `no_secret_store` with `not_running` or `not_answering`, `no_default_keyring`, `busy`), so a
   copied report names the case.
@@ -2336,7 +2336,7 @@ connection receives:
 Name field (the previous card's when it was the last). When no account is left, the welcome page
 shows (§7.2), with focus on **Add account**. Toast "Signed out of {account}" in both cases.
 
-The password store item of an account is labelled "my-drive: OneDrive sign-in for {email}"
+The password store item of an account is labelled "Asya Drive: OneDrive sign-in for {email}"
 (2026-12-15), so the user can tell it apart in Seahorse or KWalletManager; its attributes are the
 core's choice (ARCHITECTURE §8).
 
@@ -2344,7 +2344,7 @@ core's choice (ARCHITECTURE §8).
 
 ### 9.5 About
 
-- my-drive {version}, "{Installed as a Flatpak | Installed from a package}" (`caption`). When the
+- Asya Drive {version}, "{Installed as a Flatpak | Installed from a package}" (`caption`). When the
   background service reports another version (an update while it kept running), one more
   `caption` line (2026-12-15): "The background service is version {version}. It updates when you
   log out and back in." Both versions follow the shape rule of §4.5.
@@ -2354,7 +2354,7 @@ core's choice (ARCHITECTURE §8).
   licences** (a dialog listing bundled components and their licences: Qt, Inter, Lucide, the Rust
   crates).
 - Group **Diagnostics**: row "Save diagnostics", description "An archive to attach to a problem
-  report. You see what's in it before it's saved; my-drive never sends anything.", secondary
+  report. You see what's in it before it's saved; Asya Drive never sends anything.", secondary
   **Save diagnostics…**.
 
 **Save diagnostics** (dialog, `dialogWidthLarge`): title **Save diagnostics**; "Preparing…" with a
@@ -2376,7 +2376,7 @@ anyone who gets the archive can read them." Ticking it rebuilds the preview.
 - The preview id is bound to the window's bus connection; only that window can save it.
 
 Buttons **Cancel**, primary **Save…** (the desktop's save dialog,
-suggested name `my-drive-diagnostics-{date}.tar.gz`). Toast "Diagnostics saved · Show in folder".
+suggested name `asya-drive-diagnostics-{date}.tar.gz`). Toast "Diagnostics saved · Show in folder".
 
 ### 9.6 Keyboard and accessibility
 
@@ -2442,7 +2442,7 @@ One card per conflict, newest first:
   for OneDrive (person from the provider, plain text; "by someone else" when unknown) and
   "Changed {date, time} on this computer" for the local copy; size. Buttons: secondary **Show in
   folder** (selects the file in the file manager), quiet **Keep only this**.
-- **my-drive opens no file, only its folder** (2026-12-22; before, an **Open** button for files that
+- **Asya Drive opens no file, only its folder** (2026-12-22; before, an **Open** button for files that
   are not programs): the user opens it from there, with the program and the warnings of their
   desktop.
 - Card foot: secondary **Keep both** (marks this one reviewed; the card leaves the list).
@@ -2461,7 +2461,7 @@ of this one). The table gives the wording of each reason.
 | Special file | Sockets, pipes and device files aren't synced. |
 | In a folder you don't sync | It's in a folder you chose not to sync, so it stays only on this computer. Move it elsewhere, or check that folder in Choose folders. |
 | Local folder named like an unsynced OneDrive folder | This folder has the same name as a OneDrive folder you chose not to sync, so it isn't uploaded. Rename it, or check that folder in Choose folders. |
-| Name my-drive reserves | OneDrive has a name my-drive uses for its own temporary files. Rename it on OneDrive. |
+| Name Asya Drive reserves | OneDrive has a name Asya Drive uses for its own temporary files. Rename it on OneDrive. |
 | Name from OneDrive too long | The name on OneDrive is too long for Linux. Rename it on OneDrive. |
 | Path too long | The folder path is too long for Linux. Move it higher up on OneDrive. |
 | Name from OneDrive not allowed here | The name on OneDrive can't exist on Linux ({detail}). Rename it on OneDrive. |
@@ -2493,7 +2493,7 @@ of this one). The table gives the wording of each reason.
 ### 10.3 States
 
 - **Loading**: a spinner in place of the list.
-- **Empty**: icon, **No conflicts**, "When a file changes in two places, my-drive keeps both copies
+- **Empty**: icon, **No conflicts**, "When a file changes in two places, Asya Drive keeps both copies
   and lists them here."
 - **Error**: "Couldn't read the list of conflicts." with **Try again**.
 
@@ -2527,7 +2527,7 @@ text.
 
 A sub-page of the account, opened from the banner, "2 files wait", the notification or the activity
 list. Top: **Back**, caption "{Account}", title **Files that can't sync**, body "Everything else
-syncs. my-drive doesn't delete any of these files." Then up to three sections with a `heading`:
+syncs. Asya Drive doesn't delete any of these files." Then up to three sections with a `heading`:
 **To fix**, **Waiting**, **Good to know**; an empty one isn't shown.
 
 Each section is a card of groups. A group is an expander: its title with the count (`body` 600), one
@@ -2541,7 +2541,7 @@ computer. It shows 50 and then **Show more**. The only group in "To fix" is open
 | Group | Title | Sentence | Reasons (§10.1's rows and the core's) |
 | --- | --- | --- | --- |
 | `rename_here` | {n} names to change on this computer | OneDrive can't take these names, so the files are only on this computer. Rename them, and they sync. | character, forbidden name, outer space, only capitals, not valid text, longer than 255 characters, path longer than 400, name taken on OneDrive |
-| `rename_there` | {n} names to change on OneDrive | This computer can't take these names, so the files are only on OneDrive. Rename them there, and they sync. | too long for Linux, path too long, not allowed here, reserved by my-drive, two items with one name in a folder (`SameName`: "Another item in this folder has the same name. Rename one of them on OneDrive."), `name` of `ListUnusableItems` |
+| `rename_there` | {n} names to change on OneDrive | This computer can't take these names, so the files are only on OneDrive. Rename them there, and they sync. | too long for Linux, path too long, not allowed here, reserved by Asya Drive, two items with one name in a folder (`SameName`: "Another item in this folder has the same name. Rename one of them on OneDrive."), `name` of `ListUnusableItems` |
 | `name_taken_here` | {n} files are in the way | Something that doesn't sync, such as a link, has the name of a file on OneDrive. Move it away, and the file comes. | `TakenHere` |
 | `like_unsynced` | {n} folders share a name with a folder you don't sync | They are only on this computer. Rename them, or check the folder in Choose folders. | `LikeExcluded` |
 | `only_here` | {n} files are only on this computer | They are in folders you chose not to sync. Move them elsewhere to sync them. Button **Leave them here**: the group goes until another file joins it. | `InExcluded` |
@@ -2549,17 +2549,17 @@ computer. It shows 50 and then **Show more**. The only group in "To fix" is open
 | `too_large` | {n} files are too large | OneDrive takes files up to 250 GB. They stay on this computer only. | `TooLarge` |
 | `no_permission` | {n} changes OneDrive doesn't allow | You can't change these files on OneDrive. Your versions stay on this computer. | `NoPermission` |
 | `refused` | {n} files OneDrive refused | {OneDrive says these files hold malware. \| OneDrive didn't accept these files.} **Show details**. **Try again** | `Malware`, `Rejected`, `TooManyItems` |
-| `not_as_listed` | {n} files don't arrive complete | What OneDrive sends isn't the file it lists, so my-drive didn't keep it. The files are on OneDrive; open them there. my-drive tries again when they change. | `ContentDiffers` without `try_later` |
+| `not_as_listed` | {n} files don't arrive complete | What OneDrive sends isn't the file it lists, so Asya Drive didn't keep it. The files are on OneDrive; open them there. Asya Drive tries again when they change. | `ContentDiffers` without `try_later` |
 | `still_here` | {n} files couldn't be removed or replaced | {They couldn't be moved to the trash. \| Their folder holds files that don't sync.} They were left in place; delete them yourself if you don't need them. | `Trash refused`, `HoldsUnsynced` |
 
-**Waiting** (my-drive tries again by itself; no banner, no dot, no notification)
+**Waiting** (Asya Drive tries again by itself; no banner, no dot, no notification)
 
 | Group | Title | Sentence |
 | --- | --- | --- |
 | `in_use` | {n} files are open in another program | They sync once they are saved and closed. |
 | `changing` | {n} files keep changing | They sync once they haven't changed for a moment. |
 | `locked` | {n} files are locked on OneDrive | Someone has them open or checked out. Your changes stay on this computer until then. |
-| `try_later` | {n} files aren't ready on OneDrive | OneDrive is still working on them. my-drive tries again {in about an hour \| at {time}}. |
+| `try_later` | {n} files aren't ready on OneDrive | OneDrive is still working on them. Asya Drive tries again {in about an hour \| at {time}}. |
 | `quota` | {n} files wait for space on OneDrive | They're safe on this computer. (The banner of §5.3 is louder than the group.) |
 
 A file that has waited 24 hours moves to **To fix** in a group with the same title, and its sentence
@@ -2571,12 +2571,12 @@ the start.
 | Group | Title | Sentence |
 | --- | --- | --- |
 | `live_photo` | {n} Live Photos have only the still picture here | OneDrive sends only that part. The moving part is on OneDrive only, so don't delete the photos there if you want to keep it. |
-| `as_served` | {n} files differ from what OneDrive stores | OneDrive changes some files as it sends them, protected Office files for example. They open as usual. If you edit one here, my-drive keeps your version as a second copy and leaves the one on OneDrive alone. |
-| `not_supported` | {n} shared folders and notebooks aren't synced | my-drive doesn't sync these yet. They stay on OneDrive as they are. |
-| `no_place` | {n} items have no place in your OneDrive | OneDrive lists them without saying where they belong, so my-drive leaves them alone. **Show details** (`folder`, `folder_missing`, `loop`, `too_deep`, `other_drive`) |
+| `as_served` | {n} files differ from what OneDrive stores | OneDrive changes some files as it sends them, protected Office files for example. They open as usual. If you edit one here, Asya Drive keeps your version as a second copy and leaves the one on OneDrive alone. |
+| `not_supported` | {n} shared folders and notebooks aren't synced | Asya Drive doesn't sync these yet. They stay on OneDrive as they are. |
+| `no_place` | {n} items have no place in your OneDrive | OneDrive lists them without saying where they belong, so Asya Drive leaves them alone. **Show details** (`folder`, `folder_missing`, `loop`, `too_deep`, `other_drive`) |
 | `links` | {n} links aren't synced | The files they point to aren't affected. |
 | `special` | {n} system files aren't synced | Sockets, pipes, and folders such as lost+found. |
-| `other_disk` | {n} folders are on another disk | Another disk or a Btrfs subvolume begins there. my-drive syncs only the disk your folder is on. |
+| `other_disk` | {n} folders are on another disk | Another disk or a Btrfs subvolume begins there. Asya Drive syncs only the disk your folder is on. |
 
 - A file is in one group: the first that fits, in the order of these tables.
 - **States.** Loading: a spinner. Empty: `cloud-check`, **Everything syncs**, "Files that need your
@@ -2615,21 +2615,21 @@ page.
 | Conflicts (several) | {n} files changed in two places | Both copies of each were kept. | Review |
 | Signed out | Sign in to keep syncing | Microsoft ended the sign-in for {account}. Your files are safe. | Sign in |
 | Signed out, saved sign-in of another account (2026-12-15) | Sign in to keep syncing | The saved sign-in for {account} belongs to a different account. Your files are safe. | Sign in |
-| Signed out for another reason (2026-12-15: sign-in missing, the organisation must approve, blocked by policy, permissions withdrawn, client ID refused) | the account page's title for it (§5.2) | Syncing stopped for {account}. Your files are safe. | Open my-drive |
+| Signed out for another reason (2026-12-15: sign-in missing, the organisation must approve, blocked by policy, permissions withdrawn, client ID refused) | the account page's title for it (§5.2) | Syncing stopped for {account}. Your files are safe. | Open Asya Drive |
 | OneDrive replaced (2026-12-15) | Your OneDrive was replaced | Syncing stopped for {account}. Nothing was deleted. | Review |
-| Password store problem (2026-12-15: not running, not answering, can't encrypt, no default keyring) | my-drive can't reach your password store | {account} can't sync until it can. | Open my-drive |
-| Folder missing | Your OneDrive folder is missing | {path} isn't there. Nothing was deleted on OneDrive. | Open my-drive |
-| Disk full (reworded 2026-12-22) | Not enough disk space | {account} waits until there is more space. Nothing was deleted. | Open my-drive |
-| Files can't sync (2026-12-22: only "To fix" of §10.6, once the count has stood still for a minute; at most one a day, and only when files were added) | {n} files can't sync | Open my-drive to see why and what to do. | Review |
-| No usable trash (2026-12-22, replaces one notification per refused file) | my-drive can't use the trash | Changes that replace or remove files wait. Nothing was deleted. | Open my-drive |
-| OneDrive full (2026-12-22) | Your OneDrive is full | {n} files wait to be uploaded. They're safe on this computer. | Open my-drive |
-| The folder: replaced, from another time, emptied, unmarked, others can write to it, unreadable, read-only (2026-12-22) | the page's title (§5.6) | Syncing stopped for {account}. Nothing was deleted. | Open my-drive |
-| OneDrive not found, the record unusable, a newer my-drive needed, folders to check (2026-12-22) | the page's title (§5.6) | Syncing stopped for {account}. Your files are safe. | Open my-drive |
-| Nothing synced for 24 hours though the computer was online, for a reason of Microsoft's or my-drive's (2026-12-22; once until it syncs again) | {account} hasn't synced since yesterday | my-drive keeps trying. Your files are safe. | Open my-drive |
+| Password store problem (2026-12-15: not running, not answering, can't encrypt, no default keyring) | Asya Drive can't reach your password store | {account} can't sync until it can. | Open Asya Drive |
+| Folder missing | Your OneDrive folder is missing | {path} isn't there. Nothing was deleted on OneDrive. | Open Asya Drive |
+| Disk full (reworded 2026-12-22) | Not enough disk space | {account} waits until there is more space. Nothing was deleted. | Open Asya Drive |
+| Files can't sync (2026-12-22: only "To fix" of §10.6, once the count has stood still for a minute; at most one a day, and only when files were added) | {n} files can't sync | Open Asya Drive to see why and what to do. | Review |
+| No usable trash (2026-12-22, replaces one notification per refused file) | Asya Drive can't use the trash | Changes that replace or remove files wait. Nothing was deleted. | Open Asya Drive |
+| OneDrive full (2026-12-22) | Your OneDrive is full | {n} files wait to be uploaded. They're safe on this computer. | Open Asya Drive |
+| The folder: replaced, from another time, emptied, unmarked, others can write to it, unreadable, read-only (2026-12-22) | the page's title (§5.6) | Syncing stopped for {account}. Nothing was deleted. | Open Asya Drive |
+| OneDrive not found, the record unusable, a newer Asya Drive needed, folders to check (2026-12-22) | the page's title (§5.6) | Syncing stopped for {account}. Your files are safe. | Open Asya Drive |
+| Nothing synced for 24 hours though the computer was online, for a reason of Microsoft's or Asya Drive's (2026-12-22; once until it syncs again) | {account} hasn't synced since yesterday | Asya Drive keeps trying. Your files are safe. | Open Asya Drive |
 
 No notification for: a finished sync, downloads and uploads, a successful sign-in, going offline;
 and (2026-12-22) a disk that isn't connected, files that wait, everything under "Good to know", and
-the watch limit, which slows my-drive down but needs nobody (its banner stays, §5.3).
+the watch limit, which slows Asya Drive down but needs nobody (its banner stays, §5.3).
 
 ### 11.2 The tray
 
@@ -2638,8 +2638,8 @@ Where the desktop shows StatusNotifierItems (Plasma, Xfce, Cinnamon, most bars; 
 - **Icon**: a cloud outline; with an up arrow while syncing, a pause mark when paused, "!" when an
   account needs attention; monochrome, as tray icons are on both Plasma and the GNOME extensions.
 - **Left click** opens the window (raises it if open).
-- **Menu**: a header "my-drive" (bold) with the overall state below it ("Syncing · 3 files", "Up to
-  date", "Paused", "Needs attention"), a separator, **Open my-drive**, **Pause syncing** /
+- **Menu**: a header "Asya Drive" (bold) with the overall state below it ("Syncing · 3 files", "Up to
+  date", "Paused", "Needs attention"), a separator, **Open Asya Drive**, **Pause syncing** /
   **Resume syncing** (all accounts), **Open {account} folder** (one per account), a separator,
   **Quit**. The desktop draws the menu.
 
@@ -2756,7 +2756,7 @@ design and stays, except the items marked **M1 only**; §15.10 says which milest
 | Folder and Transfers cards, banners, Recent activity, Activity, Conflicts, safety stop, Choose folders | no | |
 | Sign in dialog | yes | §5.2 |
 | Settings: Accounts and About tabs | yes | §9, §15.6 |
-| Settings: General and Sync tabs, Quit my-drive | no (M4–M6, with what they set) | |
+| Settings: General and Sync tabs, Quit Asya Drive | no (M4–M6, with what they set) | |
 | Dialogs Sign out and Use your own client ID | yes | §9.4 |
 | Keyboard shortcuts dialog (Ctrl+?) | yes, with M1's shortcuts | §15.7 |
 | Toasts | yes; none has Undo, as nothing in M1 is a pending change | §12.10 |
@@ -2872,21 +2872,21 @@ folder). The header shows one of:
 
 | Account state | Circle, icon | Title | Detail | Buttons |
 | --- | --- | --- | --- | --- |
-| Setup not finished | `subtle`, `cloud` in `muted` | **M1 only**: Not syncing yet | This version of my-drive signs in and shows your storage; syncing comes later. Nothing on OneDrive is changed. | none |
+| Setup not finished | `subtle`, `cloud` in `muted` | **M1 only**: Not syncing yet | This version of Asya Drive signs in and shows your storage; syncing comes later. Nothing on OneDrive is changed. | none |
 | Signed out | `warningTint`, `log-in` | You're signed out | Microsoft ended the sign-in for {email}. Sign in to continue. | **Sign in** (the dialog of §5.2) |
-| Keyring locked (also a renewed sign-in waiting to be saved, §5.2; reworded 2026-12-15) | `subtle`, `key-round` | Waiting for your keyring | my-drive keeps your sign-in in your keyring, and it's locked. Unlock it so my-drive can read and save your sign-in. | **Unlock** |
-| Password store missing | `warningTint`, `key-round` | my-drive can't reach your password store | my-drive keeps your sign-in in your system's password store, and none is running. Start it, or log out and back in. | **Try again** |
-| Signed out, saved sign-in of another account (2026-12-15) | `warningTint`, `log-in` | You're signed out | The saved sign-in for {email} belongs to a different account, so my-drive stopped using it. Sign in to continue. | **Sign in** |
-| Password store not answering (2026-12-15) | `warningTint`, `key-round` | my-drive can't reach your password store | my-drive keeps your sign-in in your system's password store, and it isn't answering. Try again, or log out and back in. | **Try again** |
-| Password store can't encrypt (2026-12-15) | `warningTint`, `key-round` | my-drive can't use your password store | The password store running here only takes sign-ins sent unencrypted, which other programs could read on the way, so my-drive won't use it. Switch to one that encrypts them, such as GNOME Keyring, KWallet or KeePassXC. | **Try again** |
-| No default keyring (2026-12-15) | `warningTint`, `key-round` | my-drive can't find your keyring | Your sign-in for {email} is kept in your password store's default keyring, and none is set. In the app that manages your passwords, make the keyring that holds it the default, then try again. | **Try again** |
-| Signed out, sign-in missing (2026-12-15; `missing`) | `warningTint`, `key-round` | my-drive can't find your sign-in | Your password store's default keyring has no sign-in for {email}. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
-| Signed out, the organisation must approve (2026-12-15; `admin_consent_required`) | `warningTint`, `shield-alert` | Your organisation has to approve my-drive | {Organisation} now lets only approved apps reach work files, so my-drive can't reach the files of {email}. Ask your IT administrator to approve my-drive, then sign in again. | Copy a request for your administrator, **Sign in** |
+| Keyring locked (also a renewed sign-in waiting to be saved, §5.2; reworded 2026-12-15) | `subtle`, `key-round` | Waiting for your keyring | Asya Drive keeps your sign-in in your keyring, and it's locked. Unlock it so Asya Drive can read and save your sign-in. | **Unlock** |
+| Password store missing | `warningTint`, `key-round` | Asya Drive can't reach your password store | Asya Drive keeps your sign-in in your system's password store, and none is running. Start it, or log out and back in. | **Try again** |
+| Signed out, saved sign-in of another account (2026-12-15) | `warningTint`, `log-in` | You're signed out | The saved sign-in for {email} belongs to a different account, so Asya Drive stopped using it. Sign in to continue. | **Sign in** |
+| Password store not answering (2026-12-15) | `warningTint`, `key-round` | Asya Drive can't reach your password store | Asya Drive keeps your sign-in in your system's password store, and it isn't answering. Try again, or log out and back in. | **Try again** |
+| Password store can't encrypt (2026-12-15) | `warningTint`, `key-round` | Asya Drive can't use your password store | The password store running here only takes sign-ins sent unencrypted, which other programs could read on the way, so Asya Drive won't use it. Switch to one that encrypts them, such as GNOME Keyring, KWallet or KeePassXC. | **Try again** |
+| No default keyring (2026-12-15) | `warningTint`, `key-round` | Asya Drive can't find your keyring | Your sign-in for {email} is kept in your password store's default keyring, and none is set. In the app that manages your passwords, make the keyring that holds it the default, then try again. | **Try again** |
+| Signed out, sign-in missing (2026-12-15; `missing`) | `warningTint`, `key-round` | Asya Drive can't find your sign-in | Your password store's default keyring has no sign-in for {email}. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
+| Signed out, the organisation must approve (2026-12-15; `admin_consent_required`) | `warningTint`, `shield-alert` | Your organisation has to approve Asya Drive | {Organisation} now lets only approved apps reach work files, so Asya Drive can't reach the files of {email}. Ask your IT administrator to approve Asya Drive, then sign in again. | Copy a request for your administrator, **Sign in** |
 | Signed out, blocked by policy (2026-12-15; `blocked_by_policy`) | `warningTint`, `shield-alert` | Your organisation blocked the sign-in | A rule of {organisation} no longer lets {email} sign in from this app or this device. Your IT administrator can tell you why, and the details help them; then sign in again. | Copy details, **Sign in** |
-| Signed out, permissions withdrawn (2026-12-15; `permissions_not_granted`) | `warningTint`, `shield-alert` | my-drive lost permissions it needs | The sign-in for {email} no longer gives my-drive every permission it needs. Sign in again and accept every permission my-drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | **Sign in** |
-| Signed out, own client ID refused (2026-12-15; `client_refused`, `builtin_client_id` false) | `warningTint`, `shield-alert` | Microsoft refused your client ID | {email} signs in with a client ID of your own, and Microsoft no longer accepts it: it may have been deleted or changed in the Microsoft Entra admin center. Sign in with my-drive's built-in ID, or change the client ID. | Change client ID…, **Sign in with the built-in ID** |
-| Signed out, built-in client ID refused (2026-12-15; `client_refused`, `builtin_client_id` true) | `warningTint`, `shield-alert` | Microsoft refused my-drive's sign-in | Microsoft no longer accepts the sign-in my-drive uses for {email}. Sign in again; if that fails too, use a client ID of your own and report the problem. | Use your own client ID…, **Sign in**; Report a problem beside Show details |
-| Signed out, a reason the window doesn't know (2026-12-15) | `warningTint`, `log-in` | You're signed out | my-drive can't use the sign-in for {email} any more. Sign in to continue. | **Sign in** |
+| Signed out, permissions withdrawn (2026-12-15; `permissions_not_granted`) | `warningTint`, `shield-alert` | Asya Drive lost permissions it needs | The sign-in for {email} no longer gives Asya Drive every permission it needs. Sign in again and accept every permission Asya Drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | **Sign in** |
+| Signed out, own client ID refused (2026-12-15; `client_refused`, `builtin_client_id` false) | `warningTint`, `shield-alert` | Microsoft refused your client ID | {email} signs in with a client ID of your own, and Microsoft no longer accepts it: it may have been deleted or changed in the Microsoft Entra admin center. Sign in with Asya Drive's built-in ID, or change the client ID. | Change client ID…, **Sign in with the built-in ID** |
+| Signed out, built-in client ID refused (2026-12-15; `client_refused`, `builtin_client_id` true) | `warningTint`, `shield-alert` | Microsoft refused Asya Drive's sign-in | Microsoft no longer accepts the sign-in Asya Drive uses for {email}. Sign in again; if that fails too, use a client ID of your own and report the problem. | Use your own client ID…, **Sign in**; Report a problem beside Show details |
+| Signed out, a reason the window doesn't know (2026-12-15) | `warningTint`, `log-in` | You're signed out | Asya Drive can't use the sign-in for {email} any more. Sign in to continue. | **Sign in** |
 
 The order when several hold, and which store answer gives which row, are §5.2's. **Try again**
 calls `CheckNow`. What each signed-out row's buttons do, where "{Organisation}" comes from, and
@@ -2913,7 +2913,7 @@ in M1). Esc returns to the page shown before.
   password-store states, and what follows, §9.4; every step and result of its 2026-12-15 table,
   including "Couldn't sign out of {account}" and "{account} is busy"). Renaming applies on Enter or when focus leaves;
   the sidebar follows; no toast.
-- **About**: §9.5 without Third-party licences (before R1) and Diagnostics (M6): "my-drive
+- **About**: §9.5 without Third-party licences (before R1) and Diagnostics (M6): "Asya Drive
   {version}", the install kind, the background service's line when its version differs, the
   free-software sentence, and the links **Source code** and **Report a problem**.
 
@@ -3017,7 +3017,7 @@ errors `TooManyAccounts` and `TooManySignIns` are in the daemon since 2026-12-22
 daemon answers `AccountProblem` with an unknown method, the status header shows no Show details
 and the admin request has no address (§7.3's sentence without one).
 
-The daemon also keeps, for M1: the Secret Service item per account labelled "my-drive: OneDrive
+The daemon also keeps, for M1: the Secret Service item per account labelled "Asya Drive: OneDrive
 sign-in for {email}" (§9.4); the list of sign-ins to delete when the store answers again (§9.4);
 the account's canonical identity from its first sign-in (§2), whose drive it replaces when the
 same person's OneDrive was recreated (§5.2: M1's accounts have no folder, so this is taken without
@@ -3029,8 +3029,8 @@ taken, §2); and (2026-12-15) why it is signed out with that error's details tex
 
 | Kind | Name | Carries |
 | --- | --- | --- |
-| bus name | `io.github.dogusp.MyDrive` | owned without queueing; the single-instance lock (§4.1) |
-| method | `org.freedesktop.Application.Activate(platform_data)` at `/io/github/dogusp/MyDrive` | raises the window with `activation-token` or `desktop-startup-id` (§4.1) |
+| bus name | `io.github.dogusp.AsyaDrive` | owned without queueing; the single-instance lock (§4.1) |
+| method | `org.freedesktop.Application.Activate(platform_data)` at `/io/github/dogusp/AsyaDrive` | raises the window with `activation-token` or `desktop-startup-id` (§4.1) |
 | method | `org.freedesktop.Application.Open`, `ActivateAction` | answer with an error |
 
 ### 15.10 When the M1-only items go
@@ -3075,8 +3075,8 @@ provider. The accessible name still says OneDrive. Home and End go to the first 
 - The administrator's request names the client ID the sign-in used, and always the one in its link.
 
 **The account page.** Below 760 px of window width the header's buttons stand under its text. A
-state the window doesn't know shows "my-drive can't show this account's state". A call without an
-answer for 10 seconds (30 for one that changes something) shows "my-drive isn't answering".
+state the window doesn't know shows "Asya Drive can't show this account's state". A call without an
+answer for 10 seconds (30 for one that changes something) shows "Asya Drive isn't answering".
 
 **Settings.** Esc in a changed Name field restores the name; without a change it goes back. A
 program outside the folders packages use reads "A development build".
@@ -3166,7 +3166,7 @@ interim wording is for the owner's own trials.
 | Merge line, while nothing is uploaded | "This folder already holds {n} files. They stay as they are: files that differ are both kept, and nothing is overwritten. This early version doesn't upload, so they are only on this computer for now." | §7.4 |
 | Account page | header, Folder card, Storage card, Transfers (downloads only), Recent activity | §5.1, §5.7 |
 | One more line in the Folder card (`caption`, `muted`) | "This early version only downloads. What you change here stays here." | here |
-| States | all of §5.6 except `others_can_write`'s words "and what they put there would be uploaded as yours" (then: "so my-drive doesn't sync into it"); Offline, Signed out, keyring and password store, OneDrive replaced, Setup not finished | §5.2, §5.6 |
+| States | all of §5.6 except `others_can_write`'s words "and what they put there would be uploaded as yours" (then: "so Asya Drive doesn't sync into it"); Offline, Signed out, keyring and password store, OneDrive replaced, Setup not finished | §5.2, §5.6 |
 | Setting up again | the Folder step only | §5.6 |
 | Safety stop | the remote side, with **Keep them here** | §6 |
 | Banners | no usable trash, little space, files that can't sync, Live Photos | §5.3 |
@@ -3217,7 +3217,7 @@ are indicative where no section defines them.
 | M3 | Transfers, counts, bytes left, last sync, activity with grouping | §5.4, §5.7 |
 | M3 | `SyncIssues` and its three other members; each file's group, `since` and `retry_at` kept over restarts | §10.5, §10.6 |
 | M3 | Files kept as OneDrive sends them, marked as such, and Live Photos told apart from the others | §10.6 |
-| M3 | The bytes my-drive put in the trash, per disk, less what is no longer there | §5.6, §9.4 |
+| M3 | The bytes Asya Drive put in the trash, per disk, less what is no longer there | §5.6, §9.4 |
 | M3 | `TrashProblem` per account, with the count of changes waiting and the command | §5.3, §7.4 |
 | M3 | Nothing synced after a `TreeNotice` until the user finished the steps, and whether the account had a folder | §5.6 |
 | M3 | The members of the safety stop, with "keep them here" while only downloading, and the count still being confirmed | §6 |

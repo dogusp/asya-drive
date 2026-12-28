@@ -251,7 +251,7 @@ fn reply_pages_are_static_and_escape_microsofts_text() {
         let name = tag.split([' ', '>']).next().unwrap();
         assert!(allowed.contains(&name), "unexpected tag {name:?}");
     }
-    assert!(body.contains("<title>my-drive</title>"));
+    assert!(body.contains("<title>Asya Drive</title>"));
     assert!(body.contains("Sign-in didn't finish"));
     let signed_in = String::from_utf8(reply_page(&Redirect::Code(AuthorizationCode::new(
         "secret-code".to_owned(),

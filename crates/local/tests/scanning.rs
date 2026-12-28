@@ -21,8 +21,8 @@ use std::{
     path::Path,
 };
 
+use asya_drive_local::*;
 use common::*;
-use my_drive_local::*;
 use proptest::prelude::*;
 
 #[test]
@@ -35,10 +35,10 @@ fn everything_is_told_once_with_what_it_is() {
         symlink("/etc/passwd", world.path("link")).unwrap();
         symlink("/etc", world.path("a/folder link")).unwrap();
         let _socket = UnixListener::bind(world.path("s")).unwrap();
-        fs::write(world.path(".my-drive-tmp-0"), "").unwrap();
+        fs::write(world.path(".asya-drive-tmp-0"), "").unwrap();
         fs::create_dir(world.path(".Trash-1000")).unwrap();
         fs::write(world.path(".Trash-1000/x"), "").unwrap();
-        fs::write(world.path("a/.my-drive-root"), "of a copied root").unwrap();
+        fs::write(world.path("a/.asya-drive-root"), "of a copied root").unwrap();
         fs::write(world.path("a").join(OsStr::from_bytes(b"\xff")), "").unwrap();
         let (seen, summary) = world.scan("", ScanOptions::default());
         assert_eq!(
@@ -53,8 +53,8 @@ fn everything_is_told_once_with_what_it_is() {
                 .collect::<Vec<_>>(),
             [
                 (".Trash-1000", SkipReason::System),
-                (".my-drive-tmp-0", SkipReason::Temporary),
-                ("a/.my-drive-root", SkipReason::Marker),
+                (".asya-drive-tmp-0", SkipReason::Temporary),
+                ("a/.asya-drive-root", SkipReason::Marker),
                 ("a/folder link", SkipReason::Link),
                 ("link", SkipReason::Link),
                 ("s", SkipReason::Special),
@@ -337,7 +337,7 @@ fn only_what_is_certainly_gone_is_absent() {
     let (_, part) = world.scanned("open");
     assert!(matches!(ask(&part), Err(NoAbsence::Partial)));
     // Nor does a root that is not there, before or after.
-    let marker = world.path(".my-drive-root");
+    let marker = world.path(".asya-drive-root");
     let text = fs::read(&marker).unwrap();
     fs::remove_file(&marker).unwrap();
     let unmarked = |result| {

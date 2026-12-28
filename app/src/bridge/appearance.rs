@@ -74,7 +74,7 @@ impl cxx_qt::Initialize for qobject::Appearance {
             }
             // The defaults stand: Qt's platform theme decides light or dark.
             Err(error) => tracing::error!(
-                error = %my_drive_log::chain(&error),
+                error = %asya_drive_log::chain(&error),
                 "cannot follow the desktop's appearance"
             ),
         }

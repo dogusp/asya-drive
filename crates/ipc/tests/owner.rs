@@ -12,11 +12,11 @@ mod support;
 
 use std::{io, os::unix::fs::PermissionsExt as _, time::Duration};
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     BUS_NAME, DaemonClient, DaemonInterface, Error, FileDistrust, OwnerCheck, OwnerError,
     SystemBus, UnitFiles, Verification, serve,
 };
-use my_drive_test_bus::{
+use asya_drive_test_bus::{
     Answer, FakeSystemd, FakeUnit, TestBus, wait_for_owner, wait_until_unowned,
 };
 use support::{Systemd, path};
@@ -71,7 +71,7 @@ async fn drop_ins_in_the_trusted_folder_pass() {
     let (_bus, systemd, _daemon, client) = daemon_on_bus().await;
     let drop_in = systemd
         .folder
-        .write("my-drived.service.d/10-local.conf", "[Service]\n")
+        .write("asya-drived.service.d/10-local.conf", "[Service]\n")
         .unwrap();
     systemd.fake.set(Answer::Unit(FakeUnit {
         drop_in_paths: vec![path(&drop_in)],
@@ -399,7 +399,7 @@ async fn without_a_system_manager_or_a_system_bus_nothing_is_believed() {
         "{result:?}"
     );
     // No system bus at all.
-    let gone = std::env::temp_dir().join("my-drive-no-system-bus-here");
+    let gone = std::env::temp_dir().join("asya-drive-no-system-bus-here");
     let check = OwnerCheck::systemd_trusting(
         UnitFiles::trusting(
             [systemd.folder.path().to_path_buf()],
@@ -510,11 +510,11 @@ async fn unit_files_the_system_did_not_install_are_refused() {
     let (_bus, systemd, _daemon, client) = daemon_on_bus().await;
     let elsewhere = support::unit_folder();
     let outside = elsewhere
-        .write("my-drived.service", support::UNIT_TEXT)
+        .write("asya-drived.service", support::UNIT_TEXT)
         .unwrap();
     let writable = systemd
         .folder
-        .write("writable/my-drived.service", support::UNIT_TEXT)
+        .write("writable/asya-drived.service", support::UNIT_TEXT)
         .unwrap();
     std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o666)).unwrap();
     let link = systemd.folder.path().join("linked.service");
@@ -543,7 +543,7 @@ async fn unit_files_the_system_did_not_install_are_refused() {
         }),
         (
             path(&systemd.fragment),
-            vec!["my-drived.service.d/x.conf".to_owned()],
+            vec!["asya-drived.service.d/x.conf".to_owned()],
             |reason| *reason == FileDistrust::NotNormal,
         ),
     ];

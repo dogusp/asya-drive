@@ -1,5 +1,5 @@
 //! `SecretStore` against a real Secret Service: GNOME Keyring on a private bus, with a throw-away
-//! home folder and a fake password dialog (`my_drive_test_bus::keyring`). Nothing here reaches
+//! home folder and a fake password dialog (`asya_drive_test_bus::keyring`). Nothing here reaches
 //! the user's session bus or keyrings: the store only ever uses the connection it is given, which
 //! is to the private bus.
 
@@ -11,11 +11,11 @@
 
 use std::{collections::HashMap, future::pending, time::Duration};
 
-use my_drive_secrets::{
+use asya_drive_secrets::{
     APPLICATION, AccountKey, Availability, Error, ExposeSecret, ItemLabel, SCHEMA, SecretStore,
     SecretString, Unlocked,
 };
-use my_drive_test_bus::{
+use asya_drive_test_bus::{
     TestBus,
     keyring::{FakePrompter, KeyringState, PromptAnswer, PromptWatch, TestKeyring},
 };
@@ -91,7 +91,7 @@ async fn store_read_replace_and_delete() {
     assert_eq!(locked.len(), 0);
     assert_eq!(
         keyring.label(&items[0]).await.unwrap(),
-        "my-drive: OneDrive sign-in for ada@example.com"
+        "Asya Drive: OneDrive sign-in for ada@example.com"
     );
     let stored = keyring.attributes(&items[0]).await.unwrap();
     assert_eq!(stored.get("xdg:schema").map(String::as_str), Some(SCHEMA));

@@ -8,7 +8,7 @@
 pragma Singleton
 
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 QtObject {
     id: theme

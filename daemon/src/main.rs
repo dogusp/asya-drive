@@ -1,4 +1,4 @@
-//! `my-drived`: the entry point. It takes the process protections first, reads the command
+//! `asya-drived`: the entry point. It takes the process protections first, reads the command
 //! line, starts logging and the Tokio runtime, and runs the service (see the library).
 
 use std::{
@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use my_drived::{
+use asya_drived::{
     VERSION,
     cli::{self, Command},
     exit::Status,
@@ -27,21 +27,21 @@ fn main() -> ExitCode {
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run) => {}
         Ok(Command::Help) => return print(&cli::help()),
-        Ok(Command::Version) => return print(&format!("my-drived {VERSION}\n")),
+        Ok(Command::Version) => return print(&format!("asya-drived {VERSION}\n")),
         Err(problem) => {
             // Nothing useful is left to do if standard error is closed.
             let _ = writeln!(
                 io::stderr().lock(),
-                "my-drived: {problem}\nTry `my-drived --help` for more information."
+                "asya-drived: {problem}\nTry `asya-drived --help` for more information."
             );
             return Status::Usage.into();
         }
     }
 
-    if let Err(problem) = my_drive_log::init(my_drive_log::Options::default()) {
+    if let Err(problem) = asya_drive_log::init(asya_drive_log::Options::default()) {
         // Only possible if something set a logger before `main`; the daemon runs on without
         // its own, and says so where it still can.
-        let _ = writeln!(io::stderr().lock(), "my-drived: {problem}");
+        let _ = writeln!(io::stderr().lock(), "asya-drived: {problem}");
     }
     if let Err(problem) = hardened {
         error!(
@@ -54,7 +54,7 @@ fn main() -> ExitCode {
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_name("my-drived")
+        .thread_name("asya-drived")
         .build()
     {
         Ok(runtime) => runtime,
@@ -72,7 +72,7 @@ fn main() -> ExitCode {
             Status::Success.into()
         }
         Err(problem) => {
-            error!(error = %my_drive_log::chain(&problem), "cannot run");
+            error!(error = %asya_drive_log::chain(&problem), "cannot run");
             problem.exit_status().into()
         }
     }

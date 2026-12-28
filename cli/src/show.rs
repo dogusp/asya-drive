@@ -1,15 +1,15 @@
 //! What is printed. Names, addresses and messages come from Microsoft and from other users of a
-//! shared drive: in text they are escaped as in the log ([`my_drive_log::escape`]), and in JSON
+//! shared drive: in text they are escaped as in the log ([`asya_drive_log::escape`]), and in JSON
 //! every character a terminal may act on or hide is written as `\uXXXX`, which reads back as the
 //! same name.
 
 use std::fmt::Write as _;
 
-use my_drive_ipc::types::{
+use asya_drive_ipc::types::{
     AccountState, AccountSummary, FolderContents, FolderTreeStatus, StatusReason, TreeNotice,
     TreeProblem,
 };
-use my_drive_log::{escape, must_escape};
+use asya_drive_log::{escape, must_escape};
 use serde_json::Value;
 
 /// `value` as JSON text, safe to print.
@@ -100,7 +100,7 @@ pub(crate) fn state(state: AccountState, reason: Option<StatusReason>) -> &'stat
         AccountState::SetupNotFinished => "setup not finished",
         AccountState::SignedOut => match reason {
             Some(StatusReason::AdminConsentRequired) => {
-                "signed out: the organisation has to approve my-drive"
+                "signed out: the organisation has to approve Asya Drive"
             }
             Some(StatusReason::BlockedByPolicy) => {
                 "signed out: the organisation's policy blocks the sign-in"
@@ -130,7 +130,7 @@ pub(crate) fn account_lines(account: &AccountSummary, reason: Option<StatusReaso
 pub(crate) fn problem(problem: TreeProblem) -> &'static str {
     match problem {
         TreeProblem::Offline => "Microsoft can't be reached.",
-        TreeProblem::Throttled => "Microsoft asked my-drive to wait before it asks again.",
+        TreeProblem::Throttled => "Microsoft asked Asya Drive to wait before it asks again.",
         TreeProblem::Provider => "Microsoft answered with an error.",
         TreeProblem::DriveNotFound => "Microsoft says this OneDrive isn't there.",
         TreeProblem::ChangesUnreadable => {
@@ -140,11 +140,11 @@ pub(crate) fn problem(problem: TreeProblem) -> &'static str {
             "Microsoft's list of changes keeps asking for the whole drive to be read again."
         }
         TreeProblem::Database => {
-            "my-drive's record of this drive on this computer can't be used; the log of \
-             my-drived.service says why."
+            "Asya Drive's record of this drive on this computer can't be used; the log of \
+             asya-drived.service says why."
         }
         TreeProblem::DatabaseNewer => {
-            "A newer my-drive wrote its record of this drive on this computer; install that \
+            "A newer Asya Drive wrote its record of this drive on this computer; install that \
              version again."
         }
         TreeProblem::NeedsSignIn => "The account is signed out.",
@@ -159,18 +159,18 @@ pub(crate) fn problem(problem: TreeProblem) -> &'static str {
 fn notice(notice: TreeNotice) -> &'static str {
     match notice {
         TreeNotice::Replaced => {
-            "my-drive's record of this drive was damaged and has been made again (the damaged one \
+            "Asya Drive's record of this drive was damaged and has been made again (the damaged one \
              was kept). If you had chosen folders not to keep, choose them again."
         }
         TreeNotice::Lost => {
-            "my-drive's record of this drive was missing and has been made again. If you had \
+            "Asya Drive's record of this drive was missing and has been made again. If you had \
              chosen folders not to keep, choose them again."
         }
         TreeNotice::Exchanged => {
-            "my-drive's record of this drive is not the one it last used. Check which folders are \
+            "Asya Drive's record of this drive is not the one it last used. Check which folders are \
              chosen not to be kept."
         }
-        TreeNotice::Unknown => "Something happened to my-drive's record of this drive.",
+        TreeNotice::Unknown => "Something happened to Asya Drive's record of this drive.",
     }
 }
 
@@ -190,7 +190,7 @@ pub(crate) fn notes(status: &FolderTreeStatus, now: i64) -> Vec<String> {
         let mut note = problem(why).to_owned();
         if let Some(at) = status.retry_at {
             // Writing to a string cannot fail.
-            let _ = write!(note, " my-drive tries again {}.", wait(at, now));
+            let _ = write!(note, " Asya Drive tries again {}.", wait(at, now));
         }
         notes.push(note);
     }
@@ -260,7 +260,7 @@ mod tests {
         status.retry_at = Some(300);
         assert_eq!(
             notes(&status, 0),
-            ["Microsoft can't be reached. my-drive tries again in 5 minutes."]
+            ["Microsoft can't be reached. Asya Drive tries again in 5 minutes."]
         );
         status.complete = false;
         status.notice = Some(TreeNotice::Lost);

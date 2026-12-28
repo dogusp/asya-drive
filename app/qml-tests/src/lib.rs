@@ -2,8 +2,8 @@
 //! `tests/qml.rs`.
 //!
 //! The tests themselves are the `tst_*.qml` files in `qml/`; they import the window's own QML
-//! module, `io.github.dogusp.MyDrive`, which the `my-drive` library registers, and this crate's
-//! `io.github.dogusp.MyDrive.Testing` (`TestSupport`). Each engine gets the window's network
+//! module, `io.github.dogusp.AsyaDrive`, which the `asya-drive` library registers, and this crate's
+//! `io.github.dogusp.AsyaDrive.Testing` (`TestSupport`). Each engine gets the window's network
 //! guard (`setup.h`), as the window's own does. A fake Settings portal is served on the session
 //! bus (the runner's private one) before Qt starts, so `Appearance` and `Theme` follow it.
 
@@ -35,7 +35,7 @@ pub const TESTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/qml");
 /// The environment variable holding the URL of the runner's TCP listener, which counts every
 /// connection made to it: the QML tests point network requests there, and the runner fails
 /// when any connection arrives.
-pub const LISTENER: &str = "MY_DRIVE_QML_TESTS_LISTENER";
+pub const LISTENER: &str = "ASYA_DRIVE_QML_TESTS_LISTENER";
 
 /// The environment variable holding the folder the runner makes for the URL guard's tests
 /// (see `tests/qml.rs`, `guard_folders`):
@@ -50,34 +50,34 @@ pub const LISTENER: &str = "MY_DRIVE_QML_TESTS_LISTENER";
 ///   [`LOCAL_COMPONENT`]; the user can write to it, so the guard must refuse it;
 /// - `read-only/`: the same, but with its write bits off (0555, its file 0444) while the tests
 ///   run: still the user's, who can turn them on again, so the guard must refuse it too.
-pub const GUARD_FOLDER: &str = "MY_DRIVE_QML_TESTS_GUARD_FOLDER";
+pub const GUARD_FOLDER: &str = "ASYA_DRIVE_QML_TESTS_GUARD_FOLDER";
 
 /// The environment variable holding the folder each test engine's guard allows besides the
 /// tests' own, although the user can write to it: `allowed/` in [`GUARD_FOLDER`]. Read by
 /// `setup.h`.
-pub const ALLOWED_FOLDER: &str = "MY_DRIVE_QML_TESTS_ALLOWED_FOLDER";
+pub const ALLOWED_FOLDER: &str = "ASYA_DRIVE_QML_TESTS_ALLOWED_FOLDER";
 
 /// The environment variable holding the folder each test engine puts on its import path as an
 /// ordinary entry: `writable/` in [`GUARD_FOLDER`]. Read by `setup.h`.
-pub const WRITABLE_FOLDER: &str = "MY_DRIVE_QML_TESTS_WRITABLE_FOLDER";
+pub const WRITABLE_FOLDER: &str = "ASYA_DRIVE_QML_TESTS_WRITABLE_FOLDER";
 
 /// The environment variable holding `read-only/` in [`GUARD_FOLDER`], which each test engine
 /// puts on its import path as an ordinary entry. Read by `setup.h`.
-pub const READ_ONLY_FOLDER: &str = "MY_DRIVE_QML_TESTS_READ_ONLY_FOLDER";
+pub const READ_ONLY_FOLDER: &str = "ASYA_DRIVE_QML_TESTS_READ_ONLY_FOLDER";
 
 /// The environment variable holding the path of a component the runner puts next to its own
 /// program: the program's folder must not be loadable.
-pub const NEXT_TO_PROGRAM: &str = "MY_DRIVE_QML_TESTS_NEXT_TO_PROGRAM";
+pub const NEXT_TO_PROGRAM: &str = "ASYA_DRIVE_QML_TESTS_NEXT_TO_PROGRAM";
 
 /// The environment variable holding a folder the user cannot change (root's), which each test
 /// engine puts on its import path as an ordinary entry: the parent of the user's runtime or home
 /// folder. Read by `setup.h`.
-pub const JUDGED_FOLDER: &str = "MY_DRIVE_QML_TESTS_JUDGED_FOLDER";
+pub const JUDGED_FOLDER: &str = "ASYA_DRIVE_QML_TESTS_JUDGED_FOLDER";
 
 /// The environment variable holding the path of a component of the user's, in a folder of the
 /// user's inside [`JUDGED_FOLDER`]: the guard must refuse it although its import folder is
 /// allowed.
-pub const USERS_FILE: &str = "MY_DRIVE_QML_TESTS_USERS_FILE";
+pub const USERS_FILE: &str = "ASYA_DRIVE_QML_TESTS_USERS_FILE";
 
 /// An image the guard must refuse: one black pixel, as a plain-text PBM, a format Qt reads
 /// without a plug-in.
@@ -134,11 +134,11 @@ pub fn run(arguments: &[String]) -> Result<i32, Error> {
     let portal = portal.map_err(Error::Portal)?;
     let _ = PORTAL.set((runtime, portal));
 
-    cxx_qt::init_crate!(my_drive);
-    cxx_qt::init_crate!(my_drive_qml_tests);
+    cxx_qt::init_crate!(asya_drive);
+    cxx_qt::init_crate!(asya_drive_qml_tests);
     Ok(ffi::run_quick_tests(
         arguments,
-        my_drive::QML_MODULE,
+        asya_drive::QML_MODULE,
         TESTS_DIR,
     ))
 }
@@ -202,7 +202,7 @@ fn with_daemon<T>(without: T, ask: impl FnOnce(&fake_accounts::FakeAccounts) -> 
 )]
 mod ffi {
     unsafe extern "C++" {
-        include!("my-drive-qml-tests/quick_test.h");
+        include!("asya-drive-qml-tests/quick_test.h");
 
         /// See `quick_test.h`.
         fn run_quick_tests(arguments: &[String], name: &str, source_dir: &str) -> i32;

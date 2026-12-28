@@ -34,10 +34,10 @@ use std::{
     time::Duration,
 };
 
-use futures_util::StreamExt as _;
-use my_drive_ipc::{
+use asya_drive_ipc::{
     CheckedOwner, DaemonClient, OwnerCheck, OwnerError, OwnerStream, start_daemon, watch_owner,
 };
+use futures_util::StreamExt as _;
 use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
@@ -46,7 +46,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 use zbus::{Connection, DBusError as _};
 
-use my_drive_log::chain;
+use asya_drive_log::chain;
 
 /// How long each kind of bus work may take before the window says it got no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +118,7 @@ impl Session {
 
     /// A call through this session failed without an answer from the daemon: the window shows
     /// "isn't answering", with the reason (DESIGN §4.5), unless the session has ended.
-    pub fn failed(&self, error: &my_drive_ipc::Error) {
+    pub fn failed(&self, error: &asya_drive_ipc::Error) {
         self.no_answer(call_problem(error));
     }
 
@@ -222,7 +222,7 @@ impl Drop for Link {
 }
 
 /// The window's owner check, made once: [`OwnerCheck::for_this_program`], which reads the
-/// development variable ([`my_drive_ipc::DEVELOPMENT_VARIABLE`], debug builds only) and logs a
+/// development variable ([`asya_drive_ipc::DEVELOPMENT_VARIABLE`], debug builds only) and logs a
 /// warning when it is set. `main` calls it at start, so the environment is read then.
 pub fn owner_check() -> OwnerCheck {
     static CHECK: OnceLock<OwnerCheck> = OnceLock::new();
@@ -547,7 +547,7 @@ async fn activate(connection: Connection, request: u64, timeout: Duration) -> Do
     let result = match tokio::time::timeout(timeout, start_daemon(&connection)).await {
         Ok(Ok(started)) => Ok(started),
         Ok(Err(error)) => {
-            if !matches!(error, my_drive_ipc::Error::NotRunning) {
+            if !matches!(error, asya_drive_ipc::Error::NotRunning) {
                 warn!(error = %chain(&error), "starting the daemon failed");
             }
             Err(start_problem(&error))
@@ -561,12 +561,12 @@ async fn activate(connection: Connection, request: u64, timeout: Duration) -> Do
 /// daemon's own answer ([`Problem::NoVersion`], [`Problem::InvalidVersion`]): nothing to start
 /// is [`Problem::NotInstalled`], a start that failed [`Problem::StartFailed`] with the bus's
 /// reason, a proxy the window could not make its own failure, anything else the bus's.
-fn start_problem(error: &my_drive_ipc::Error) -> Problem {
+fn start_problem(error: &asya_drive_ipc::Error) -> Problem {
     match error {
-        my_drive_ipc::Error::NotRunning => Problem::NotInstalled,
-        my_drive_ipc::Error::ActivationFailed(_) => Problem::start_failed(&ipc_detail(error)),
-        my_drive_ipc::Error::Proxy(_) => Problem::internal(&ipc_detail(error)),
-        my_drive_ipc::Error::Call(zbus::Error::InputOutput(io))
+        asya_drive_ipc::Error::NotRunning => Problem::NotInstalled,
+        asya_drive_ipc::Error::ActivationFailed(_) => Problem::start_failed(&ipc_detail(error)),
+        asya_drive_ipc::Error::Proxy(_) => Problem::internal(&ipc_detail(error)),
+        asya_drive_ipc::Error::Call(zbus::Error::InputOutput(io))
             if io.kind() == std::io::ErrorKind::TimedOut =>
         {
             Problem::NoAnswer
@@ -620,7 +620,7 @@ async fn check_and_read(
     };
     match tokio::time::timeout(timeout, client.version()).await {
         Ok(Ok(version)) => (Some(owner), Ok((version, client))),
-        Ok(Err(my_drive_ipc::Error::NotRunning)) => (None, Err(ReadFailure::NotRunning)),
+        Ok(Err(asya_drive_ipc::Error::NotRunning)) => (None, Err(ReadFailure::NotRunning)),
         Ok(Err(error)) => {
             warn!(error = %chain(&error), "reading the daemon's version failed");
             (Some(owner), Err(ReadFailure::Failed(call_problem(&error))))
@@ -668,36 +668,36 @@ fn owner_failure(error: &OwnerError) -> ReadFailure {
 /// What a failed call to the daemon says, for errors other than "not running" and "could not
 /// be started": only an error the daemon itself sent back says it runs
 /// ([`Problem::NoVersion`], or [`Problem::InvalidVersion`] for an answer of the wrong type); a
-/// method timeout is [`Problem::NoAnswer`]; the bus's own refusals ([`my_drive_ipc::Error::Refused`])
+/// method timeout is [`Problem::NoAnswer`]; the bus's own refusals ([`asya_drive_ipc::Error::Refused`])
 /// and a connection that failed on our side say nothing of the daemon ([`Problem::Bus`]); and a
 /// proxy the window could not make is its own failure.
-fn call_problem(error: &my_drive_ipc::Error) -> Problem {
+fn call_problem(error: &asya_drive_ipc::Error) -> Problem {
     match error {
-        my_drive_ipc::Error::Call(
+        asya_drive_ipc::Error::Call(
             zbus::Error::MethodError(..) | zbus::Error::FDO(_) | zbus::Error::DBus(_),
         ) => Problem::no_version(&ipc_detail(error)),
-        my_drive_ipc::Error::Call(
+        asya_drive_ipc::Error::Call(
             zbus::Error::IncorrectType
             | zbus::Error::SignatureMismatch(..)
             | zbus::Error::InvalidReply,
         ) => Problem::InvalidVersion,
         // The connection's own method timeout (the window sets none, but the link's own timeout
         // reports the same way).
-        my_drive_ipc::Error::Call(zbus::Error::InputOutput(io))
+        asya_drive_ipc::Error::Call(zbus::Error::InputOutput(io))
             if io.kind() == std::io::ErrorKind::TimedOut =>
         {
             Problem::NoAnswer
         }
-        my_drive_ipc::Error::Proxy(_) => Problem::internal(&ipc_detail(error)),
+        asya_drive_ipc::Error::Proxy(_) => Problem::internal(&ipc_detail(error)),
         // The bus's refusals (`Refused`), a connection that failed on our side, and errors no
         // read returns.
         _ => Problem::bus(&ipc_detail(error)),
     }
 }
 
-/// The most useful words of an error from `my_drive_ipc`: the bus's own message when it sent
+/// The most useful words of an error from `asya_drive_ipc`: the bus's own message when it sent
 /// one.
-fn ipc_detail(error: &my_drive_ipc::Error) -> String {
+fn ipc_detail(error: &asya_drive_ipc::Error) -> String {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(current) = source {
         if let Some(bus_error) = current.downcast_ref::<zbus::Error>() {
@@ -732,7 +732,7 @@ mod tests {
     /// answer".
     #[test]
     fn call_failures_say_who_failed() {
-        use my_drive_ipc::Error;
+        use asya_drive_ipc::Error;
         let cases = [
             (
                 Error::Call(fdo(zbus::fdo::Error::UnknownProperty(
@@ -786,7 +786,7 @@ mod tests {
     /// daemon's own answer.
     #[test]
     fn start_failures_never_say_the_daemon_answered() {
-        use my_drive_ipc::Error;
+        use asya_drive_ipc::Error;
         let cases = [
             (Error::NotRunning, Problem::NotInstalled),
             (
@@ -840,7 +840,7 @@ mod tests {
             ReadFailure::NotOurs(distrust) => distrust,
             other => panic!("{error:?}: {other:?}"),
         };
-        let unit = "It wasn't started by your session's systemd as my-drived.service.";
+        let unit = "It wasn't started by your session's systemd as asya-drived.service.";
         let cases = [
             (
                 OwnerError::OtherUser { uid: Some(1001) },
@@ -862,16 +862,17 @@ mod tests {
             (
                 OwnerError::NotMainProcess,
                 A,
-                "It runs inside my-drived.service but isn't the service's own program.".to_owned(),
+                "It runs inside asya-drived.service but isn't the service's own program."
+                    .to_owned(),
             ),
             (
                 OwnerError::UntrustedFile {
-                    path: "/home/u/.config/systemd/user/my-drived.service".into(),
-                    reason: my_drive_ipc::FileDistrust::OutsideFolders,
+                    path: "/home/u/.config/systemd/user/asya-drived.service".into(),
+                    reason: asya_drive_ipc::FileDistrust::OutsideFolders,
                 },
                 A,
                 "Its service file isn't one your system installed, or someone other than root \
-                 can change it: \u{2068}/home/u/.config/systemd/user/my-drived.service\u{2069}."
+                 can change it: \u{2068}/home/u/.config/systemd/user/asya-drived.service\u{2069}."
                     .to_owned(),
             ),
             (
@@ -879,32 +880,33 @@ mod tests {
                     state: "deactivating".to_owned(),
                 },
                 B,
-                "my-drived.service isn't running right now (systemd says \u{2068}deactivating\
-                 \u{2069}), so my-drive can't check it."
+                "asya-drived.service isn't running right now (systemd says \u{2068}deactivating\
+                 \u{2069}), so Asya Drive can't check it."
                     .to_owned(),
             ),
             (
                 OwnerError::NoSystemd,
                 B,
-                "This session has no systemd user manager, so my-drive can't check it.".to_owned(),
+                "This session has no systemd user manager, so Asya Drive can't check it."
+                    .to_owned(),
             ),
             (
                 OwnerError::SystemdTooOld,
                 B,
-                "Your systemd is older than version 253, so my-drive can't check it.".to_owned(),
+                "Your systemd is older than version 253, so Asya Drive can't check it.".to_owned(),
             ),
             (
                 OwnerError::ManagerNotVouched,
                 B,
                 "The program answering as your session's systemd isn't the one your system \
-                 started, so my-drive can't trust its answers."
+                 started, so Asya Drive can't trust its answers."
                     .to_owned(),
             ),
             (
                 OwnerError::NoProcessFd,
                 B,
                 "Your session's message bus can't name the program safely (that needs dbus \
-                 1.15.8 or dbus-broker 34, and Linux 6.5), so my-drive can't check it."
+                 1.15.8 or dbus-broker 34, and Linux 6.5), so Asya Drive can't check it."
                     .to_owned(),
             ),
             (
@@ -916,27 +918,27 @@ mod tests {
             (
                 OwnerError::SystemBus(fdo(zbus::fdo::Error::AccessDenied("no".to_owned()))),
                 B,
-                "my-drive couldn't ask the system's message bus: \u{2068}no\u{2069}".to_owned(),
+                "Asya Drive couldn't ask the system's message bus: \u{2068}no\u{2069}".to_owned(),
             ),
             (
                 OwnerError::Bus(fdo(zbus::fdo::Error::LimitsExceeded("Too many".to_owned()))),
                 B,
-                "my-drive couldn't check it: \u{2068}Too many\u{2069}".to_owned(),
+                "Asya Drive couldn't check it: \u{2068}Too many\u{2069}".to_owned(),
             ),
             (
                 OwnerError::Systemd(fdo(zbus::fdo::Error::Failed("odd".to_owned()))),
                 B,
-                "my-drive couldn't check it: \u{2068}odd\u{2069}".to_owned(),
+                "Asya Drive couldn't check it: \u{2068}odd\u{2069}".to_owned(),
             ),
             (
                 OwnerError::Internal("task panicked".to_owned()),
                 B,
-                "my-drive couldn't check it: \u{2068}task panicked\u{2069}".to_owned(),
+                "Asya Drive couldn't check it: \u{2068}task panicked\u{2069}".to_owned(),
             ),
             (
                 OwnerError::OtherBus,
                 B,
-                "my-drive couldn't check it: the check was made on another connection to the \
+                "Asya Drive couldn't check it: the check was made on another connection to the \
                  message bus."
                     .to_owned(),
             ),
@@ -960,7 +962,7 @@ mod tests {
         let line = Problem::NotOurs(distrust).to_string();
         assert!(line.contains("\u{2068}evil\\u{2069}\\u{202E}xxx"), "{line}");
         assert!(
-            line.contains("…\u{2069}), so my-drive can't check it."),
+            line.contains("…\u{2069}), so Asya Drive can't check it."),
             "{line}"
         );
         assert!(line.chars().count() < 700, "{}", line.chars().count());
@@ -972,11 +974,11 @@ mod tests {
             "Process exited with status 1".to_owned(),
         )));
         assert_eq!(detail(&error), "Process exited with status 1");
-        let wrapped = my_drive_ipc::Error::Call(error);
+        let wrapped = asya_drive_ipc::Error::Call(error);
         assert_eq!(ipc_detail(&wrapped), "Process exited with status 1");
         assert_eq!(
-            ipc_detail(&my_drive_ipc::Error::NotRunning),
-            "the my-drive daemon is not running"
+            ipc_detail(&asya_drive_ipc::Error::NotRunning),
+            "the Asya Drive daemon is not running"
         );
     }
 }

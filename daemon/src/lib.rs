@@ -1,4 +1,4 @@
-//! `my-drived`, the my-drive daemon: it runs the core in the background and serves it to the
+//! `asya-drived`, the Asya Drive daemon: it runs the core in the background and serves it to the
 //! window and the command-line tool over the D-Bus session bus (ARCHITECTURE §4).
 //!
 //! The binary (`src/main.rs`) only wires these modules together; they are a library so that
@@ -9,7 +9,7 @@
 //! - [`hardening`]: process protections taken at start (ARCHITECTURE §12).
 //! - [`service`]: serving the interface until a signal or the end of the session.
 //!
-//! Logging is `my-drive-log`'s, shared with the window and the command-line tool.
+//! Logging is `asya-drive-log`'s, shared with the window and the command-line tool.
 
 pub mod cli;
 pub mod exit;

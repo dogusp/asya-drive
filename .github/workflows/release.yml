@@ -36,7 +36,7 @@ jobs:
     name: May this be released?
     if: >-
       vars.RELEASES_ENABLED == 'true'
-      && github.repository == 'dogusp/my-drive'
+      && github.repository == 'dogusp/asya-drive'
       && github.actor == github.repository_owner
       && github.triggering_actor == github.repository_owner
       && github.ref_type == 'tag'
@@ -135,5 +135,5 @@ jobs:
         run: |
           python3 -I packaging/package.py notes "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "my-drive ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" \
+            --title "Asya Drive ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" \
             "$RUNNER_TEMP"/release/*

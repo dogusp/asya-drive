@@ -21,7 +21,7 @@ if [ "$(id -u)" = 0 ]; then
     exit 0
 fi
 
-id=io.github.dogusp.MyDrive
+id=io.github.dogusp.AsyaDrive
 cd /home/builder/work
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak-builder --user --install-deps-from=flathub --install-deps-only --disable-rofiles-fuse \

@@ -1,4 +1,4 @@
-//! The `my-drived` binary end to end, on a private session bus: run by hand, refused when one
+//! The `asya-drived` binary end to end, on a private session bus: run by hand, refused when one
 //! already runs, started by D-Bus activation, stopped by signals (while starting up too) and by
 //! the end of the session, not dumpable, and logging no third-party detail.
 
@@ -15,13 +15,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use my_drive_ipc::{BUS_NAME, DaemonProxy};
-use my_drive_test_bus::{SilentListener, TestBus, wait_for_owner, wait_until_unowned};
-use my_drived::exit::Status;
+use asya_drive_ipc::{BUS_NAME, DaemonProxy};
+use asya_drive_test_bus::{SilentListener, TestBus, wait_for_owner, wait_until_unowned};
+use asya_drived::exit::Status;
 use rustix::process::{Pid, Signal, kill_process};
 use zbus::{Connection, fdo::DBusProxy, names::BusName};
 
-const DAEMON: &str = env!("CARGO_BIN_EXE_my-drived");
+const DAEMON: &str = env!("CARGO_BIN_EXE_asya-drived");
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A daemon started by the test; killed if the test ends without stopping it.
@@ -43,8 +43,8 @@ impl Daemon {
     /// Starts `command` with its standard error captured, not as a journal stream, and at the
     /// default log level unless the command sets one.
     fn spawn(mut command: Command) -> Self {
-        if !command.get_envs().any(|(name, _)| name == "MY_DRIVE_LOG") {
-            command.env_remove("MY_DRIVE_LOG");
+        if !command.get_envs().any(|(name, _)| name == "ASYA_DRIVE_LOG") {
+            command.env_remove("ASYA_DRIVE_LOG");
         }
         // Never the user's own state folder, whatever bus the daemon is on: a folder under the
         // build's temporary folder that this daemon would make only after owning its name.
@@ -60,7 +60,7 @@ impl Daemon {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("cannot start my-drived");
+            .expect("cannot start asya-drived");
         Self(child)
     }
 
@@ -69,17 +69,20 @@ impl Daemon {
     }
 
     fn signal(&self, signal: Signal) {
-        kill_process(pid(self.pid()), signal).expect("cannot signal my-drived");
+        kill_process(pid(self.pid()), signal).expect("cannot signal asya-drived");
     }
 
     /// Waits for the daemon to exit and returns its status and what it logged.
     async fn exit(mut self) -> (ExitStatus, String) {
         let deadline = Instant::now() + TIMEOUT;
         let status = loop {
-            if let Some(status) = self.0.try_wait().expect("cannot wait for my-drived") {
+            if let Some(status) = self.0.try_wait().expect("cannot wait for asya-drived") {
                 break status;
             }
-            assert!(Instant::now() < deadline, "my-drived did not exit in time");
+            assert!(
+                Instant::now() < deadline,
+                "asya-drived did not exit in time"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         let mut log = String::new();
@@ -133,13 +136,13 @@ async fn run_by_hand_it_owns_the_name_reports_its_version_and_stops_on_sigterm()
     )]
     let proxy = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
     assert_eq!(proxy.version().await.unwrap(), env!("CARGO_PKG_VERSION"));
-    assert_eq!(proxy.version().await.unwrap(), my_drived::VERSION);
+    assert_eq!(proxy.version().await.unwrap(), asya_drived::VERSION);
 
     daemon.signal(Signal::TERM);
     let (status, log) = daemon.exit().await;
     assert_eq!(status.code(), Some(code(Status::Success)), "{log}");
     assert!(
-        log.contains("released io.github.dogusp.MyDrive.Daemon"),
+        log.contains("released io.github.dogusp.AsyaDrive.Daemon"),
         "{log}"
     );
     wait_until_unowned(&client, BUS_NAME, TIMEOUT)
@@ -195,7 +198,7 @@ async fn a_second_daemon_exits_with_already_running_and_the_first_keeps_the_name
         reason = "tests the daemon's own interface, on a private bus"
     )]
     let proxy = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
-    assert_eq!(proxy.version().await.unwrap(), my_drived::VERSION);
+    assert_eq!(proxy.version().await.unwrap(), asya_drived::VERSION);
 }
 
 #[tokio::test]
@@ -226,7 +229,7 @@ async fn d_bus_activation_starts_it_on_the_first_call() {
         .await
         .expect("activation timed out")
         .unwrap();
-    assert_eq!(version, my_drived::VERSION);
+    assert_eq!(version, asya_drived::VERSION);
 
     let activated = owner_pid(&client).await;
     kill_process(pid(activated), Signal::TERM).unwrap();
@@ -259,7 +262,7 @@ async fn without_a_session_bus_it_fails_with_a_clear_message() {
         .env("XDG_RUNTIME_DIR", empty.path())
         .env("XDG_STATE_HOME", empty.path())
         .env_remove("JOURNAL_STREAM")
-        .env_remove("MY_DRIVE_LOG")
+        .env_remove("ASYA_DRIVE_LOG")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -282,7 +285,7 @@ fn version_prints_the_version() {
     assert_eq!(output.status.code(), Some(code(Status::Success)));
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("my-drived {}\n", env!("CARGO_PKG_VERSION"))
+        format!("asya-drived {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
 
@@ -295,7 +298,7 @@ fn help_prints_the_usage() {
     assert_eq!(output.status.code(), Some(code(Status::Success)));
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
-        text.contains("Usage: my-drived [--help | --version]"),
+        text.contains("Usage: asya-drived [--help | --version]"),
         "{text}"
     );
 }
@@ -407,7 +410,7 @@ async fn at_trace_level_no_third_party_crate_logs_below_info() {
     let bus = TestBus::builder().start_or_fail();
     let mut command = bus.command(DAEMON);
     let daemon = Daemon::spawn({
-        command.env("MY_DRIVE_LOG", "trace");
+        command.env("ASYA_DRIVE_LOG", "trace");
         command
     });
     let client = bus.connect().await.unwrap();
@@ -417,7 +420,7 @@ async fn at_trace_level_no_third_party_crate_logs_below_info() {
         reason = "tests the daemon's own interface, on a private bus"
     )]
     let reader = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
-    assert_eq!(reader.version().await.unwrap(), my_drived::VERSION);
+    assert_eq!(reader.version().await.unwrap(), asya_drived::VERSION);
 
     daemon.signal(Signal::TERM);
     let (status, log) = daemon.exit().await;
@@ -433,7 +436,7 @@ async fn at_trace_level_no_third_party_crate_logs_below_info() {
         };
         if level == "DEBUG" || level == "TRACE" {
             assert!(
-                target.starts_with("my_drive"),
+                target.starts_with("asya_drive"),
                 "third-party {level}: {line}"
             );
             ours_below_info += 1;
@@ -441,7 +444,7 @@ async fn at_trace_level_no_third_party_crate_logs_below_info() {
     }
     assert!(ours_below_info > 0, "no debug line at all: {log}");
     assert!(
-        log.contains("DEBUG my_drived::service: connecting to the session bus"),
+        log.contains("DEBUG asya_drived::service: connecting to the session bus"),
         "{log}"
     );
 }

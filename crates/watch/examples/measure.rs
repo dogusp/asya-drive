@@ -2,7 +2,7 @@
 //! move of the whole tree, and the time to stop.
 //!
 //! ```sh
-//! cargo run --release -p my-drive-watch --example measure -- <empty folder> <folders> <files>
+//! cargo run --release -p asya-drive-watch --example measure -- <empty folder> <folders> <files>
 //! ```
 //!
 //! It creates the tree in the given folder and leaves it there to be deleted by hand.
@@ -19,7 +19,7 @@ use std::{
     time::Instant,
 };
 
-use my_drive_watch::{Mode, Options, Scan, Update, Updates, Watcher};
+use asya_drive_watch::{Mode, Options, Scan, Update, Updates, Watcher};
 
 fn memory(field: &str) -> u64 {
     let status = fs::read_to_string("/proc/self/status").unwrap();

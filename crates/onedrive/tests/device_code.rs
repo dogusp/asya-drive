@@ -11,10 +11,10 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use asya_drive_onedrive::{BUILTIN_CLIENT_ID, Error, OAuthClient, SCOPES, TestEndpoints};
 use common::{
     Account, DEVICE_CODE_PATH, FakeMicrosoft, TOKEN_PATH, fixture, form_fields, json, token_fixture,
 };
-use my_drive_onedrive::{BUILTIN_CLIENT_ID, Error, OAuthClient, SCOPES, TestEndpoints};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use wiremock::matchers::{body_string_contains, method, path};

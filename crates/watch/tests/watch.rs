@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use my_drive_watch::{
+use asya_drive_watch::{
     Depth, Mode, Options, Report, RootLost, Scan, StartError, Stopped, Update, Updates, Watcher,
 };
 
@@ -165,7 +165,7 @@ fn unmount(target: &Path) {
 ///
 /// ```sh
 /// unshare --user --map-root-user --mount \
-///     cargo test -p my-drive-watch --test watch -- --ignored
+///     cargo test -p asya-drive-watch --test watch -- --ignored
 /// ```
 #[test]
 #[ignore = "mounts: run it inside `unshare --user --map-root-user --mount`"]

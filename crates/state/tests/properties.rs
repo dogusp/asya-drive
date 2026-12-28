@@ -32,13 +32,13 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{id, link};
-use my_drive_state::{
+use asya_drive_state::{
     Answer, DeltaItem, DeltaPage, DriveKey, Error, Fate, HeldReason, ItemKind, ItemState, PageLink,
     Position, Question, RemoteEntry, ResyncKind, SettledTree, Store, Tombstone, UnusableItem,
     UnusableReason,
     fuzzing::{abandon, all_items, check_tree, memory_store, resync},
 };
+use common::{id, link};
 use proptest::prelude::*;
 
 const NAMES: &[&str] = &["a", "b", "A", "c.txt", "Docs", "same", "x y"];
@@ -163,12 +163,12 @@ struct Model {
     /// deleted again without a word stays deleted there, rightly.
     known_gone: BTreeSet<String>,
     /// Every id the provider ever listed, as it sent it.
-    listed: BTreeSet<my_drive_state::ItemId>,
+    listed: BTreeSet<asya_drive_state::ItemId>,
 }
 
 impl Model {
     /// The id the provider gives the item now.
-    fn sent_id(&self, id: &str) -> my_drive_state::ItemId {
+    fn sent_id(&self, id: &str) -> asya_drive_state::ItemId {
         if self.ids == 0 {
             common::id(id)
         } else {
@@ -442,7 +442,7 @@ impl Model {
     }
 
     /// The item as the provider answers for it, asked by the id it had when it was sent.
-    fn answer(&self, sent: &my_drive_state::ItemId) -> Answer {
+    fn answer(&self, sent: &asya_drive_state::ItemId) -> Answer {
         self.nodes
             .iter()
             .find(|(id, node)| node.alive && self.sent_id(id) == *sent)
@@ -583,7 +583,7 @@ impl Pair {
 }
 
 fn in_any_case(mut item: DeltaItem, rng: &mut Rng) -> DeltaItem {
-    let mut write = |id: &mut my_drive_state::ItemId| {
+    let mut write = |id: &mut asya_drive_state::ItemId| {
         if rng.below(4) == 0 {
             *id = common::id(&id.as_str().to_ascii_uppercase());
         }

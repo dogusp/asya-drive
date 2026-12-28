@@ -272,7 +272,7 @@ pub trait Backend: Send + Sync + 'static {
         let _ = account;
         no_syncing()
     }
-    /// Goes on with the account's folder, which lost only my-drive's marker (DESIGN §5.6).
+    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6).
     fn continue_with_folder(
         &self,
         account: String,
@@ -607,11 +607,11 @@ impl DaemonInterface {
                 self.log_refusal(
                     &caller,
                     member.as_deref(),
-                    &"only my-drive's own window and CLI may make this call",
+                    &"only Asya Drive's own window and CLI may make this call",
                 );
                 Err(DaemonError::NotAllowed(
-                    "my-drive's background service accepts this only from the my-drive window \
-                     and my-drive-cli installed on this system"
+                    "Asya Drive's background service accepts this only from the Asya Drive window \
+                     and asya-drive-cli installed on this system"
                         .to_owned(),
                 ))
             }
@@ -660,12 +660,12 @@ async fn forget_if_gone(backend: &dyn Backend, connection: &Connection, caller: 
 /// What a refused caller is told.
 fn refusal_text(refusal: &Refusal) -> String {
     match refusal {
-        Refusal::OtherNamespace(_) => "my-drive's background service accepts calls only from \
+        Refusal::OtherNamespace(_) => "Asya Drive's background service accepts calls only from \
                                        programs running on this system itself, not inside a \
                                        container (toolbox, distrobox) or a sandbox; run it on \
                                        the host"
             .to_owned(),
-        other => format!("my-drive's background service does not accept this caller: {other}"),
+        other => format!("Asya Drive's background service does not accept this caller: {other}"),
     }
 }
 
@@ -802,7 +802,7 @@ fn choice<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Result<T, D
         .map_err(|_| DaemonError::InvalidArgument(format!("unknown {what}")))
 }
 
-#[interface(name = "io.github.dogusp.MyDrive.Daemon1")]
+#[interface(name = "io.github.dogusp.AsyaDrive.Daemon1")]
 impl DaemonInterface {
     /// The daemon's version, as in its `Cargo.toml`. It never changes while a daemon runs.
     #[zbus(property(emits_changed_signal = "const"))]
@@ -1326,7 +1326,7 @@ impl DaemonInterface {
         self.backend.download_again(account_id(account)?).await
     }
 
-    /// Goes on with the account's folder, which lost only my-drive's marker (DESIGN §5.6). Own.
+    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6). Own.
     async fn continue_with_folder(
         &self,
         account: &str,
@@ -1900,7 +1900,7 @@ mod tests {
     /// A caller gone by the time its call returns is forgotten; one still there is not.
     #[tokio::test]
     async fn what_a_caller_started_does_not_outlive_it() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let connection = bus.connect().await.unwrap();
         let fake = std::sync::Arc::new(crate::testing::FakeBackend::default());
         let present: zbus::names::OwnedUniqueName = connection.unique_name().unwrap().to_owned();

@@ -13,8 +13,8 @@ use std::{
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt, symlink},
 };
 
+use asya_drive_local::*;
 use common::*;
-use my_drive_local::*;
 use rustix::io::Errno;
 
 #[test]
@@ -62,7 +62,7 @@ fn renames_and_moves_replace_nothing() {
         assert!(matches!(to("", "same"), Err(Error::Occupied)));
         assert!(matches!(to("", "a"), Err(Error::Occupied)));
         assert!(matches!(to("nowhere", "x"), Err(Error::NotFound)));
-        assert!(matches!(to("", ".my-drive-tmp-x"), Err(Error::Name)));
+        assert!(matches!(to("", ".asya-drive-tmp-x"), Err(Error::Name)));
         // Only the case differs.
         let moved = to("", "X").unwrap();
         assert!(moved.as_expected);

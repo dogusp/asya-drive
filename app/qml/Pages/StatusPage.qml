@@ -3,7 +3,7 @@
 // pane; when the window is too short for it, the page scrolls as a whole (DESIGN §4.1).
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: page

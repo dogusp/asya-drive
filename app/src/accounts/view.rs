@@ -90,7 +90,7 @@ pub enum Action {
     CheckNow,
     /// **Unlock**: ask the password store to unlock its keyring.
     Unlock,
-    /// **Try again** on the page "my-drive can't load your accounts".
+    /// **Try again** on the page "Asya Drive can't load your accounts".
     LoadAccounts,
     /// **Sign in** on the account page.
     SignIn,
@@ -256,7 +256,7 @@ pub enum Screen {
     /// The accounts are being read: the Connecting page stays.
     #[default]
     Loading,
-    /// "my-drive can't load your accounts".
+    /// "Asya Drive can't load your accounts".
     Unavailable,
     /// The first run.
     Welcome,
@@ -283,7 +283,7 @@ impl Screen {
     }
 }
 
-/// The page "my-drive can't load your accounts" (DESIGN §4.5).
+/// The page "Asya Drive can't load your accounts" (DESIGN §4.5).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UnavailableView {
     /// "Details: {message}".
@@ -516,7 +516,7 @@ pub enum DialogKind {
     SignOut,
     /// "Keyboard shortcuts".
     Shortcuts,
-    /// "my-drive's background service refused this".
+    /// "Asya Drive's background service refused this".
     Refused,
 }
 

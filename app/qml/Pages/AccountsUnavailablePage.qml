@@ -2,7 +2,7 @@
 // would invite adding them again.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 StatusPage {
     id: page
@@ -11,8 +11,8 @@ StatusPage {
 
     iconName: "circle-exclamation-point"
     tone: Theme.Danger
-    title: "my-drive can't load your accounts"
-    body: "Nothing was changed. The part of my-drive that syncs in the background couldn't read "
+    title: "Asya Drive can't load your accounts"
+    body: "Nothing was changed. The part of Asya Drive that syncs in the background couldn't read "
           + "its list of accounts, so this window shows none rather than an empty list."
     detail: page.accounts.unavailable.detail
     busy: page.accounts.unavailable.retrying

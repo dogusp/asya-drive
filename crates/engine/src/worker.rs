@@ -8,16 +8,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{StreamExt as _, stream};
-use my_drive_local::{Error as DiskError, Identity, RelPath, RootId, SyncRoot};
-use my_drive_onedrive::QuickXorHasher;
-use my_drive_state::{
+use asya_drive_local::{Error as DiskError, Identity, RelPath, RootId, SyncRoot};
+use asya_drive_onedrive::QuickXorHasher;
+use asya_drive_state::{
     Answer, DeltaItem, DriveKey, Fate, ItemId, Question as Asked, Relisting, RootKey,
 };
-use my_drive_sync::{
+use asya_drive_sync::{
     Existence, Mode, NameRules, Options, Plan, Question, Reason, RemoteRef, Resync, Side,
     StopReason as Why,
 };
+use futures_util::{StreamExt as _, stream};
 use tokio::{runtime::Handle, sync::watch};
 
 use crate::{
@@ -59,8 +59,8 @@ impl From<JournalError> for Halt {
     }
 }
 
-impl From<my_drive_state::Error> for Halt {
-    fn from(error: my_drive_state::Error) -> Self {
+impl From<asya_drive_state::Error> for Halt {
+    fn from(error: asya_drive_state::Error) -> Self {
         Self::Database(error.to_string())
     }
 }
@@ -240,7 +240,7 @@ impl<D: Drive> Worker<D> {
         self.view.activity = Arc::new(activity);
     }
 
-    fn bound(&self) -> Result<my_drive_state::SyncRoot, Halt> {
+    fn bound(&self) -> Result<asya_drive_state::SyncRoot, Halt> {
         let roots = self.database.store().sync_roots(self.key.0)?;
         roots
             .into_iter()
@@ -379,7 +379,7 @@ impl<D: Drive> Worker<D> {
     /// The cycle in the open root. Also says whether everything the base has was looked for.
     fn run(
         &mut self,
-        bound: &my_drive_state::SyncRoot,
+        bound: &asya_drive_state::SyncRoot,
         root: &mut SyncRoot,
     ) -> Result<(Next, bool), Halt> {
         self.recover(root)?;
@@ -468,7 +468,7 @@ impl<D: Drive> Worker<D> {
     /// missing in this copy of the disk. The base forgets it, so it comes again.
     fn forget_missing(
         &mut self,
-        bound: &my_drive_state::SyncRoot,
+        bound: &asya_drive_state::SyncRoot,
         root: &mut SyncRoot,
         found: &Found,
     ) -> Result<(), Halt> {
@@ -494,52 +494,52 @@ impl<D: Drive> Worker<D> {
             "the last cycle did not finish; what is missing since comes again"
         );
         self.begin(root)?;
-        let update = my_drive_state::BaseUpdate {
+        let update = asya_drive_state::BaseUpdate {
             deleted: self.own_deletion(&missing)?,
             remove: missing,
-            ..my_drive_state::BaseUpdate::default()
+            ..asya_drive_state::BaseUpdate::default()
         };
         self.record_base(&update)
     }
 
     /// Changes the base. What would make its folders a loop, since the folder above was moved as
     /// well and is not recorded yet, is forgotten instead: the next plan finds both sides agreeing.
-    pub(crate) fn record_base(&self, update: &my_drive_state::BaseUpdate) -> Result<(), Halt> {
+    pub(crate) fn record_base(&self, update: &asya_drive_state::BaseUpdate) -> Result<(), Halt> {
         let mut store = self.database.store();
         let error = match store.update_base(self.root, update) {
             Ok(()) => return Ok(()),
-            Err(error @ my_drive_state::Error::InvalidBase(_)) => error,
+            Err(error @ asya_drive_state::Error::InvalidBase(_)) => error,
             Err(error) => return Err(error.into()),
         };
         tracing::warn!(%error, "an item cannot be recorded, and is forgotten");
         let ids = [&update.forget, &update.replaces, &update.id];
         for id in ids.into_iter().flatten() {
-            let forget = my_drive_state::BaseUpdate {
+            let forget = asya_drive_state::BaseUpdate {
                 forget: Some(id.clone()),
-                ..my_drive_state::BaseUpdate::default()
+                ..asya_drive_state::BaseUpdate::default()
             };
             store.update_base(self.root, &forget)?;
         }
-        let gone = my_drive_state::BaseUpdate {
+        let gone = asya_drive_state::BaseUpdate {
             remove: update.remove.clone(),
             deleted: update.deleted,
-            ..my_drive_state::BaseUpdate::default()
+            ..asya_drive_state::BaseUpdate::default()
         };
         store.update_base(self.root, &gone)?;
         Ok(())
     }
 
-    /// How to count `ids`, which are gone, when my-drive had begun to delete them here itself.
+    /// How to count `ids`, which are gone, when Asya Drive had begun to delete them here itself.
     pub(crate) fn own_deletion(
         &self,
         ids: &[ItemId],
-    ) -> Result<Option<my_drive_state::Deleted>, Halt> {
+    ) -> Result<Option<asya_drive_state::Deleted>, Halt> {
         let store = self.database.store();
         for id in ids {
             let item = store.base_item(self.root, id)?;
-            if item.is_some_and(|item| item.removing == Some(my_drive_state::Side::Local)) {
-                return Ok(Some(my_drive_state::Deleted {
-                    side: my_drive_state::Side::Local,
+            if item.is_some_and(|item| item.removing == Some(asya_drive_state::Side::Local)) {
+                return Ok(Some(asya_drive_state::Deleted {
+                    side: asya_drive_state::Side::Local,
                     at: self.now(),
                 }));
             }
@@ -547,7 +547,7 @@ impl<D: Drive> Worker<D> {
         Ok(None)
     }
 
-    fn read(&self, bound: &my_drive_state::SyncRoot, root: &SyncRoot) -> Result<There, Halt> {
+    fn read(&self, bound: &asya_drive_state::SyncRoot, root: &SyncRoot) -> Result<There, Halt> {
         let store = self.database.store();
         Ok(there::read(
             &store,
@@ -568,18 +568,18 @@ impl<D: Drive> Worker<D> {
     /// Plans, answers what the plan asks, and plans again until nothing more can be answered.
     fn settle(
         &mut self,
-        bound: &my_drive_state::SyncRoot,
+        bound: &asya_drive_state::SyncRoot,
         root: &SyncRoot,
         found: &Found,
     ) -> Result<(There, Here, Plan, bool), Halt> {
-        let input = |error: my_drive_sync::InputError| Halt::Database(error.to_string());
+        let input = |error: asya_drive_sync::InputError| Halt::Database(error.to_string());
         let mut there = self.read(bound, root)?;
         for round in 1.. {
             let now = self.now();
             let here = found
                 .tree(&self.hashes, &self.unreadable, &self.open, now)
                 .map_err(input)?;
-            let plan = my_drive_sync::plan(
+            let plan = asya_drive_sync::plan(
                 &there.base,
                 &there.tree,
                 &here.tree,
@@ -623,12 +623,13 @@ impl<D: Drive> Worker<D> {
             device: self.settings.device.clone(),
             date: crate::local_date(self.now()),
             resync: there.resync.map(|kind| match kind {
-                my_drive_state::ResyncKind::ApplyDifferences => Resync::ApplyDifferences,
+                asya_drive_state::ResyncKind::ApplyDifferences => Resync::ApplyDifferences,
                 // And what a later version adds: the more careful one.
                 _ => Resync::UploadDifferences,
             }),
             decisions: self.shared.desk().decisions.clone(),
-            path_limit: my_drive_local::PATH_MAX.saturating_sub(root.path().as_os_str().len() + 1),
+            path_limit: asya_drive_local::PATH_MAX
+                .saturating_sub(root.path().as_os_str().len() + 1),
         }
     }
 
@@ -657,7 +658,7 @@ impl<D: Drive> Worker<D> {
         &mut self,
         root: &SyncRoot,
         path: &RelPath,
-        state: &my_drive_local::FileState,
+        state: &asya_drive_local::FileState,
     ) -> Result<Option<String>, Halt> {
         if let Some((then, hash)) = self.hashes.get(&state.identity)
             && state.is_untouched(then)
@@ -686,7 +687,7 @@ impl<D: Drive> Worker<D> {
     }
 
     /// What the drive has to be asked before anything that is gone can be acted on.
-    fn open_questions(&self, bound: &my_drive_state::SyncRoot) -> Result<Vec<ItemId>, Halt> {
+    fn open_questions(&self, bound: &asya_drive_state::SyncRoot) -> Result<Vec<ItemId>, Halt> {
         let store = self.database.store();
         let mut ids: Vec<ItemId> = Vec::new();
         loop {
@@ -703,7 +704,7 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Asks the drive for each of `ids` and records what it says; whether anything new is known.
-    fn ask(&mut self, bound: &my_drive_state::SyncRoot, ids: Vec<ItemId>) -> Result<bool, Halt> {
+    fn ask(&mut self, bound: &asya_drive_state::SyncRoot, ids: Vec<ItemId>) -> Result<bool, Halt> {
         let database = Arc::clone(&self.database);
         let mut stopping = self.stopping.clone();
         let turn = self.runtime.block_on(async {
@@ -834,7 +835,7 @@ impl<D: Drive> Worker<D> {
                 _ => None,
             };
             self.issues.meet(
-                key(id.as_ref().map(my_drive_sync::RemoteId::as_str), &path),
+                key(id.as_ref().map(asya_drive_sync::RemoteId::as_str), &path),
                 group,
                 &path,
                 detail.map(str::to_owned),
@@ -885,7 +886,7 @@ pub(crate) fn remote_path(there: &There, item: RemoteRef) -> PathBuf {
     let mut at = item.parent.as_ref();
     // Were the folders a loop, the path would be longer than any.
     while let Some((above, name)) = at.and_then(|at| there.folders.get(at))
-        && names.len() < my_drive_local::PATH_MAX
+        && names.len() < asya_drive_local::PATH_MAX
     {
         names.push(name);
         at = above.as_ref();

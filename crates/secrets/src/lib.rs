@@ -1,4 +1,4 @@
-//! my-drive's refresh tokens in the user's Secret Service, and nowhere else (ARCHITECTURE §8).
+//! Asya Drive's refresh tokens in the user's Secret Service, and nowhere else (ARCHITECTURE §8).
 //!
 //! [`SecretStore`] stores, reads and deletes one token per account through the freedesktop
 //! Secret Service D-Bus API: GNOME Keyring, KWallet, KeePassXC, oo7 and any other service that
@@ -63,11 +63,11 @@ pub use store::{
     Availability, CALL_TIMEOUT, PromptOwner, SecretStore, StoreChanges, StoreWatch, Unlocked,
 };
 
-/// The `xdg:schema` attribute of every item my-drive stores: a refresh token.
-pub const SCHEMA: &str = "io.github.dogusp.MyDrive.RefreshToken";
+/// The `xdg:schema` attribute of every item Asya Drive stores: a refresh token.
+pub const SCHEMA: &str = "io.github.dogusp.AsyaDrive.RefreshToken";
 
-/// The `application` attribute of every item my-drive stores.
-pub const APPLICATION: &str = "my-drive";
+/// The `application` attribute of every item Asya Drive stores.
+pub const APPLICATION: &str = "asya-drive";
 
 /// The Secret Service's well-known bus name, which the Flatpak talks to
 /// (`--talk-name=org.freedesktop.secrets`, ARCHITECTURE §9).

@@ -1,13 +1,13 @@
 //! The user's systemd manager for the window's integration tests: the fake from
-//! `my-drive-test-bus`, naming `my-drived.service` for every process, loaded from a unit file in
+//! `asya-drive-test-bus`, naming `asya-drived.service` for every process, loaded from a unit file in
 //! a folder the owner check is told to trust as it trusts the system's; and the same fake on a
 //! second bus standing in for the system bus, vouching for the first as the system's manager
 //! does (ARCHITECTURE §4).
 
 use std::path::{Path, PathBuf};
 
-use my_drive_ipc::{OwnerCheck, SystemBus, UnitFiles};
-use my_drive_test_bus::{Answer, FakeSystemd, FakeUnit, TestBus, UnitFolder};
+use asya_drive_ipc::{OwnerCheck, SystemBus, UnitFiles};
+use asya_drive_test_bus::{Answer, FakeSystemd, FakeUnit, TestBus, UnitFolder};
 
 /// A fake systemd, the unit folder it names, and the fake system manager vouching for it.
 #[derive(Debug)]
@@ -59,8 +59,8 @@ impl Systemd {
         let folder = UnitFolder::new_in(target_tmp).expect("cannot make the unit folder");
         let fragment = folder
             .write(
-                "my-drived.service",
-                "[Service]\nExecStart=/usr/bin/my-drived\n",
+                "asya-drived.service",
+                "[Service]\nExecStart=/usr/bin/asya-drived\n",
             )
             .expect("cannot write the unit file");
         let unit = FakeUnit::daemon(fragment.to_string_lossy());

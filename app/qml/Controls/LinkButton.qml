@@ -3,7 +3,7 @@
 // accessible description), or something in it.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.AbstractButton {
     id: control

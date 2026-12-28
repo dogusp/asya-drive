@@ -20,7 +20,7 @@
 #
 # Both build jobs install packages as root, then build and test as an unprivileged user `ci`:
 # tests that check process and file ownership (PR_SET_DUMPABLE, /proc) prove nothing as root, and
-# nobody runs my-drive as root. The bus tests start a private dbus-daemon and fail, not skip,
+# nobody runs Asya Drive as root. The bus tests start a private dbus-daemon and fail, not skip,
 # without it, so both jobs install it; the Secret Service tests (crates/secrets) do the same with
 # GNOME Keyring, so both jobs install `gnome-keyring` too (Debian 13 ships 48.0, Fedora 45 ships
 # 51.1: both sides of the 51.0 fix for dismissed prompts, see crates/secrets/src/store.rs).
@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: docker.io/library/debian:trixie
-      # crates/local's tests: see MY_DRIVE_LOCAL_TEST_DIR.
+      # crates/local's tests: see ASYA_DRIVE_LOCAL_TEST_DIR.
       volumes:
         - local-tests:/srv/local-tests
     timeout-minutes: 60
@@ -69,7 +69,7 @@ jobs:
       # A sync root is refused below a folder of another user, as the checkout is (it lies in the
       # runner's), and on the container's overlay. So these tests get a folder of `ci`'s own on a
       # volume that belongs to root, like a home folder.
-      MY_DRIVE_LOCAL_TEST_DIR: /srv/local-tests/ci
+      ASYA_DRIVE_LOCAL_TEST_DIR: /srv/local-tests/ci
     defaults:
       run:
         # Every step runs as the unprivileged user `ci` unless it says `shell: bash`.
@@ -136,7 +136,7 @@ jobs:
         run: |
           chown -R ci:ci "$GITHUB_WORKSPACE" "$CARGO_HOME" "$RUSTUP_HOME"
           chown root:root /srv/local-tests
-          install --directory --owner=ci --group=ci "$MY_DRIVE_LOCAL_TEST_DIR"
+          install --directory --owner=ci --group=ci "$ASYA_DRIVE_LOCAL_TEST_DIR"
 
       - name: Format
         run: cargo fmt --all --check
@@ -163,7 +163,7 @@ jobs:
     # see the release skill), never from a base image that moved overnight.
     container:
       image: registry.fedoraproject.org/fedora:45
-      # crates/local's tests: see MY_DRIVE_LOCAL_TEST_DIR.
+      # crates/local's tests: see ASYA_DRIVE_LOCAL_TEST_DIR.
       volumes:
         - local-tests:/srv/local-tests
     timeout-minutes: 60
@@ -172,7 +172,7 @@ jobs:
       RUSTUP_HOME: /opt/rustup
       QT_QPA_PLATFORM: offscreen
       LC_ALL: C.UTF-8
-      MY_DRIVE_LOCAL_TEST_DIR: /srv/local-tests/ci  # see the debian-13 job
+      ASYA_DRIVE_LOCAL_TEST_DIR: /srv/local-tests/ci  # see the debian-13 job
     defaults:
       run:
         # Every step runs as the unprivileged user `ci` unless it says `shell: bash`.
@@ -220,7 +220,7 @@ jobs:
         run: |
           chown -R ci:ci "$GITHUB_WORKSPACE" "$CARGO_HOME" "$RUSTUP_HOME"
           chown root:root /srv/local-tests
-          install --directory --owner=ci --group=ci "$MY_DRIVE_LOCAL_TEST_DIR"
+          install --directory --owner=ci --group=ci "$ASYA_DRIVE_LOCAL_TEST_DIR"
 
       - name: Format
         run: cargo fmt --all --check
@@ -240,7 +240,7 @@ jobs:
       # `dev-unchecked-daemon` feature together (ARCHITECTURE §4). Built in release with the
       # feature on (the crate's dev-dependency on itself enables it), the check must still run.
       - name: Owner check without debug assertions
-        run: cargo test --locked --release -p my-drive-ipc --lib owner
+        run: cargo test --locked --release -p asya-drive-ipc --lib owner
 
   deny:
     name: cargo-deny
@@ -280,7 +280,7 @@ jobs:
 
       # Test-only code must never reach a shipped program (ARCHITECTURE §4, §5): crates/onedrive's
       # `test-endpoints` (Microsoft's addresses replaced by a fake server's) and `fuzzing`,
-      # crates/core's and crates/state's `fuzzing`, my-drive-ipc's `test-support` (constructors that trust test
+      # crates/core's and crates/state's `fuzzing`, asya-drive-ipc's `test-support` (constructors that trust test
       # folders and buses, and a fake core) and
       # `dev-unchecked-daemon` (the development bypass of the owner check), and the test-bus crate
       # itself. `{f}` is the feature set a build without dev-dependencies resolves, the program's
@@ -288,15 +288,15 @@ jobs:
       # unify the members' dev-dependency features.
       - name: No test-only code in the shipped programs
         run: |
-          for package in my-drived my-drive my-drive-cli; do
+          for package in asya-drived asya-drive asya-drive-cli; do
             graph="$(cargo tree --locked --package "$package" --target all --edges no-dev \
               --format '{p} [{f}]' --prefix none | sort -u)"
-            printf '%s: %s\n' "$package" "$(printf '%s\n' "$graph" | grep '^my-drive-')"
-            if ! grep -q '^my-drive-ipc ' <<<"$graph"; then
-              echo "::error::$package: my-drive-ipc missing from the tree, the check proves nothing"
+            printf '%s: %s\n' "$package" "$(printf '%s\n' "$graph" | grep '^asya-drive-')"
+            if ! grep -q '^asya-drive-ipc ' <<<"$graph"; then
+              echo "::error::$package: asya-drive-ipc missing from the tree, the check proves nothing"
               exit 1
             fi
-            if printf '%s\n' "$graph" | grep -E '^my-drive-test-bus |^my-drive-(onedrive|ipc|core|state|sync|local) .*(test-endpoints|fuzzing|test-support|dev-unchecked-daemon|testing)'; then
+            if printf '%s\n' "$graph" | grep -E '^asya-drive-test-bus |^asya-drive-(onedrive|ipc|core|state|sync|local) .*(test-endpoints|fuzzing|test-support|dev-unchecked-daemon|testing)'; then
               echo "::error::$package enables test-only code"
               exit 1
             fi
@@ -437,8 +437,8 @@ jobs:
               return 1
             fi
           }
-          view_box packaging/icons/io.github.dogusp.MyDrive.svg "0 0 128 128"
-          view_box packaging/icons/io.github.dogusp.MyDrive-symbolic.svg "0 0 16 16"
+          view_box packaging/icons/io.github.dogusp.AsyaDrive.svg "0 0 128 128"
+          view_box packaging/icons/io.github.dogusp.AsyaDrive-symbolic.svg "0 0 16 16"
           for icon in crates/desktop/icons/*.svg; do
             view_box "$icon" "0 0 16 16"
           done
@@ -451,18 +451,18 @@ jobs:
             done
           done
 
-      # verify needs the ExecStart binary to exist. Rather than build my-drived here (a Rust
+      # verify needs the ExecStart binary to exist. Rather than build asya-drived here (a Rust
       # toolchain and a full build in a job that checks text files; the build jobs already prove
       # the daemon builds), a copy of the unit runs a stand-in: the same file with only ExecStart
-      # pointed at an executable named my-drived in a temporary directory. The real path,
-      # /usr/bin/my-drived, is a promise of the packages and is checked in "Names agree" below.
+      # pointed at an executable named asya-drived in a temporary directory. The real path,
+      # /usr/bin/asya-drived, is a promise of the packages and is checked in "Names agree" below.
       # verify exits 0 on unknown keys and unparsable values, so any output at all fails the step.
       - name: systemd user unit
         run: |
-          unit=packaging/systemd/my-drived.service
+          unit=packaging/systemd/asya-drived.service
           if [ "$(grep -c '^ExecStart=' "$unit")" != 1 ] \
-              || ! grep -q -x 'ExecStart=/usr/bin/my-drived' "$unit"; then
-            echo "::error file=$unit::expected exactly one ExecStart=, ExecStart=/usr/bin/my-drived"
+              || ! grep -q -x 'ExecStart=/usr/bin/asya-drived' "$unit"; then
+            echo "::error file=$unit::expected exactly one ExecStart=, ExecStart=/usr/bin/asya-drived"
             exit 1
           fi
           # verify accepts any slice name (systemd creates a missing slice on the fly), so a typo
@@ -478,10 +478,10 @@ jobs:
           export XDG_RUNTIME_DIR
           work="$(mktemp -d)"
           mkdir "$work/bin" "$work/unit"
-          install -m 0755 /usr/bin/true "$work/bin/my-drived"
-          sed "s|^ExecStart=/usr/bin/my-drived\$|ExecStart=$work/bin/my-drived|" \
-            "$unit" > "$work/unit/my-drived.service"
-          out="$(systemd-analyze --user verify "$work/unit/my-drived.service" 2>&1)" || {
+          install -m 0755 /usr/bin/true "$work/bin/asya-drived"
+          sed "s|^ExecStart=/usr/bin/asya-drived\$|ExecStart=$work/bin/asya-drived|" \
+            "$unit" > "$work/unit/asya-drived.service"
+          out="$(systemd-analyze --user verify "$work/unit/asya-drived.service" 2>&1)" || {
             printf '%s\n' "$out"
             exit 1
           }
@@ -501,8 +501,8 @@ jobs:
           XDG_RUNTIME_DIR="$(mktemp -d)"
           export XDG_RUNTIME_DIR
           systemd-analyze --user security --offline=yes --threshold=61 \
-            packaging/systemd/my-drived.service || {
-            echo "::error file=packaging/systemd/my-drived.service::the unit's exposure rose above 6.1: a protection was removed"
+            packaging/systemd/asya-drived.service || {
+            echo "::error file=packaging/systemd/asya-drived.service::the unit's exposure rose above 6.1: a protection was removed"
             exit 1
           }
 
@@ -527,9 +527,9 @@ jobs:
             fi
             echo "ok: $1 = $2"
           }
-          unit=packaging/systemd/my-drived.service
-          activation=packaging/dbus/io.github.dogusp.MyDrive.Daemon.service
-          desktop=packaging/desktop/io.github.dogusp.MyDrive.desktop
+          unit=packaging/systemd/asya-drived.service
+          activation=packaging/dbus/io.github.dogusp.AsyaDrive.Daemon.service
+          desktop=packaging/desktop/io.github.dogusp.AsyaDrive.desktop
 
           bus_name="$(one 's/^BusName=//p' "$unit")"
           exec_start="$(one 's/^ExecStart=//p' "$unit")"

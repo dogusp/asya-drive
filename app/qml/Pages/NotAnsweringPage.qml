@@ -3,7 +3,7 @@
 // another one takes its place.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 StatusPage {
     id: page
@@ -16,8 +16,8 @@ StatusPage {
     busy: retrying
     iconName: "cloud-exclamation-point"
     tone: Theme.Warning
-    title: "my-drive isn't answering"
-    body: "The part of my-drive that syncs in the background is running but doesn't answer."
+    title: "Asya Drive isn't answering"
+    body: "The part of Asya Drive that syncs in the background is running but doesn't answer."
 
     Button {
         objectName: "tryAgain"

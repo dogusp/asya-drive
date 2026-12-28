@@ -7,5 +7,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: &[u8]| {
-    my_drive_onedrive::fuzzing::quickxor(input);
+    asya_drive_onedrive::fuzzing::quickxor(input);
 });

@@ -1,6 +1,6 @@
-//! The window's cache folder, `$XDG_CACHE_HOME/my-drive` (`~/.cache/my-drive` by default),
+//! The window's cache folder, `$XDG_CACHE_HOME/asya-drive` (`~/.cache/asya-drive` by default),
 //! where Qt keeps what it caches (`QStandardPaths`' cache location for an application named
-//! `my-drive`). Qt makes it readable by everyone (0755) and would follow a symbolic link put in
+//! `asya-drive`). Qt makes it readable by everyone (0755) and would follow a symbolic link put in
 //! its place; the window makes it first, private (0700), and refuses one that is a link or
 //! another user's. Qt's caches that are read back are off anyway (`bridge::disk_caches`); this
 //! keeps whatever else Qt writes there to the user.
@@ -67,7 +67,7 @@ pub fn prepare() -> Result<PathBuf, Error> {
     make_private(&home)
 }
 
-/// Makes `home/my-drive` a private folder (0700): creates it so, or, when it exists, changes
+/// Makes `home/asya-drive` a private folder (0700): creates it so, or, when it exists, changes
 /// its mode through a descriptor opened without following a symbolic link, after checking it is
 /// the user's. Creates `home` itself if needed, private too, as the XDG base directory rules
 /// ask, and leaves it as it is when it exists. Returns the folder.

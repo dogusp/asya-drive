@@ -9,12 +9,12 @@
 
 mod common;
 
-use common::{Account, FakeMicrosoft, fixture, json, token_fixture};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     ChildrenFrom, DeltaAnswer, DeltaFrom, DeltaPage, DeltaPageLink, DriveId, Error, FileHash,
     Graph, GraphLink, ItemChange, ItemId, ItemKind, LinkRefusal, PAGE_BODY_CAP, QuickXorHash,
     RemoteKind, ResyncKind, Timestamp, UnusableReason,
 };
+use common::{Account, FakeMicrosoft, fixture, json, token_fixture};
 use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -110,7 +110,7 @@ async fn whole_sequence(
     panic!("the sequence never ended");
 }
 
-fn present(items: &[ItemChange], wanted: &str) -> my_drive_onedrive::DriveItem {
+fn present(items: &[ItemChange], wanted: &str) -> asya_drive_onedrive::DriveItem {
     items
         .iter()
         .rev()

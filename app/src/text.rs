@@ -8,7 +8,7 @@
 //! `\u{202E}`, before the text reaches QML (DESIGN §14, ARCHITECTURE §10).
 //!
 //! This is the interface's rule, and it is deliberately narrower than the logs': the log
-//! formatter (`my_drive_log`, ARCHITECTURE §12) also escapes backslashes, zero-width characters
+//! formatter (`asya_drive_log`, ARCHITECTURE §12) also escapes backslashes, zero-width characters
 //! and the bidirectional marks, because a log line is parsed by tools; a person reading a name
 //! is not misled by those. The marks LRM (U+200E), RLM (U+200F) and ALM (U+061C) are left alone
 //! here: they cannot reorder text outside the name they are in.
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn details_keep_their_lines_and_nothing_else() {
         assert_eq!(
-            details_from_outside("my-drive error: x\r\nHTTP 400\n\tat\u{202E}\n\n"),
-            "my-drive error: x\nHTTP 400\n\\u{0009}at\\u{202E}"
+            details_from_outside("Asya Drive error: x\r\nHTTP 400\n\tat\u{202E}\n\n"),
+            "Asya Drive error: x\nHTTP 400\n\\u{0009}at\\u{202E}"
         );
         let long = details_from_outside(&"é\n".repeat(DETAILS_LIMIT));
         assert_eq!(long.chars().count(), DETAILS_LIMIT);

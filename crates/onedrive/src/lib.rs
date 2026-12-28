@@ -1,4 +1,4 @@
-//! OneDrive through Microsoft Graph, for my-drive: Microsoft sign-in, tokens, the account's
+//! OneDrive through Microsoft Graph, for Asya Drive: Microsoft sign-in, tokens, the account's
 //! identity and its quota, the drive's items (a folder's children and the drive's delta, page
 //! by page: [`Graph::delta_page`], [`Graph::children_page`]), and OneDrive's content hash,
 //! `QuickXorHash` ([`QuickXorHasher`]) (ARCHITECTURE §5). A library only: no Qt, no D-Bus, no
@@ -7,8 +7,8 @@
 //! # Signing in
 //!
 //! ```no_run
-//! # async fn example() -> Result<(), my_drive_onedrive::Error> {
-//! use my_drive_onedrive::{BrowserSignInOptions, ClientId, Graph, OAuthClient, Session};
+//! # async fn example() -> Result<(), asya_drive_onedrive::Error> {
+//! use asya_drive_onedrive::{BrowserSignInOptions, ClientId, Graph, OAuthClient, Session};
 //!
 //! let oauth = OAuthClient::new(ClientId::builtin())?;
 //! let attempt = oauth.start_browser_sign_in(&BrowserSignInOptions::default()).await?;
@@ -34,8 +34,8 @@
 //! # Reading the drive
 //!
 //! ```no_run
-//! # async fn example(graph: my_drive_onedrive::Graph, identity: my_drive_onedrive::AccountIdentity) -> Result<(), Box<dyn std::error::Error>> {
-//! use my_drive_onedrive::{DeltaAnswer, DeltaFrom, DeltaPageLink, DriveId, GraphLink};
+//! # async fn example(graph: asya_drive_onedrive::Graph, identity: asya_drive_onedrive::AccountIdentity) -> Result<(), Box<dyn std::error::Error>> {
+//! use asya_drive_onedrive::{DeltaAnswer, DeltaFrom, DeltaPageLink, DriveId, GraphLink};
 //!
 //! let drive = DriveId::new(identity.drive_id())?;
 //! let mut link: Option<GraphLink> = None; // or the stored delta link
@@ -62,8 +62,8 @@
 //! # Fetching a file
 //!
 //! ```no_run
-//! # async fn example(graph: my_drive_onedrive::Graph, drive: my_drive_onedrive::DriveId, item: my_drive_onedrive::DriveItem, temporary: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
-//! use my_drive_onedrive::{FileVersion, PartialFile, RemoteFile};
+//! # async fn example(graph: asya_drive_onedrive::Graph, drive: asya_drive_onedrive::DriveId, item: asya_drive_onedrive::DriveItem, temporary: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
+//! use asya_drive_onedrive::{FileVersion, PartialFile, RemoteFile};
 //!
 //! let version = FileVersion::of(&item).ok_or("not a file")?;
 //! let remote = RemoteFile { drive: &drive, item: &item.id, version: &version, held: None };
@@ -83,8 +83,8 @@
 //! # Uploading a file
 //!
 //! ```no_run
-//! # async fn example(graph: my_drive_onedrive::Graph, drive: my_drive_onedrive::DriveId, upload: my_drive_onedrive::Upload) -> Result<(), Box<dyn std::error::Error>> {
-//! use my_drive_onedrive::{UploadEnd, UploadStart, WriteRefusal, Written};
+//! # async fn example(graph: asya_drive_onedrive::Graph, drive: asya_drive_onedrive::DriveId, upload: asya_drive_onedrive::Upload) -> Result<(), Box<dyn std::error::Error>> {
+//! use asya_drive_onedrive::{UploadEnd, UploadStart, WriteRefusal, Written};
 //!
 //! let file = std::sync::Arc::new(std::fs::File::open("report.pdf")?);
 //! // `upload` is recorded before anything is sent; after a restart the same call is safe.

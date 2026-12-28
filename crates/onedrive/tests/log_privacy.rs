@@ -10,11 +10,11 @@ mod common;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
-use common::{Account, FakeMicrosoft, json};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     DeltaAnswer, DeltaFrom, DriveId, Error, FileHash, FileVersion, Graph, GraphLink, ItemId,
     LinkRefusal, Partial, QuickXorHash, RemoteFile,
 };
+use common::{Account, FakeMicrosoft, json};
 use tracing::field::{Field, Visit};
 use tracing::span;
 use wiremock::matchers::{method, path, query_param};
@@ -35,7 +35,7 @@ impl Visit for Fields<'_> {
 
 impl tracing::Subscriber for Lines {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("my_drive_onedrive")
+        metadata.target().starts_with("asya_drive_onedrive")
     }
     fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
         span::Id::from_u64(1)

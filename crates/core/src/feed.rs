@@ -25,7 +25,7 @@
 //! - Offline, throttled, Microsoft's own errors: nothing is wrong with the link, so it is asked
 //!   again after a wait that doubles, never before the time Microsoft gave, whoever asks.
 //! - A refused link, a request to list everything again, a page that cannot be used, a sequence
-//!   without an end: the state database says where to go on ([`my_drive_state::Store::recover`]).
+//!   without an end: the state database says where to go on ([`asya_drive_state::Store::recover`]).
 //!   When that failed too often, or every sequence asks for the whole drive again
 //!   ([`Relisting::Later`]), the feed rests for [`crate::Timing::rest`]: each try may list the
 //!   whole drive, which costs the user's traffic and Microsoft's patience. `CheckNow` ends the
@@ -43,17 +43,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{StreamExt as _, stream};
-use my_drive_ipc::types::TreeProblem;
-use my_drive_log::chain;
-use my_drive_onedrive::{
+use asya_drive_ipc::types::TreeProblem;
+use asya_drive_log::chain;
+use asya_drive_onedrive::{
     DeltaAnswer, DeltaFrom, DriveId as GraphDriveId, Error as ProviderError, Graph, GraphLink,
     Session,
 };
-use my_drive_state::{
+use asya_drive_state::{
     Answer, Answered, Cursor, DriveId, Error as StateError, Failure, ItemId, Question, Recovery,
     Relisting,
 };
+use futures_util::{StreamExt as _, stream};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -569,7 +569,7 @@ async fn fetch(
     graph: &Graph,
     drive: &GraphDriveId,
     cursor: &Cursor,
-) -> Result<Result<my_drive_state::DeltaPage, Failure>, Ended> {
+) -> Result<Result<asya_drive_state::DeltaPage, Failure>, Ended> {
     let link = match cursor.link().map(|link| GraphLink::new(link.as_str())) {
         None => None,
         Some(Ok(link)) => Some(link),
@@ -605,7 +605,7 @@ mod tests {
     struct NoBrowser;
 
     impl crate::OpenBrowser for NoBrowser {
-        fn open<'a>(&'a self, _: &'a str) -> my_drive_ipc::BoxFuture<'a, bool> {
+        fn open<'a>(&'a self, _: &'a str) -> asya_drive_ipc::BoxFuture<'a, bool> {
             Box::pin(std::future::ready(false))
         }
     }
@@ -614,10 +614,10 @@ mod tests {
     /// the trouble, tries again and does not stop; nor does it forget what Microsoft asked for.
     #[tokio::test]
     async fn a_database_left_closed_is_shown_and_opened_again() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let folder = tempfile::tempdir().unwrap();
         let env = crate::Environment {
-            store: my_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
+            store: asya_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
             browser: Arc::new(NoBrowser),
             microsoft: Arc::new(crate::MicrosoftOnline),
             state_folder: folder.path().to_owned(),

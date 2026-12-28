@@ -2,7 +2,7 @@
 // pinned at the bottom.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: page
@@ -129,7 +129,7 @@ FocusScope {
                     name: "Your own client ID"
                     placeholder: "00000000-0000-0000-0000-000000000000"
                     help: "Only needed when your organisation blocks the built-in one. Leave it "
-                          + "empty to use my-drive's. It applies to this account only."
+                          + "empty to use Asya Drive's. It applies to this account only."
                     onEdited: text => {
                         error = page.accounts.clientIdProblem(text)
                         page.accounts.typeClientId(text)

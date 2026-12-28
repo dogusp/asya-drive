@@ -1,14 +1,14 @@
 //! The schema and its versioned migrations.
 //!
 //! `PRAGMA user_version` is the schema version; `PRAGMA application_id` marks the file as
-//! my-drive's. Each migration runs in one `IMMEDIATE` transaction with the version bump, so a
+//! Asya Drive's. Each migration runs in one `IMMEDIATE` transaction with the version bump, so a
 //! crash leaves the database at the version before or after it, never in between (SQLite's
 //! DDL is transactional). Migrations are never edited once released: a change is a new one.
 
 use rusqlite::{Connection, TransactionBehavior};
 
-/// `PRAGMA application_id` of a my-drive state database: `MyDr` in ASCII.
-pub(crate) const APPLICATION_ID: i32 = 0x4D79_4472;
+/// `PRAGMA application_id` of an Asya Drive state database: `AsDr` in ASCII.
+pub(crate) const APPLICATION_ID: i32 = 0x4173_4472;
 
 /// One step of the schema.
 #[derive(Debug, Clone, Copy)]
@@ -100,7 +100,7 @@ mod tests {
     /// before the first release may the fingerprint be updated with the migration.
     #[test]
     fn released_migrations_are_not_edited() {
-        let pinned: &[(i64, u64)] = &[(1, 0x27e9_9654_8cf7_5c03)];
+        let pinned: &[(i64, u64)] = &[(1, 0x5c35_a2a5_6785_df69)];
         for (version, expected) in pinned {
             let migration = MIGRATIONS
                 .iter()

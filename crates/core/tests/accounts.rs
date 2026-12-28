@@ -13,18 +13,18 @@ mod common;
 
 use std::time::Duration;
 
-use common::{
-    Account, Daemon, OWN_CLIENT_ID, QuotaAnswer, RefreshAnswer, Unwritable, World, caller,
-    eventually, stored_sign_ins,
-};
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Backend as _, DaemonError, Event,
     types::{
         AccountState, AccountSummary, Page, RenameResult, SignOutResult, SignOutStep, StatusReason,
         StorageError, WhenStoreUnreachable, codes,
     },
 };
-use my_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use common::{
+    Account, Daemon, OWN_CLIENT_ID, QuotaAnswer, RefreshAnswer, Unwritable, World, caller,
+    eventually, stored_sign_ins,
+};
 
 /// Signs `account` in as a new account; returns its id once its first check ended.
 async fn add(world: &World, daemon: &mut Daemon, account: Account) -> String {
@@ -423,7 +423,7 @@ async fn a_sign_in_missing_from_the_store_shows_signed_out() {
         .store()
         .await
         .delete(
-            &my_drive_secrets::AccountKey::new(account.as_str()).unwrap(),
+            &asya_drive_secrets::AccountKey::new(account.as_str()).unwrap(),
             std::future::pending(),
         )
         .await
@@ -503,7 +503,10 @@ async fn throttled_checks_say_so_and_check_now_waits_its_turn() {
     })
     .await;
     let storage = daemon.core.account_storage(account).await.unwrap();
-    assert_eq!(storage.level, my_drive_ipc::types::StorageLevel::NearlyFull);
+    assert_eq!(
+        storage.level,
+        asya_drive_ipc::types::StorageLevel::NearlyFull
+    );
     assert_eq!(storage.last_error, None);
     daemon.stop().await;
 }
@@ -770,7 +773,7 @@ async fn signing_out_stops_the_accounts_sign_ins_and_one_at_a_time() {
 #[tokio::test]
 async fn nothing_is_touched_before_the_start_and_calls_wait_for_it() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
-    let (core, _events) = my_drive_core::Core::new(world.env().await);
+    let (core, _events) = asya_drive_core::Core::new(world.env().await);
     assert!(!world.state_folder().exists());
     let waiting = tokio::spawn({
         let core = core.clone();
@@ -783,7 +786,7 @@ async fn nothing_is_touched_before_the_start_and_calls_wait_for_it() {
     assert!(world.state_folder().is_dir());
     assert!(matches!(
         core.start().await,
-        Err(my_drive_core::StartError::Started)
+        Err(asya_drive_core::StartError::Started)
     ));
     core.shutdown().await;
 }
@@ -794,7 +797,7 @@ async fn a_newer_account_file_stops_the_start_and_is_left_alone() {
     std::fs::create_dir_all(world.state_folder()).unwrap();
     let newer = r#"{"version": 99, "accounts": [], "something": "new"}"#;
     std::fs::write(world.account_file(), newer).unwrap();
-    let (core, _events) = my_drive_core::Core::new(world.env().await);
+    let (core, _events) = asya_drive_core::Core::new(world.env().await);
     let waiting = tokio::spawn({
         let core = core.clone();
         async move {
@@ -804,8 +807,8 @@ async fn a_newer_account_file_stops_the_start_and_is_left_alone() {
     });
     assert!(matches!(
         core.start().await,
-        Err(my_drive_core::StartError::File(
-            my_drive_core::FileError::Newer { .. }
+        Err(asya_drive_core::StartError::File(
+            asya_drive_core::FileError::Newer { .. }
         ))
     ));
     assert!(matches!(
@@ -827,11 +830,11 @@ async fn a_newer_account_file_stops_the_start_and_is_left_alone() {
 #[tokio::test]
 async fn a_core_stopped_before_its_start_never_starts() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
-    let (core, _events) = my_drive_core::Core::new(world.env().await);
+    let (core, _events) = asya_drive_core::Core::new(world.env().await);
     core.shutdown().await;
     assert!(matches!(
         core.start().await,
-        Err(my_drive_core::StartError::Started)
+        Err(asya_drive_core::StartError::Started)
     ));
     assert!(matches!(
         core.account_status("0123456789abcdef0123456789abcdef".to_owned())
@@ -877,19 +880,19 @@ async fn showing_an_account_again_and_again_checks_once_per_gap() {
 /// be written. The disk is "full" for a process of its own, by the limit on the size of files.
 #[tokio::test]
 async fn a_full_disk_stops_the_start_only_when_the_original_was_set_aside() {
-    const CHILD: &str = "MY_DRIVE_TEST_FULL_DISK";
+    const CHILD: &str = "ASYA_DRIVE_TEST_FULL_DISK";
     if let Some(bus) = std::env::var_os(CHILD) {
         let connection = zbus::connection::Builder::address(bus.to_str().unwrap())
             .build()
             .await
             .unwrap();
-        let folder = std::path::PathBuf::from(std::env::var_os("MY_DRIVE_TEST_FOLDER").unwrap());
+        let folder = std::path::PathBuf::from(std::env::var_os("ASYA_DRIVE_TEST_FOLDER").unwrap());
         assert!(
             std::fs::write(folder.join("probe"), "x").is_err(),
             "the disk is not full"
         );
-        let (core, _events) = my_drive_core::Core::new(my_drive_core::Environment {
-            store: my_drive_secrets::SecretStore::new(connection),
+        let (core, _events) = asya_drive_core::Core::new(asya_drive_core::Environment {
+            store: asya_drive_secrets::SecretStore::new(connection),
             browser: std::sync::Arc::new(common::FakeBrowser::new(common::BrowserBehaviour::Fail)),
             microsoft: std::sync::Arc::new(common::FakeMicrosoft::start().await),
             state_folder: folder,
@@ -898,7 +901,7 @@ async fn a_full_disk_stops_the_start_only_when_the_original_was_set_aside() {
         let status = match core.start().await {
             Ok(()) => 10 + i32::try_from(core.list_accounts().await.unwrap().len()).unwrap(),
             Err(error) => {
-                eprintln!("{}", my_drive_log::chain(&error));
+                eprintln!("{}", asya_drive_log::chain(&error));
                 20
             }
         };
@@ -947,7 +950,7 @@ async fn a_full_disk_stops_the_start_only_when_the_original_was_set_aside() {
                 "--nocapture",
             ])
             .env(CHILD, world.bus.address())
-            .env("MY_DRIVE_TEST_FOLDER", world.state_folder())
+            .env("ASYA_DRIVE_TEST_FOLDER", world.state_folder())
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&output.stderr);

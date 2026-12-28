@@ -2,7 +2,7 @@
 // decision: `error` shows it under the field.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: field

@@ -12,12 +12,12 @@ epoch="$(cat /sources/SOURCE_DATE_EPOCH)"
 native="${version/-/\~}"
 work=/home/builder/work
 install -d "$work"
-tree="$work/my-drive-$version"
-cp "/sources/my-drive-$version.tar.xz" "$work/my-drive_$native.orig.tar.xz"
-cp "/sources/my-drive-$version-vendor.tar.xz" "$work/my-drive_$native.orig-vendor.tar.xz"
-tar -C "$work" -xf "$work/my-drive_$native.orig.tar.xz"
+tree="$work/asya-drive-$version"
+cp "/sources/asya-drive-$version.tar.xz" "$work/asya-drive_$native.orig.tar.xz"
+cp "/sources/asya-drive-$version-vendor.tar.xz" "$work/asya-drive_$native.orig-vendor.tar.xz"
+tar -C "$work" -xf "$work/asya-drive_$native.orig.tar.xz"
 mkdir "$tree/vendor"
-tar -C "$tree/vendor" --strip-components=1 -xf "$work/my-drive_$native.orig-vendor.tar.xz"
+tar -C "$tree/vendor" --strip-components=1 -xf "$work/asya-drive_$native.orig-vendor.tar.xz"
 cp -R "/sources/debian-$SYSTEM" "$tree/debian"
 chown -R builder:builder "$work"
 
@@ -31,9 +31,9 @@ find "$work" -maxdepth 1 -type f -exec cp {} /out/ \;
 
 # The same files as the next revision: what an upgrade does is in the packages' scripts, the same
 # ones, and in the version.
-next() { sed -E "s/^(Version: .*)-1~/\1-2~/; s/(my-drive-daemon \(= [^)]*)-1~/\1-2~/" "$1"; }
-for package in "$work"/my-drive_*.deb "$work"/my-drive-daemon_*.deb \
-    "$work"/my-drive-cli_*.deb; do
+next() { sed -E "s/^(Version: .*)-1~/\1-2~/; s/(asya-drive-daemon \(= [^)]*)-1~/\1-2~/" "$1"; }
+for package in "$work"/asya-drive_*.deb "$work"/asya-drive-daemon_*.deb \
+    "$work"/asya-drive-cli_*.deb; do
     folder="$(mktemp -d)"
     dpkg-deb --raw-extract "$package" "$folder"
     next "$folder/DEBIAN/control" > "$folder/control"

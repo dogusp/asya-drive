@@ -14,11 +14,11 @@ use std::{
     time::Duration,
 };
 
-use my_drive_desktop::{
+use asya_drive_desktop::{
     PortalFailure, Surroundings, Unavailable,
     autostart::{Autostart, AutostartError, StartAtLogin, UNIT},
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use support::{
     Answer, Fake, Options, flag, member, refuse, reply, request_path, respond, response, returned,
     text, until,
@@ -172,7 +172,7 @@ async fn the_portal_is_asked_in_the_flatpak() {
         .unwrap()
         .try_into()
         .unwrap();
-    assert_eq!(command, ["my-drived"]);
+    assert_eq!(command, ["asya-drived"]);
     // It says that it stays on although it was to go off.
     let result = autostart.set(false).await;
     assert!(

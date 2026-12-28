@@ -1,4 +1,4 @@
-//! A private D-Bus session bus for my-drive's tests.
+//! A private D-Bus session bus for Asya Drive's tests.
 //!
 //! [`TestBus`] runs its own `dbus-daemon` with a generated configuration in a temporary folder:
 //! nothing reaches the user's real session bus, no installed service can be activated on it, and
@@ -174,7 +174,7 @@ impl Builder {
         timeout: Duration,
     ) -> Result<TestBus, Error> {
         let dir = tempfile::Builder::new()
-            .prefix("my-drive-test-bus-")
+            .prefix("asya-drive-test-bus-")
             .tempdir()
             .map_err(Error::Files)?;
         let services = dir.path().join("services");
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn a_missing_bus_program_is_reported_with_the_package_to_install() {
         let result = Builder::default().start_with(
-            OsStr::new("my-drive-no-such-program"),
+            OsStr::new("asya-drive-no-such-program"),
             &[],
             Duration::from_secs(1),
         );

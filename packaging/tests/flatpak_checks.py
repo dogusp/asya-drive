@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-APP_ID = "io.github.dogusp.MyDrive"
+APP_ID = "io.github.dogusp.AsyaDrive"
 EXPORTS = Path.home() / ".local/share/flatpak/exports/share"
 PERMISSIONS = {
     ("Context", "shared"): {"network", "ipc"},
@@ -62,7 +62,7 @@ def window_log(seconds: float) -> str:
     with tempfile.TemporaryFile("w+") as log:
         window = subprocess.Popen(
             ["flatpak", "run", "--user", "--env=QT_QPA_PLATFORM=offscreen",
-             "--env=MY_DRIVE_LOG=info,my_drive=debug", APP_ID],
+             "--env=ASYA_DRIVE_LOG=info,asya_drive=debug", APP_ID],
             stdout=log, stderr=subprocess.STDOUT)
         time.sleep(seconds)
         running = window.poll() is None
@@ -75,13 +75,13 @@ def window_log(seconds: float) -> str:
 
 
 def main(version: str) -> int:
-    if os.environ.get("MY_DRIVE_FLATPAK_BUS") != "1":
+    if os.environ.get("ASYA_DRIVE_FLATPAK_BUS") != "1":
         # A session bus that knows the exported services, as the login of a Flatpak user has.
         # Flatpak's own tools need the system's data folders behind it.
         data = f"{EXPORTS}:/usr/local/share:/usr/share"
         return subprocess.run(
             ["dbus-run-session", "--", sys.executable, "-I", __file__, version],
-            env={**os.environ, "XDG_DATA_DIRS": data, "MY_DRIVE_FLATPAK_BUS": "1"}).returncode
+            env={**os.environ, "XDG_DATA_DIRS": data, "ASYA_DRIVE_FLATPAK_BUS": "1"}).returncode
 
     given = permissions()
     check("the permissions are ARCHITECTURE §9's, no more and no fewer", given == PERMISSIONS,
@@ -89,14 +89,14 @@ def main(version: str) -> int:
     service = (EXPORTS / f"dbus-1/services/{APP_ID}.Daemon.service")
     text = service.read_text() if service.exists() else ""
     check("the activation file is exported and starts the sandbox",
-          f"--command=/app/bin/my-drived {APP_ID}" in text and "SystemdService" not in text,
+          f"--command=/app/bin/asya-drived {APP_ID}" in text and "SystemdService" not in text,
           text.replace("\n", " "))
     for name in (f"applications/{APP_ID}.desktop",
                  f"icons/hicolor/scalable/apps/{APP_ID}.svg",
                  *[f"icons/hicolor/symbolic/apps/{APP_ID}{state}-symbolic.svg" for state in (
                      "", "-tray-attention", "-tray-idle", "-tray-paused", "-tray-syncing")]):
         check(f"exported: {name}", (EXPORTS / name).exists())
-    answer = run("flatpak", "run", "--user", "--command=my-drived", APP_ID, "--version")
+    answer = run("flatpak", "run", "--user", "--command=asya-drived", APP_ID, "--version")
     check("the daemon runs in the sandbox", version in answer.stdout.split(),
           (answer.stdout + answer.stderr).strip())
     bus = f"{APP_ID}.Daemon"

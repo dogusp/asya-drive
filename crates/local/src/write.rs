@@ -142,7 +142,7 @@ pub struct Displaced {
 /// A download that has its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Placed {
-    /// The file as my-drive wrote it: for the base, also when it was touched since. Compared with
+    /// The file as Asya Drive wrote it: for the base, also when it was touched since. Compared with
     /// it, the next scan finds the user's edit.
     pub synced: Synced,
     /// The user has already edited, replaced, moved or removed it: the folder has to be scanned

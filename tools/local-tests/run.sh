@@ -28,7 +28,7 @@ done
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../.."
 # Not in /tmp by default: that is often in memory, and the disks here need gigabytes.
-work=$(mktemp -d "${TMPDIR:-/var/tmp}/my-drive-local-tests.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/var/tmp}/asya-drive-local-tests.XXXXXX")
 vm=
 clean_up() {
     [[ -z $vm ]] || kill -9 "$vm" 2>/dev/null || true
@@ -41,7 +41,7 @@ echo "Building the tests"
 tree=$work/tree
 mkdir -p "$tree"/{bin,dev,proc,sys,mnt,tests,modules,etc,usr,tmp,run}
 ln -s bin "$tree/sbin"
-cargo test --quiet -p my-drive-local --no-run --message-format=json |
+cargo test --quiet -p asya-drive-local --no-run --message-format=json |
     python3 -I -c '
 import json, sys
 for line in sys.stdin:

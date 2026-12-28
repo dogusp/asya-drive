@@ -19,11 +19,11 @@ use std::{
     time::Duration,
 };
 
-use my_drive_desktop::{
+use asya_drive_desktop::{
     ActivationToken, PortalFailure, Surroundings, Unavailable,
     files::{FileManager, NotShown, ShownBy},
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use rustix::fs::{Access, Mode, OFlags, access};
 use support::{
     Answer, Fake, Options, flag, refuse, reply, request_path, respond, response, returned, settle,

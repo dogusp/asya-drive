@@ -449,7 +449,7 @@ impl Speaker {
             let body = if markup { escape_markup(&body) } else { body };
             let mut offered = Vec::new();
             if actions {
-                offered.extend([DEFAULT_ACTION, "Open my-drive"]);
+                offered.extend([DEFAULT_ACTION, "Open Asya Drive"]);
                 if let Some(button) = &button {
                     offered.extend([BUTTON_ACTION, button.as_str()]);
                 }
@@ -460,7 +460,7 @@ impl Speaker {
             ]);
             // -1: the server decides how long it stays.
             let arguments = (
-                "my-drive",
+                "Asya Drive",
                 replaces,
                 APPLICATION_ID,
                 title.as_str(),

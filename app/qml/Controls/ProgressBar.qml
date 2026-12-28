@@ -1,7 +1,7 @@
 // How much of something is done or used (DESIGN §12.9).
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.ProgressBar {
     id: control

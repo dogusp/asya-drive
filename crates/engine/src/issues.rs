@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 
-use my_drive_local::RootId;
-use my_drive_sync::Reason;
+use asya_drive_local::RootId;
+use asya_drive_sync::Reason;
 use serde::{Deserialize, Serialize};
 
 use crate::journal::{Journal, JournalError, path_bytes};

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "my-drive/cpp/window_system.h"
+#include "asya-drive/cpp/window_system.h"
 
-#include "my-drive/src/bridge/window_system.cxx.h"
+#include "asya-drive/src/bridge/window_system.cxx.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
@@ -29,10 +29,10 @@
 // The window speaks both window systems itself (DESIGN §4.1): a Qt built without either would
 // build a window that silently cannot be raised there, so it does not build at all.
 #if !QT_CONFIG(wayland)
-#error "my-drive needs a Qt Gui built with Wayland support (QT_CONFIG(wayland))"
+#error "Asya Drive needs a Qt Gui built with Wayland support (QT_CONFIG(wayland))"
 #endif
 #if !QT_CONFIG(xcb)
-#error "my-drive needs a Qt Gui built with X11 support (QT_CONFIG(xcb))"
+#error "Asya Drive needs a Qt Gui built with X11 support (QT_CONFIG(xcb))"
 #endif
 
 #include <wayland-client.h>
@@ -40,13 +40,13 @@
 
 #include "xdg-activation-v1-client-protocol.h"
 
-namespace my_drive {
+namespace asya_drive {
 
 namespace {
 
 // What the window did with its own launch token, in the window's log (info and above). What it
 // does for other starts is logged by Rust (window_shown), which spaces those lines out.
-Q_LOGGING_CATEGORY(window_category, "my-drive.window", QtInfoMsg)
+Q_LOGGING_CATEGORY(window_category, "asya-drive.window", QtInfoMsg)
 
 // The window `attach_window` found. Read and written on the Qt thread only.
 QPointer<QWindow>& attached()
@@ -259,7 +259,7 @@ private:
 //   it activates the window);
 // - Wayland: activated with the token the start passed on; without one, Qt asks the compositor
 //   for a token of its own, which brings the window forward only where the compositor allows it
-//   (GNOME then says "my-drive is ready", Plasma brings it forward or highlights the task);
+//   (GNOME then says "Asya Drive is ready", Plasma brings it forward or highlights the task);
 // - X11: raised and activated with Qt's own last user time, and the start's startup sequence
 //   ended with `remove_message`;
 // - elsewhere: raised and activated as Qt can.
@@ -416,4 +416,4 @@ bool window_screen_available_size(std::int32_t& width, std::int32_t& height)
     return window != nullptr && size_of(window->screen(), width, height);
 }
 
-} // namespace my_drive
+} // namespace asya_drive

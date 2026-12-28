@@ -1,4 +1,4 @@
-# cargo-about configuration: the licence notices of the Rust crates built into my-drive's
+# cargo-about configuration: the licence notices of the Rust crates built into Asya Drive's
 # programs. Run through `packaging/licenses/generate.py`, which writes `THIRD-PARTY-LICENSES`
 # (docs/DEVELOPMENT.md, "Third-party licences"); CI fails when that file is out of date. The
 # reasons are in the `release` skill (`.claude/skills/release/SKILL.md`).

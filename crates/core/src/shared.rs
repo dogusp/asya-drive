@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Event,
     types::{
         AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
@@ -19,9 +19,9 @@ use my_drive_ipc::{
         TreeProblem,
     },
 };
-use my_drive_log::chain;
-use my_drive_onedrive::{AccountIdentity, AccountKind as ProviderKind, CancelHandle, Session};
-use my_drive_secrets::StoreWatch;
+use asya_drive_log::chain;
+use asya_drive_onedrive::{AccountIdentity, AccountKind as ProviderKind, CancelHandle, Session};
+use asya_drive_secrets::StoreWatch;
 use tokio::{
     sync::{Notify, mpsc, watch},
     task::JoinSet,
@@ -702,12 +702,12 @@ mod tests {
 
         live.record.signed_out = Some(SignedOutRecord::new(
             SignedOut::Ended,
-            "my-drive error: sign_in_again\nCodes: AADSTS700082\n",
+            "Asya Drive error: sign_in_again\nCodes: AADSTS700082\n",
         ));
         let problem = live.problem();
         assert_eq!(
             problem.details.as_deref(),
-            Some("my-drive error: sign_in_again\nCodes: AADSTS700082\n")
+            Some("Asya Drive error: sign_in_again\nCodes: AADSTS700082\n")
         );
         assert_eq!(problem.admin_consent_address, None);
 
@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(live.status().state, AccountState::KeyringLocked);
         let waiting = live.problem().details.unwrap();
         assert!(
-            waiting.starts_with("my-drive error: keyring_locked\n"),
+            waiting.starts_with("Asya Drive error: keyring_locked\n"),
             "{waiting}"
         );
     }

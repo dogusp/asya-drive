@@ -11,11 +11,11 @@ pub enum Error {
     SessionBus(#[source] zbus::Error),
 
     /// The proxy for the daemon's interface could not be created on the connection.
-    #[error("cannot create a proxy for the my-drive daemon")]
+    #[error("cannot create a proxy for the Asya Drive daemon")]
     Proxy(#[source] zbus::Error),
 
     /// Another process already owns [`crate::BUS_NAME`]: a daemon already runs in this session.
-    #[error("the my-drive daemon is already running in this session")]
+    #[error("the Asya Drive daemon is already running in this session")]
     AlreadyRunning,
 
     /// The daemon's object could not be registered at [`crate::OBJECT_PATH`].
@@ -40,7 +40,7 @@ pub enum Error {
     /// checked owner is gone), or [`crate::start_daemon`] was answered
     /// `org.freedesktop.DBus.Error.ServiceUnknown`: no daemon is installed as a D-Bus service
     /// (the bus has no service file for the name).
-    #[error("the my-drive daemon is not running")]
+    #[error("the Asya Drive daemon is not running")]
     NotRunning,
 
     /// [`crate::start_daemon`] asked the bus to start the daemon and the start failed: the
@@ -49,19 +49,19 @@ pub enum Error {
     /// `org.freedesktop.DBus.Error.Spawn.*`, a `org.freedesktop.systemd1.*` error when systemd
     /// starts the service, or dbus-broker's `org.freedesktop.DBus.Error.NameHasNoOwner`
     /// ("Could not activate remote peer …"), which is how it reports every failed activation.
-    #[error("the bus could not start the my-drive daemon")]
+    #[error("the bus could not start the Asya Drive daemon")]
     ActivationFailed(#[source] zbus::Error),
 
     /// The daemon refused a call that only our own window and CLI may make
     /// ([`crate::NOT_ALLOWED`]): it did not take the caller for ours (ARCHITECTURE §4, "Who may
     /// call"). The window says so in a dialog (DESIGN §4.5); the source carries the daemon's
     /// message.
-    #[error("the my-drive daemon accepts this call only from its own window and CLI")]
+    #[error("the Asya Drive daemon accepts this call only from its own window and CLI")]
     NotAllowed(#[source] zbus::Error),
 
     /// The owner of [`crate::BUS_NAME`] did not pass the [`crate::OwnerCheck`]: nothing is
     /// sent to it.
-    #[error("the program that owns the daemon's name is not taken for the my-drive daemon")]
+    #[error("the program that owns the daemon's name is not taken for the Asya Drive daemon")]
     NotOurs(#[source] crate::OwnerError),
 
     /// The bus refused or failed the call before the daemon saw it: an
@@ -71,7 +71,7 @@ pub enum Error {
     /// `UnknownInterface`, `UnknownProperty`, `PropertyReadOnly`, `InvalidArgs`,
     /// `InvalidSignature`, `NotSupported`) and `NoReply`, the bus's answer when the daemon
     /// disconnected during the call or did not answer in time, are [`Error::Call`] instead.
-    #[error("the session bus refused the call to the my-drive daemon")]
+    #[error("the session bus refused the call to the Asya Drive daemon")]
     Refused(#[source] zbus::Error),
 
     /// The call reached the daemon and failed there, or failed on our side: the daemon's own
@@ -79,12 +79,12 @@ pub enum Error {
     /// understand (a daemon older than the client), the bus's `NoReply` (the daemon
     /// disconnected during the call or did not answer in time), a reply that does not match,
     /// the connection's method timeout, or the connection closing.
-    #[error("a call to the my-drive daemon failed")]
+    #[error("a call to the Asya Drive daemon failed")]
     Call(#[source] zbus::Error),
 
     /// [`crate::connect`] or [`crate::connect_on`] did not finish within their 25 seconds: the
     /// bus or the daemon did not answer.
-    #[error("connecting to the my-drive daemon took too long")]
+    #[error("connecting to the Asya Drive daemon took too long")]
     TimedOut,
 
     /// Watching who owns [`crate::BUS_NAME`] could not be set up.
@@ -93,10 +93,10 @@ pub enum Error {
 }
 
 /// The daemon's own answers to calls it refuses or cannot carry out, each named under
-/// [`crate::ERROR_PREFIX`] (`io.github.dogusp.MyDrive.Error.<variant>`). The text is for logs
+/// [`crate::ERROR_PREFIX`] (`io.github.dogusp.AsyaDrive.Error.<variant>`). The text is for logs
 /// and people; clients decide by the name.
 #[derive(Debug, Clone, PartialEq, Eq, zbus::DBusError)]
-#[zbus(prefix = "io.github.dogusp.MyDrive.Error")]
+#[zbus(prefix = "io.github.dogusp.AsyaDrive.Error")]
 #[non_exhaustive]
 pub enum DaemonError {
     /// The caller is not admitted (another user, a sandbox or container, a process the daemon
@@ -116,11 +116,11 @@ pub enum DaemonError {
     /// yet (`SignInAddress`); or the folder tree is being written on a disk that does not let it
     /// be read meanwhile (a home folder on a network): ask again in a moment.
     Busy(String),
-    /// `BeginSignIn`: my-drive keeps as many accounts as it can (1,000); one has to be removed
+    /// `BeginSignIn`: Asya Drive keeps as many accounts as it can (1,000); one has to be removed
     /// first (DESIGN §7.3).
     TooManyAccounts(String),
     /// `BeginSignIn`, `ReauthenticateAccount`, `SetClientId`: as many sign-ins run at once as
-    /// my-drive allows (4), for all windows and the command line together; one has to end first
+    /// Asya Drive allows (4), for all windows and the command line together; one has to end first
     /// (DESIGN §7.3).
     TooManySignIns(String),
     /// The account's tree has no folder with this id: it was deleted, it is not a folder, or it
@@ -244,7 +244,7 @@ mod tests {
             assert!(names.insert(name));
         }
         assert_eq!(
-            DaemonError::from_reply("io.github.dogusp.MyDrive.Error.FromTheFuture", ""),
+            DaemonError::from_reply("io.github.dogusp.AsyaDrive.Error.FromTheFuture", ""),
             None
         );
     }
@@ -258,21 +258,21 @@ mod tests {
         let error = Error::AlreadyRunning;
         assert_eq!(
             error.to_string(),
-            "the my-drive daemon is already running in this session"
+            "the Asya Drive daemon is already running in this session"
         );
         assert!(error.source().is_none());
 
         let error = Error::Refused(zbus::Error::InvalidReply);
         assert_eq!(
             error.to_string(),
-            "the session bus refused the call to the my-drive daemon"
+            "the session bus refused the call to the Asya Drive daemon"
         );
         assert!(error.source().is_some());
 
         let error = Error::ActivationFailed(zbus::Error::InvalidReply);
         assert_eq!(
             error.to_string(),
-            "the bus could not start the my-drive daemon"
+            "the bus could not start the Asya Drive daemon"
         );
         assert!(error.source().is_some());
     }

@@ -357,7 +357,7 @@ pub struct BaseUpdate {
     /// An [`Action::Forget`] has it for what an earlier step deleted before a crash; that one's
     /// marks stay as they are.
     pub remove: Vec<RemoteId>,
-    /// Where my-drive itself deleted the files among [`remove`](Self::remove): they are added to
+    /// Where Asya Drive itself deleted the files among [`remove`](Self::remove): they are added to
     /// what was deleted lately ([`Lately`](crate::Lately)). `None` when the user was asked about
     /// all of them, or chose not to sync their folder.
     pub deleted: Option<Side>,

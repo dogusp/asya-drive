@@ -9,14 +9,14 @@ set -e
 # A policy-rc.d that answers 101 forbids it, as for every service (deb-systemd-invoke asks it too).
 policy=0
 if command -v policy-rc.d >/dev/null; then
-    policy-rc.d my-drived.service restart || policy=$?
+    policy-rc.d asya-drived.service restart || policy=$?
 fi
 if [ "$1" = configure ] && [ -n "$2" ] && [ -d /run/systemd/system ] && [ "$policy" != 101 ]; then
     managers="$(systemctl --no-legend --plain list-units 'user@*.service' \
         | sed -n 's/^ *user@\([0-9][0-9]*\)\.service.*/\1/p')"
     for uid in $managers; do
         systemctl --quiet --user --machine="$uid@" daemon-reload || true
-        systemctl --quiet --user --machine="$uid@" try-restart my-drived.service || true
+        systemctl --quiet --user --machine="$uid@" try-restart asya-drived.service || true
     done
 fi
 

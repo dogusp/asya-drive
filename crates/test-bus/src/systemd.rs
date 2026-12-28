@@ -45,11 +45,11 @@ pub struct FakeUnit {
 }
 
 impl FakeUnit {
-    /// `my-drived.service` loaded from `fragment_path`, not transient, without drop-ins.
+    /// `asya-drived.service` loaded from `fragment_path`, not transient, without drop-ins.
     #[must_use]
     pub fn daemon(fragment_path: impl Into<String>) -> Self {
         Self {
-            id: "my-drived.service".to_owned(),
+            id: "asya-drived.service".to_owned(),
             transient: false,
             fragment_path: fragment_path.into(),
             drop_in_paths: Vec::new(),
@@ -196,7 +196,11 @@ impl Manager {
         let path = |path: &str| OwnedObjectPath::try_from(path).map_err(SystemdError::ZBus);
         match answer {
             Answer::Unit(unit) => Ok((path(UNIT_PATH)?, unit.id, vec![0; 16])),
-            Answer::UnitGone => Ok((path(GONE_PATH)?, "my-drived.service".to_owned(), Vec::new())),
+            Answer::UnitGone => Ok((
+                path(GONE_PATH)?,
+                "asya-drived.service".to_owned(),
+                Vec::new(),
+            )),
             Answer::NoUnit => Err(SystemdError::NoUnitForPID(format!(
                 "PID {pid} does not belong to any loaded unit."
             ))),

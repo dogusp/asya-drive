@@ -1,4 +1,4 @@
-//! `TestSupport`, a QML singleton for the QML tests (module `io.github.dogusp.MyDrive.Testing`):
+//! `TestSupport`, a QML singleton for the QML tests (module `io.github.dogusp.AsyaDrive.Testing`):
 //! it changes the fake Settings portal's values, as a user changing a setting would, runs the
 //! fake daemon with made-up accounts and tells it what to do, and gives
 //! the address of the runner's counting TCP listener and of the files the window's URL guard

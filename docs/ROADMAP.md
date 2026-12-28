@@ -1,6 +1,6 @@
 # Roadmap
 
-my-drive is a Linux app (ARCHITECTURE §1). Each milestone ends with something that runs. A
+Asya Drive is a Linux app (ARCHITECTURE §1). Each milestone ends with something that runs. A
 milestone is done when it works on Linux, on GNOME and KDE Plasma at least, its tests pass in CI,
 and this file says so.
 
@@ -8,9 +8,9 @@ and this file says so.
 
 | # | Milestone | Done when |
 | --- | --- | --- |
-| M0 | **Skeleton** (done 2026-12-15) | Cargo workspace builds; `my-drived` owns its D-Bus name and is started by D-Bus activation or by hand; `my-drive` opens a Qt Quick window through `cxx-qt` and shows the daemon's version over D-Bus; CI runs fmt, clippy and tests |
-| M1 | **Sign-in** | add and remove OneDrive accounts (personal, work, school); refresh token in the Secret Service; quota shown; the window is a single instance (it owns `io.github.dogusp.MyDrive`) and remembers its size and maximised state (DESIGN §4.1); the window and CLI check who owns the daemon's name before sending anything (ARCHITECTURE §4) |
-| M2 | **Folder tree** (built 2026-12-22, waiting for live tests) | the account's remote folders read from Graph, kept in the state database and served over the daemon's D-Bus interface as the tree selective sync will use; `my-drive-cli folders` prints it; QuickXorHash implemented and tested; live tests against the test accounts passed. No file browser in the app: browsing files is the file manager's job |
+| M0 | **Skeleton** (done 2026-12-15) | Cargo workspace builds; `asya-drived` owns its D-Bus name and is started by D-Bus activation or by hand; `asya-drive` opens a Qt Quick window through `cxx-qt` and shows the daemon's version over D-Bus; CI runs fmt, clippy and tests |
+| M1 | **Sign-in** | add and remove OneDrive accounts (personal, work, school); refresh token in the Secret Service; quota shown; the window is a single instance (it owns `io.github.dogusp.AsyaDrive`) and remembers its size and maximised state (DESIGN §4.1); the window and CLI check who owns the daemon's name before sending anything (ARCHITECTURE §4) |
+| M2 | **Folder tree** (built 2026-12-22, waiting for live tests) | the account's remote folders read from Graph, kept in the state database and served over the daemon's D-Bus interface as the tree selective sync will use; `asya-drive-cli folders` prints it; QuickXorHash implemented and tested; live tests against the test accounts passed. No file browser in the app: browsing files is the file manager's job |
 | M3 | **Download sync** | one-way: the remote tree mirrored into a local folder, with the state database, atomic writes and resume after a restart |
 | M4 | **Two-way sync** | local changes watched (inotify, with scans behind it) and uploaded (upload sessions for large files); renames and moves on both sides; deletes to recycle bin and trash; conflicts keep both; the safety limits; names Linux allows and OneDrive does not reported |
 | M5 | **Selective sync** | choose which folders come down; unchecking one removes the local copy (to the trash) and stops syncing it |
@@ -37,7 +37,7 @@ pass, the daemon, the window and the Secret Service store are wired, and the app
 KDE Plasma.
 
 The owner check is built (2026-12-15): the window checks with systemd that the owner of the
-daemon's name is the installed `my-drived.service` before it sends anything, sends every call to
+daemon's name is the installed `asya-drived.service` before it sends anything, sends every call to
 that checked owner only, checks again when the owner changes, and shows DESIGN §4.5's "Not our
 service" page with the reason when the check fails (ARCHITECTURE §4, "Trusting the name's
 owner"). Tested with unit, property and private-bus tests against a fake systemd, and in the
@@ -59,7 +59,7 @@ are fixed. KWallet and KeePassXC are still to be tried by hand.
 
 The daemon half is built (2026-12-15, reviewed; waiting for live tests): the daemon runs the
 core (`crates/core`) behind the M1 interface (ARCHITECTURE §4, "The interface in M1"): accounts
-kept in `$XDG_STATE_HOME/my-drive/accounts.json` (never a token), sign-in with the store made
+kept in `$XDG_STATE_HOME/asya-drive/accounts.json` (never a token), sign-in with the store made
 ready first and every failure mapped to DESIGN §7.3's codes, signing in again as the same account
 only, each account's identity checked before its token is used, rotated tokens stored per account,
 the storage refreshed as DESIGN §5.5 says, sign-out with `refuse` and `defer` and a deletion queue
@@ -152,7 +152,7 @@ The daemon and the command line are built (2026-12-22, waiting for live tests; A
 folder tree in M2"): `crates/core` runs the change feed of every account into its state database,
 with the way out of each failure, rests, sign-out and shutdown at any step, and the databases'
 identities in the account file (format 3); the tree, its totals, the items that can't be synced
-and the excluded folders are on D-Bus; `my-drive-cli accounts` and `folders` print them, in text
+and the excluded folders are on D-Bus; `asya-drive-cli accounts` and `folders` print them, in text
 or JSON. Tested against a fake Microsoft (paging, resync, refused pages, restart in mid-sequence,
 sign-out during a fetch, databases lost, replaced and newer, large folders) and the CLI as a
 program on a private bus. **Still to do before the first release:** the window's wording for the
@@ -167,7 +167,7 @@ tested against a fake only. **Still to do:** the engine's duties for files serve
 described and its limit of restarts; to be seen live, what Graph answers for an item in a locked
 Personal Vault and for one whose permission was taken away. The live tests need a few files
 in each test account (an Office file and a Live Photo among them), and the id of one deleted by
-hand in `MY_DRIVE_LIVE_DELETED_ITEM`.
+hand in `ASYA_DRIVE_LIVE_DELETED_ITEM`.
 
 **M4, begun: the provider's writing side** (2026-12-22, waiting for live tests; ARCHITECTURE §5,
 "Writing to the drive"): `crates/onedrive` creates folders, uploads with sessions that go on after a
@@ -181,12 +181,12 @@ altered.
 `crates/onedrive` 2026-12-22, waiting for live tests and for the owner's step below; ARCHITECTURE §5, "A
 token for SharePoint's upload addresses"). Until both are done, an organisation whose addresses carry no
 `tempauth` gets files up to 250 MB only; larger ones are an error that says why.
-- **What the owner does:** in the Entra admin centre, App registrations, my-drive, API permissions, Add a
+- **What the owner does:** in the Entra admin centre, App registrations, Asya Drive, API permissions, Add a
   permission, SharePoint, Delegated permissions, `MyFiles.Write`, Add. Note what the column "Admin consent
   required" says for it. Nothing else, and nobody who is signed in notices: a registration only lists
   what may be asked for.
 - **What works then without a change in the code:** organisations whose administrator approves
-  my-drive for everyone; its uploads get their token from the sign-in they have.
+  Asya Drive for everyone; its uploads get their token from the sign-in they have.
 - **What then changes in the code:** somebody has to ask the user, which only a page of Microsoft's can. The
   sign-in gets one more scope, `https://{host}/MyFiles.Write`, for work and school accounts only. A first
   sign-in knows neither the kind of account nor the host, so it is a second step: after
@@ -285,7 +285,7 @@ involved.
 ## A visible screen for the tests
 
 To do before the next build (the owner's rule, 2026-12-25; `CLAUDE.md`, "On the computer's own screen").
-With `MY_DRIVE_TEST_SCREEN=visible` every test that opens the window shows it on the desktop, isolated as
+With `ASYA_DRIVE_TEST_SCREEN=visible` every test that opens the window shows it on the desktop, isolated as
 before; without it, as in CI, all stays hidden. Hidden today, each to obey the switch:
 
 - `app/qml-tests/tests/qml.rs` (`-platform offscreen`), `app/tests/window.rs`, `qt_messages.rs` and
@@ -320,7 +320,8 @@ changed, once"). They are closed together before the first release.
 - **Back-off of the tray and the network** (2026-12-22) is not reset for a new owner of the name, so its
   second try can take up to 5 minutes (`tray/mod.rs`, `network.rs`).
 - **The window's account screens** (2026-12-22, `app/`):
-  - "my-drive" can break at its hyphen in titles and texts ("my-" / "drive's").
+  - "Asya Drive" can break at its space in titles and texts ("Asya" / "Drive's"); a no-break space
+    would keep it together.
   - In a short window the row that **Advanced** opens in Settings can be below the edge; Tab or
     scrolling brings it into view, but it does not scroll by itself.
   - At 640×480 a toast briefly covers part of the Storage card.
@@ -341,6 +342,8 @@ changed, once"). They are closed together before the first release.
   far as we know is open only to organisations with a verified domain, so it may not be possible
   for this project. Until then work and school users need their administrator's consent or their
   own client id (ARCHITECTURE §5).
+- Rename the app registration in the Entra admin centre to "Asya Drive" (App registrations, the app,
+  "Branding & properties", Name): Microsoft's sign-in page shows that name. The client id stays.
 - Create OneDrive test accounts (one personal, one work or school) for the integration tests.
 - Before the first release (`packaging/README.md`, "Releasing"): make the GitHub environment
   `release`, protect the `v*` tags and set the variable `RELEASES_ENABLED`; decide whether .rpm and

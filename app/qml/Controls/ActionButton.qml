@@ -1,7 +1,7 @@
 // A button the Rust side describes (`Button` in app/src/accounts/view.rs): its words, whether
 // its work is under way, and the name of what it asks for. Without words it is not there.
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Button {
     id: control

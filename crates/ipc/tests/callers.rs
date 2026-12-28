@@ -12,8 +12,7 @@ use std::{sync::Arc, time::Duration};
 
 use std::io::Write as _;
 
-use futures_util::StreamExt;
-use my_drive_ipc::{
+use asya_drive_ipc::{
     BUS_NAME, DaemonInterface, DaemonProxy, Event, NOT_ALLOWED, emit, serve,
     testing::{FakeAccount, FakeBackend, FakeState, FakeSyncing, FakeTree},
     types::{
@@ -23,7 +22,8 @@ use my_drive_ipc::{
         StopChoice, StopReason, StopSide, StorageLevel,
     },
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
+use futures_util::StreamExt;
 
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 const STOP: &str = "000000000000000000000000000000d1";
@@ -111,7 +111,7 @@ async fn daemon() -> (TestBus, zbus::Connection, Arc<FakeBackend>) {
 }
 
 /// Set when this test binary runs as a caller for the tests below: what the child does.
-const CHILD: &str = "MY_DRIVE_IPC_CALLER_CHILD";
+const CHILD: &str = "ASYA_DRIVE_IPC_CALLER_CHILD";
 
 /// What a call came to, as text.
 fn outcome<T>(result: zbus::Result<T>) -> String {
@@ -454,7 +454,7 @@ async fn the_list_of_a_core_that_did_not_start_fails() {
     let proxy = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
     match proxy.list_accounts().await {
         Err(zbus::Error::MethodError(name, _, _)) => {
-            assert_eq!(name.as_str(), "io.github.dogusp.MyDrive.Error.Failed");
+            assert_eq!(name.as_str(), "io.github.dogusp.AsyaDrive.Error.Failed");
         }
         other => panic!("expected Failed, got {other:?}"),
     }
@@ -483,7 +483,7 @@ async fn our_own_program_may_make_every_call() {
         account().details
     );
     fake.state().problem = AccountProblem {
-        details: Some("my-drive error: sign_in_again\n".to_owned()),
+        details: Some("Asya Drive error: sign_in_again\n".to_owned()),
         organisation: Some("Example".to_owned()),
         admin_consent_address: None,
     };
@@ -562,9 +562,9 @@ async fn a_caller_that_left_during_its_call_is_forgotten() {
         }
         let client = bus.connect().await.unwrap();
         let caller = client.unique_name().unwrap().to_owned();
-        let message = zbus::Message::method_call(my_drive_ipc::OBJECT_PATH, method)
+        let message = zbus::Message::method_call(asya_drive_ipc::OBJECT_PATH, method)
             .destination(BUS_NAME)
-            .interface(my_drive_ipc::INTERFACE);
+            .interface(asya_drive_ipc::INTERFACE);
         let message = match body.as_slice() {
             [one] => message.build(&(*one,)),
             [one, two] if method == "ReportView" => message.build(&(*one, *two, true)),
@@ -621,7 +621,7 @@ async fn another_program_of_the_user_may_only_read_and_ask_for_checks() {
         if own_only.contains(&method.as_str()) {
             assert!(
                 outcome.starts_with(NOT_ALLOWED)
-                    && outcome.contains("only from the my-drive window"),
+                    && outcome.contains("only from the Asya Drive window"),
                 "{method}: {outcome}"
             );
         } else {
@@ -697,8 +697,8 @@ async fn arguments_are_checked_before_the_core_sees_them() {
         Err(zbus::Error::MethodError(name, _, _)) => name.to_string(),
         other => panic!("{other:?}"),
     };
-    let unknown_account = "io.github.dogusp.MyDrive.Error.UnknownAccount";
-    let invalid = "io.github.dogusp.MyDrive.Error.InvalidArgument";
+    let unknown_account = "io.github.dogusp.AsyaDrive.Error.UnknownAccount";
+    let invalid = "io.github.dogusp.AsyaDrive.Error.InvalidArgument";
     assert_eq!(name(proxy.check_now("../etc").await), unknown_account);
     assert_eq!(
         name(proxy.check_now(&ACCOUNT.to_uppercase()).await),
@@ -723,13 +723,13 @@ async fn arguments_are_checked_before_the_core_sees_them() {
     );
     assert_eq!(
         name(proxy.cancel_sign_in("x").await),
-        "io.github.dogusp.MyDrive.Error.UnknownSignIn"
+        "io.github.dogusp.AsyaDrive.Error.UnknownSignIn"
     );
     assert_eq!(
         name(proxy.cancel_sign_out("x").await),
-        "io.github.dogusp.MyDrive.Error.UnknownSignOut"
+        "io.github.dogusp.AsyaDrive.Error.UnknownSignOut"
     );
-    let unknown_folder = "io.github.dogusp.MyDrive.Error.UnknownFolder";
+    let unknown_folder = "io.github.dogusp.AsyaDrive.Error.UnknownFolder";
     for (folder, after_name, after_id, limit, expected) in [
         ("", "", "", 0, invalid),
         ("", "", "", 501, invalid),
@@ -758,11 +758,11 @@ async fn arguments_are_checked_before_the_core_sees_them() {
         .rename_account(ACCOUNT, &"x".repeat(100_000))
         .await
         .unwrap();
-    assert_eq!(refused, my_drive_ipc::types::RenameResult::TooLong);
+    assert_eq!(refused, asya_drive_ipc::types::RenameResult::TooLong);
     let refused = proxy.rename_account(ACCOUNT, "a\u{202e}b").await.unwrap();
     assert_eq!(
         refused,
-        my_drive_ipc::types::RenameResult::ForbiddenCharacter
+        asya_drive_ipc::types::RenameResult::ForbiddenCharacter
     );
     assert!(fake.state().calls.is_empty(), "{:?}", fake.state().calls);
 }
@@ -770,7 +770,7 @@ async fn arguments_are_checked_before_the_core_sees_them() {
 /// The part of `arguments_are_checked_before_the_core_sees_them` about syncing.
 async fn arguments_of_syncing_are_checked(proxy: &DaemonProxy<'_>) {
     let name = |outcome: String| {
-        let rest = outcome.strip_prefix("io.github.dogusp.MyDrive.Error.");
+        let rest = outcome.strip_prefix("io.github.dogusp.AsyaDrive.Error.");
         rest.unwrap_or(&outcome)
             .split(':')
             .next()

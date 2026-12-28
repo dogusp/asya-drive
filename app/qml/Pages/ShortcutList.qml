@@ -1,7 +1,7 @@
 // The keyboard shortcuts this version has (DESIGN §15.7), for the dialog Ctrl+? opens.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 ColumnLayout {
     id: list

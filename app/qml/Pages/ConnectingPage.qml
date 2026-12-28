@@ -1,12 +1,12 @@
 // While the window connects to the daemon, or starts it when the window opens.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: page
 
-    readonly property string title: "Connecting to my-drive…"
+    readonly property string title: "Connecting to Asya Drive…"
 
     Accessible.role: Accessible.Pane
     Accessible.name: title

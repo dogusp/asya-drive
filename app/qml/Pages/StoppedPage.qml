@@ -2,7 +2,7 @@
 // window never starts it again by itself; **Start again** is the one way from here.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 StatusPage {
     id: page
@@ -15,8 +15,8 @@ StatusPage {
     busy: starting
     iconName: "cloud-off"
     tone: Theme.Warning
-    title: "my-drive stopped"
-    body: "The part of my-drive that syncs in the background isn't running, so nothing is syncing."
+    title: "Asya Drive stopped"
+    body: "The part of Asya Drive that syncs in the background isn't running, so nothing is syncing."
 
     Button {
         id: startAgain

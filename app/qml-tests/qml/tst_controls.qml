@@ -1,7 +1,7 @@
 // The controls: plain text, keyboard, focus ring, accessibility, light and dark, reduced motion.
 import QtQuick
 import QtTest
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 TestCase {
     id: testCase

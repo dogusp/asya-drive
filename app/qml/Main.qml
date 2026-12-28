@@ -1,7 +1,7 @@
 // The window: the desktop's own frame, one page at a time, picked by what the Rust side knows
 // about the daemon (DESIGN §4, §4.5) and, while it runs, about the accounts (§15).
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Window {
     id: window
@@ -24,7 +24,7 @@ Window {
     // real ones; without them the window shows no more than that it connects.
     property QtObject accounts: null
 
-    title: "my-drive"
+    title: "Asya Drive"
     width: memory?.width ?? Theme.windowWidth
     height: memory?.height ?? Theme.windowHeight
     minimumWidth: Theme.windowMinWidth

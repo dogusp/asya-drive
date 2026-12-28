@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# A KWin (Plasma's compositor) on a virtual output, to run the my-drive window and daemon in,
-# driven by tools/desktop-tests/run.sh. Nothing of my-drive is in the image: the binaries are
+# A KWin (Plasma's compositor) on a virtual output, to run the Asya Drive window and daemon in,
+# driven by tools/desktop-tests/run.sh. Nothing of Asya Drive is in the image: the binaries are
 # mounted read-only when the container runs, so one image serves every build.
 #
 # The Qt runtime is the distribution's, the same one the binaries were built against on a Fedora
@@ -62,10 +62,10 @@ RUN cd /usr/local/src/kwin-launch \
 
 # The Qt the window runs with here. run.sh compares it with the host's, which the binaries were
 # built against, and rebuilds the image when they differ (README: "The images").
-RUN install -d /usr/share/my-drive-desktop-tests \
+RUN install -d /usr/share/asya-drive-desktop-tests \
     && rpm -q --queryformat '%{VERSION}-%{RELEASE}\n' qt6-qtbase | sort -u \
-        > /usr/share/my-drive-desktop-tests/qt6-qtbase.version
+        > /usr/share/asya-drive-desktop-tests/qt6-qtbase.version
 
-# The user the session runs as: nobody runs my-drive as root, and the daemon's checks of
+# The user the session runs as: nobody runs Asya Drive as root, and the daemon's checks of
 # process ownership mean nothing as root.
 RUN useradd --create-home --uid 1000 --user-group tester

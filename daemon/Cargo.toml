@@ -1,6 +1,6 @@
 [package]
-name = "my-drived"
-description = "The my-drive daemon: runs the sync engine and serves it over D-Bus"
+name = "asya-drived"
+description = "The Asya Drive daemon: runs the sync engine and serves it over D-Bus"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,21 +10,21 @@ authors.workspace = true
 publish.workspace = true
 
 [lib]
-name = "my_drived"
+name = "asya_drived"
 path = "src/lib.rs"
 
 [[bin]]
-name = "my-drived"
+name = "asya-drived"
 path = "src/main.rs"
 
 [dependencies]
 # The core behind the interface, and what it runs on: the password store, the browser, Microsoft.
-my-drive-core.workspace = true
-my-drive-desktop.workspace = true
-my-drive-ipc.workspace = true
-my-drive-log.workspace = true
-my-drive-onedrive.workspace = true
-my-drive-secrets.workspace = true
+asya-drive-core.workspace = true
+asya-drive-desktop.workspace = true
+asya-drive-ipc.workspace = true
+asya-drive-log.workspace = true
+asya-drive-onedrive.workspace = true
+asya-drive-secrets.workspace = true
 # The stream of callers leaving the bus.
 futures-util.workspace = true
 rustix.workspace = true
@@ -36,8 +36,8 @@ zbus = { workspace = true, features = ["tracing"] }
 
 [dev-dependencies]
 # `CallerPolicy::trusting`: the in-process tests run as their own test binary.
-my-drive-ipc = { workspace = true, features = ["test-support"] }
-my-drive-test-bus.workspace = true
+asya-drive-ipc = { workspace = true, features = ["test-support"] }
+asya-drive-test-bus.workspace = true
 proptest.workspace = true
 rustix = { workspace = true, features = ["process"] }
 tempfile.workspace = true

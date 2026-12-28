@@ -75,10 +75,10 @@ impl Menu {
             kind: Kind::Command(self::label(label), command),
         };
         let mut items = vec![
-            heading(HEADER, &"my-drive".into()),
+            heading(HEADER, &"Asya Drive".into()),
             heading(SUMMARY, &state.summary),
             separator(FIRST_SEPARATOR),
-            command(OPEN, &"Open my-drive".into(), TrayCommand::OpenWindow),
+            command(OPEN, &"Open Asya Drive".into(), TrayCommand::OpenWindow),
             if state.paused {
                 command(RESUME, &"Resume syncing".into(), TrayCommand::Resume)
             } else {
@@ -99,7 +99,7 @@ impl Menu {
         if state.folders.len() > MOST_FOLDERS {
             items.push(command(
                 MORE_FOLDERS,
-                &"More folders in my-drive…".into(),
+                &"More folders in Asya Drive…".into(),
                 TrayCommand::OpenWindow,
             ));
         }
@@ -246,10 +246,10 @@ mod tests {
         assert_eq!(
             labels(&menu),
             [
-                "(my-drive)",
+                "(Asya Drive)",
                 "(Up to date)",
                 "-",
-                "Open my-drive",
+                "Open Asya Drive",
                 "Pause syncing",
                 "Open \u{2068}Drive__a\u{2069} folder",
                 "-",

@@ -4,7 +4,7 @@
 
 #include <QtQuickTest/quicktest.h>
 
-#include "my-drive-qml-tests/setup.h"
+#include "asya-drive-qml-tests/setup.h"
 
 #include <string>
 #include <vector>

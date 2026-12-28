@@ -1,6 +1,6 @@
 //! A home folder of a test's own with a sync root and a trash in it.
 //!
-//! It is made in cargo's folder for tests, or in `MY_DRIVE_LOCAL_TEST_DIR`: that is how
+//! It is made in cargo's folder for tests, or in `ASYA_DRIVE_LOCAL_TEST_DIR`: that is how
 //! `tools/local-tests/run.sh` runs the same tests on one file system after another.
 
 #![allow(
@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use my_drive_local::*;
+use asya_drive_local::*;
 use tempfile::TempDir;
 
 pub struct World {
@@ -32,7 +32,7 @@ pub struct World {
 
 /// Where the tests make their folders.
 pub fn base() -> PathBuf {
-    std::env::var_os("MY_DRIVE_LOCAL_TEST_DIR")
+    std::env::var_os("ASYA_DRIVE_LOCAL_TEST_DIR")
         .map_or_else(|| env!("CARGO_TARGET_TMPDIR").into(), PathBuf::from)
 }
 
@@ -136,9 +136,9 @@ impl World {
                     .display()
                     .to_string()
             })
-            .filter(|name| name != ".my-drive-root")
+            .filter(|name| name != ".asya-drive-root")
             .map(|name| {
-                if name.contains(".my-drive-tmp-") {
+                if name.contains(".asya-drive-tmp-") {
                     "<temporary>".to_owned()
                 } else {
                     name
@@ -380,8 +380,8 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Does `action` as another program would, from a hook: when it has to wait for what my-drive is
-/// doing (a lease), my-drive goes on, and [`at_steps`] waits for its end.
+/// Does `action` as another program would, from a hook: when it has to wait for what Asya Drive is
+/// doing (a lease), Asya Drive goes on, and [`at_steps`] waits for its end.
 pub fn another_program(action: impl FnOnce() + Send + 'static) {
     let program = std::thread::spawn(action);
     for _ in 0..50 {

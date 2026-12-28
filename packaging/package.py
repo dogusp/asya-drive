@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Versions and sources of my-drive's packages.
+"""Versions and sources of Asya Drive's packages.
 
 The version has one source, `[workspace.package] version` in Cargo.toml. Everything that repeats it
 is either rendered from it here (the .rpm and .deb versions, the source archives' names) or checked
@@ -38,10 +38,10 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_ID = "io.github.dogusp.MyDrive"
-MAINTAINER = "The my-drive contributors <dogusp@users.noreply.github.com>"
+APP_ID = "io.github.dogusp.AsyaDrive"
+MAINTAINER = "The Asya Drive contributors <dogusp@users.noreply.github.com>"
 METAINFO = f"packaging/metainfo/{APP_ID}.metainfo.xml"
-RELEASES = "https://github.com/dogusp/my-drive/releases/download"
+RELEASES = "https://github.com/dogusp/asya-drive/releases/download"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.]+))?")
 # The systems a .deb is built for: the suffix of its version and the release's code name. Each one
@@ -190,12 +190,12 @@ def check(root: Path, tag: str | None = None) -> list[str]:
         elif not re.search(rf"^ {re.escape(package)},$", control, re.MULTILINE):
             problems.append(f"packaging/debian/control: {package} is missing (import {module})")
 
-    spec = (root / "packaging/rpm/my-drive.spec").read_text()
+    spec = (root / "packaging/rpm/asya-drive.spec").read_text()
     stated = re.search(r"^License:\s*(.+)$", spec, re.MULTILINE)
     stated_set = set(stated.group(1).split(" AND ")) if stated else set()
     expected = linked_licences((root / "THIRD-PARTY-LICENSES").read_text()) | {"GPL-3.0-or-later"}
     if stated_set != expected:
-        problems.append("packaging/rpm/my-drive.spec: License must name exactly "
+        problems.append("packaging/rpm/asya-drive.spec: License must name exactly "
                         + " AND ".join(sorted(expected)))
     return problems
 
@@ -329,9 +329,9 @@ def sources(root: Path, target: Path, revision: str) -> None:
         if problems:
             raise PackageError("\n".join(problems))
         version = workspace_version(tree)
-        source = f"my-drive-{version}.tar.xz"
-        vendor = f"my-drive-{version}-vendor.tar.xz"
-        write_archive(tree, f"my-drive-{version}", out / source, epoch)
+        source = f"asya-drive-{version}.tar.xz"
+        vendor = f"asya-drive-{version}-vendor.tar.xz"
+        write_archive(tree, f"asya-drive-{version}", out / source, epoch)
         subprocess.run(["cargo", "vendor", "--locked", "--versioned-dirs", "--quiet",
                         str(Path(scratch) / "vendor")],
                        cwd=tree, check=True, stdout=subprocess.DEVNULL)
@@ -347,8 +347,8 @@ def sources(root: Path, target: Path, revision: str) -> None:
             "SOURCE_SHA256": hashlib.sha256((out / source).read_bytes()).hexdigest(),
         }
         packaging = tree / "packaging"
-        (out / "my-drive.spec").write_text(
-            render((packaging / "rpm/my-drive.spec").read_text(), values, "my-drive.spec"))
+        (out / "asya-drive.spec").write_text(
+            render((packaging / "rpm/asya-drive.spec").read_text(), values, "asya-drive.spec"))
         for system, codename in DEB_SYSTEMS.items():
             folder = out / f"debian-{system}"
             shutil.copytree(packaging / "debian", folder)
@@ -373,11 +373,11 @@ def sources(root: Path, target: Path, revision: str) -> None:
         (out / "SOURCE_DATE_EPOCH").write_text(f"{epoch}\n")
         (out / "VERSION").write_text(f"{version}\n")
         out.rename(target)
-    print(f"sources of my-drive {version} from {commit[:12]} in {target}")
+    print(f"sources of Asya Drive {version} from {commit[:12]} in {target}")
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Versions and sources of my-drive's packages.")
+    parser = argparse.ArgumentParser(description="Versions and sources of Asya Drive's packages.")
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("check")
     command.add_argument("--tag")
@@ -399,7 +399,7 @@ def main(argv: list[str]) -> int:
                 print(problem, file=sys.stderr)
             if problems:
                 return 1
-            print(f"my-drive {workspace_version(ROOT)}: everything agrees")
+            print(f"Asya Drive {workspace_version(ROOT)}: everything agrees")
         elif options.command == "version":
             version = workspace_version(ROOT)
             print(version if options.format == "semver" else native_version(version))

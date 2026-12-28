@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The my-drive sync daemon, a systemd user unit (docs/ARCHITECTURE.md §4, §8, §12).
+# The Asya Drive sync daemon, a systemd user unit (docs/ARCHITECTURE.md §4, §8, §12).
 #
-# Native packages install this file as /usr/lib/systemd/user/my-drived.service. The same unit
+# Native packages install this file as /usr/lib/systemd/user/asya-drived.service. The same unit
 # runs whether the daemon starts at login (enabled from the app's settings, which links it into
 # default.target.wants) or is started by D-Bus activation when the window or the CLI needs it
-# (the activation file names SystemdService=my-drived.service). The Flatpak does not use it: there
+# (the activation file names SystemdService=asya-drived.service). The Flatpak does not use it: there
 # the Background portal starts the daemon.
 
 [Unit]
-Description=my-drive cloud drive sync daemon
-Documentation=https://github.com/dogusp/my-drive
+Description=Asya Drive cloud drive sync daemon
+Documentation=https://github.com/dogusp/asya-drive
 # Restart rate limit: more than 5 starts within 10 minutes means the daemon cannot run (a broken
 # installation, a corrupt state database); the unit then stays failed instead of looping forever,
-# and the window or `systemctl --user status my-drived` shows why. `systemctl --user reset-failed
-# my-drived` clears it.
+# and the window or `systemctl --user status asya-drived` shows why. `systemctl --user reset-failed
+# asya-drived` clears it.
 StartLimitIntervalSec=10min
 StartLimitBurst=5
 # No ordering on the network: network-online.target is a system target a user unit cannot wait
@@ -24,8 +24,8 @@ StartLimitBurst=5
 # The daemon is ready once it owns its well-known name on the session bus. Type=dbus also adds
 # Requires= and After= on dbus.socket.
 Type=dbus
-BusName=io.github.dogusp.MyDrive.Daemon
-ExecStart=/usr/bin/my-drived
+BusName=io.github.dogusp.AsyaDrive.Daemon
+ExecStart=/usr/bin/asya-drived
 
 # Restart after a crash or an error exit, never after a clean stop. The delay grows from 5 seconds
 # to 2 minutes over four steps, so a failure that persists does not hammer the provider or the
@@ -33,9 +33,9 @@ ExecStart=/usr/bin/my-drived
 # (RestartSteps= and RestartMaxDelaySec= need systemd 254; older versions warn and use a fixed
 # 5 seconds.)
 Restart=on-failure
-# Except for the exits a restart cannot fix: 3 means another my-drived already owns the bus name
+# Except for the exits a restart cannot fix: 3 means another asya-drived already owns the bus name
 # (one daemon per user, ARCHITECTURE §4), 2 a usage error in the command line, 4 an account file
-# written by a newer my-drive, which this one never overwrites. They leave the unit failed at
+# written by a newer Asya Drive, which this one never overwrites. They leave the unit failed at
 # once, with the daemon's message in the journal.
 RestartPreventExitStatus=2 3 4
 RestartSec=5s

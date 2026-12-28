@@ -15,20 +15,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{
-    Account, Daemon, DeltaReply, ItemReply, QuotaAnswer, Unwritable, World, caller, deleted,
-    eventually, file, folder, root,
-};
-use my_drive_core::Core;
-use my_drive_ipc::{
+use asya_drive_core::Core;
+use asya_drive_ipc::{
     Backend as _, DaemonError, Event,
     types::{
         FindResult, FolderContents, FolderTreeStatus, FolderTreeSummary, Page, RemoteFolderPage,
         SignOutResult, SignOutStep, TreeNotice, TreeProblem, UnusableReason, WhenStoreUnreachable,
     },
 };
-use my_drive_state::{AccountKey, DriveId, Error as StateError, Fate, ItemId, OpenEvent, Store};
-use my_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use asya_drive_state::{AccountKey, DriveId, Error as StateError, Fate, ItemId, OpenEvent, Store};
+use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use common::{
+    Account, Daemon, DeltaReply, ItemReply, QuotaAnswer, Unwritable, World, caller, deleted,
+    eventually, file, folder, root,
+};
 
 async fn world() -> World {
     World::new(Some(KeyringState::Unlocked)).await
@@ -298,7 +298,7 @@ fn asked_about(world: &World) -> Vec<String> {
 
 /// A world with the small drive read whole, that looks for changes all the time once
 /// `changes` are put in.
-async fn read_drive(timing: impl FnOnce(&mut my_drive_core::Timing)) -> (World, Daemon, String) {
+async fn read_drive(timing: impl FnOnce(&mut asya_drive_core::Timing)) -> (World, Daemon, String) {
     let mut world = world().await;
     world.timing.changes = Duration::from_millis(100);
     timing(&mut world.timing);
@@ -610,7 +610,7 @@ async fn a_restart_goes_on_from_the_last_page() {
     assert_eq!(top.contents, None);
     assert_eq!(top.subfolders[0].contents, None);
     let summary = core.folder_tree_summary(id.clone()).await.unwrap();
-    assert_eq!(summary, my_drive_ipc::types::FolderTreeSummary::default());
+    assert_eq!(summary, asya_drive_ipc::types::FolderTreeSummary::default());
     let stopping = Instant::now();
     daemon.stop().await;
     assert!(stopping.elapsed() < Duration::from_secs(4), "{stopping:?}");
@@ -1185,7 +1185,7 @@ async fn a_database_that_is_not_the_accounts_own_is_reported() {
                 std::fs::write(&path, vec![b'x'; 8192]).unwrap();
             }),
         ),
-        // Sound for SQLite, but with an id in it that my-drive would refuse to read.
+        // Sound for SQLite, but with an id in it that Asya Drive would refuse to read.
         (
             TreeNotice::Replaced,
             Box::new(|| {
@@ -1240,7 +1240,7 @@ async fn a_database_that_is_not_the_accounts_own_is_reported() {
     }
 }
 
-/// A database of a newer my-drive is left as it is, and the account works without it.
+/// A database of a newer Asya Drive is left as it is, and the account works without it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_newer_database_is_left_alone() {
     let world = world().await;

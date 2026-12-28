@@ -1,9 +1,9 @@
-//! my-drive's sync engine (ARCHITECTURE §6, "The engine"): keeps one local folder in step with one
+//! Asya Drive's sync engine (ARCHITECTURE §6, "The engine"): keeps one local folder in step with one
 //! drive. For now it only downloads.
 //!
 //! [`Engine::start`] runs it on a thread of its own. It reads the drive's tree and the base from
-//! the state database (`my-drive-state`), the folder through `my-drive-local`, lets
-//! `my-drive-sync` plan, and runs the plan step by step, so that a crash at any point leaves each
+//! the state database (`asya-drive-state`), the folder through `asya-drive-local`, lets
+//! `asya-drive-sync` plan, and runs the plan step by step, so that a crash at any point leaves each
 //! file in its old or its new state.
 //!
 //! # For the daemon
@@ -42,14 +42,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub use asya_drive_local::Trash;
+pub use asya_drive_sync::Limits;
 pub use convert::{kept_identity, kept_mark};
 pub use database::{Database, FeedTurn};
 pub use drive::{Drive, DriveError, FetchError, Fetched, OneDrive, Wanted};
 pub use engine::{Engine, StartError};
 pub use issues::{Group, Issue};
 pub use journal::JournalError;
-pub use my_drive_local::Trash;
-pub use my_drive_sync::Limits;
 pub use view::{
     Activity, Answered, Done, FolderProblem, Phase, State, Stop, StopFile, StopReason, Transfer,
     TrashTrouble, Verdict, View, Waiting,

@@ -1,11 +1,11 @@
 //! How long a plan takes and how much memory it needs with very many items. Run on purpose:
-//! `MY_DRIVE_SYNC_LARGE=500000 cargo test --release -p my-drive-sync --test large -- --nocapture`
+//! `ASYA_DRIVE_SYNC_LARGE=500000 cargo test --release -p asya-drive-sync --test large -- --nocapture`
 
 #![allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 
 use std::time::Instant;
 
-use my_drive_sync::{
+use asya_drive_sync::{
     Base, BaseItem, Binding, Existence, Hash, Identity, Kind, Limits, LocalFacts, LocalHash,
     LocalItem, LocalKind, LocalRef, LocalTree, Mode, NameRules, Options, RemoteId, RemoteItem,
     RemoteKind, RemoteTree, Timestamp, plan,
@@ -163,7 +163,7 @@ fn memory() -> (u64, u64) {
 
 #[test]
 fn plans_with_very_many_items() {
-    let Ok(count) = std::env::var("MY_DRIVE_SYNC_LARGE") else {
+    let Ok(count) = std::env::var("ASYA_DRIVE_SYNC_LARGE") else {
         return;
     };
     let count: usize = count.parse().unwrap();

@@ -1,8 +1,8 @@
-# The fuzz target of my-drive-state (`cargo fuzz`, nightly). Its own workspace, outside the
+# The fuzz target of asya-drive-state (`cargo fuzz`, nightly). Its own workspace, outside the
 # project's: `cargo test --workspace` never builds it, and libfuzzer-sys never enters the
 # dependency graph that cargo-deny and THIRD-PARTY-LICENSES cover. How to run it: README.md.
 [package]
-name = "my-drive-state-fuzz"
+name = "asya-drive-state-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
@@ -16,7 +16,7 @@ members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-my-drive-state = { path = "..", features = ["fuzzing"] }
+asya-drive-state = { path = "..", features = ["fuzzing"] }
 
 [[bin]]
 name = "delta_sequence"

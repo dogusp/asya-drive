@@ -1,4 +1,4 @@
-//! my-drive's sync planner (ARCHITECTURE §6): pure code that compares the base, the remote tree
+//! Asya Drive's sync planner (ARCHITECTURE §6): pure code that compares the base, the remote tree
 //! and the local tree, and gives a [`Plan`]. It reads and changes nothing itself.
 //!
 //! # How a plan is made

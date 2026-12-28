@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use my_drive_secrets::{Availability, Error as StoreError, StoreChanges};
+use asya_drive_secrets::{Availability, Error as StoreError, StoreChanges};
 use tokio::sync::watch;
 
 use crate::shared::Shared;

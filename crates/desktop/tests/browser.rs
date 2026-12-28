@@ -17,10 +17,10 @@ use std::{
     time::Duration,
 };
 
-use my_drive_desktop::{
+use asya_drive_desktop::{
     Browser, FallbackFailure, Launcher, NotOpened, Opened, PortalFailure, SignInAddress,
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant, fdo, interface, message::Header};
 
 const ADDRESS: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=c&state=s&code_challenge=x";
@@ -499,7 +499,7 @@ async fn serve_manager_as(bus: &TestBus, old: bool) -> (Connection, Arc<Mutex<Ma
 }
 
 /// A stand-in for `xdg-open`: a shell script (run as an argument of `/bin/sh`, see
-/// `my_drive_test_bus::Builder::activatable_with` for why) that writes its arguments to a file
+/// `asya_drive_test_bus::Builder::activatable_with` for why) that writes its arguments to a file
 /// and then runs `then`.
 struct FakeXdgOpen {
     dir: tempfile::TempDir,
@@ -588,7 +588,7 @@ async fn the_portal_opens_the_address() {
     assert_eq!(parent, "");
     assert_eq!(uri, ADDRESS);
     let token = String::try_from(options["handle_token"].try_clone().unwrap()).unwrap();
-    assert!(token.starts_with("my_drive_"), "{token}");
+    assert!(token.starts_with("asya_drive_"), "{token}");
     assert!(!bool::try_from(options["ask"].try_clone().unwrap()).unwrap());
     assert!(!xdg_open.ran());
 }
@@ -645,7 +645,7 @@ async fn a_failing_portal_falls_back_to_xdg_open_in_its_own_unit() {
     let unit = &log.units[0];
     assert!(
         unit.name
-            .starts_with("app-io.github.dogusp.MyDrive-xdg\\x2dopen@")
+            .starts_with("app-io.github.dogusp.AsyaDrive-xdg\\x2dopen@")
             && unit.name.ends_with(".service"),
         "{}",
         unit.name

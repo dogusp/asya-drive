@@ -1,4 +1,4 @@
 version=4
 opts="searchmode=plain,uversionmangle=s/-/~/" \
- https://api.github.com/repos/dogusp/my-drive/releases \
- https://github.com/dogusp/my-drive/releases/download/v[\d.]+/my-drive-([\d.]+)\.tar\.xz
+ https://api.github.com/repos/dogusp/asya-drive/releases \
+ https://github.com/dogusp/asya-drive/releases/download/v[\d.]+/asya-drive-([\d.]+)\.tar\.xz

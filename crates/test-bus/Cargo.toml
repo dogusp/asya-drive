@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-test-bus"
-description = "A private D-Bus session bus for my-drive's tests"
+name = "asya-drive-test-bus"
+description = "A private D-Bus session bus for Asya Drive's tests"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

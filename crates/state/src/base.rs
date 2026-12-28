@@ -104,7 +104,7 @@ impl Side {
     }
 }
 
-/// A name my-drive itself gave an item for a moment, to let two items swap names. It is written
+/// A name Asya Drive itself gave an item for a moment, to let two items swap names. It is written
 /// down before the renaming and removed with the next recorded position, so after a crash the
 /// name is not taken for the user's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,7 +169,7 @@ pub struct BaseItem {
     pub local_hash: Option<String>,
     /// A name given for a moment, when a plan was cut short in the middle of a swap.
     pub interim: Option<Interim>,
-    /// The side my-drive itself began to delete it on, written down before it does: after a crash
+    /// The side Asya Drive itself began to delete it on, written down before it does: after a crash
     /// in between, its absence there is our own doing.
     pub removing: Option<Side>,
 }
@@ -212,13 +212,13 @@ pub struct BaseUpdate {
     pub facts: Option<BaseFacts>,
     /// The items that are gone on both sides.
     pub remove: Vec<ItemId>,
-    /// Set when my-drive itself deleted what `remove` names: where and when. The files among them
+    /// Set when Asya Drive itself deleted what `remove` names: where and when. The files among them
     /// are counted with it ([`Store::recent_deletions`]). Not set for a deletion that the user was
     /// asked about and agreed to, which would only make the next stop come sooner.
     pub deleted: Option<Deleted>,
 }
 
-/// A deletion by my-drive.
+/// A deletion by Asya Drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Deleted {
     /// Where it deleted.
@@ -821,7 +821,7 @@ impl Store {
         })
     }
 
-    /// Writes down that my-drive is about to delete `ids` on `side`, before it does; with `None`,
+    /// Writes down that Asya Drive is about to delete `ids` on `side`, before it does; with `None`,
     /// that it did not. All of them or none. An id the base does not have is passed over.
     ///
     /// # Errors
@@ -935,7 +935,7 @@ impl Store {
         })
     }
 
-    /// How many files my-drive deleted on `side` since `since` (seconds since 1970), without those
+    /// How many files Asya Drive deleted on `side` since `since` (seconds since 1970), without those
     /// before the last [`clear_deletions`](Self::clear_deletions). What a clock that was put back
     /// since then leaves in the future counts too; one that was put forward looks like time that
     /// has passed.
@@ -1282,7 +1282,7 @@ mod tests {
             let mut halfway = a.clone();
             halfway.interim = Some(Interim {
                 side,
-                name: ".my-drive-tmp-1".to_owned(),
+                name: ".asya-drive-tmp-1".to_owned(),
                 identity: (side == Side::Local).then(|| identity(u64::MAX, Some(3))),
             });
             halfway.removing = Some(removing);

@@ -18,13 +18,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     AccountIdentity, AccountKind, BUILTIN_CLIENT_ID, BrowserSignIn, ClientId, DriveType,
     IdentityParts, OAuthClient, PERSONAL_ACCOUNTS_TENANT, RefreshToken, Session, TenantId,
     TestEndpoints,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -225,7 +225,7 @@ impl FakeMicrosoft {
     pub async fn signed_in_session_with(&self, answer: &str) -> (Session, Rotations) {
         let attempt = self
             .oauth
-            .start_browser_sign_in(&my_drive_onedrive::BrowserSignInOptions::default())
+            .start_browser_sign_in(&asya_drive_onedrive::BrowserSignInOptions::default())
             .await
             .unwrap();
         let request = AuthorizeRequest::from(&attempt);

@@ -1,4 +1,4 @@
-//! `my-drive-cli`: the my-drive command line, a client of the daemon like the window, for
+//! `asya-drive-cli`: the Asya Drive command line, a client of the daemon like the window, for
 //! terminals, scripts and machines without a desktop (ARCHITECTURE §4). It holds no state and
 //! reads nothing but the daemon's answers.
 //!
@@ -24,14 +24,14 @@ fn main() -> ExitCode {
         Ok(command) => command,
         Err(problem) => {
             complain(&format!(
-                "{problem}\nTry `my-drive-cli --help` for more information."
+                "{problem}\nTry `asya-drive-cli --help` for more information."
             ));
             return Status::Usage.into();
         }
     };
     let text = match &command {
         Command::Help => Some(arguments::help()),
-        Command::Version => Some(format!("my-drive-cli {}\n", env!("CARGO_PKG_VERSION"))),
+        Command::Version => Some(format!("asya-drive-cli {}\n", env!("CARGO_PKG_VERSION"))),
         Command::Accounts { .. } | Command::Folders(_) => None,
     };
     let result = match text {
@@ -54,8 +54,8 @@ fn main() -> ExitCode {
 
 /// Runs a command that asks the daemon.
 fn ask(command: &Command) -> Result<(), Failure> {
-    if std::env::var_os(my_drive_log::ENV_VAR).is_some()
-        && let Err(problem) = my_drive_log::init(my_drive_log::Options::default())
+    if std::env::var_os(asya_drive_log::ENV_VAR).is_some()
+        && let Err(problem) = asya_drive_log::init(asya_drive_log::Options::default())
     {
         // Only when something set a logger before; the command works without one.
         complain(&problem.to_string());
@@ -70,5 +70,5 @@ fn ask(command: &Command) -> Result<(), Failure> {
 /// Writes `text` to standard error, under the program's name.
 fn complain(text: &str) {
     // Nothing useful is left to do if standard error is closed.
-    let _ = writeln!(io::stderr().lock(), "my-drive-cli: {text}");
+    let _ = writeln!(io::stderr().lock(), "asya-drive-cli: {text}");
 }

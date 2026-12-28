@@ -16,11 +16,11 @@ use std::{
     time::Duration,
 };
 
-use my_drive_desktop::{
+use asya_drive_desktop::{
     Availability, Unavailable,
     sleep::{SleepEvent, SleepMonitor},
 };
-use my_drive_test_bus::TestBus;
+use asya_drive_test_bus::TestBus;
 use support::{Answer, Fake, next, refuse, reply, settle, until};
 use tokio::sync::mpsc::Receiver;
 use zbus::Connection;
@@ -104,7 +104,7 @@ async fn sleep_waits_only_while_something_is_held() {
         calls[0].body().deserialize().unwrap();
     assert_eq!(
         (what.as_str(), who.as_str(), mode.as_str()),
-        ("sleep", "my-drive", "delay")
+        ("sleep", "Asya Drive", "delay")
     );
     drop(one);
     settle().await;

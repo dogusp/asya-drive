@@ -46,7 +46,7 @@ impl StatusNotifierItem {
 
     #[zbus(property(emits_changed_signal = "const"))]
     fn title(&self) -> &'static str {
-        "my-drive"
+        "Asya Drive"
     }
 
     #[zbus(property(emits_changed_signal = "false"))]
@@ -117,7 +117,7 @@ impl StatusNotifierItem {
         (
             shown.state.icon.name().to_owned(),
             Vec::new(),
-            "my-drive".to_owned(),
+            "Asya Drive".to_owned(),
             summary,
         )
     }

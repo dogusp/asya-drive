@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Runs the my-drive window and daemon on GNOME and on KDE Plasma's KWin, each in a throw-away
+# Runs the Asya Drive window and daemon on GNOME and on KDE Plasma's KWin, each in a throw-away
 # rootless podman container, and drives them with real key events through the compositor; checks
 # the window's X11 path under Xvfb and Openbox in a third; and checks the packaged systemd user
 # unit under systemd and dbus-broker in a fourth. Never touches
@@ -16,7 +16,7 @@
 #   --desktop      gnome, kde, x11 (Xvfb and Openbox: the window's X11 path), systemd (the
 #                  packaged user unit under systemd and dbus-broker, window offscreen) or all
 #                  (default)
-#   --bin          the folder holding my-drive and my-drived (default: target/debug)
+#   --bin          the folder holding Asya Drive and asya-drived (default: target/debug)
 #   --out          where screenshots, logs and results.json go (default: a new folder under
 #                  ${TMPDIR:-/tmp})
 #   --render-node  the GPU render node KWin draws with (default: the first /dev/dri/renderD*
@@ -33,7 +33,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 fedora_release=45
 # Where each image records what it was built with (the Containerfiles write it).
-image_data=/usr/share/my-drive-desktop-tests
+image_data=/usr/share/asya-drive-desktop-tests
 # The longest a container may live, in seconds, before podman kills it (README: "Containers"):
 # a passing run takes about a minute, one whose checks time out a few.
 container_timeout=600
@@ -101,19 +101,19 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-for binary in my-drive my-drived; do
+for binary in asya-drive asya-drived; do
     if [ ! -x "$bin/$binary" ]; then
         die "$bin/$binary is missing; build it first:" \
-            "cargo build -p my-drive -p my-drived --features my-drive/dev-unchecked-daemon --locked"
+            "cargo build -p asya-drive -p asya-drived --features asya-drive/dev-unchecked-daemon --locked"
     fi
 done
 for desktop in "${desktops[@]}"; do
-    if [ "$desktop" = systemd ] && [ ! -x "$bin/my-drive-cli" ]; then
-        die "$bin/my-drive-cli is missing; build it first: cargo build -p my-drive-cli --locked"
+    if [ "$desktop" = systemd ] && [ ! -x "$bin/asya-drive-cli" ]; then
+        die "$bin/asya-drive-cli is missing; build it first: cargo build -p asya-drive-cli --locked"
     fi
     if [ "$desktop" != systemd ] && [ ! -x "$bin/examples/fake_daemon" ]; then
         die "$bin/examples/fake_daemon is missing; build it first:" \
-            "cargo build -p my-drive --example fake_daemon --locked"
+            "cargo build -p asya-drive --example fake_daemon --locked"
     fi
 done
 no_colon --bin "$bin"
@@ -121,7 +121,7 @@ no_colon "the repository" "$repo"
 [ -z "$out" ] || no_colon --out "$out"
 [ -z "$render_node" ] || no_colon --render-node "$render_node"
 if [ -z "$out" ]; then
-    out=$(mktemp -d "${TMPDIR:-/tmp}/my-drive-desktop-tests.XXXXXX")
+    out=$(mktemp -d "${TMPDIR:-/tmp}/asya-drive-desktop-tests.XXXXXX")
 elif [ -e "$out" ]; then
     [ -d "$out" ] || die "--out: not a folder: $out"
 else
@@ -145,7 +145,7 @@ fi
 # is removed.
 containers=()
 job=
-work=$(mktemp -d "${TMPDIR:-/tmp}/my-drive-desktop-tests-run.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/asya-drive-desktop-tests-run.XXXXXX")
 
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
 cleanup() {
@@ -207,7 +207,7 @@ build_image() {
 
 # Sets image_qt to the qt6-qtbase version $image recorded when it was built (empty if none).
 read_image_qt() {
-    local name=my-drive-desktop-tests-qt-$desktop-$$
+    local name=asya-drive-desktop-tests-qt-$desktop-$$
     containers+=("$name")
     image_qt=
     if supervise podman run --rm --name "$name" --network=none --timeout 120 "$image" \
@@ -262,7 +262,7 @@ find_render_node() {
 
 status=0
 for desktop in "${desktops[@]}"; do
-    image=localhost/my-drive-desktop-$desktop:$fedora_release
+    image=localhost/asya-drive-desktop-$desktop:$fedora_release
     ensure_image
     devices=()
     caps=()
@@ -297,24 +297,24 @@ for desktop in "${desktops[@]}"; do
         --security-opt label=disable
         "--userns=keep-id:uid=1000,gid=1000"
         --user root
-        --env MY_DRIVE_DESKTOP_TESTS=1
-        --env "MY_DRIVE_IMAGE=$image sha256:$image_id"
-        --env "MY_DRIVE_BASE_IMAGE=$base"
-        --volume "$bin/my-drive:/opt/my-drive/bin/my-drive:ro"
-        --volume "$bin/my-drived:/opt/my-drive/bin/my-drived:ro"
-        --volume "$repo/packaging/dbus/io.github.dogusp.MyDrive.Daemon.service:/opt/my-drive/share/io.github.dogusp.MyDrive.Daemon.service:ro"
-        --volume "$repo/packaging/systemd/my-drived.service:/opt/my-drive/share/my-drived.service:ro"
-        --volume "$repo/packaging/desktop:/opt/my-drive/share/desktop:ro"
-        --volume "$repo/packaging/icons:/opt/my-drive/share/icons:ro"
+        --env ASYA_DRIVE_DESKTOP_TESTS=1
+        --env "ASYA_DRIVE_IMAGE=$image sha256:$image_id"
+        --env "ASYA_DRIVE_BASE_IMAGE=$base"
+        --volume "$bin/asya-drive:/opt/asya-drive/bin/asya-drive:ro"
+        --volume "$bin/asya-drived:/opt/asya-drive/bin/asya-drived:ro"
+        --volume "$repo/packaging/dbus/io.github.dogusp.AsyaDrive.Daemon.service:/opt/asya-drive/share/io.github.dogusp.AsyaDrive.Daemon.service:ro"
+        --volume "$repo/packaging/systemd/asya-drived.service:/opt/asya-drive/share/asya-drived.service:ro"
+        --volume "$repo/packaging/desktop:/opt/asya-drive/share/desktop:ro"
+        --volume "$repo/packaging/icons:/opt/asya-drive/share/icons:ro"
         --volume "$here/scripts:/opt/desktop-tests:ro"
         --volume "$out:/out"
     )
     if [ "$desktop" != systemd ]; then
-        options+=(--volume "$bin/examples/fake_daemon:/opt/my-drive/bin/fake_daemon:ro")
+        options+=(--volume "$bin/examples/fake_daemon:/opt/asya-drive/bin/fake_daemon:ro")
     else
-        options+=(--volume "$bin/my-drive-cli:/opt/my-drive/bin/my-drive-cli:ro")
+        options+=(--volume "$bin/asya-drive-cli:/opt/asya-drive/bin/asya-drive-cli:ro")
     fi
-    name=my-drive-desktop-tests-$desktop-$$
+    name=asya-drive-desktop-tests-$desktop-$$
     containers+=("$name")
     result=0
     if [ "$desktop" = systemd ]; then
@@ -336,9 +336,9 @@ for desktop in "${desktops[@]}"; do
             case "$state" in
                 running | degraded)
                     supervise_logged "$out/$desktop/session.log" \
-                        podman exec --env MY_DRIVE_DESKTOP_TESTS=1 \
-                        --env "MY_DRIVE_IMAGE=$image sha256:$image_id" \
-                        --env "MY_DRIVE_BASE_IMAGE=$base" \
+                        podman exec --env ASYA_DRIVE_DESKTOP_TESTS=1 \
+                        --env "ASYA_DRIVE_IMAGE=$image sha256:$image_id" \
+                        --env "ASYA_DRIVE_BASE_IMAGE=$base" \
                         "$name" python3 -I /opt/desktop-tests/systemd_checks.py "${extra[@]}" ||
                         result=$?
                     ;;

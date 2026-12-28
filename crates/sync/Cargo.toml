@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-sync"
-description = "my-drive's sync planner: compares the base, the remote tree and the local tree, and says what to do, in which order and under which conditions"
+name = "asya-drive-sync"
+description = "Asya Drive's sync planner: compares the base, the remote tree and the local tree, and says what to do, in which order and under which conditions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,7 +19,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 # The crate itself with its simulation, for `tests/`.
-my-drive-sync = { path = ".", features = ["fuzzing"] }
+asya-drive-sync = { path = ".", features = ["fuzzing"] }
 proptest.workspace = true
 
 [lints]

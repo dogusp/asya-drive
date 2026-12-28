@@ -1,7 +1,7 @@
 // Settings › About (DESIGN §9.5, §15.6).
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 ScrollArea {
     id: tab
@@ -19,7 +19,7 @@ ScrollArea {
         Label {
             objectName: "version"
             Layout.fillWidth: true
-            text: "my-drive " + tab.accounts.version
+            text: "Asya Drive " + tab.accounts.version
             textStyle: Theme.Heading
             wrapMode: Text.Wrap
         }

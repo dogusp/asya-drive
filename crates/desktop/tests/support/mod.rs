@@ -16,8 +16,8 @@ use std::{
     time::Duration,
 };
 
+use asya_drive_test_bus::TestBus;
 use futures_util::StreamExt as _;
-use my_drive_test_bus::TestBus;
 use zbus::{
     Connection, MessageStream,
     message::{Message, Type},

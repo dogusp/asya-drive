@@ -11,11 +11,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Account, FakeMicrosoft, WORK_TENANT, fixture, json, tenant, token_fixture};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     AccountKind, BUILTIN_CLIENT_ID, ClientId, DriveType, Error, Graph, OAuthClient, QuotaState,
     RefreshToken, Session, TestEndpoints,
 };
+use common::{Account, FakeMicrosoft, WORK_TENANT, fixture, json, tenant, token_fixture};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, ResponseTemplate};
 

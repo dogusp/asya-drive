@@ -4,7 +4,7 @@ use std::os::fd::AsFd;
 
 use rustix::io::Errno;
 
-/// What a file system is to my-drive.
+/// What a file system is to Asya Drive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     /// It has inodes that stay, birth times, and renames that replace nothing. Whether its id
@@ -15,7 +15,7 @@ pub(crate) enum Kind {
     Volatile,
     /// On another machine, or served by a program: changes made elsewhere are not seen.
     Remote,
-    /// Its inodes or names are not what my-drive needs.
+    /// Its inodes or names are not what Asya Drive needs.
     Unsuitable,
 }
 
@@ -46,7 +46,7 @@ impl FileSystem {
 }
 
 /// By `statfs`'s type (`linux/magic.h` and the file systems' own headers). What is not known to
-/// have all my-drive needs is unsuitable.
+/// have all Asya Drive needs is unsuitable.
 ///
 /// XFS and F2FS fill `f_fsid` with the device number, the others here with (part of) the UUID on
 /// the disk.

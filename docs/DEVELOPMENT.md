@@ -1,6 +1,6 @@
 # Development
 
-my-drive is built and run on Linux only. The owner develops on Fedora.
+Asya Drive is built and run on Linux only. The owner develops on Fedora.
 
 ## Tools
 
@@ -27,12 +27,12 @@ The whole workspace builds with `cargo build`; no CMake is needed.
 ## Everyday commands
 
 ```bash
-cargo run -p my-drived         # the daemon, on your session bus
-MY_DRIVE_DEV_UNCHECKED_DAEMON=1 cargo run -p my-drive --features dev-unchecked-daemon
+cargo run -p asya-drived         # the daemon, on your session bus
+ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1 cargo run -p asya-drive --features dev-unchecked-daemon
                                # the window, using that daemon (see "The owner check" below)
-MY_DRIVE_DEV_UNCHECKED_DAEMON=1 cargo run -p my-drive-cli --features dev-unchecked-daemon -- accounts
-                               # the command line, the same way; the daemon gives folders only to a
-                               # my-drive-cli in its own folder, as both are in target/debug
+ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1 cargo run -p asya-drive-cli --features dev-unchecked-daemon -- accounts
+                               # the command line, the same way; the daemon gives folders only to an
+                               # asya-drive-cli in its own folder, as both are in target/debug
 cargo test --workspace         # all tests, no Qt needed for crates/
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
@@ -45,7 +45,7 @@ assertions. `crates/onedrive`'s test-only features (`test-endpoints`, `fuzzing`)
 CI checks instead (the `deny` job; ARCHITECTURE §4, §5). The one exception is the owner check's
 development bypass, which exists only with debug assertions and its feature together: its test
 runs in debug builds, and its counterpart (the check is never skipped) in release, which the
-Fedora job runs as `cargo test --release -p my-drive-ipc --lib owner`.
+Fedora job runs as `cargo test --release -p asya-drive-ipc --lib owner`.
 
 When a change touches `.github/workflows/`, also run, with `actionlint` and `shellcheck` on the
 path (the CI `packaging` job pins and checks the versions it uses):
@@ -58,9 +58,9 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
 
 ## The daemon at a terminal
 
-- `MY_DRIVE_LOG` says what it logs: a level (`off`, `error`, `warn`, `info`, `debug`, `trace`) or
+- `ASYA_DRIVE_LOG` says what it logs: a level (`off`, `error`, `warn`, `info`, `debug`, `trace`) or
   `tracing` directives; `info` when unset. Directives without a bare level silence every target
-  they do not name: write `info,my_drived=debug`, not `my_drived=debug`. Libraries other than
+  they do not name: write `info,asya_drived=debug`, not `asya_drived=debug`. Libraries other than
   ours log events at `info` and spans at `warn` at most whatever is asked (ARCHITECTURE §12).
   Logs go to standard error, one line per event of at most 16 KiB: the message first, then
   `name="value"` fields, every value quoted and showing at most its first 4 KiB of original
@@ -73,9 +73,9 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
   mark (`Mn`, `Mc`) shows only on a character of its own text, at most three in a row, and is
   escaped where it would attach to the line's own quotes, `=`, separators or an escape. So no
   text can start a line, pass for a field, or draw over what is around it.
-  Under systemd standard error is the journal (`journalctl --user -u my-drived`), and each line
+  Under systemd standard error is the journal (`journalctl --user -u asya-drived`), and each line
   then carries its syslog priority (`<3>` to `<7>`) instead of a timestamp. This set-up lives in
-  `crates/log` (`my-drive-log`), so the window and the command-line tool log the same way.
+  `crates/log` (`asya-drive-log`), so the window and the command-line tool log the same way.
 - When you log, text from outside (file names, server messages, errors) goes into fields, never
   into the format string: `warn!(file = %name, error = %chain(&problem), "cannot read the
   file")`, not `warn!("cannot read {name}: {problem}")`. The message stays a fixed sentence you
@@ -87,44 +87,44 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
 - Exit statuses: `0` stopped normally (`SIGTERM`, `SIGINT`, the end of the session), `1` failed
   (the reason is logged), `2` wrong command line, `3` another daemon already runs in this session.
 - To try it without touching your own session, open a shell on a private bus with
-  `dbus-run-session -- bash`, start `cargo run -p my-drived &` there, and ask it for its version:
+  `dbus-run-session -- bash`, start `cargo run -p asya-drived &` there, and ask it for its version:
 
   ```bash
-  busctl --user get-property io.github.dogusp.MyDrive.Daemon /io/github/dogusp/MyDrive/Daemon io.github.dogusp.MyDrive.Daemon1 Version
+  busctl --user get-property io.github.dogusp.AsyaDrive.Daemon /io/github/dogusp/AsyaDrive/Daemon io.github.dogusp.AsyaDrive.Daemon1 Version
   ```
 
 ## The window at a terminal
 
-- `cargo run -p my-drive` opens the window on your session bus. It starts the daemon through
+- `cargo run -p asya-drive` opens the window on your session bus. It starts the daemon through
   D-Bus activation once, when it opens, and again only when you press **Start again**
   (DESIGN §4.5); every other call is made without activation, so a daemon that stops shows
-  "my-drive stopped" instead of being started behind your back. Activation needs the daemon's
+  "Asya Drive stopped" instead of being started behind your back. Activation needs the daemon's
   service file where your session bus looks for one: before packages exist, either start
-  `cargo run -p my-drived` yourself first, or install a file for your user:
+  `cargo run -p asya-drived` yourself first, or install a file for your user:
 
-  ```ini title=~/.local/share/dbus-1/services/io.github.dogusp.MyDrive.Daemon.service
+  ```ini title=~/.local/share/dbus-1/services/io.github.dogusp.AsyaDrive.Daemon.service
   [D-BUS Service]
-  Name=io.github.dogusp.MyDrive.Daemon
-  Exec=/path/to/my-drive/target/debug/my-drived
+  Name=io.github.dogusp.AsyaDrive.Daemon
+  Exec=/path/to/asya-drive/target/debug/asya-drived
   ```
 
   Without either, the window says the daemon "isn't installed for this session".
 - **The owner check** (ARCHITECTURE §4, "Trusting the name's owner"). The window sends nothing,
   not even a read of the version, to the owner of the daemon's name until systemd says it is the
-  installed `my-drived.service`, from a root-owned unit file in `/usr/lib/systemd/user`,
+  installed `asya-drived.service`, from a root-owned unit file in `/usr/lib/systemd/user`,
   `/usr/local/lib/systemd/user` or `/etc/systemd/user`. A daemon from the build tree, started by
-  hand or by the file above, is not that, so the window shows "my-drive can't trust its background
+  hand or by the file above, is not that, so the window shows "Asya Drive can't trust its background
   service" ("Not our service", DESIGN §4.5). Two ways to work with it:
   - **A development build that skips the check.** Build the window with the cargo feature
     `dev-unchecked-daemon` (debug builds only: with debug assertions off, the feature adds
-    nothing) and start it with `MY_DRIVE_DEV_UNCHECKED_DAEMON=1` (exactly `1`): it skips the
+    nothing) and start it with `ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1` (exactly `1`): it skips the
     check, says so in its log at `warn`, and uses whoever owns the name. Any other build has no
     such code and ignores the variable (it logs that it did). Set it only on the command line you
     start the window with, never in your session's environment.
 
     ```bash
-    cargo run -p my-drived &
-    MY_DRIVE_DEV_UNCHECKED_DAEMON=1 cargo run -p my-drive --features dev-unchecked-daemon
+    cargo run -p asya-drived &
+    ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1 cargo run -p asya-drive --features dev-unchecked-daemon
     ```
 
   - **The real check, against the build tree.** This is a development-only setup: it makes your
@@ -133,20 +133,20 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
     activation file naming it, then reload:
 
     ```bash
-    sed 's|^ExecStart=.*|ExecStart=/path/to/my-drive/target/debug/my-drived|' packaging/systemd/my-drived.service \
-        | sudo install -D -m 0644 -o root -g root /dev/stdin /usr/local/lib/systemd/user/my-drived.service
+    sed 's|^ExecStart=.*|ExecStart=/path/to/asya-drive/target/debug/asya-drived|' packaging/systemd/asya-drived.service \
+        | sudo install -D -m 0644 -o root -g root /dev/stdin /usr/local/lib/systemd/user/asya-drived.service
     systemctl --user daemon-reload
     ```
 
-    with `SystemdService=my-drived.service` in the activation file (the packaged one,
+    with `SystemdService=asya-drived.service` in the activation file (the packaged one,
     `packaging/dbus/`, with its `Exec=` pointing at the build). Only the unit file has to be
     root's: the check judges the unit's files, not the program its `ExecStart=` names
     (ARCHITECTURE §4, "Out of scope"), which is what makes this work, and also why it must not
     stay. A drop-in in `~/.config/systemd/user/` is refused; put one in
-    `/etc/systemd/user/my-drived.service.d/` instead. To remove it all:
+    `/etc/systemd/user/asya-drived.service.d/` instead. To remove it all:
 
     ```bash
-    sudo rm /usr/local/lib/systemd/user/my-drived.service
+    sudo rm /usr/local/lib/systemd/user/asya-drived.service
     systemctl --user daemon-reload
     ```
 
@@ -156,16 +156,16 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
   (its README lists them); the GNOME and KDE containers have no systemd user manager, so their
   windows run with the development build and variable, and one scenario without the variable
   shows the page. Build the programs it runs with
-  `cargo build -p my-drive -p my-drived --features my-drive/dev-unchecked-daemon` and
-  `cargo build -p my-drive-cli`.
+  `cargo build -p asya-drive -p asya-drived --features asya-drive/dev-unchecked-daemon` and
+  `cargo build -p asya-drive-cli`.
 - To keep the window and its daemon off your session bus, run both inside
   `dbus-run-session -- bash` as for the daemon above. On a private bus there is no Settings
   portal, so the window follows Qt's platform theme for light and dark instead of the portal.
-- `MY_DRIVE_LOG` works as for the daemon: the window logs through the same crate,
-  `my_drive_log`, so each event is one escaped line of bounded length. Qt's own messages (its
+- `ASYA_DRIVE_LOG` works as for the daemon: the window logs through the same crate,
+  `asya_drive_log`, so each event is one escaped line of bounded length. Qt's own messages (its
   warnings, QML's `console` and errors) go to the same log with the target `qt`
   (`app/cpp/qt_messages.cpp`); like every crate not ours, they are capped at `info`, so
-  `MY_DRIVE_LOG=debug` does not bring Qt's debug output. Messages from QML code quote what the
+  `ASYA_DRIVE_LOG=debug` does not bring Qt's debug output. Messages from QML code quote what the
   views hold, so they are not written in full: the categories `qml` and `js` (QML's `console`)
   are logged at debug and so never written, and any other message that names the QML file it
   comes from (binding and type errors, which Qt 6.12 reports in the category `default`) is
@@ -175,23 +175,23 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
   "Argument missing" does).
 - The window keeps none of Qt's disk caches, as defence in depth (`app/cpp/disk_caches.h` says
   why): it sets `QT_DISABLE_SHADER_DISK_CACHE` and `QML_DISABLE_DISK_CACHE` for itself, and makes
-  its cache folder, `$XDG_CACHE_HOME/my-drive`, private (0700) before Qt starts, refusing a
+  its cache folder, `$XDG_CACHE_HOME/asya-drive`, private (0700) before Qt starts, refusing a
   symbolic link or another user's folder there; a missing cache home is made 0700 too, as the XDG
   base directory rules ask (`app/src/cache.rs`).
-- One window per session (DESIGN §4.1): a second `my-drive` on the same session bus checks that
+- One window per session (DESIGN §4.1): a second `asya-drive` on the same session bus checks that
   the holder of the name is this same program, asks it to show itself and exits 0 (its log says
   "the window that is already open was asked to show itself"); the open one logs "another start
   asked to show the window" (the first of a burst at info, each at debug). A program built
   elsewhere (another `target/` folder, an installed package) is not "this same program": a
   second start from another build opens its own window and logs that the name is held by a
-  program that is not my-drive's window. Two windows side by side need two session buses
+  program that is not Asya Drive's window. Two windows side by side need two session buses
   (`dbus-run-session`).
 - The window remembers its size and whether it was maximised in
-  `$XDG_STATE_HOME/my-drive/window.toml` (`~/.local/state/my-drive/window.toml`), written when it
+  `$XDG_STATE_HOME/asya-drive/window.toml` (`~/.local/state/asya-drive/window.toml`), written when it
   closes, also on `SIGTERM` and Ctrl+C (`SIGINT`); set `XDG_STATE_HOME` to a scratch folder to
   start from the defaults (`app/src/window_state.rs`). A folder there that its group or others
   may write in is not read until the window rewrites it 0700.
-- A daemon that owns its name but does not answer shows "my-drive isn't answering" with **Try
+- A daemon that owns its name but does not answer shows "Asya Drive isn't answering" with **Try
   again**, which asks again without starting anything. To see it, stop a running daemon with
   `kill -STOP` (and `kill -CONT` it afterwards).
 - The window makes no network requests and loads nothing from outside its own resources
@@ -203,7 +203,7 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
   write to, counts as changeable. A file is judged by its canonical path (a path with `.` or `..`
   segments or a NUL, after percent-decoding, is refused outright); it and every folder between
   the import folder and it must be unchangeable too; and the engine is handed that canonical
-  path. Every other URL becomes `qrc:/io/github/dogusp/MyDrive/refused-by-the-url-guard`, so a
+  path. Every other URL becomes `qrc:/io/github/dogusp/AsyaDrive/refused-by-the-url-guard`, so a
   refused load says so in its warning; and its network access manager refuses every request that
   might get past that. Run as root, the guard does not judge who can change a folder (root owns
   Qt's own); the other rules hold.
@@ -219,14 +219,14 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
 
 ## The QML tests
 
-`app/qml-tests` (`my-drive-qml-tests`) runs the `tst_*.qml` files in `app/qml-tests/qml` with Qt
+`app/qml-tests` (`asya-drive-qml-tests`) runs the `tst_*.qml` files in `app/qml-tests/qml` with Qt
 Quick Test, offscreen, against the window's own QML module: the theme tokens and their WCAG
 contrast in light, dark and high contrast, the controls with mouse and keyboard, every page at
 the smallest window size and at twice the text size, what each page announces to a screen
 reader and when, the whole window with the real link on a private bus where the daemon cannot be
 started, the Settings portal followed live (a fake one, served on the private bus by the runner
 and changed through `TestSupport`, a singleton of the test-only module
-`io.github.dogusp.MyDrive.Testing`), and the engine's guard: images of every kind, a font,
+`io.github.dogusp.AsyaDrive.Testing`), and the engine's guard: images of every kind, a font,
 `XMLHttpRequest`s (one from a `WorkerScript`), a remote component and a remote import pointed at
 a local port the runner listens on (the run fails if a single connection reaches it, those still
 waiting to be accepted included), the network access manager on its own through `engineProbe`,
@@ -242,15 +242,15 @@ Run them as an ordinary user: as root the guard does not judge ownership, and th
 and fails. `cargo test --workspace` runs them; on their own:
 
 ```bash
-cargo test -p my-drive-qml-tests
+cargo test -p asya-drive-qml-tests
 ```
 
 They are a separate crate because `cxx-qt-build` takes one folder of bridge files per crate, and
-so that `libQt6QuickTest` never becomes a dependency of the `my-drive` binary.
+so that `libQt6QuickTest` never becomes a dependency of the `asya-drive` binary.
 
 ## Tests that need a bus
 
-Tests that talk D-Bus never touch your session bus: `crates/test-bus` (`my-drive-test-bus`, used
+Tests that talk D-Bus never touch your session bus: `crates/test-bus` (`asya-drive-test-bus`, used
 only as a dev-dependency) starts a private `dbus-daemon` per test with a generated configuration
 in a temporary folder, with only the services the test registers as activatable, and offers a
 socket that accepts connections and never answers, for testing a bus that hangs. Without
@@ -258,7 +258,7 @@ socket that accepts connections and never answers, for testing a bus that hangs.
 is ever skipped.
 
 The Secret Service tests (`crates/secrets`) run a real GNOME Keyring on such a bus:
-`my-drive-test-bus`'s `keyring::TestKeyring` starts `gnome-keyring-daemon --components=secrets`
+`asya-drive-test-bus`'s `keyring::TestKeyring` starts `gnome-keyring-daemon --components=secrets`
 with an empty environment and a throw-away home folder (its keyrings are written there and
 removed with it), unlocked, locked or with no keyring at all, and `keyring::FakePrompter` takes
 the desktop's place as gcr's system prompter, answering each password dialog with a password, a
@@ -272,13 +272,13 @@ shape or never) runs against `crates/secrets/tests/support`, a programmable Secr
 same kind of private bus.
 
 The owner check needs a systemd user manager, which these buses do not have: the tests serve
-`my-drive-test-bus`'s `FakeSystemd` on the private bus (`org.freedesktop.systemd1`, answering
+`asya-drive-test-bus`'s `FakeSystemd` on the private bus (`org.freedesktop.systemd1`, answering
 `GetUnitByPIDFD` with a unit, an error or silence, and recording the pid of each pidfd it was
 given) and check against a unit folder the test creates and owns (`UnitFolder`), trusted for
 the owners of that folder and its parents. `crates/ipc/tests/owner.rs` covers each rule against
 it; `OwnerCheck::systemd()`, the system's own rules, is tested to refuse such a folder.
 
-`app/tests/connection.rs` runs the window's link against the real `my-drived`, started by
+`app/tests/connection.rs` runs the window's link against the real `asya-drived`, started by
 activation on such a bus, stopped with `SIGTERM`, started again and started by hand, and against
 the fakes in `app/tests/support`: a daemon that never answers, answers a megabyte of hostile
 text, an error of its own or an error the client counts as the bus refusing the call, and a
@@ -288,7 +288,7 @@ messages reach the log as escaped, capped lines with the journal's priority, tha
 the value reaching debug only; `app/tests/window.rs` runs the window's program offscreen and checks its
 Wayland app id and its private cache folder. It builds
 the daemon itself with the same `cargo`, into a target folder of its own under
-`target/tmp`, so it works with `cargo test -p my-drive` alone and never waits on the outer
+`target/tmp`, so it works with `cargo test -p asya-drive` alone and never waits on the outer
 build's lock.
 
 `daemon/tests/daemon.rs` proves the daemon is not dumpable by the owner of its `/proc/<pid>`
@@ -299,9 +299,9 @@ without root: `unshare --map-auto --map-root-user -- target/…/daemon-<hash> it
 ## Third-party licences
 
 `THIRD-PARTY-LICENSES`, at the top of the repository, holds the notices of everything built into
-the programs we ship: the Rust crates compiled into `my-drive` and `my-drived` (their normal and
+the programs we ship: the Rust crates compiled into `asya-drive` and `asya-drived` (their normal and
 build dependencies, proc macros included; no dev-dependencies and nothing of the test-only crates
-`my-drive-test-bus` and `my-drive-qml-tests`), the fonts and icons under `app/resources/`, and the
+`asya-drive-test-bus` and `asya-drive-qml-tests`), the fonts and icons under `app/resources/`, and the
 Wayland protocols under `app/cpp/protocols/`. Each is listed with the full text of its licence.
 Packages install it next to `LICENSE` (`packaging/README.md`) and the window's About page shows it
 (DESIGN §9.5).

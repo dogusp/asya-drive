@@ -557,7 +557,7 @@ fn reply_page(redirect: &Redirect) -> Vec<u8> {
         Redirect::Code(_) => page(
             200,
             "You're signed in",
-            "<p>You can close this tab and go back to my-drive.</p>",
+            "<p>You can close this tab and go back to Asya Drive.</p>",
         ),
         Redirect::Error(details) => {
             let said = if details.message.is_empty() {
@@ -567,7 +567,7 @@ fn reply_page(redirect: &Redirect) -> Vec<u8> {
             };
             let said: String = said.chars().take(PAGE_ERROR_CHARS).collect();
             let mut body =
-                String::from("<p>Go back to my-drive to see what happened and try again.</p>");
+                String::from("<p>Go back to Asya Drive to see what happened and try again.</p>");
             let _ = write!(
                 body,
                 "<p class=\"muted\">Microsoft said: {}</p>",
@@ -583,7 +583,7 @@ fn ignored_page(status: u16) -> Vec<u8> {
     page(
         status,
         "Nothing to see here",
-        "<p>This address only receives my-drive's sign-in.</p>",
+        "<p>This address only receives Asya Drive's sign-in.</p>",
     )
 }
 
@@ -596,7 +596,7 @@ fn page(status: u16, heading: &str, body: &str) -> Vec<u8> {
         _ => "Bad Request",
     };
     let html = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"color-scheme\" content=\"light dark\"><meta name=\"referrer\" content=\"no-referrer\"><title>my-drive</title><style>{STYLE}</style></head><body><h1>{heading}</h1>{body}</body></html>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><meta name=\"color-scheme\" content=\"light dark\"><meta name=\"referrer\" content=\"no-referrer\"><title>Asya Drive</title><style>{STYLE}</style></head><body><h1>{heading}</h1>{body}</body></html>\n"
     );
     let mut response = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n",

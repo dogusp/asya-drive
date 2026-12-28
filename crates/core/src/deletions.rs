@@ -41,8 +41,8 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use my_drive_log::chain;
-use my_drive_secrets::{AccountKey, Error as StoreError};
+use asya_drive_log::chain;
+use asya_drive_secrets::{AccountKey, Error as StoreError};
 use tracing::{debug, warn};
 
 use crate::{

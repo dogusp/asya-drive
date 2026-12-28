@@ -16,15 +16,15 @@ mod common;
 
 use std::time::Duration;
 
+use asya_drive_ipc::{
+    Backend as _,
+    types::{AccountState, StatusReason, StorageError},
+};
+use asya_drive_test_bus::keyring::KeyringState;
 use common::{
     Account, Daemon, OWN_CLIENT_ID, QuotaAnswer, RefreshAnswer, World, caller, eventually,
     stored_sign_ins,
 };
-use my_drive_ipc::{
-    Backend as _,
-    types::{AccountState, StatusReason, StorageError},
-};
-use my_drive_test_bus::keyring::KeyringState;
 
 /// Signs `account` in as a new account; returns its id once its first check ended.
 async fn add(world: &World, daemon: &mut Daemon, account: Account) -> String {
@@ -104,7 +104,7 @@ async fn signed_out_by(answer: RefreshAnswer, who: Account, reason: StatusReason
     let daemon = world.core().await;
     let problem = daemon.core.account_problem(account.clone()).await.unwrap();
     let details = problem.details.unwrap();
-    assert!(details.starts_with("my-drive error: "), "{details}");
+    assert!(details.starts_with("Asya Drive error: "), "{details}");
     let consent = problem.admin_consent_address;
     assert_eq!(
         consent.is_some(),

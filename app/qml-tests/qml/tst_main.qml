@@ -3,7 +3,7 @@
 // answer.
 import QtQuick
 import QtTest
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 TestCase {
     id: testCase
@@ -99,7 +99,7 @@ TestCase {
     function test_the_window_has_its_title_and_sizes() {
         const fake = createTemporaryObject(fakeComponent, testCase)
         const window = createTemporaryObject(mainComponent, testCase, { status: fake })
-        compare(window.title, "my-drive")
+        compare(window.title, "Asya Drive")
         compare(window.width, 820)
         compare(window.height, 600)
         compare(window.minimumWidth, 640)
@@ -181,11 +181,11 @@ TestCase {
     function test_each_state_shows_its_page() {
         const fake = createTemporaryObject(fakeComponent, testCase)
         const window = shown(createTemporaryObject(mainComponent, testCase, { status: fake }))
-        tryVerify(() => window.contentItem.children[0].item?.Accessible.name === "Connecting to my-drive…")
+        tryVerify(() => window.contentItem.children[0].item?.Accessible.name === "Connecting to Asya Drive…")
 
         // Running without its accounts yet: still connecting (tst_accounts.qml has the rest).
         fake.phase = DaemonStatus.Running
-        compare(window.contentItem.children[0].item?.Accessible.name, "Connecting to my-drive…")
+        compare(window.contentItem.children[0].item?.Accessible.name, "Connecting to Asya Drive…")
 
         fake.problem = "It didn't answer in time."
         fake.phase = DaemonStatus.Stopped
@@ -212,7 +212,7 @@ TestCase {
 
         fake.problem = "It didn't answer in time."
         fake.phase = DaemonStatus.NotAnswering
-        tryVerify(() => window.contentItem.children[0].item?.Accessible.name === "my-drive isn't answering")
+        tryVerify(() => window.contentItem.children[0].item?.Accessible.name === "Asya Drive isn't answering")
         const retry = pageText(window, "tryAgain")
         compare(retry.text, "Try again")
         tryVerify(() => retry.activeFocus)
@@ -225,29 +225,29 @@ TestCase {
 
         // The owner of the daemon's name failed the owner check (DESIGN §4.5): the page shows
         // the body the link gives, and follows it when the reason changes.
-        const isnt = "The program answering in its place isn't the my-drive service installed "
+        const isnt = "The program answering in its place isn't the Asya Drive service installed "
                      + "on this system, so this window sends it nothing: no sign-in, no settings."
-        fake.problem = "It wasn't started by your session's systemd as my-drived.service."
+        fake.problem = "It wasn't started by your session's systemd as asya-drived.service."
         fake.body = isnt
         fake.phase = DaemonStatus.NotOurService
         tryVerify(() => window.contentItem.children[0].item?.Accessible.name
-                  === "my-drive can't trust its background service")
+                  === "Asya Drive can't trust its background service")
         compare(window.contentItem.children[0].item.body, isnt)
         compare(window.contentItem.children[0].item.Accessible.description, isnt + " "
-                + "It wasn't started by your session's systemd as my-drived.service.")
-        const couldNot = "my-drive couldn't make sure the program answering in its place is the "
-                         + "my-drive service installed on this system, so this window sends it "
+                + "It wasn't started by your session's systemd as asya-drived.service.")
+        const couldNot = "Asya Drive couldn't make sure the program answering in its place is the "
+                         + "Asya Drive service installed on this system, so this window sends it "
                          + "nothing: no sign-in, no settings."
         fake.body = couldNot
         fake.problem = "The check didn't finish in time: systemd or the message bus didn't answer."
         compare(window.contentItem.children[0].item.body, couldNot)
         fake.body = isnt
-        fake.problem = "It wasn't started by your session's systemd as my-drived.service."
+        fake.problem = "It wasn't started by your session's systemd as asya-drived.service."
         const check = pageText(window, "tryAgain")
         compare(check.text, "Try again")
         tryVerify(() => check.activeFocus)
         verify(window.contentItem.children[0].item.announcement.endsWith(
-                   "It wasn't started by your session's systemd as my-drived.service."))
+                   "It wasn't started by your session's systemd as asya-drived.service."))
         keyClick(Qt.Key_Space)
         compare(fake.startRequests, 4)
         fake.busy = true
@@ -335,7 +335,7 @@ TestCase {
         announcements.wait(1000)
         compare(announcements.count, 1)
         compare(announcements.signalArguments[0][0],
-                "my-drive can't be reached. cannot start the window's background thread: "
+                "Asya Drive can't be reached. cannot start the window's background thread: "
                 + "Resource temporarily unavailable")
         compare(button.text, "Try again")
     }
@@ -347,7 +347,7 @@ TestCase {
     }
 
     // The real link, on the tests' private bus: nothing can start the daemon there, so the
-    // window shows "my-drive stopped" and says why, and Start again asks again.
+    // window shows "Asya Drive stopped" and says why, and Start again asks again.
     function test_the_real_link_reports_a_daemon_that_cannot_be_started() {
         const status = createTemporaryObject(realStatusComponent, testCase)
         const window = shown(createTemporaryObject(mainComponent, testCase, { status: status }))

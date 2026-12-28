@@ -9,9 +9,9 @@
 
 use std::time::{Duration, Instant};
 
-use my_drive_ipc::{BUS_NAME, DaemonProxy, Error as IpcError};
-use my_drive_test_bus::{SilentListener, TestBus, wait_for_owner, wait_until_unowned};
-use my_drived::{
+use asya_drive_ipc::{BUS_NAME, DaemonProxy, Error as IpcError};
+use asya_drive_test_bus::{SilentListener, TestBus, wait_for_owner, wait_until_unowned};
+use asya_drived::{
     exit::Status,
     service::{Limits, RunError, Setup, Stop, run_on},
 };
@@ -27,10 +27,10 @@ fn setup(limits: Limits) -> (Setup, tempfile::TempDir) {
     let state = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let setup = Setup {
         limits,
-        state_folder: state.path().join("my-drive"),
-        callers: my_drive_ipc::CallerPolicy::trusting([std::env::current_exe().unwrap()]),
-        microsoft: std::sync::Arc::new(my_drive_core::MicrosoftOnline),
-        timing: my_drive_core::Timing::default(),
+        state_folder: state.path().join("asya-drive"),
+        callers: asya_drive_ipc::CallerPolicy::trusting([std::env::current_exe().unwrap()]),
+        microsoft: std::sync::Arc::new(asya_drive_core::MicrosoftOnline),
+        timing: asya_drive_core::Timing::default(),
     };
     (setup, state)
 }
@@ -65,7 +65,7 @@ async fn it_serves_until_stopped_and_then_frees_the_name() {
         reason = "tests the daemon's own interface, on a private bus"
     )]
     let daemon = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
-    assert_eq!(daemon.version().await.unwrap(), my_drived::VERSION);
+    assert_eq!(daemon.version().await.unwrap(), asya_drived::VERSION);
 
     stop.send(()).unwrap();
     let reason = tokio::time::timeout(TIMEOUT, service)
@@ -218,9 +218,9 @@ async fn no_bus_at_the_address_is_a_session_bus_error() {
 #[tokio::test]
 async fn the_core_answers_over_the_bus_and_stops_with_the_daemon() {
     let bus = TestBus::builder().start_or_fail();
-    let _keyring = my_drive_test_bus::keyring::TestKeyring::start_or_fail(
+    let _keyring = asya_drive_test_bus::keyring::TestKeyring::start_or_fail(
         &bus,
-        my_drive_test_bus::keyring::KeyringState::Unlocked,
+        asya_drive_test_bus::keyring::KeyringState::Unlocked,
     )
     .await;
     let (config, state) = setup(Limits::default());
@@ -243,12 +243,12 @@ async fn the_core_answers_over_the_bus_and_stops_with_the_daemon() {
     let daemon = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
     assert_eq!(
         daemon.list_accounts().await.unwrap(),
-        Vec::<my_drive_ipc::types::AccountSummary>::new()
+        Vec::<asya_drive_ipc::types::AccountSummary>::new()
     );
     let store = daemon.check_secret_store().await.unwrap();
     assert_eq!(
         store.state,
-        my_drive_ipc::types::SecretStoreAvailability::Available
+        asya_drive_ipc::types::SecretStoreAvailability::Available
     );
     assert_eq!(daemon.redirect_uri().await.unwrap(), "http://localhost");
     // The account file's folder was made, private.

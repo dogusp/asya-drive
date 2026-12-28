@@ -1,4 +1,4 @@
-my-drive (@NATIVE_VERSION@-1~@SYSTEM@) @CODENAME@; urgency=medium
+asya-drive (@NATIVE_VERSION@-1~@SYSTEM@) @CODENAME@; urgency=medium
 
   * See CHANGELOG.md.
 

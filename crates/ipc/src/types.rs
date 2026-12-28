@@ -72,11 +72,11 @@ pub enum AccountState {
     DriveReplaced,
     /// Nothing syncs before the user has answered what `SafetyStops` lists.
     SafetyStop,
-    /// A newer my-drive wrote the account's state database.
+    /// A newer Asya Drive wrote the account's state database.
     DatabaseNewer,
     /// The state database cannot be used; `AccountProblem` has the details.
     Database,
-    /// my-drive's record of the account was lost ([`AccountStatus::notice`]): the user has to finish
+    /// Asya Drive's record of the account was lost ([`AccountStatus::notice`]): the user has to finish
     /// the setup again (`FinishSetup`) before anything syncs.
     SetupAgain,
     /// The sync folder cannot be used ([`AccountStatus::folder_problem`]).
@@ -121,7 +121,7 @@ pub enum StatusReason {
     /// [`AccountState::SignedOut`]: a policy of the organisation blocks the sign-in
     /// (`blocked_by_policy`).
     BlockedByPolicy,
-    /// [`AccountState::SignedOut`]: the sign-in no longer grants a permission my-drive needs
+    /// [`AccountState::SignedOut`]: the sign-in no longer grants a permission Asya Drive needs
     /// (`permissions_not_granted`).
     PermissionsNotGranted,
     /// [`AccountState::SignedOut`]: Microsoft refuses the app registration the sign-in was
@@ -181,7 +181,7 @@ pub struct AccountStatus {
     /// [`TreeProblem::DriveNotFound`], [`TreeProblem::ChangesUnreadable`] or
     /// [`TreeProblem::ListedTooOften`].
     pub problem: Option<TreeProblem>,
-    /// For [`AccountState::SetupAgain`]: what happened to my-drive's record of the account.
+    /// For [`AccountState::SetupAgain`]: what happened to Asya Drive's record of the account.
     pub notice: Option<TreeNotice>,
     /// When the daemon tries again by itself, in seconds since 1970, for a state that waits.
     pub retry_at: Option<i64>,
@@ -189,7 +189,7 @@ pub struct AccountStatus {
     pub last_sync: Option<i64>,
     /// Files that do not sync before the user does something ([`IssueSection::Fix`]).
     pub files_to_fix: Option<u64>,
-    /// Files my-drive tries again by itself ([`IssueSection::Waiting`]).
+    /// Files Asya Drive tries again by itself ([`IssueSection::Waiting`]).
     pub files_waiting: Option<u64>,
 }
 
@@ -284,7 +284,7 @@ pub struct AccountStorage {
 pub struct AccountDetails {
     /// The client (application) id the account signs in with, `xxxxxxxx-xxxx-…`.
     pub client_id: String,
-    /// Whether it is my-drive's built-in one; otherwise the user's own.
+    /// Whether it is Asya Drive's built-in one; otherwise the user's own.
     pub builtin_client_id: bool,
     /// The full path of the sync folder; absent while the account has none.
     pub path: Option<String>,
@@ -296,14 +296,14 @@ pub struct AccountDetails {
 #[derive(Debug, Clone, PartialEq, Eq, Default, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
 pub struct AccountProblem {
-    /// Plain text for **Show details**, first line "my-drive error: {code}": for every state
+    /// Plain text for **Show details**, first line "Asya Drive error: {code}": for every state
     /// that comes from an error. Absent when the state is none, or when it was recorded by a
-    /// my-drive that kept no details.
+    /// Asya Drive that kept no details.
     pub details: Option<String>,
     /// The organisation's display name, for a work or school account whose name is known.
     pub organisation: Option<String>,
     /// For [`StatusReason::AdminConsentRequired`] only: the address an administrator approves
-    /// my-drive at, built from fixed parts and validated GUIDs (DESIGN §7.3).
+    /// Asya Drive at, built from fixed parts and validated GUIDs (DESIGN §7.3).
     pub admin_consent_address: Option<String>,
 }
 
@@ -386,7 +386,7 @@ pub mod codes {
     pub const NO_KEYRING_OPEN: &str = "no_keyring_open";
     /// The store has keyrings but none is the default.
     pub const NO_DEFAULT_KEYRING: &str = "no_default_keyring";
-    /// The organisation must approve my-drive.
+    /// The organisation must approve Asya Drive.
     pub const ADMIN_CONSENT_REQUIRED: &str = "admin_consent_required";
     /// The organisation's policy blocked the sign-in.
     pub const BLOCKED_BY_POLICY: &str = "blocked_by_policy";
@@ -418,7 +418,7 @@ pub mod codes {
 
 /// Why a sign-in failed, sent as `{code, details, …}` (DESIGN §7.3, §7.8): `code` picks the
 /// window's row, `details` is the plain text behind **Show details**, whose first line is always
-/// "my-drive error: {code}". The other keys are present only for the codes that carry them.
+/// "Asya Drive error: {code}". The other keys are present only for the codes that carry them.
 #[derive(Debug, Clone, PartialEq, Eq, Default, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
 pub struct SignInError {
@@ -620,7 +620,7 @@ pub enum SignOutStep {
         /// [`StatusReason::NotAnswering`] (a deletion opens no encrypted session, so
         /// [`StatusReason::NoEncryption`] never comes here).
         reason: Option<StatusReason>,
-        /// For [`SignOutResult::Failed`]: what failed, plain text starting "my-drive error:".
+        /// For [`SignOutResult::Failed`]: what failed, plain text starting "Asya Drive error:".
         details: Option<String>,
     },
     /// A step this version does not know (sent by a newer daemon); the name it had.
@@ -717,7 +717,7 @@ pub struct FolderTreeStatus {
     /// When the daemon tries again by itself, in seconds since 1970, while it waits because of
     /// `problem`.
     pub retry_at: Option<i64>,
-    /// Something happened to what my-drive kept about the drive, which the user has not
+    /// Something happened to what Asya Drive kept about the drive, which the user has not
     /// dismissed yet (`DismissTreeNotice`).
     pub notice: Option<TreeNotice>,
     /// When that was, in seconds since 1970.
@@ -748,7 +748,7 @@ pub enum TreeProblem {
     /// The state database on this computer cannot be used (a full disk, a permission); its log
     /// says why.
     Database,
-    /// A newer my-drive wrote the state database.
+    /// A newer Asya Drive wrote the state database.
     DatabaseNewer,
     /// The account is signed out.
     NeedsSignIn,
@@ -952,7 +952,7 @@ pub const EXCLUDED_MAX: usize = 10_000;
 /// The longest item id accepted, in bytes (what the state database keeps at most).
 pub const ITEM_ID_MAX: usize = 512;
 
-/// The longest item name accepted, in bytes (the longest my-drive takes from OneDrive).
+/// The longest item name accepted, in bytes (the longest Asya Drive takes from OneDrive).
 pub const ITEM_NAME_MAX: usize = 2048;
 
 /// The most levels a path may have.
@@ -1195,7 +1195,7 @@ mod tests {
         assert_eq!(round_trip(&storage), storage);
         let error = SignInError {
             code: codes::PERMISSIONS_NOT_GRANTED.to_owned(),
-            details: "my-drive error: permissions_not_granted\n".to_owned(),
+            details: "Asya Drive error: permissions_not_granted\n".to_owned(),
             missing: Some(vec!["User.Read".to_owned()]),
             ..SignInError::default()
         };
@@ -1217,7 +1217,7 @@ mod tests {
             },
             SignInStep::Failed(SignInError {
                 code: codes::ALREADY_ADDED.to_owned(),
-                details: "my-drive error: already_added\n".to_owned(),
+                details: "Asya Drive error: already_added\n".to_owned(),
                 account_id: Some("0123456789abcdef0123456789abcdef".to_owned()),
                 ..SignInError::default()
             }),

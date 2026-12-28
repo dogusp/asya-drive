@@ -65,10 +65,10 @@ impl TrayIcon {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Self::Idle => "io.github.dogusp.MyDrive-tray-idle-symbolic",
-            Self::Syncing => "io.github.dogusp.MyDrive-tray-syncing-symbolic",
-            Self::Paused => "io.github.dogusp.MyDrive-tray-paused-symbolic",
-            Self::Attention => "io.github.dogusp.MyDrive-tray-attention-symbolic",
+            Self::Idle => "io.github.dogusp.AsyaDrive-tray-idle-symbolic",
+            Self::Syncing => "io.github.dogusp.AsyaDrive-tray-syncing-symbolic",
+            Self::Paused => "io.github.dogusp.AsyaDrive-tray-paused-symbolic",
+            Self::Attention => "io.github.dogusp.AsyaDrive-tray-attention-symbolic",
         }
     }
 }
@@ -107,7 +107,7 @@ pub enum TrayCommand {
     Resume,
     /// Open the folder of the account with this key.
     OpenFolder(String),
-    /// Quit my-drive.
+    /// Quit Asya Drive.
     Quit,
 }
 

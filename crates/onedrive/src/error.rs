@@ -139,8 +139,8 @@ pub enum Error {
         /// What was wrong, a fixed sentence.
         reason: &'static str,
     },
-    /// The sign-in succeeded without a permission my-drive needs.
-    #[error("the sign-in did not grant every permission my-drive needs")]
+    /// The sign-in succeeded without a permission Asya Drive needs.
+    #[error("the sign-in did not grant every permission Asya Drive needs")]
     PermissionsNotGranted {
         /// The missing scopes.
         missing: Vec<&'static str>,

@@ -18,13 +18,13 @@ mod fake_drive;
 use std::io;
 use std::sync::Arc;
 
-use common::{Account, token_fixture};
-use fake_drive::{Answer, DRIVE, Elsewhere, FakeDrive, Fault, ROOT, SHAREPOINT_HOST, WORK_DRIVE};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     BUILTIN_CLIENT_ID, Cancelled, Destination, DriveId, Error, FileContent, ItemAnswer, ItemId,
     ItemName, KnownVersion, QuickXorHash, SMALL_UPLOAD_MAX, Upload, UploadEnd, UploadProblem,
     UploadSession, UploadSource, UploadStart, UploadTo, UploadUrl, WriteRefusal, Written,
 };
+use common::{Account, token_fixture};
+use fake_drive::{Answer, DRIVE, Elsewhere, FakeDrive, Fault, ROOT, SHAREPOINT_HOST, WORK_DRIVE};
 use serde_json::{Value, json};
 
 const TEMPAUTH: &str = "?guid=1&tempauth=v1.SECRET";
@@ -169,9 +169,9 @@ async fn an_address_without_tempauth_gets_its_hosts_token() {
     assert_eq!(
         asked,
         [
-            (my_drive_onedrive::SCOPES, "fake-refresh-token"),
+            (asya_drive_onedrive::SCOPES, "fake-refresh-token"),
             (scope.as_str(), "fake-refresh-token-1"),
-            (my_drive_onedrive::SCOPES, "fake-refresh-token-2"),
+            (asya_drive_onedrive::SCOPES, "fake-refresh-token-2"),
         ]
     );
     assert_eq!(
@@ -182,7 +182,7 @@ async fn an_address_without_tempauth_gets_its_hosts_token() {
             "fake-refresh-token-3"
         ]
     );
-    assert!(!my_drive_onedrive::SCOPES.contains("MyFiles"));
+    assert!(!asya_drive_onedrive::SCOPES.contains("MyFiles"));
 }
 
 #[tokio::test]

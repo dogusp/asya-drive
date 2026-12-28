@@ -3,7 +3,7 @@
 // it says what is happening.
 import QtQuick
 import QtQuick.Shapes
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Item {
     id: spinner

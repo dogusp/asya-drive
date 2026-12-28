@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # A booted Fedora or openSUSE, with what a desktop login has (systemd, a user manager, the session
-# bus) and nothing of my-drive or Qt: tests/installed_checks.py installs the built packages here
+# bus) and nothing of Asya Drive or Qt: tests/installed_checks.py installs the built packages here
 # as a user would. packaging/run.sh builds and starts it.
 ARG BASE
 FROM ${BASE}

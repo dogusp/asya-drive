@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use my_drive_local::{
+use asya_drive_local::{
     FileState, Identity, Name, RelPath, RootId, Sealed, TempName, TempRecord, Timestamp,
 };
 use rusqlite::Connection;
@@ -180,7 +180,7 @@ pub(crate) struct Entry {
 }
 
 /// What tells one version of a file's content from another.
-pub(crate) fn version_key(item: &my_drive_state::RemoteItem) -> String {
+pub(crate) fn version_key(item: &asya_drive_state::RemoteItem) -> String {
     let tag = item.ctag.as_ref().or(item.etag.as_ref());
     match (&item.hash, tag) {
         (Some(hash), _) => format!("{:?} {hash}", item.size),
@@ -194,7 +194,7 @@ impl Entry {
         folder: &RelPath,
         target: &Name,
         purpose: Purpose,
-        item: &my_drive_state::RemoteItem,
+        item: &asya_drive_state::RemoteItem,
     ) -> Self {
         Self {
             name: name.as_name().as_os_str().to_string_lossy().into_owned(),
@@ -329,7 +329,7 @@ impl Journal {
             }
             (APPLICATION_ID, newer) => {
                 return Err(Attempt::Failed(JournalError(format!(
-                    "it was written by a newer my-drive (version {newer})"
+                    "it was written by a newer Asya Drive (version {newer})"
                 ))));
             }
             _ => return Err(Attempt::Unreadable("it is another program's".to_owned())),

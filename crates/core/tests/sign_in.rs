@@ -9,16 +9,16 @@
 
 mod common;
 
-use common::{
-    Account, BrowserBehaviour, OWN_CLIENT_ID, World, caller, eventually, stored_sign_ins,
-};
-use my_drive_ipc::{
+use asya_drive_ipc::{
     Backend as _, DaemonError, Event,
     types::{
         AccountKind, AccountState, AccountSummary, SignInStep, StatusReason, StorageLevel, codes,
     },
 };
-use my_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use common::{
+    Account, BrowserBehaviour, OWN_CLIENT_ID, World, caller, eventually, stored_sign_ins,
+};
 
 const ONEDRIVE: &str = "onedrive";
 
@@ -85,7 +85,7 @@ async fn a_new_account_is_stored_in_the_keyring_then_in_the_file_then_checked() 
     assert_eq!(
         stored.get(&account),
         Some(&(
-            "my-drive: OneDrive sign-in for person@example.com".to_owned(),
+            "Asya Drive: OneDrive sign-in for person@example.com".to_owned(),
             "fake-refresh-token-1".to_owned()
         ))
     );
@@ -160,7 +160,11 @@ async fn the_same_account_twice_is_already_added_and_its_tokens_are_dropped() {
     let error = end.unwrap_err();
     assert_eq!(error.code, codes::ALREADY_ADDED);
     assert_eq!(error.account_id.as_deref(), Some(first.as_str()));
-    assert!(error.details.starts_with("my-drive error: already_added\n"));
+    assert!(
+        error
+            .details
+            .starts_with("Asya Drive error: already_added\n")
+    );
 
     assert_eq!(daemon.core.list_accounts().await.unwrap().len(), 1);
     let stored = stored_sign_ins(world.keyring()).await;
@@ -262,7 +266,7 @@ async fn without_a_secret_service_nothing_is_signed_in() {
     let state = daemon.core.check_secret_store().await;
     assert_eq!(
         state.state,
-        my_drive_ipc::types::SecretStoreAvailability::Missing
+        asya_drive_ipc::types::SecretStoreAvailability::Missing
     );
     assert_eq!(state.reason, Some(StatusReason::NotRunning));
     let id = daemon
@@ -277,7 +281,7 @@ async fn without_a_secret_service_nothing_is_signed_in() {
     assert!(
         error
             .details
-            .starts_with("my-drive error: no_secret_store\n")
+            .starts_with("Asya Drive error: no_secret_store\n")
     );
     assert_eq!(world.browser.opened(), Vec::<String>::new());
     daemon.stop().await;
@@ -324,16 +328,16 @@ async fn the_desktop_browser_opens_only_microsofts_sign_in_page() {
     // is not Microsoft's sign-in page before asking anything, so the fake server's address
     // ends as "browser_failed" and stays available to copy.
     let world = World::new(Some(KeyringState::Unlocked)).await;
-    let env = my_drive_core::Environment {
+    let env = asya_drive_core::Environment {
         store: world.store().await,
-        browser: std::sync::Arc::new(my_drive_core::DesktopBrowser::new(
-            my_drive_desktop::Browser::new(world.bus.connect().await.unwrap()),
+        browser: std::sync::Arc::new(asya_drive_core::DesktopBrowser::new(
+            asya_drive_desktop::Browser::new(world.bus.connect().await.unwrap()),
         )),
         microsoft: std::sync::Arc::new(world.microsoft.clone()),
         state_folder: world.state_folder(),
         timing: world.timing,
     };
-    let (core, mut events) = my_drive_core::Core::new(env);
+    let (core, mut events) = asya_drive_core::Core::new(env);
     core.start().await.unwrap();
     let id = core
         .begin_sign_in(caller(1), ONEDRIVE.to_owned(), None)
@@ -457,7 +461,7 @@ async fn microsofts_answers_become_the_design_codes() {
         assert!(
             failed
                 .details
-                .starts_with(&format!("my-drive error: {code}\n"))
+                .starts_with(&format!("Asya Drive error: {code}\n"))
         );
     }
     assert_eq!(
@@ -521,7 +525,7 @@ async fn only_four_sign_ins_run_at_once() {
     world.browser.set(BrowserBehaviour::Hang);
     let daemon = world.core().await;
     let mut ids = Vec::new();
-    for _ in 0..my_drive_core::MAX_SIGN_INS {
+    for _ in 0..asya_drive_core::MAX_SIGN_INS {
         ids.push(
             daemon
                 .core
@@ -582,7 +586,7 @@ async fn unknown_accounts_are_refused_everywhere() {
             .sign_out(
                 caller(1),
                 nobody.clone(),
-                my_drive_ipc::types::WhenStoreUnreachable::Refuse,
+                asya_drive_ipc::types::WhenStoreUnreachable::Refuse,
             )
             .await
             .map(drop),
@@ -593,7 +597,7 @@ async fn unknown_accounts_are_refused_everywhere() {
             .report_view(
                 caller(1),
                 Some(nobody),
-                my_drive_ipc::types::Page::Account,
+                asya_drive_ipc::types::Page::Account,
                 true,
             )
             .await,

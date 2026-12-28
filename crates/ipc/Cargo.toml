@@ -1,6 +1,6 @@
 [package]
-name = "my-drive-ipc"
-description = "The D-Bus interface between the my-drive daemon and its clients"
+name = "asya-drive-ipc"
+description = "The D-Bus interface between the Asya Drive daemon and its clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,7 +15,7 @@ publish.workspace = true
 # dev-dependencies (this crate's own, the app's, the daemon's), never by a program.
 test-support = []
 # In a debug build only: lets OwnerCheck::for_this_program skip the owner check when
-# MY_DRIVE_DEV_UNCHECKED_DAEMON=1 (docs/DEVELOPMENT.md). Not a default feature; a release build,
+# ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1 (docs/DEVELOPMENT.md). Not a default feature; a release build,
 # or a packager's build with debug assertions but without this feature, has no bypass.
 dev-unchecked-daemon = []
 
@@ -35,8 +35,8 @@ zbus.workspace = true
 [dev-dependencies]
 futures-util.workspace = true
 # This crate itself with its test features, for its integration tests.
-my-drive-ipc = { path = ".", features = ["test-support", "dev-unchecked-daemon"] }
-my-drive-test-bus.workspace = true
+asya-drive-ipc = { path = ".", features = ["test-support", "dev-unchecked-daemon"] }
+asya-drive-test-bus.workspace = true
 proptest.workspace = true
 rustix = { workspace = true, features = ["process"] }
 tempfile.workspace = true

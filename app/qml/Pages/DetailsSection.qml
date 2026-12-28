@@ -2,7 +2,7 @@
 // §7.3). Closed again whenever the error is another one.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 ColumnLayout {
     id: section

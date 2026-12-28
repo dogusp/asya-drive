@@ -32,7 +32,7 @@
 
 #include "rust/cxx.h"
 
-namespace my_drive {
+namespace asya_drive {
 
 // Removes XDG_ACTIVATION_TOKEN and DESKTOP_STARTUP_ID from the environment.
 //
@@ -81,4 +81,4 @@ bool largest_available_size(std::int32_t& width, std::int32_t& height);
 // False without a window or a screen, or when the screen is empty (Qt's placeholder).
 bool window_screen_available_size(std::int32_t& width, std::int32_t& height);
 
-} // namespace my_drive
+} // namespace asya_drive

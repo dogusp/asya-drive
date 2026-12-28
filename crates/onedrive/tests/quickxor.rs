@@ -4,7 +4,7 @@
 //!   port of Microsoft's C#, used against OneDrive since 2018;
 //! - a port of Microsoft's reference C#, statement for statement, and a naive bit-by-bit
 //!   implementation written from the definition (`src/quickxor_reference.rs`, reached through
-//!   `my_drive_onedrive::fuzzing`); Microsoft publishes the code but no vectors;
+//!   `asya_drive_onedrive::fuzzing`); Microsoft publishes the code but no vectors;
 //! - vectors of our own around the hash's 20-byte width and its 160-byte period, at 1 MiB and
 //!   past 4 GiB (where the length no longer fits in 32 bits), pinned below with the values the
 //!   two slow implementations computed, so the fast one, the slow ones and the pinned text must
@@ -15,7 +15,7 @@
 //! release:
 //!
 //! ```text
-//! cargo test --release -p my-drive-onedrive --test quickxor -- --ignored --nocapture
+//! cargo test --release -p asya-drive-onedrive --test quickxor -- --ignored --nocapture
 //! ```
 
 #![allow(
@@ -28,12 +28,12 @@
 use std::io::{self, Read, Write as _};
 use std::time::Instant;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use my_drive_onedrive::fuzzing::{
+use asya_drive_onedrive::fuzzing::{
     QuickXorMicrosoftReference, QuickXorNaive, quickxor, quickxor_naive,
 };
-use my_drive_onedrive::{QuickXorHash, QuickXorHasher};
+use asya_drive_onedrive::{QuickXorHash, QuickXorHasher};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 
 const READ_BUFFER_LEN: usize = QuickXorHasher::READ_BUFFER_LEN;
 use proptest::prelude::*;
@@ -92,7 +92,7 @@ fn rclones_published_vectors() {
 }
 
 /// Content of `generated(seed, length)` and the hash the port of Microsoft's C# and the naive
-/// implementation computed for it (2026-12-15, `cargo test --release -p my-drive-onedrive
+/// implementation computed for it (2026-12-15, `cargo test --release -p asya-drive-onedrive
 /// --test quickxor -- --ignored --nocapture print_the_generated_vectors`).
 const GENERATED_VECTORS: &[(u64, usize, &str)] = &[
     (1, 1, "wQAAAAAAAAAAAAAAAQAAAAAAAAA="),

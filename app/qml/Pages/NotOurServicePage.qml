@@ -5,7 +5,7 @@
 // anything; the page leaves by itself when the name gets an owner that passes.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 StatusPage {
     id: page
@@ -18,7 +18,7 @@ StatusPage {
     busy: retrying
     iconName: "shield-exclamation-point"
     tone: Theme.Warning
-    title: "my-drive can't trust its background service"
+    title: "Asya Drive can't trust its background service"
 
     Button {
         objectName: "tryAgain"

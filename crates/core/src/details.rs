@@ -8,7 +8,7 @@
 //!   whole, as they are or percent-encoded. While a sign-in runs these are its `state` and, once
 //!   Microsoft gave them, its tokens; for an account's check, the refresh token it was made with,
 //!   the newest one Microsoft rotated to, and the access token. The authorisation code and the
-//!   PKCE verifier never leave `my_drive_onedrive`, so they cannot be compared here.
+//!   PKCE verifier never leave `asya_drive_onedrive`, so they cannot be compared here.
 //! - Every unbroken run that looks like one is taken out: 64 or more characters a token can be
 //!   made of, or 43 or more of the base64url alphabet, the length of our `state` and verifier.
 //!   What people need stays: Microsoft's ids are 36 characters.
@@ -16,8 +16,8 @@
 //! Neither finds a secret that is cut into pieces, nor an unknown one shorter than that (a
 //! personal account's authorisation code can be).
 
-use my_drive_ipc::types::is_forbidden_in_name;
-use my_drive_secrets::{ExposeSecret as _, SecretString};
+use asya_drive_ipc::types::is_forbidden_in_name;
+use asya_drive_secrets::{ExposeSecret as _, SecretString};
 
 /// The most bytes kept. Microsoft's message is at most 2 KiB; with 1,000 accounts the account
 /// file stays far below its limit.
@@ -139,13 +139,13 @@ mod tests {
         let state = "aB3_".repeat(10) + "x-9";
         assert_eq!(state.len(), 43);
         let text = format!(
-            "my-drive error: sign_in_again\nCodes: AADSTS700082\nMessage: The token {token} and \
+            "Asya Drive error: sign_in_again\nCodes: AADSTS700082\nMessage: The token {token} and \
              code={code}, expired for {state}.\u{1b}[31m\r\nTrace ID: 11111111-2222-3333-4444-555555555555\n\
              See https://login.microsoftonline.com/error?code=700082\n"
         );
         assert_eq!(
             tidy(&text, &Known::default()),
-            "my-drive error: sign_in_again\nCodes: AADSTS700082\nMessage: The token [removed] and \
+            "Asya Drive error: sign_in_again\nCodes: AADSTS700082\nMessage: The token [removed] and \
              [removed], expired for [removed].[31m\nTrace ID: 11111111-2222-3333-4444-555555555555\n\
              See https://login.microsoftonline.com/error?code=700082\n"
         );

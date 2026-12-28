@@ -89,7 +89,7 @@ class Repository(unittest.TestCase):
         members = package.tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["members"]
         for name in ["Cargo.toml", "Cargo.lock", "CHANGELOG.md", "THIRD-PARTY-LICENSES",
                      package.METAINFO, "packaging/debian/control",
-                     "packaging/rpm/my-drive.spec", *[f"{m}/Cargo.toml" for m in members]]:
+                     "packaging/rpm/asya-drive.spec", *[f"{m}/Cargo.toml" for m in members]]:
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.root / name)
         for folder in ("crates/desktop/icons", "crates/desktop/src/tray"):
@@ -129,14 +129,14 @@ class Repository(unittest.TestCase):
     def test_each_disagreement_is_found(self):
         version = package.workspace_version(self.root)
         cases = {
-            "Cargo.lock": (f'name = "my-drived"\nversion = "{version}"',
-                           'name = "my-drived"\nversion = "9.9.9"'),
+            "Cargo.lock": (f'name = "asya-drived"\nversion = "{version}"',
+                           'name = "asya-drived"\nversion = "9.9.9"'),
             "CHANGELOG.md": ("## [Unreleased]", "## [9.9.9] - 2027-01-01"),
             package.METAINFO: ("<releases/>", '<releases><release version="9.9.9" '
                                               'date="2027-01-01"/></releases>'),
             "crates/desktop/src/tray/mod.rs": ("-tray-idle-symbolic", "-tray-asleep-symbolic"),
             "packaging/debian/control": (" qml6-module-qtquick-shapes,\n", ""),
-            "packaging/rpm/my-drive.spec": (" AND Zlib", ""),
+            "packaging/rpm/asya-drive.spec": (" AND Zlib", ""),
         }
         for name, (old, new) in cases.items():
             with self.subTest(name):

@@ -14,7 +14,7 @@
 //! - its root holds no `/.flatpak-info`.
 //!
 //! An admitted caller is **one of our own** (the window, the CLI) when its executable is one of
-//! our installed programs: `my-drive` or `my-drive-cli` in the folder of the daemon's own
+//! our installed programs: `asya-drive` or `asya-drive-cli` in the folder of the daemon's own
 //! executable. Only those may make the "own" calls (DESIGN §4.5).
 //!
 //! Everything that cannot be read fails closed: a caller that made itself non-dumpable (its
@@ -43,7 +43,7 @@ use zbus::{
 
 /// The programs of ours that may make the "own" calls, by file name, in the folder of the
 /// daemon's own executable.
-pub const OWN_PROGRAMS: [&str; 2] = ["my-drive", "my-drive-cli"];
+pub const OWN_PROGRAMS: [&str; 2] = ["asya-drive", "asya-drive-cli"];
 
 /// The namespaces a caller must share with the daemon.
 const NAMESPACES: [&str; 3] = ["pid", "mnt", "user"];
@@ -286,19 +286,19 @@ mod tests {
 
     fn own() -> Vec<PathBuf> {
         vec![
-            PathBuf::from("/usr/bin/my-drive"),
-            PathBuf::from("/usr/bin/my-drive-cli"),
+            PathBuf::from("/usr/bin/asya-drive"),
+            PathBuf::from("/usr/bin/asya-drive-cli"),
         ]
     }
 
     #[test]
     fn our_programs_are_own_and_others_are_only_admitted() {
         assert!(matches!(
-            decide(&facts("/usr/bin/my-drive"), &own()),
+            decide(&facts("/usr/bin/asya-drive"), &own()),
             Ok(Admitted::Own)
         ));
         assert!(matches!(
-            decide(&facts("/usr/bin/my-drive-cli"), &own()),
+            decide(&facts("/usr/bin/asya-drive-cli"), &own()),
             Ok(Admitted::Own)
         ));
         assert!(matches!(
@@ -306,20 +306,20 @@ mod tests {
             Ok(Admitted::Other)
         ));
         assert!(matches!(
-            decide(&facts("/home/user/my-drive"), &own()),
+            decide(&facts("/home/user/asya-drive"), &own()),
             Ok(Admitted::Other)
         ));
     }
 
     #[test]
     fn containers_and_sandboxes_are_refused_even_for_our_programs() {
-        let mut inside = facts("/usr/bin/my-drive-cli");
+        let mut inside = facts("/usr/bin/asya-drive-cli");
         inside.other_namespace = Some("mnt");
         assert!(matches!(
             decide(&inside, &own()),
             Err(Refusal::OtherNamespace("mnt"))
         ));
-        let mut flatpak = facts("/usr/bin/my-drive");
+        let mut flatpak = facts("/usr/bin/asya-drive");
         flatpak.flatpak = true;
         assert!(matches!(decide(&flatpak, &own()), Err(Refusal::Flatpak)));
     }
@@ -327,12 +327,12 @@ mod tests {
     #[test]
     fn an_upgraded_program_is_still_ours() {
         assert_eq!(
-            without_deleted(PathBuf::from("/usr/bin/my-drive (deleted)")),
-            PathBuf::from("/usr/bin/my-drive")
+            without_deleted(PathBuf::from("/usr/bin/asya-drive (deleted)")),
+            PathBuf::from("/usr/bin/asya-drive")
         );
         assert_eq!(
-            without_deleted(PathBuf::from("/usr/bin/my-drive")),
-            PathBuf::from("/usr/bin/my-drive")
+            without_deleted(PathBuf::from("/usr/bin/asya-drive")),
+            PathBuf::from("/usr/bin/asya-drive")
         );
     }
 
@@ -354,7 +354,7 @@ mod tests {
             .to_path_buf();
         assert_eq!(
             policy.own_programs(),
-            [folder.join("my-drive"), folder.join("my-drive-cli")]
+            [folder.join("asya-drive"), folder.join("asya-drive-cli")]
         );
     }
 

@@ -10,13 +10,13 @@ use std::{
     time::Duration,
 };
 
+use asya_drive_ipc::{BUS_NAME, OBJECT_PATH};
 use futures_util::StreamExt as _;
-use my_drive_ipc::{BUS_NAME, OBJECT_PATH};
 use tokio::sync::watch;
 use zbus::{Connection, MessageStream, fdo, interface, message::Type};
 
 /// The interface of the signal [`FakeDaemon::calls`] sends itself.
-const BARRIER: &str = "io.github.dogusp.MyDrive.Test.Barrier";
+const BARRIER: &str = "io.github.dogusp.AsyaDrive.Test.Barrier";
 
 /// How `Version` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +58,7 @@ struct Daemon {
     answer: Arc<Mutex<Answer>>,
 }
 
-#[interface(name = "io.github.dogusp.MyDrive.Daemon1")]
+#[interface(name = "io.github.dogusp.AsyaDrive.Daemon1")]
 impl Daemon {
     #[zbus(property(emits_changed_signal = "const"))]
     async fn version(&self) -> fdo::Result<String> {

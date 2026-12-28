@@ -2,7 +2,7 @@
 // the redirect address the daemon uses, to copy.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Rectangle {
     id: box

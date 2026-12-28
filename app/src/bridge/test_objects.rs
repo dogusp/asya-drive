@@ -14,10 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cxx::bridge(namespace = "my_drive")]
+#[cxx::bridge(namespace = "asya_drive")]
 pub(crate) mod ffi {
     unsafe extern "C++" {
-        include!("my-drive/cpp/test_objects.h");
+        include!("asya-drive/cpp/test_objects.h");
 
         /// The bridge's `DaemonStatus`.
         #[namespace = ""]

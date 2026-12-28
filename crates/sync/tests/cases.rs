@@ -8,17 +8,17 @@
 
 mod support;
 
-use my_drive_sync::{
+use asya_drive_sync::{
     Action, Check, Choice, Decision, Hash, Lately, Limits, LocalTree, Mode, Options, Plan,
     RemoteId, RemoteTree, Resync, Side, Step, StepId, StopReason, Timestamp, plan,
 };
 use support::{Rules, base, binding, local, options, planned, remote, text};
 
-/// Runs the table. With `MY_DRIVE_SYNC_CASES=print` it prints the plans as the table would have
+/// Runs the table. With `ASYA_DRIVE_SYNC_CASES=print` it prints the plans as the table would have
 /// them, for writing new cases: read every line before it goes into the file.
 #[test]
 fn every_case_gives_its_plan() {
-    let print = std::env::var_os("MY_DRIVE_SYNC_CASES").is_some_and(|value| value == "print");
+    let print = std::env::var_os("ASYA_DRIVE_SYNC_CASES").is_some_and(|value| value == "print");
     let table = include_str!("cases.txt");
     let mut wrong = Vec::new();
     let mut count = 0;
@@ -77,7 +77,7 @@ fn alone(before: &str, there: &str, here: &str, options: &Options) -> Vec<String
     )
 }
 
-fn base_alone(before: &str) -> my_drive_sync::Base {
+fn base_alone(before: &str) -> asya_drive_sync::Base {
     let all = base(before, binding());
     let items = all
         .items()
@@ -85,7 +85,7 @@ fn base_alone(before: &str) -> my_drive_sync::Base {
         .filter(|item| !item.name.starts_with("other"))
         .cloned()
         .collect();
-    my_drive_sync::Base::new(binding(), items).unwrap()
+    asya_drive_sync::Base::new(binding(), items).unwrap()
 }
 
 fn many(count: usize) -> String {
@@ -607,7 +607,7 @@ fn a_file_whose_folder_left_the_base_is_not_deleted_without_birth_times() {
     let kept = |text: &str| {
         let items = base(text, binding()).items().to_vec();
         let items = items.into_iter().filter(|item| item.id.as_str() != "1");
-        my_drive_sync::Base::new(binding(), items.collect()).unwrap()
+        asya_drive_sync::Base::new(binding(), items.collect()).unwrap()
     };
     let run = |before: &str| {
         let before = kept(before);
@@ -656,7 +656,7 @@ fn an_upload_or_a_download_over_a_file_never_forgets_its_item_first() {
     assert_eq!(adopt.local_hash, Some(Hash::new("x")));
 }
 
-/// What is left of a file my-drive deleted before a crash may be another hard link of it, which is
+/// What is left of a file Asya Drive deleted before a crash may be another hard link of it, which is
 /// one item with a new file on the drive by now. The deletion counts all the same.
 #[test]
 fn a_deletion_before_a_crash_counts_when_a_hard_link_is_left() {

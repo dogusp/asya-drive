@@ -4,7 +4,7 @@
 //! # The files
 //!
 //! `<folder>/<account id>.sqlite3`, with SQLite's `-wal` and `-shm` beside it; the folder is
-//! `$XDG_STATE_HOME/my-drive/state`, 0700, and every file in it 0600. `<account id>.lock` is
+//! `$XDG_STATE_HOME/asya-drive/state`, 0700, and every file in it 0600. `<account id>.lock` is
 //! locked for as long as a [`Store`] lives, so no second process works on the same database. The
 //! final name only ever holds a whole, initialised database: a new one is built as `<name>.new`
 //! (rollback journal, synced), then renamed into place without replacing anything, and the folder
@@ -18,7 +18,7 @@
 //! application id and schema version; `PRAGMA integrity_check`, which also checks the schema's
 //! `CHECK`s (every rule this crate applies when it reads a value back), and `foreign_key_check`;
 //! that every text is UTF-8; the account it belongs to. A file SQLite calls damaged or not a database, one that fails the
-//! checks, or one that holds no my-drive data under the final name is **set aside**: renamed to
+//! checks, or one that holds no Asya Drive data under the final name is **set aside**: renamed to
 //! `<name>.unreadable-<unix seconds>` with its `-wal`, `-shm` and `-journal`. Any other failure
 //! (I/O, a lock, a full disk, a newer schema, another program's or another account's file) leaves
 //! it where it is.
@@ -362,7 +362,7 @@ fn broken_text(conn: &Connection) -> rusqlite::Result<Option<String>> {
 }
 
 impl Store {
-    /// Opens `account`'s database in `folder` (`$XDG_STATE_HOME/my-drive/state`), creating the
+    /// Opens `account`'s database in `folder` (`$XDG_STATE_HOME/asya-drive/state`), creating the
     /// folder and the database when needed, and setting an unreadable one aside (see the
     /// module documentation). `known` is the id of the database the caller last used for the
     /// account, if it ever had one ([`StoreInfo::database_id`]): with it, a database that is gone
@@ -1150,7 +1150,7 @@ fn open_existing_on(folder: &Folder, name: &str, account: &AccountKey, remote: b
     if application_id == 0 && version == 0 {
         // Under the final name there is only ever a whole database: an empty or blank file
         // there was damaged (or truncated), so it is set aside, never taken as a new one.
-        return Attempt::Unreadable("the file holds no my-drive data".to_owned());
+        return Attempt::Unreadable("the file holds no Asya Drive data".to_owned());
     }
     if application_id != schema::APPLICATION_ID {
         return Attempt::Failed(Error::Foreign {

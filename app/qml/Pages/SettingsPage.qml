@@ -1,7 +1,7 @@
 // Settings (DESIGN §9, §15.6): in M1 its Accounts and About tabs.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: page

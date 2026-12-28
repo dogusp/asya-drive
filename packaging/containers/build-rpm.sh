@@ -10,7 +10,7 @@ epoch="$(cat /sources/SOURCE_DATE_EPOCH)"
 top=/home/builder/rpmbuild
 install -d -o builder -g builder "$top" "$top/SOURCES" /home/builder/target
 install -o builder -g builder -m 0644 /sources/*.tar.xz "$top/SOURCES/"
-install -o builder -g builder -m 0644 /sources/my-drive.spec "$top/my-drive.spec"
+install -o builder -g builder -m 0644 /sources/asya-drive.spec "$top/asya-drive.spec"
 
 # The commit's time stamp everywhere and a fixed host name: the same input gives the same bytes.
 # The target folder is outside the build tree, so the second build has only to link and pack.
@@ -22,7 +22,7 @@ rpm_build() {
         --define "_smp_build_ncpus ${JOBS:-4}" \
         --define "use_source_date_epoch_as_buildtime 1" \
         --define "clamp_mtime_to_source_date_epoch 1" \
-        --define "build_mtime_policy clamp_to_source_date_epoch" "$@" "$top/my-drive.spec"
+        --define "build_mtime_policy clamp_to_source_date_epoch" "$@" "$top/asya-drive.spec"
 }
 
 rpm_build -ba
@@ -30,7 +30,7 @@ install -d /out/upgrade
 cp "$top"/RPMS/*/*.rpm "$top"/SRPMS/*.rpm /out/
 
 rm -rf "$top/RPMS"
-rpm_build --define 'my_drive_release 2' --define 'debug_package %{nil}' -bb
+rpm_build --define 'asya_drive_release 2' --define 'debug_package %{nil}' -bb
 cp "$top"/RPMS/*/*.rpm /out/upgrade/
 
 rpmlint --version

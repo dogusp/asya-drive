@@ -312,7 +312,7 @@ impl Lock {
         if self.file.is_some() || self.retry.is_some_and(|at| at > Instant::now()) {
             return;
         }
-        let arguments = ("sleep", "my-drive", "Pausing file transfers", "delay");
+        let arguments = ("sleep", "Asya Drive", "Pausing file transfers", "delay");
         let answer = logind.call_owner(owner, "Inhibit", &arguments).await;
         match answer.and_then(|reply| logind.read::<OwnedFd>(&reply)) {
             Ok(file) => {

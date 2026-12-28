@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "my-drive/cpp/network_guard.h"
+#include "asya-drive/cpp/network_guard.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -87,7 +87,7 @@ public:
         setOperation(operation);
         QNetworkReply::open(QIODevice::ReadOnly | QIODevice::Unbuffered);
         setError(QNetworkReply::ContentAccessDenied,
-                 QStringLiteral("The my-drive window makes no network requests."));
+                 QStringLiteral("The Asya Drive window makes no network requests."));
         setFinished(true);
         // As Qt's own replies do, the signals come from the event loop, after the caller has
         // connected to them.
@@ -136,7 +136,7 @@ public:
 // Where a refused URL is sent instead: a resource that does not exist, so the load fails, and
 // the element's own warning ("Cannot open: qrc:/…/refused-by-the-url-guard") says why. The
 // interceptor does not warn itself: the engine asks it about the same URL more than once.
-const QUrl refused(QStringLiteral("qrc:/io/github/dogusp/MyDrive/refused-by-the-url-guard"));
+const QUrl refused(QStringLiteral("qrc:/io/github/dogusp/AsyaDrive/refused-by-the-url-guard"));
 
 // Lets the engine load only the window's own resources (qrc:) and the QML modules it imports
 // from the folders of its import path (Qt's own, on disk); every other URL, file: and remote
@@ -298,13 +298,13 @@ std::vector<AllowedFolder> allowed_folders(const QQmlEngine& engine, const QStri
 } // namespace
 
 void
-my_drive::install_network_guard(QQmlEngine& engine)
+asya_drive::install_network_guard(QQmlEngine& engine)
 {
     install_network_guard_allowing(engine, {});
 }
 
 void
-my_drive::install_network_guard_allowing(QQmlEngine& engine, const QStringList& writable)
+asya_drive::install_network_guard_allowing(QQmlEngine& engine, const QStringList& writable)
 {
     // The engine does not own its factory, and calls it from its threads; this one has no
     // state and lives as long as the process, past every engine.

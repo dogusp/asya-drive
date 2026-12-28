@@ -3,8 +3,8 @@
 // (TestSupport.tell). What each page says and does, where the focus is, and the keys.
 import QtQuick
 import QtTest
-import io.github.dogusp.MyDrive
-import io.github.dogusp.MyDrive.Testing
+import io.github.dogusp.AsyaDrive
+import io.github.dogusp.AsyaDrive.Testing
 
 TestCase {
     id: testCase
@@ -199,7 +199,7 @@ TestCase {
     function test_the_first_run() {
         open("")
         compare(find("sidebar"), null)
-        compare(work().pane.item.Accessible.name, "Welcome to my-drive")
+        compare(work().pane.item.Accessible.name, "Welcome to Asya Drive")
         const all = texts(work(), []).map(label => label.text)
         verify(all.includes("This early version signs in and shows your storage. "
                             + "It doesn't sync files yet."), all)
@@ -237,7 +237,7 @@ TestCase {
         says("signInTitle", "Continue in your browser")
         tell("sign-in ok")
         says("statusTitle", "Not syncing yet")
-        says("statusDetail", "This version of my-drive signs in and shows your storage; syncing "
+        says("statusDetail", "This version of Asya Drive signs in and shows your storage; syncing "
                              + "comes later. Nothing on OneDrive is changed.")
         compare(work().pane.item.Accessible.name, "Personal: Not syncing yet")
         verify(work().toast.text.startsWith("Signed in as "), work().toast.text)
@@ -253,7 +253,7 @@ TestCase {
         click(shows("addAccount"))
         focused("signInPrimary")
         keyClick(Qt.Key_Return)
-        says("signInBody", "my-drive couldn't open a browser. Copy the sign-in address and paste "
+        says("signInBody", "Asya Drive couldn't open a browser. Copy the sign-in address and paste "
                            + "it into one.")
         focused("copyAddress")
         compare(find("copyAddress").variant, Button.Primary)
@@ -280,25 +280,25 @@ TestCase {
     function test_every_error_has_its_page_data() {
         const again = ["Try again"]
         return [
-            ["no_secret_store not_running", "my-drive needs a password store"],
-            ["no_secret_store not_answering", "my-drive couldn't use your password store"],
+            ["no_secret_store not_running", "Asya Drive needs a password store"],
+            ["no_secret_store not_answering", "Asya Drive couldn't use your password store"],
             ["no_secret_store no_encryption", "Your password store can't take your sign-in safely"],
             ["no_default_keyring", "Choose a default keyring"],
             ["keyring_still_locked", "The keyring is still locked"],
             ["no_keyring_open", "No keyring is open"],
-            ["admin_consent_required", "Your organisation has to approve my-drive"],
+            ["admin_consent_required", "Your organisation has to approve Asya Drive"],
             ["blocked_by_policy", "Your organisation blocked this sign-in"],
             ["cancelled_by_user", "Sign-in was cancelled"],
             ["timed_out", "Sign-in took too long"],
             ["offline", "Can't reach Microsoft"],
-            ["throttled", "Microsoft asked my-drive to wait"],
-            ["permissions_not_granted", "my-drive didn't get the permissions it needs"],
+            ["throttled", "Microsoft asked Asya Drive to wait"],
+            ["permissions_not_granted", "Asya Drive didn't get the permissions it needs"],
             ["no_drive", "This account has no OneDrive yet"],
             ["invalid_response", "Sign-in didn't work"],
             ["local_failure", "Sign-in couldn't start"],
             ["provider_error", "Sign-in didn't work"],
             ["something_new", "Sign-in didn't work"],
-            ["too_many_accounts", "my-drive can't add more accounts"],
+            ["too_many_accounts", "Asya Drive can't add more accounts"],
             ["too_many_sign_ins", "Too many sign-ins at once"],
         ].map(row => ({ tag: row[0], title: row[1] }))
     }
@@ -321,7 +321,7 @@ TestCase {
         keyClick(Qt.Key_Space)
         const box = shows("detailsBox")
         const code = data.tag.split(" ")[0]
-        verify(box.text.startsWith("my-drive error: " + code), box.text)
+        verify(box.text.startsWith("Asya Drive error: " + code), box.text)
         verify(expander.Accessible.expanded)
         const copy = item("copyDetails", box)
         copy.forceActiveFocus(Qt.TabFocusReason)
@@ -417,24 +417,24 @@ TestCase {
         return [
             ["signed_out ended", "You're signed out", "", "Sign in"],
             ["signed_out account_mismatch", "You're signed out", "", "Sign in"],
-            ["signed_out missing", "my-drive can't find your sign-in", "Try again", "Sign in"],
-            ["signed_out admin_consent_required", "Your organisation has to approve my-drive",
+            ["signed_out missing", "Asya Drive can't find your sign-in", "Try again", "Sign in"],
+            ["signed_out admin_consent_required", "Your organisation has to approve Asya Drive",
              "Copy a request for your administrator", "Sign in"],
             ["signed_out blocked_by_policy", "Your organisation blocked the sign-in",
              "Copy details", "Sign in"],
-            ["signed_out permissions_not_granted", "my-drive lost permissions it needs", "",
+            ["signed_out permissions_not_granted", "Asya Drive lost permissions it needs", "",
              "Sign in"],
-            ["signed_out client_refused", "Microsoft refused my-drive's sign-in",
+            ["signed_out client_refused", "Microsoft refused Asya Drive's sign-in",
              "Use your own client ID…", "Sign in"],
             ["signed_out unknown", "You're signed out", "", "Sign in"],
             ["keyring_locked", "Waiting for your keyring", "", "Unlock"],
-            ["secret_store_missing not_running", "my-drive can't reach your password store", "",
+            ["secret_store_missing not_running", "Asya Drive can't reach your password store", "",
              "Try again"],
-            ["secret_store_missing not_answering", "my-drive can't reach your password store", "",
+            ["secret_store_missing not_answering", "Asya Drive can't reach your password store", "",
              "Try again"],
-            ["secret_store_missing no_encryption", "my-drive can't use your password store", "",
+            ["secret_store_missing no_encryption", "Asya Drive can't use your password store", "",
              "Try again"],
-            ["no_default_keyring", "my-drive can't find your keyring", "", "Try again"],
+            ["no_default_keyring", "Asya Drive can't find your keyring", "", "Try again"],
         ].map(row => ({ tag: row[0], title: row[1], secondary: row[2], primary: row[3] }))
     }
 
@@ -482,7 +482,7 @@ TestCase {
         tryCompare(work().toast, "text", "Request copied")
         clipboard.clear()
         clipboard.paste()
-        verify(clipboard.text.startsWith("Please approve the app my-drive (client ID "))
+        verify(clipboard.text.startsWith("Please approve the app Asya Drive (client ID "))
         verify(clipboard.text.includes("/adminconsent?client_id="))
 
         // The control with the focus leaves with its state: the focus is not lost.
@@ -646,7 +646,7 @@ TestCase {
         compare(work().toast.text, "Address copied")
 
         TestSupport.runDaemon(false)
-        tryVerify(() => app.contentItem.children[0].item?.title === "my-drive stopped")
+        tryVerify(() => app.contentItem.children[0].item?.title === "Asya Drive stopped")
         compare(TestSupport.runDaemon(true), "")
         tryVerify(() => work() !== null, 10000)
         const toast = work().toast
@@ -865,10 +865,10 @@ TestCase {
         settings("Personal")
         keyClick(Qt.Key_Right)
         focused("tab1")
-        says("version", "my-drive " + app.accounts.version)
+        says("version", "Asya Drive " + app.accounts.version)
         compare(find("service"), null, "the same version")
         nothingIsCut()
-        compare(find("sourceCode").Accessible.description, "https://github.com/dogusp/my-drive")
+        compare(find("sourceCode").Accessible.description, "https://github.com/dogusp/asya-drive")
         compare(find("reportProblem").Accessible.role, Accessible.Link)
         compare(stops(), ["tab1", "sourceCode", "reportProblem", "account0", "sidebarAdd",
                           "sidebarSettings"])
@@ -1044,7 +1044,7 @@ TestCase {
     function test_signing_out() {
         settings("Personal Work")
         askToSignOut(0)
-        says("dialogBody", "my-drive forgets this account and deletes its sign-in from your "
+        says("dialogBody", "Asya Drive forgets this account and deletes its sign-in from your "
                            + "password store. Nothing on OneDrive changes.")
         // Enter never signs out by itself: it presses Cancel, which has the focus.
         keyClick(Qt.Key_Return)
@@ -1088,7 +1088,7 @@ TestCase {
             askToSignOut(0)
             click(find("dialogPrimary"))
             dialogIs("The sign-in couldn't be deleted")
-            says("dialogBody", sentence + " Try again, or remove Personal now: my-drive deletes "
+            says("dialogBody", sentence + " Try again, or remove Personal now: Asya Drive deletes "
                                + "its sign-in from the password store the next time it can "
                                + "reach it.")
             focused("dialogPrimary")
@@ -1132,7 +1132,7 @@ TestCase {
         app = appComponent.createObject(testCase)
         app.requestActivate()
         const page = () => app.contentItem.children[0].item
-        tryVerify(() => page()?.title === "my-drive can't load your accounts", 10000)
+        tryVerify(() => page()?.title === "Asya Drive can't load your accounts", 10000)
         const retry = item("tryAgain", app.contentItem)
         tryVerify(() => retry.activeFocus)
         verify(page().detail.startsWith("Details: "), page().detail)
@@ -1141,7 +1141,7 @@ TestCase {
         tryVerify(() => {
             clipboard.clear()
             clipboard.paste()
-            return clipboard.text.startsWith("my-drive error: accounts_unavailable\n")
+            return clipboard.text.startsWith("Asya Drive error: accounts_unavailable\n")
         })
         tell("accounts Personal")
         tell("list-works")
@@ -1158,7 +1158,7 @@ TestCase {
         click(find("primary"))
         dialogIs("Sign in to Work")
         TestSupport.runDaemon(false)
-        tryVerify(() => app.contentItem.children[0].item?.title === "my-drive stopped")
+        tryVerify(() => app.contentItem.children[0].item?.title === "Asya Drive stopped")
         compare(TestSupport.runDaemon(true), "")
         tell("accounts Personal Work")
         tryVerify(() => work() !== null && (find("account1")?.selected ?? false), 10000)
@@ -1176,7 +1176,7 @@ TestCase {
         app.height = 480
         Theme.textScale = 2
         tell("state 1 signed_out client_refused")
-        says("statusTitle", "Microsoft refused my-drive's sign-in")
+        says("statusTitle", "Microsoft refused Asya Drive's sign-in")
         waitForRendering(app.contentItem)
         nothingLeaves(work(), app.contentItem)
         nothingIsCut()

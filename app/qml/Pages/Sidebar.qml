@@ -1,6 +1,6 @@
 // The sidebar (DESIGN §4.2, §15.4): the accounts, **Add account** and **Settings**.
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 FocusScope {
     id: sidebar

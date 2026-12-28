@@ -402,7 +402,7 @@ mod tests {
                 fs.folder(folder, ROOT, 0o755);
             }
             fs.folder("/home/user", USER, 0o700);
-            fs.file("/usr/lib/systemd/user/my-drived.service", ROOT, 0o644);
+            fs.file("/usr/lib/systemd/user/asya-drived.service", ROOT, 0o644);
             fs
         }
 
@@ -465,20 +465,24 @@ mod tests {
     #[test]
     fn the_packaged_unit_file_is_trusted_in_each_system_folder() {
         let mut fs = FakeFs::system();
-        fs.file("/etc/systemd/user/my-drived.service", ROOT, 0o644)
-            .file("/usr/local/lib/systemd/user/my-drived.service", ROOT, 0o444);
+        fs.file("/etc/systemd/user/asya-drived.service", ROOT, 0o644)
+            .file(
+                "/usr/local/lib/systemd/user/asya-drived.service",
+                ROOT,
+                0o444,
+            );
         for path in SYSTEM_UNIT_FOLDERS {
-            assert_eq!(check(&fs, &format!("{path}/my-drived.service")), Ok(()));
+            assert_eq!(check(&fs, &format!("{path}/asya-drived.service")), Ok(()));
         }
         // A drop-in in its own folder below one of them.
-        fs.folder("/etc/systemd/user/my-drived.service.d", ROOT, 0o755)
+        fs.folder("/etc/systemd/user/asya-drived.service.d", ROOT, 0o755)
             .file(
-                "/etc/systemd/user/my-drived.service.d/10-local.conf",
+                "/etc/systemd/user/asya-drived.service.d/10-local.conf",
                 ROOT,
                 0o644,
             );
         assert_eq!(
-            check(&fs, "/etc/systemd/user/my-drived.service.d/10-local.conf"),
+            check(&fs, "/etc/systemd/user/asya-drived.service.d/10-local.conf"),
             Ok(())
         );
     }
@@ -487,14 +491,14 @@ mod tests {
     fn a_file_outside_the_system_folders_is_refused() {
         let mut fs = FakeFs::system();
         fs.folder("/home/user/.config", USER, 0o755)
-            .file("/home/user/.config/my-drived.service", ROOT, 0o644)
+            .file("/home/user/.config/asya-drived.service", ROOT, 0o644)
             .folder("/run", ROOT, 0o755)
-            .file("/run/my-drived.service", ROOT, 0o644);
+            .file("/run/asya-drived.service", ROOT, 0o644);
         for path in [
-            "/home/user/.config/my-drived.service",
-            "/run/my-drived.service",
+            "/home/user/.config/asya-drived.service",
+            "/run/asya-drived.service",
             // A sibling folder that shares the prefix.
-            "/usr/lib/systemd/user2/my-drived.service",
+            "/usr/lib/systemd/user2/asya-drived.service",
             // The folder itself is not a file in it.
             "/usr/lib/systemd/user",
         ] {
@@ -512,12 +516,12 @@ mod tests {
         for path in [
             "",
             "/",
-            "my-drived.service",
-            "usr/lib/systemd/user/my-drived.service",
+            "asya-drived.service",
+            "usr/lib/systemd/user/asya-drived.service",
             "/usr/lib/systemd/user/../../../../home/user/x.service",
-            "/usr/lib/systemd/user/./my-drived.service",
-            "/usr/lib/systemd/user//my-drived.service",
-            "/usr/lib/systemd/user/my-drived.service/",
+            "/usr/lib/systemd/user/./asya-drived.service",
+            "/usr/lib/systemd/user//asya-drived.service",
+            "/usr/lib/systemd/user/asya-drived.service/",
         ] {
             assert_eq!(check(&fs, path), Err(FileDistrust::NotNormal), "{path:?}");
         }
@@ -526,11 +530,11 @@ mod tests {
     #[test]
     fn a_file_not_owned_by_root_is_refused() {
         let mut fs = FakeFs::system();
-        fs.file("/etc/systemd/user/my-drived.service", USER, 0o644);
+        fs.file("/etc/systemd/user/asya-drived.service", USER, 0o644);
         assert_eq!(
-            check(&fs, "/etc/systemd/user/my-drived.service"),
+            check(&fs, "/etc/systemd/user/asya-drived.service"),
             Err(FileDistrust::WrongOwner {
-                at: PathBuf::from("/etc/systemd/user/my-drived.service"),
+                at: PathBuf::from("/etc/systemd/user/asya-drived.service"),
                 uid: USER
             })
         );
@@ -539,21 +543,21 @@ mod tests {
     #[test]
     fn a_folder_on_the_way_not_owned_by_root_is_refused() {
         let mut fs = FakeFs::system();
-        fs.folder("/etc/systemd/user/my-drived.service.d", USER, 0o755)
+        fs.folder("/etc/systemd/user/asya-drived.service.d", USER, 0o755)
             .file(
-                "/etc/systemd/user/my-drived.service.d/override.conf",
+                "/etc/systemd/user/asya-drived.service.d/override.conf",
                 ROOT,
                 0o644,
             );
         assert!(matches!(
-            check(&fs, "/etc/systemd/user/my-drived.service.d/override.conf"),
+            check(&fs, "/etc/systemd/user/asya-drived.service.d/override.conf"),
             Err(FileDistrust::WrongOwner { uid: USER, .. })
         ));
         // Higher up too: `/usr` itself.
         let mut fs = FakeFs::system();
         fs.folder("/usr", USER, 0o755);
         assert_eq!(
-            check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+            check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
             Err(FileDistrust::WrongOwner {
                 at: PathBuf::from("/usr"),
                 uid: USER
@@ -564,13 +568,13 @@ mod tests {
     #[test]
     fn anything_others_may_write_is_refused() {
         for (path, mode) in [
-            ("/usr/lib/systemd/user/my-drived.service", 0o664),
-            ("/usr/lib/systemd/user/my-drived.service", 0o646),
+            ("/usr/lib/systemd/user/asya-drived.service", 0o664),
+            ("/usr/lib/systemd/user/asya-drived.service", 0o646),
             ("/usr/lib/systemd/user", 0o775),
             ("/usr/lib/systemd/user", 0o777),
             ("/", 0o757),
             // The sticky bit means nothing on a file.
-            ("/usr/lib/systemd/user/my-drived.service", 0o1666),
+            ("/usr/lib/systemd/user/asya-drived.service", 0o1666),
         ] {
             let mut fs = FakeFs::system();
             let kind = if path.ends_with(".service") {
@@ -580,7 +584,7 @@ mod tests {
             };
             fs.put(path, kind, ROOT, mode, None);
             assert_eq!(
-                check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+                check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
                 Err(FileDistrust::WritableByOthers {
                     at: PathBuf::from(path),
                     mode
@@ -590,9 +594,9 @@ mod tests {
         }
         // Read-only and executable bits for others are fine.
         let mut fs = FakeFs::system();
-        fs.file("/usr/lib/systemd/user/my-drived.service", ROOT, 0o755);
+        fs.file("/usr/lib/systemd/user/asya-drived.service", ROOT, 0o755);
         assert_eq!(
-            check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+            check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
             Ok(())
         );
     }
@@ -604,12 +608,12 @@ mod tests {
         let mut fs = FakeFs::system();
         fs.folder("/usr/lib/systemd/user", ROOT, 0o1777);
         assert_eq!(
-            check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+            check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
             Ok(())
         );
-        fs.file("/usr/lib/systemd/user/my-drived.service", USER, 0o644);
+        fs.file("/usr/lib/systemd/user/asya-drived.service", USER, 0o644);
         assert!(matches!(
-            check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+            check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
             Err(FileDistrust::WrongOwner { uid: USER, .. })
         ));
     }
@@ -625,12 +629,12 @@ mod tests {
                 "/",
                 "/usr/lib",
                 "/usr/lib/systemd/user",
-                "/usr/lib/systemd/user/my-drived.service",
+                "/usr/lib/systemd/user/asya-drived.service",
             ] {
                 let mut fs = FakeFs::system();
                 fs.failing(at, kind);
                 assert_eq!(
-                    check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+                    check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
                     Err(FileDistrust::Unreadable {
                         at: PathBuf::from(at),
                         kind
@@ -641,7 +645,7 @@ mod tests {
         }
         // A file that is not there.
         assert!(matches!(
-            check(&FakeFs::system(), "/etc/systemd/user/my-drived.service"),
+            check(&FakeFs::system(), "/etc/systemd/user/asya-drived.service"),
             Err(FileDistrust::Unreadable {
                 kind: io::ErrorKind::NotFound,
                 ..
@@ -652,27 +656,27 @@ mod tests {
     #[test]
     fn the_unit_must_be_a_regular_file_reached_through_folders() {
         let mut fs = FakeFs::system();
-        fs.folder("/usr/lib/systemd/user/my-drived.service", ROOT, 0o755);
+        fs.folder("/usr/lib/systemd/user/asya-drived.service", ROOT, 0o755);
         assert!(matches!(
-            check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+            check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
             Err(FileDistrust::NotAFile { .. })
         ));
         let mut fs = FakeFs::system();
         fs.put(
-            "/usr/lib/systemd/user/my-drived.service",
+            "/usr/lib/systemd/user/asya-drived.service",
             Kind::Other,
             ROOT,
             0o644,
             None,
         );
         assert!(matches!(
-            check(&fs, "/usr/lib/systemd/user/my-drived.service"),
+            check(&fs, "/usr/lib/systemd/user/asya-drived.service"),
             Err(FileDistrust::NotAFile { .. })
         ));
         let mut fs = FakeFs::system();
-        fs.file("/usr/lib/systemd/user/my-drived.service.d", ROOT, 0o644);
+        fs.file("/usr/lib/systemd/user/asya-drived.service.d", ROOT, 0o644);
         assert!(matches!(
-            check(&fs, "/usr/lib/systemd/user/my-drived.service.d/x.conf"),
+            check(&fs, "/usr/lib/systemd/user/asya-drived.service.d/x.conf"),
             Err(FileDistrust::NotAFolder { .. })
         ));
     }
@@ -692,12 +696,12 @@ mod tests {
         ] {
             let mut fs = FakeFs::system();
             fs.folder("/etc/systemd/user/x", ROOT, 0o755).link(
-                "/etc/systemd/user/my-drived.service",
+                "/etc/systemd/user/asya-drived.service",
                 ROOT,
                 target,
             );
             assert_eq!(
-                check(&fs, "/etc/systemd/user/my-drived.service"),
+                check(&fs, "/etc/systemd/user/asya-drived.service"),
                 Err(FileDistrust::NotAFile {
                     at: PathBuf::from(folder)
                 }),
@@ -707,39 +711,39 @@ mod tests {
         // A link to a link to `/`.
         let mut fs = FakeFs::system();
         fs.link("/etc/systemd/user/a", ROOT, "/").link(
-            "/etc/systemd/user/my-drived.service",
+            "/etc/systemd/user/asya-drived.service",
             ROOT,
             "a",
         );
         assert_eq!(
-            check(&fs, "/etc/systemd/user/my-drived.service"),
+            check(&fs, "/etc/systemd/user/asya-drived.service"),
             Err(FileDistrust::NotAFile {
                 at: PathBuf::from("/")
             })
         );
     }
 
-    /// NixOS: `/etc/systemd/user/my-drived.service` links into the root-owned store.
+    /// NixOS: `/etc/systemd/user/asya-drived.service` links into the root-owned store.
     #[test]
     fn links_owned_by_root_into_root_owned_folders_are_followed() {
         let mut fs = FakeFs::system();
         fs.folder("/nix", ROOT, 0o755)
             .folder("/nix/store", ROOT, 0o1775)
             .folder("/nix/store/abc-unit", ROOT, 0o555)
-            .file("/nix/store/abc-unit/my-drived.service", ROOT, 0o444)
+            .file("/nix/store/abc-unit/asya-drived.service", ROOT, 0o444)
             .folder("/etc/static", ROOT, 0o755)
             .link("/etc/static/systemd", ROOT, "/nix/store/abc-unit")
             .link(
-                "/etc/systemd/user/my-drived.service",
+                "/etc/systemd/user/asya-drived.service",
                 ROOT,
-                "../../static/systemd/my-drived.service",
+                "../../static/systemd/asya-drived.service",
             );
         // `/nix/store` is writable by the `nixbld` group, and sticky.
-        assert_eq!(check(&fs, "/etc/systemd/user/my-drived.service"), Ok(()));
+        assert_eq!(check(&fs, "/etc/systemd/user/asya-drived.service"), Ok(()));
         // Without the sticky bit a build user could replace the unit's folder.
         fs.folder("/nix/store", ROOT, 0o775);
         assert_eq!(
-            check(&fs, "/etc/systemd/user/my-drived.service"),
+            check(&fs, "/etc/systemd/user/asya-drived.service"),
             Err(FileDistrust::WritableByOthers {
                 at: PathBuf::from("/nix/store"),
                 mode: 0o775
@@ -751,12 +755,12 @@ mod tests {
     fn a_link_into_the_users_files_is_refused() {
         let mut fs = FakeFs::system();
         fs.file("/home/user/evil.service", USER, 0o644).link(
-            "/etc/systemd/user/my-drived.service",
+            "/etc/systemd/user/asya-drived.service",
             ROOT,
             "/home/user/evil.service",
         );
         assert_eq!(
-            check(&fs, "/etc/systemd/user/my-drived.service"),
+            check(&fs, "/etc/systemd/user/asya-drived.service"),
             Err(FileDistrust::WrongOwner {
                 at: PathBuf::from("/home/user"),
                 uid: USER
@@ -765,12 +769,12 @@ mod tests {
         // A link the user owns, even pointing at the real file.
         let mut fs = FakeFs::system();
         fs.link(
-            "/etc/systemd/user/my-drived.service",
+            "/etc/systemd/user/asya-drived.service",
             USER,
-            "/usr/lib/systemd/user/my-drived.service",
+            "/usr/lib/systemd/user/asya-drived.service",
         );
         assert!(matches!(
-            check(&fs, "/etc/systemd/user/my-drived.service"),
+            check(&fs, "/etc/systemd/user/asya-drived.service"),
             Err(FileDistrust::WrongOwner { uid: USER, .. })
         ));
     }

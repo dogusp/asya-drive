@@ -1,7 +1,7 @@
 // An account in the sidebar (DESIGN §4.2): its avatar, name, state and dot.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.AbstractButton {
     id: row

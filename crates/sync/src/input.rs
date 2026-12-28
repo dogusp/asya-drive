@@ -1,7 +1,7 @@
 //! What the planner compares: the [`Base`], the [`RemoteTree`] and the [`LocalTree`], as plain
 //! values. Each is checked when it is made, so the planner itself cannot fail.
 //!
-//! The types are this crate's own: `my-drive-state` and `crates/local` are mapped to them, and the
+//! The types are this crate's own: `asya-drive-state` and `crates/local` are mapped to them, and the
 //! planner depends on neither.
 
 use std::{
@@ -29,7 +29,7 @@ pub(crate) fn index(value: usize) -> u32 {
 pub struct RemoteId(Arc<str>);
 
 impl RemoteId {
-    /// `id` as it is: its shape is checked where it is read (`my-drive-state`'s `ItemId`).
+    /// `id` as it is: its shape is checked where it is read (`asya-drive-state`'s `ItemId`).
     #[must_use]
     pub fn new(id: &str) -> Self {
         Self(Arc::from(id))
@@ -147,7 +147,7 @@ pub struct LocalFacts {
     pub mtime: Timestamp,
 }
 
-/// A name my-drive itself gave an item for a moment, to let two items swap names. It is written
+/// A name Asya Drive itself gave an item for a moment, to let two items swap names. It is written
 /// down before the renaming and removed with the next recorded position, so after a crash the
 /// name is not taken for the user's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +189,7 @@ pub struct BaseItem {
     pub local_hash: Option<Hash>,
     /// A name given for a moment, when a plan was cut short in the middle of a swap.
     pub interim: Option<Interim>,
-    /// The side my-drive itself began to delete it on, written down before
+    /// The side Asya Drive itself began to delete it on, written down before
     /// [`Action::TrashLocal`](crate::Action::TrashLocal) and
     /// [`Action::DeleteRemote`](crate::Action::DeleteRemote) act. After a crash in between, its
     /// absence there is our own doing, and no reason to delete what came back on the other side.
@@ -216,7 +216,7 @@ pub struct Binding {
     pub local_root: Identity,
 }
 
-/// How many files my-drive deleted lately on each side, without those the user was asked about.
+/// How many files Asya Drive deleted lately on each side, without those the user was asked about.
 /// The safety limits count them, or many small plans would pass below them. "Lately" is the last
 /// 24 hours, since the user last answered a safety stop (ARCHITECTURE §6).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

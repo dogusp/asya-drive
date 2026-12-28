@@ -1,6 +1,6 @@
 // An account's letter on a rounded square (DESIGN §4.2).
 import QtQuick
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Rectangle {
     id: avatar

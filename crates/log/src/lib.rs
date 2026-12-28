@@ -1,4 +1,4 @@
-//! Logging for my-drive's programs (the daemon, the window and the command-line tool): where
+//! Logging for Asya Drive's programs (the daemon, the window and the command-line tool): where
 //! logs go, how much of them, and how each line is written.
 //!
 //! [`init`] logs to standard error. The user picks what to log with [`ENV_VAR`]; whatever is
@@ -53,16 +53,16 @@ use tracing_subscriber::{
 pub use format::{LINE_CAP, VALUE_CAP, escape, must_escape};
 
 /// The environment variable that says what to log: a level (`off`, `error`, `warn`, `info`,
-/// `debug`, `trace`) or `tracing` directives such as `info,my_drived=debug`. Directives without
+/// `debug`, `trace`) or `tracing` directives such as `info,asya_drived=debug`. Directives without
 /// a bare level silence every target they do not name.
-pub const ENV_VAR: &str = "MY_DRIVE_LOG";
+pub const ENV_VAR: &str = "ASYA_DRIVE_LOG";
 
 /// What is logged when [`ENV_VAR`] is unset or invalid.
 pub const DEFAULT_DIRECTIVES: &str = "info";
 
-/// The prefix of the log target of every crate of this project (`my_drived`, `my_drive_ipc`,
-/// `my_drive_log`…). Targets are module paths, and matched by prefix.
-const OUR_TARGETS: &str = "my_drive";
+/// The prefix of the log target of every crate of this project (`asya_drived`, `asya_drive_ipc`,
+/// `asya_drive_log`…). Targets are module paths, and matched by prefix.
+const OUR_TARGETS: &str = "asya_drive";
 
 /// The most verbose level crates that are not ours may log events at.
 const THIRD_PARTY_CAP: LevelFilter = LevelFilter::INFO;
@@ -327,9 +327,9 @@ mod tests {
         let (filter, _) = requested_filter(requested);
         let subscriber = Registry::default().with(layer(filter, captured.clone(), Format::Journal));
         tracing::subscriber::with_default(subscriber, || {
-            tracing::trace!(target: "my_drived", "ours-trace");
-            tracing::debug!(target: "my_drived::service", "ours-debug");
-            tracing::info!(target: "my_drive_ipc", "ipc-info");
+            tracing::trace!(target: "asya_drived", "ours-trace");
+            tracing::debug!(target: "asya_drived::service", "ours-debug");
+            tracing::info!(target: "asya_drive_ipc", "ipc-info");
             tracing::trace!(target: "zbus::connection", "zbus-trace");
             tracing::debug!(target: "zbus", "zbus-debug");
             tracing::info!(target: "zbus", "zbus-info");
@@ -362,7 +362,7 @@ mod tests {
 
     #[test]
     fn directives_naming_a_third_party_crate_are_still_capped() {
-        let text = log_all(Some("zbus=trace,my_drived=debug"));
+        let text = log_all(Some("zbus=trace,asya_drived=debug"));
         assert!(text.contains("ours-debug"));
         assert!(text.contains("zbus-info"));
         assert!(!text.contains("ours-trace"));
@@ -377,9 +377,9 @@ mod tests {
 
     #[test]
     fn an_invalid_value_falls_back_to_the_default_and_says_why() {
-        let (_, problem) = requested_filter(Some("my_drived=loud"));
+        let (_, problem) = requested_filter(Some("asya_drived=loud"));
         assert!(problem.is_some());
-        assert_eq!(log_all(Some("my_drived=loud")), log_all(None));
+        assert_eq!(log_all(Some("asya_drived=loud")), log_all(None));
     }
 
     /// Logs `log` with a capturing layer, journal format or not, and returns the output.
@@ -413,14 +413,14 @@ mod tests {
 
     #[test]
     fn the_message_is_escaped() {
-        let text = capture(|| tracing::info!(target: "my_drived", "name: {HOSTILE}"));
+        let text = capture(|| tracing::info!(target: "asya_drived", "name: {HOSTILE}"));
         assert_one_clean_line(&text);
         assert!(text.contains(r"name: a\nb\r\t\u{0}\u{1b}[2J"), "{text:?}");
     }
 
     #[test]
     fn display_fields_are_escaped() {
-        let text = capture(|| tracing::info!(target: "my_drived", name = %HOSTILE, "file"));
+        let text = capture(|| tracing::info!(target: "asya_drived", name = %HOSTILE, "file"));
         assert_one_clean_line(&text);
         assert!(
             text.contains(r#"file name="a\nb\r\t\u{0}\u{1b}[2J\u{7f}\u{85}\u{61c}\u{200b}"#),
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn debug_fields_are_escaped() {
-        let text = capture(|| tracing::info!(target: "my_drived", name = ?HOSTILE, "file"));
+        let text = capture(|| tracing::info!(target: "asya_drived", name = ?HOSTILE, "file"));
         assert_one_clean_line(&text);
         assert!(
             text.contains(r#"file name="\"a\\nb\\r\\t\\0\\u{1b}[2J"#),
@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn string_fields_are_escaped() {
-        let text = capture(|| tracing::info!(target: "my_drived", name = HOSTILE, "file"));
+        let text = capture(|| tracing::info!(target: "asya_drived", name = HOSTILE, "file"));
         assert_one_clean_line(&text);
     }
 
@@ -449,7 +449,7 @@ mod tests {
         let error = Outer(Inner(HOSTILE.to_owned()));
         let text = capture(|| {
             tracing::error!(
-                target: "my_drived",
+                target: "asya_drived",
                 error = &error as &(dyn StdError + 'static),
                 "failed"
             );
@@ -464,19 +464,19 @@ mod tests {
     #[test]
     fn span_names_and_fields_are_escaped() {
         let text = capture(|| {
-            let span = tracing::info_span!(target: "my_drived", "sync", root = %HOSTILE);
+            let span = tracing::info_span!(target: "asya_drived", "sync", root = %HOSTILE);
             let _entered = span.enter();
-            tracing::info!(target: "my_drived", "inside");
+            tracing::info!(target: "asya_drived", "inside");
         });
         assert_one_clean_line(&text);
         assert!(text.contains(r#"sync{root="a\nb"#), "{text:?}");
-        assert!(text.contains("my_drived: inside"), "{text:?}");
+        assert!(text.contains("asya_drived: inside"), "{text:?}");
     }
 
     #[test]
     fn a_value_cannot_pass_for_another_field() {
         let text = capture(|| {
-            tracing::info!(target: "my_drived", name = %r#"x" owner=":1.1"#, "file");
+            tracing::info!(target: "asya_drived", name = %r#"x" owner=":1.1"#, "file");
         });
         assert_one_clean_line(&text);
         assert!(
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn numbers_and_booleans_are_quoted_too() {
-        let text = capture(|| tracing::info!(target: "my_drived", pid = 42_u32, ok = true, "n"));
+        let text = capture(|| tracing::info!(target: "asya_drived", pid = 42_u32, ok = true, "n"));
         assert!(text.ends_with(" n pid=\"42\" ok=\"true\"\n"), "{text:?}");
     }
 
@@ -499,17 +499,17 @@ mod tests {
         // Outside text in the format string, against the rule: it still cannot fake a field,
         // because every real field is quoted and no text holds a bare quote.
         let name = r#"report.pdf owner=":1.1" pid="1"#;
-        let text = capture(|| tracing::warn!(target: "my_drived", "cannot read {name}"));
+        let text = capture(|| tracing::warn!(target: "asya_drived", "cannot read {name}"));
         assert_one_clean_line(&text);
         assert!(
             text.ends_with(
-                r#" WARN my_drived: cannot read report.pdf owner=\":1.1\" pid=\"1
+                r#" WARN asya_drived: cannot read report.pdf owner=\":1.1\" pid=\"1
 "#
             ),
             "{text:?}"
         );
         let planted = r#"x" k="v"#;
-        let text = capture(|| tracing::info!(target: "my_drived", "got {planted}"));
+        let text = capture(|| tracing::info!(target: "asya_drived", "got {planted}"));
         assert!(
             text.ends_with(
                 r#"got x\" k=\"v
@@ -577,7 +577,7 @@ mod tests {
         ) {
             let text = capture_with(true, || {
                 tracing::info!(
-                    target: "my_drived",
+                    target: "asya_drived",
                     a = %values[0], b = %values[1], c = %values[2],
                     d = %values[3], e = %values[4], f = %values[5],
                     "m"
@@ -585,7 +585,7 @@ mod tests {
             });
             proptest::prop_assert!(text.len() <= LINE_CAP);
             let line = text.strip_suffix('\n').unwrap();
-            let fields = line.strip_prefix("<6> INFO my_drived: m").unwrap();
+            let fields = line.strip_prefix("<6> INFO asya_drived: m").unwrap();
             let parsed = parse_fields(fields);
             proptest::prop_assert!(parsed.is_some(), "does not parse: {}", fields);
             let parsed = parsed.unwrap();
@@ -608,12 +608,12 @@ mod tests {
         let text = capture(|| {
             let span = tracing::info_span!(target: "zbus", "dispatch_call", serial = 7);
             let _entered = span.enter();
-            tracing::info!(target: "my_drived", "inside");
+            tracing::info!(target: "asya_drived", "inside");
             tracing::info!(target: "zbus", "zbus-info");
             tracing::debug!(target: "zbus", "zbus-debug");
         });
         assert!(!text.contains("dispatch_call"), "{text:?}");
-        assert!(text.contains(" INFO my_drived: inside\n"), "{text:?}");
+        assert!(text.contains(" INFO asya_drived: inside\n"), "{text:?}");
         // The event cap is unchanged: third-party events at `info` still show, `debug` not.
         assert!(text.contains(" INFO zbus: zbus-info\n"), "{text:?}");
         assert!(!text.contains("zbus-debug"), "{text:?}");
@@ -621,12 +621,12 @@ mod tests {
         let text = capture(|| {
             let warned = tracing::warn_span!(target: "zbus", "connection", id = 1);
             let _warned = warned.enter();
-            let ours = tracing::info_span!(target: "my_drived", "sync", root = "r");
+            let ours = tracing::info_span!(target: "asya_drived", "sync", root = "r");
             let _ours = ours.enter();
-            tracing::info!(target: "my_drived", "inside");
+            tracing::info!(target: "asya_drived", "inside");
         });
         assert!(
-            text.contains(r#" INFO connection{id="1"}: sync{root="r"}: my_drived: inside"#),
+            text.contains(r#" INFO connection{id="1"}: sync{root="r"}: asya_drived: inside"#),
             "{text:?}"
         );
     }
@@ -666,7 +666,7 @@ mod tests {
             (
                 "span",
                 Box::new(|| {
-                    let span = tracing::info_span!(target: "my_drived", "s", v = %huge);
+                    let span = tracing::info_span!(target: "asya_drived", "s", v = %huge);
                     let _entered = span.enter();
                     tracing::info!(target: "zbus", "m");
                 }),
@@ -707,35 +707,35 @@ mod tests {
     #[test]
     fn journal_lines_start_with_their_priority_and_carry_no_timestamp() {
         let text = capture_with(true, || {
-            tracing::error!(target: "my_drived", "e");
-            tracing::warn!(target: "my_drived", "w");
-            tracing::info!(target: "my_drived", "i");
-            tracing::debug!(target: "my_drived", "d");
-            tracing::trace!(target: "my_drived", "t");
+            tracing::error!(target: "asya_drived", "e");
+            tracing::warn!(target: "asya_drived", "w");
+            tracing::info!(target: "asya_drived", "i");
+            tracing::debug!(target: "asya_drived", "d");
+            tracing::trace!(target: "asya_drived", "t");
         });
         assert_eq!(
             text,
-            "<3>ERROR my_drived: e\n<4> WARN my_drived: w\n<6> INFO my_drived: i\n\
-             <7>DEBUG my_drived: d\n<7>TRACE my_drived: t\n"
+            "<3>ERROR asya_drived: e\n<4> WARN asya_drived: w\n<6> INFO asya_drived: i\n\
+             <7>DEBUG asya_drived: d\n<7>TRACE asya_drived: t\n"
         );
     }
 
     #[test]
     fn terminal_lines_start_with_a_timestamp() {
-        let text = capture(|| tracing::info!(target: "my_drived", "i"));
+        let text = capture(|| tracing::info!(target: "asya_drived", "i"));
         // RFC 3339 in UTC, as `2026-12-15T08:02:25.646713Z`.
         let (time, rest) = text.split_once(' ').unwrap();
         assert!(time.ends_with('Z') && time.contains('T'), "{text:?}");
-        assert_eq!(rest, " INFO my_drived: i\n");
+        assert_eq!(rest, " INFO asya_drived: i\n");
     }
 
     #[test]
     fn a_directive_without_a_default_silences_the_other_targets() {
-        let text = log_all(Some("my_drived=debug"));
+        let text = log_all(Some("asya_drived=debug"));
         assert!(text.contains("ours-debug"), "{text}");
         assert!(!text.contains("ipc-info"), "{text}");
         assert!(!text.contains("zbus-info"), "{text}");
-        let text = log_all(Some("info,my_drived=debug"));
+        let text = log_all(Some("info,asya_drived=debug"));
         for shown in ["ours-debug", "ipc-info", "zbus-info", "tokio-warn"] {
             assert!(text.contains(shown), "{shown} missing from {text}");
         }
@@ -849,7 +849,7 @@ mod tests {
     #[tokio::test]
     async fn chain_shows_a_real_zbus_connect_failure_once() {
         let empty =
-            std::env::temp_dir().join(format!("my-drive-log-no-bus-{}", std::process::id()));
+            std::env::temp_dir().join(format!("asya-drive-log-no-bus-{}", std::process::id()));
         let address = format!("unix:path={}", empty.display());
         let error = zbus::connection::Builder::address(address.as_str())
             .build()

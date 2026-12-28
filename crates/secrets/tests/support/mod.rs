@@ -1,6 +1,6 @@
 //! A programmable Secret Service for the tests in `service.rs`: what GNOME Keyring cannot be made
 //! to do. It answers at the message level, so it can also answer with the wrong shape, answer
-//! with an error, or not answer at all. It runs on a private bus (`my_drive_test_bus`) and never
+//! with an error, or not answer at all. It runs on a private bus (`asya_drive_test_bus`) and never
 //! reaches the user's session.
 //!
 //! Its key exchange is the server side of `dh-ietf1024-sha256-aes128-cbc-pkcs7`, written here
@@ -13,6 +13,7 @@ use std::{
 };
 
 use aes::Aes128;
+use asya_drive_test_bus::TestBus;
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use crypto_bigint::{
     Odd, U1024,
@@ -20,7 +21,6 @@ use crypto_bigint::{
 };
 use futures_util::StreamExt;
 use hkdf::Hkdf;
-use my_drive_test_bus::TestBus;
 use sha2::Sha256;
 use zbus::{
     Connection, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant, Variant,

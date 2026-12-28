@@ -4,10 +4,10 @@
 
 use std::path::PathBuf;
 
-use my_drive_local::{
+use asya_drive_local::{
     AsExpected, Displaced, Error as DiskError, Name, Recovered, SyncRoot, Synced, Unexpected,
 };
-use my_drive_state::{BaseFacts, BaseKind, BaseUpdate, ItemId};
+use asya_drive_state::{BaseFacts, BaseKind, BaseUpdate, ItemId};
 
 use crate::{
     convert,

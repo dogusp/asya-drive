@@ -1,10 +1,10 @@
 //! Qt's own messages in the window's log (`app/cpp/qt_messages.*`): Qt's warnings, QML's
 //! `console` and its errors are logged through `tracing` with the target `qt`, Qt's text in the
 //! field `text` (text from outside never goes in a line's own message), so
-//! `my_drive_log` escapes them, cuts them to its line length and gives them the journal's
+//! `asya_drive_log` escapes them, cuts them to its line length and gives them the journal's
 //! priority, as every other line of the window. `qt` is not one of this project's targets, so
 //! the log's cap on other crates applies: nothing below `info` is written, whatever
-//! `MY_DRIVE_LOG` asks.
+//! `ASYA_DRIVE_LOG` asks.
 //!
 //! Messages from QML code quote what the views hold (a file name in a `TypeError`, a value in
 //! `console.warn`), and names and texts from outside are logged only at debug
@@ -20,7 +20,7 @@
 
 use tracing::{debug, error, info, warn};
 
-#[cxx::bridge(namespace = "my_drive")]
+#[cxx::bridge(namespace = "asya_drive")]
 mod ffi {
     /// How serious a message is, as Qt says (`QtMsgType`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,7 @@ mod ffi {
     }
 
     unsafe extern "C++" {
-        include!("my-drive/cpp/qt_messages.h");
+        include!("asya-drive/cpp/qt_messages.h");
 
         /// See `qt_messages.h`.
         fn install_qt_message_handler();

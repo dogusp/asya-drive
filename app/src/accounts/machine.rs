@@ -26,8 +26,8 @@ use std::{
     mem,
 };
 
-use my_drive_desktop::SignInAddress;
-use my_drive_ipc::{
+use asya_drive_desktop::SignInAddress;
+use asya_drive_ipc::{
     DaemonError,
     types::{
         AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
@@ -169,8 +169,8 @@ impl ProjectPage {
     #[must_use]
     pub const fn address(self) -> &'static str {
         match self {
-            Self::Source => "https://github.com/dogusp/my-drive",
-            Self::Issues => "https://github.com/dogusp/my-drive/issues",
+            Self::Source => "https://github.com/dogusp/asya-drive",
+            Self::Issues => "https://github.com/dogusp/asya-drive/issues",
         }
     }
 }
@@ -340,7 +340,7 @@ enum Page {
 enum Purposes {
     /// Adding an account, on the Sign in page.
     Add,
-    /// Signing in again, in the Sign in dialog; `built_in` also goes back to my-drive's own
+    /// Signing in again, in the Sign in dialog; `built_in` also goes back to Asya Drive's own
     /// client ID.
     Again { account: String, built_in: bool },
     /// Signing in with another client ID, in the client ID dialog.
@@ -556,7 +556,7 @@ impl Machine {
             Input::SignOut(id, step) => self.sign_out_step(id, step),
             Input::AddressOpened(id, opened) => self.address_opened(&id, opened),
             Input::PageNotOpened(page) => self.toast(format!(
-                "my-drive couldn't open a browser. The address is {}",
+                "Asya Drive couldn't open a browser. The address is {}",
                 page.address()
             )),
             Input::Act(action) => self.act(action),
@@ -680,7 +680,7 @@ impl Machine {
                 self.effects.push(Effect::OpenAddress(id, address));
             }
             (Call::CopyAddress(id) | Call::OpenAddress(id), Err(_)) if self.waits_for(&id) => {
-                self.toast("my-drive couldn't get the sign-in address".to_owned());
+                self.toast("Asya Drive couldn't get the sign-in address".to_owned());
             }
             (Call::Rename(id, name), result) => self.renamed(&id, name, &result),
             (Call::CancelSignIn(id), Err(CallError::Refused(DaemonError::UnknownSignIn(_)))) => {
@@ -1133,9 +1133,9 @@ impl Machine {
 
     fn copy_details(&mut self) {
         let details = match &self.list {
-            List::Unavailable { message, .. } => {
-                details_from_outside(&format!("my-drive error: accounts_unavailable\n{message}"))
-            }
+            List::Unavailable { message, .. } => details_from_outside(&format!(
+                "Asya Drive error: accounts_unavailable\n{message}"
+            )),
             _ => match &self.dialog {
                 Some(Dialog::SignOut(out)) => out_details(&out.stage),
                 _ => {
@@ -1334,7 +1334,7 @@ impl Machine {
             Err(CallError::Refused(error)) => refusal(error),
             Ok(_) | Err(CallError::Unsupported) => SignInError {
                 code: "unsupported".to_owned(),
-                details: "my-drive error: unsupported\nThe background service is another \
+                details: "Asya Drive error: unsupported\nThe background service is another \
                           version and doesn't know this call."
                     .to_owned(),
                 ..SignInError::default()
@@ -1573,7 +1573,7 @@ impl Machine {
         {
             *no_browser = !opened;
             if !opened {
-                self.toast("my-drive couldn't open a browser".to_owned());
+                self.toast("Asya Drive couldn't open a browser".to_owned());
             }
         }
     }
@@ -1670,7 +1670,7 @@ impl Machine {
                 ""
             }
             Err(CallError::Refused(DaemonError::UnknownAccount(_)) | CallError::Lost) => "",
-            Ok(_) | Err(_) => "my-drive couldn't save the name. Try again.",
+            Ok(_) | Err(_) => "Asya Drive couldn't save the name. Try again.",
         };
         let done = matches!(result, Ok(Reply::Renamed(RenameResult::Ok)));
         let mut next = None;
@@ -1754,11 +1754,11 @@ impl Machine {
                 return;
             }
             Err(CallError::Refused(DaemonError::Busy(message))) => OutStage::Busy {
-                details: details_from_outside(&format!("my-drive error: busy\n{message}")),
+                details: details_from_outside(&format!("Asya Drive error: busy\n{message}")),
             },
             Err(CallError::Refused(DaemonError::Failed(message))) => OutStage::Failed {
                 details: details_from_outside(&format!(
-                    "my-drive error: {}\n{message}",
+                    "Asya Drive error: {}\n{message}",
                     codes::LOCAL_FAILURE
                 )),
                 known: true,
@@ -1768,7 +1768,7 @@ impl Machine {
                 known: false,
             },
             Ok(_) | Err(CallError::Unsupported) => OutStage::Failed {
-                details: "my-drive error: unsupported".to_owned(),
+                details: "Asya Drive error: unsupported".to_owned(),
                 known: false,
             },
         };
@@ -2060,7 +2060,7 @@ impl Machine {
             Stage::Starting(None) => SignInView {
                 stage: SignInStage::Starting,
                 title: "Getting ready to sign in".to_owned(),
-                body: "my-drive checks your password store, then opens your browser.".to_owned(),
+                body: "Asya Drive checks your password store, then opens your browser.".to_owned(),
                 spinner: "Waiting for sign-in",
                 cancel: true,
                 ..SignInView::default()
@@ -2142,9 +2142,9 @@ impl Machine {
             },
             Some(Dialog::Refused) => DialogView {
                 kind: DialogKind::Refused,
-                title: "my-drive's background service refused this".to_owned(),
-                body: "It accepts this only from the my-drive installed on this system. If you \
-                       started this window another way, start my-drive from your applications \
+                title: "Asya Drive's background service refused this".to_owned(),
+                body: "It accepts this only from the Asya Drive installed on this system. If you \
+                       started this window another way, start Asya Drive from your applications \
                        menu instead."
                     .to_owned(),
                 primary: close("Close"),
@@ -2173,7 +2173,7 @@ impl Machine {
                 self.name(id)
             ),
             note: format!(
-                "You'll sign in again with the new ID, as {email}. Until that works, my-drive \
+                "You'll sign in again with the new ID, as {email}. Until that works, Asya Drive \
                  keeps using the current sign-in."
             ),
             redirect_uri: self.redirect_uri.clone(),
@@ -2247,7 +2247,7 @@ fn refusal(error: DaemonError) -> SignInError {
     };
     SignInError {
         code: code.to_owned(),
-        details: format!("my-drive error: {code}\n{message}"),
+        details: format!("Asya Drive error: {code}\n{message}"),
         ..SignInError::default()
     }
 }
@@ -2260,7 +2260,7 @@ fn ready(adding: bool) -> SignInView {
     SignInView {
         title: "Sign in to OneDrive".to_owned(),
         body: "Personal, work and school accounts all work. You sign in on Microsoft's own page \
-               in your browser; my-drive never sees your password."
+               in your browser; Asya Drive never sees your password."
             .to_owned(),
         primary: Button::new("Sign in with browser", Action::StartSignIn),
         advanced: true,
@@ -2278,13 +2278,13 @@ fn waiting(host: &str, no_browser: bool) -> SignInView {
     let host = if plain {
         host
     } else {
-        my_drive_desktop::SIGN_IN_HOST
+        asya_drive_desktop::SIGN_IN_HOST
     };
     SignInView {
         stage: SignInStage::Waiting,
         title: "Continue in your browser".to_owned(),
         body: if no_browser {
-            "my-drive couldn't open a browser. Copy the sign-in address and paste it into one."
+            "Asya Drive couldn't open a browser. Copy the sign-in address and paste it into one."
                 .to_owned()
         } else {
             format!(
@@ -2304,14 +2304,14 @@ fn keyring(creating: bool) -> SignInView {
     let (title, body) = if creating {
         (
             "Set up your keyring",
-            "my-drive keeps your sign-in in your system's password store, and it has no keyring \
+            "Asya Drive keeps your sign-in in your system's password store, and it has no keyring \
              open yet. Create one, or unlock your existing one, in the window your desktop \
              opened.",
         )
     } else {
         (
             "Unlock your keyring",
-            "my-drive keeps your sign-in in your system's password store, and it is locked. \
+            "Asya Drive keeps your sign-in in your system's password store, and it is locked. \
              Unlock it in the window your desktop opened.",
         )
     };
@@ -2350,7 +2350,7 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
             let running = out.stage != OutStage::Confirm;
             DialogView {
                 title: format!("Sign out of {name}?"),
-                body: "my-drive forgets this account and deletes its sign-in from your password \
+                body: "Asya Drive forgets this account and deletes its sign-in from your password \
                        store. Nothing on OneDrive changes."
                     .to_owned(),
                 cancel: cancel.busy(running),
@@ -2369,7 +2369,7 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
         }
         OutStage::Unlock { cancelling } => DialogView {
             title: "Unlock your keyring".to_owned(),
-            body: "my-drive needs your keyring unlocked to delete the sign-in. Unlock it in the \
+            body: "Asya Drive needs your keyring unlocked to delete the sign-in. Unlock it in the \
                    window your desktop opened."
                 .to_owned(),
             note: words::KEYRING_NOTE.to_owned(),
@@ -2380,7 +2380,7 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
         OutStage::Undeletable { result, reason } => DialogView {
             title: "The sign-in couldn't be deleted".to_owned(),
             body: format!(
-                "{} Try again, or remove {name} now: my-drive deletes its sign-in from the \
+                "{} Try again, or remove {name} now: Asya Drive deletes its sign-in from the \
                  password store the next time it can reach it.",
                 words::undeletable(*result, *reason).unwrap_or_default()
             ),
@@ -2393,12 +2393,12 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
             title: format!("Couldn't sign out of {name}"),
             body: if *known {
                 format!(
-                    "Nothing was changed: my-drive couldn't save its list of accounts on this \
+                    "Nothing was changed: Asya Drive couldn't save its list of accounts on this \
                      computer, so {name} stays as it was. Try again; if it happens again, copy \
                      the details and report the problem."
                 )
             } else {
-                "my-drive couldn't finish signing out. The details below say what it was."
+                "Asya Drive couldn't finish signing out. The details below say what it was."
                     .to_owned()
             },
             cancel,
@@ -2408,7 +2408,7 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
         },
         OutStage::Busy { .. } => DialogView {
             title: format!("{name} is busy"),
-            body: "Another my-drive window or the command line is signing out of this account \
+            body: "Another Asya Drive window or the command line is signing out of this account \
                    already. When it's done, the account leaves this list."
                 .to_owned(),
             primary: Button::new("Close", Action::CloseDialog),

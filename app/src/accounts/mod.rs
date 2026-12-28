@@ -33,12 +33,12 @@ use std::{
     time::Duration,
 };
 
-use futures_util::StreamExt as _;
-use my_drive_desktop::SignInAddress;
-use my_drive_ipc::{
+use asya_drive_desktop::SignInAddress;
+use asya_drive_ipc::{
     DaemonClient, Error,
     types::{SignInStep, SignOutData, SignOutStep, StepData},
 };
+use futures_util::StreamExt as _;
 use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
@@ -48,9 +48,9 @@ use tracing::{debug, warn};
 use zbus::Message;
 
 use crate::connection::Session;
+use asya_drive_log::chain;
 use format::Clock;
 use machine::{Call, CallError, Effect, Input, Machine, ProjectPage, Reply};
-use my_drive_log::chain;
 use view::View;
 
 /// The provider accounts are added for: the only one there is (DESIGN §7.2).

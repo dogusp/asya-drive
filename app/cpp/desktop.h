@@ -8,7 +8,7 @@
 
 #include "rust/cxx.h"
 
-namespace my_drive {
+namespace asya_drive {
 
 struct LocalParts;
 
@@ -23,4 +23,4 @@ LocalParts local_parts(std::int64_t seconds);
 // The system's locale (LC_TIME) writes times with AM and PM. Any thread.
 bool twelve_hour_clock();
 
-} // namespace my_drive
+} // namespace asya_drive

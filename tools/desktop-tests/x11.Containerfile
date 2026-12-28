@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# An X11 session to run the my-drive window in, driven by tools/desktop-tests/run.sh: a virtual X
+# An X11 session to run the Asya Drive window in, driven by tools/desktop-tests/run.sh: a virtual X
 # server (Xvfb) and a small window manager that follows EWMH (Openbox), checked by
-# scripts/x11_checks.py over the X protocol. Nothing of my-drive is in the image: the binaries
+# scripts/x11_checks.py over the X protocol. Nothing of Asya Drive is in the image: the binaries
 # are mounted read-only when the container runs, so one image serves every build.
 #
 # The Qt runtime is the distribution's, the same one the binaries were built against on a Fedora
@@ -30,9 +30,9 @@ RUN dnf --assumeyes --setopt=install_weak_deps=False install \
 
 # The Qt the window runs with here. run.sh compares it with the host's, which the binaries were
 # built against, and rebuilds the image when they differ (README: "The images").
-RUN install -d /usr/share/my-drive-desktop-tests \
+RUN install -d /usr/share/asya-drive-desktop-tests \
     && rpm -q --queryformat '%{VERSION}-%{RELEASE}\n' qt6-qtbase | sort -u \
-        > /usr/share/my-drive-desktop-tests/qt6-qtbase.version
+        > /usr/share/asya-drive-desktop-tests/qt6-qtbase.version
 
-# The user the session runs as: nobody runs my-drive as root.
+# The user the session runs as: nobody runs Asya Drive as root.
 RUN useradd --create-home --uid 1000 --user-group tester

@@ -10,15 +10,15 @@
 
 mod common;
 
-use common::{apply, deleted, file, folder, id, last, root, store_in};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     self as provider, AccountIdentity, AccountKind, BUILTIN_CLIENT_ID, DriveType, Graph,
     IdentityParts, ItemAnswer, OAuthClient, RefreshToken, Session, TestEndpoints,
 };
-use my_drive_state::{
+use asya_drive_state::{
     Answer, DeltaItem, Fate, ItemKind, Question, Relisting, RemoteEntry, UnusableItem,
     UnusableReason, fuzzing::check_tree,
 };
+use common::{apply, deleted, file, folder, id, last, root, store_in};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},

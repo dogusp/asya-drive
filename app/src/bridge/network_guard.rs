@@ -6,11 +6,11 @@ use std::pin::Pin;
 
 use cxx_qt_lib::QQmlEngine;
 
-#[cxx::bridge(namespace = "my_drive")]
+#[cxx::bridge(namespace = "asya_drive")]
 mod ffi {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qqmlengine.h");
-        include!("my-drive/cpp/network_guard.h");
+        include!("asya-drive/cpp/network_guard.h");
 
         /// Qt's QML engine.
         #[namespace = ""]

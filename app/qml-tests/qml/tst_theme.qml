@@ -2,7 +2,7 @@
 // scale, reduced motion and the bundled font.
 import QtQuick
 import QtTest
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 TestCase {
     id: testCase

@@ -1,5 +1,5 @@
 //! What the core's integration tests run against: a private bus with a real GNOME Keyring and a
-//! fake password dialog (`my_drive_test_bus`), a fake Microsoft (`wiremock` on a loopback port,
+//! fake password dialog (`asya_drive_test_bus`), a fake Microsoft (`wiremock` on a loopback port,
 //! standing for both the sign-in and the Graph endpoints), and a fake browser that comes back to
 //! the sign-in's loopback listener the way a real one does. Nothing here reaches the user's
 //! session bus, keyrings or Microsoft.
@@ -27,20 +27,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use my_drive_core::{Core, Environment, Microsoft, OpenBrowser, Timing};
-use my_drive_ipc::{
+use asya_drive_core::{Core, Environment, Microsoft, OpenBrowser, Timing};
+use asya_drive_ipc::{
     BoxFuture, Event,
     types::{SignInError, SignInStep, SignOutStep},
 };
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     ClientId, Error as ProviderError, OAuthClient, PERSONAL_ACCOUNTS_TENANT, TestEndpoints,
 };
-use my_drive_secrets::SecretStore;
-use my_drive_test_bus::{
+use asya_drive_secrets::SecretStore;
+use asya_drive_test_bus::{
     TestBus,
     keyring::{KeyringState, TestKeyring},
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -862,7 +862,7 @@ impl World {
 
     /// The state folder the core uses.
     pub fn state_folder(&self) -> PathBuf {
-        self.state.path().join("my-drive")
+        self.state.path().join("asya-drive")
     }
 
     /// The account file.
@@ -1048,7 +1048,7 @@ pub async fn eventually<F: Future<Output = bool>>(mut check: impl FnMut() -> F) 
 /// The text of every sign-in in the keyring, by account id.
 pub async fn stored_sign_ins(keyring: &TestKeyring) -> HashMap<String, (String, String)> {
     let (unlocked, locked) = keyring
-        .search(&HashMap::from([("application", "my-drive")]))
+        .search(&HashMap::from([("application", "asya-drive")]))
         .await
         .unwrap();
     assert!(locked.is_empty(), "the test keyring is unlocked");

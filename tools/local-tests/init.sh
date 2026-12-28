@@ -51,7 +51,7 @@ case $job in
         chown 1000:1000 "/mnt/$system/power"
         test=power_cut_1_write
         [[ $job == write ]] || test=power_cut_2_check
-        run env "MY_DRIVE_LOCAL_POWER=/mnt/$system/power" \
+        run env "ASYA_DRIVE_LOCAL_POWER=/mnt/$system/power" \
             /tests/disks --ignored --exact "$test" --nocapture
         finish
         ;;
@@ -74,19 +74,19 @@ for system in ext4 xfs btrfs f2fs tmpfs; do
     mkdir "/mnt/$system/tests"
     chown 1000:1000 "/mnt/$system/tests"
     for test in moving roots scanning writing mapped killed; do
-        run env "MY_DRIVE_LOCAL_TEST_DIR=/mnt/$system/tests" "/tests/$test" --test-threads=4
+        run env "ASYA_DRIVE_LOCAL_TEST_DIR=/mnt/$system/tests" "/tests/$test" --test-threads=4
     done
 done
 
-export MY_DRIVE_LOCAL_TEST_DIR=/mnt/ext4/tests
+export ASYA_DRIVE_LOCAL_TEST_DIR=/mnt/ext4/tests
 one() {
     local test=$1
     shift
     run env "$@" /tests/disks --ignored --exact "$test" --nocapture
 }
-one a_full_disk_loses_nothing MY_DRIVE_LOCAL_SMALL=/mnt/small
+one a_full_disk_loses_nothing ASYA_DRIVE_LOCAL_SMALL=/mnt/small
 one disks_that_cannot_tell_files_apart_are_refused \
-    MY_DRIVE_LOCAL_FAT=/mnt/fat MY_DRIVE_LOCAL_EXFAT=/mnt/exfat
+    ASYA_DRIVE_LOCAL_FAT=/mnt/fat ASYA_DRIVE_LOCAL_EXFAT=/mnt/exfat
 
 # A tmpfs as another disk, without and with a trash the administrator made.
 for shared in none sticky plain foreign; do
@@ -100,7 +100,7 @@ for shared in none sticky plain foreign; do
         chown 1001:1001 "/mnt/other-$shared/.Trash"
     fi
     [[ $shared != plain ]] || chmod 777 "/mnt/other-$shared/.Trash"
-    one another_disk_has_its_own_trash "MY_DRIVE_LOCAL_OTHER=/mnt/other-$shared"
+    one another_disk_has_its_own_trash "ASYA_DRIVE_LOCAL_OTHER=/mnt/other-$shared"
 done
 
 for system in ext4 btrfs; do
@@ -113,17 +113,17 @@ for system in ext4 btrfs; do
         echo inside >"$place/inside"
     done
     chown -R 1000:1000 "$folder"
-    one a_disk_mounted_inside_a_root_is_not_entered "MY_DRIVE_LOCAL_MOUNTS=$folder" \
-        "MY_DRIVE_LOCAL_TEST_DIR=/mnt/$system/tests"
+    one a_disk_mounted_inside_a_root_is_not_entered "ASYA_DRIVE_LOCAL_MOUNTS=$folder" \
+        "ASYA_DRIVE_LOCAL_TEST_DIR=/mnt/$system/tests"
 done
 
 mkdir /mnt/btrfs/snapshots
 chown 1000:1000 /mnt/btrfs/snapshots
-one a_snapshot_of_the_root_is_a_copy MY_DRIVE_LOCAL_SNAPSHOTS=/mnt/btrfs/snapshots
+one a_snapshot_of_the_root_is_a_copy ASYA_DRIVE_LOCAL_SNAPSHOTS=/mnt/btrfs/snapshots
 
 # XFS numbers itself by its device: bound on one, found again on another.
 chown 1000:1000 /mnt/xfs
-export MY_DRIVE_LOCAL_REMOUNTED=/mnt/xfs
+export ASYA_DRIVE_LOCAL_REMOUNTED=/mnt/xfs
 one remounted_1_bound
 umount /mnt/xfs
 one remounted_2_away
@@ -143,7 +143,7 @@ one remounted_4_a_copy_of_the_disk
 mkdir /mnt/damaged
 mount -t ext4 /dev/vdj /mnt/damaged || failed=1
 chown -R 1000:1000 /mnt/damaged/root
-one names_a_damaged_folder_hides_are_not_absent MY_DRIVE_LOCAL_DAMAGED=/mnt/damaged/root
+one names_a_damaged_folder_hides_are_not_absent ASYA_DRIVE_LOCAL_DAMAGED=/mnt/damaged/root
 
 ((failed)) || echo "ALL PASSED"
 finish

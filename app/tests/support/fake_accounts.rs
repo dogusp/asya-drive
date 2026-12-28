@@ -1,4 +1,4 @@
-//! A daemon with made-up accounts: the real D-Bus interface (`my_drive_ipc`'s server) over a
+//! A daemon with made-up accounts: the real D-Bus interface (`asya_drive_ipc`'s server) over a
 //! backend that does what a line of text tells it, so every state the account screens can meet
 //! can be put on screen. Nothing it answers is about a real account.
 //!
@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, Event, Registration,
     types::{
         AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
@@ -120,7 +120,7 @@ pub async fn serve(
     connection: Connection,
     version: &str,
     own: impl IntoIterator<Item = PathBuf>,
-) -> Result<Served, my_drive_ipc::Error> {
+) -> Result<Served, asya_drive_ipc::Error> {
     let (events, mut sent) = mpsc::unbounded_channel();
     let backend = Arc::new(FakeAccounts {
         state: Mutex::new(State {
@@ -140,7 +140,7 @@ pub async fn serve(
     let sender = tokio::spawn(async move {
         while let Some(event) = sent.recv().await {
             // Fails when the connection closed, as the test ends.
-            let _ = my_drive_ipc::emit(&to, event).await;
+            let _ = asya_drive_ipc::emit(&to, event).await;
         }
     });
     let interface = DaemonInterface::new(
@@ -151,7 +151,7 @@ pub async fn serve(
         Arc::clone(&backend) as Arc<dyn Backend>,
         CallerPolicy::trusting(own),
     );
-    let registration = my_drive_ipc::serve(&connection, interface).await?;
+    let registration = asya_drive_ipc::serve(&connection, interface).await?;
     Ok(Served {
         backend,
         connection,
@@ -281,7 +281,7 @@ fn sign_in_error(code: &str, reason: Option<&str>) -> Result<SignInError, String
     let mut error = SignInError {
         code: code.to_owned(),
         details: format!(
-            "my-drive error: {code}\nHTTP status: 400\nMicrosoft said: made up for a test"
+            "Asya Drive error: {code}\nHTTP status: 400\nMicrosoft said: made up for a test"
         ),
         reason: reason.map(named).transpose()?,
         ..SignInError::default()
@@ -479,7 +479,7 @@ impl FakeAccounts {
                         result,
                         reason.first().map(|reason| named(reason)).transpose()?,
                         (result == SignOutResult::Failed).then(|| {
-                            "my-drive error: local_failure\nWhat failed: writing accounts.toml"
+                            "Asya Drive error: local_failure\nWhat failed: writing accounts.toml"
                                 .to_owned()
                         }),
                     )
@@ -672,7 +672,7 @@ fn take_state(
     account.problem = AccountProblem {
         details: failed.then(|| {
             format!(
-                "my-drive error: {}\nMicrosoft said: made up for a test",
+                "Asya Drive error: {}\nMicrosoft said: made up for a test",
                 reason.unwrap_or(what)
             )
         }),
@@ -806,7 +806,7 @@ impl Backend for FakeAccounts {
         self.answered("CancelSignIn", &id.clone(), move |fake| {
             let steps = vec![SignInStep::Failed(SignInError {
                 code: "aborted".to_owned(),
-                details: "my-drive error: aborted".to_owned(),
+                details: "Asya Drive error: aborted".to_owned(),
                 ..SignInError::default()
             })];
             fake.advance(&id, steps);

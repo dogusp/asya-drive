@@ -13,7 +13,7 @@
 //!    portal (the request never reached a chooser), so the fallback runs; a call the bus ends
 //!    with `NoReply` (the portal quit while it held the request) counts as not answered in time.
 //!    `xdg-open` runs in a transient systemd user service of its own
-//!    (`app-io.github.dogusp.MyDrive-xdg\x2dopen@<random>.service`, `Type=exec`,
+//!    (`app-io.github.dogusp.AsyaDrive-xdg\x2dopen@<random>.service`, `Type=exec`,
 //!    `ExitType=cgroup`, `CollectMode=inactive-or-failed`), so a browser it starts lives in its
 //!    own unit, outside the daemon's sandbox and lifetime, and nothing of it is left once it
 //!    ends. Its command line goes to systemd as `ExecStartEx` with the `no-env-expand` flag, so
@@ -24,7 +24,7 @@
 //!    own.
 //!
 //! When nothing opened a browser, [`Browser::open`] returns [`NotOpened`], which the window
-//! shows as "my-drive couldn't open a browser" with the address to copy (`docs/DESIGN.md` §7.3).
+//! shows as "Asya Drive couldn't open a browser" with the address to copy (`docs/DESIGN.md` §7.3).
 //!
 //! Only [`SignInAddress`]es are opened: Microsoft's authorize addresses on [`SIGN_IN_HOST`],
 //! checked when one is made. The address itself is never logged; it holds the sign-in's `state`
@@ -239,7 +239,7 @@ pub enum Opened {
     XdgOpenProcess,
 }
 
-/// Nothing opened a browser: the window shows "my-drive couldn't open a browser" and offers the
+/// Nothing opened a browser: the window shows "Asya Drive couldn't open a browser" and offers the
 /// address to copy (`docs/DESIGN.md` §7.3).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -477,7 +477,7 @@ impl Browser {
         address: &SignInAddress,
     ) -> Result<(), FallbackFailure> {
         let random = random_hex().map_err(|()| FallbackFailure::Random)?;
-        let unit = format!("app-io.github.dogusp.MyDrive-xdg\\x2dopen@{random}.service");
+        let unit = format!("app-io.github.dogusp.AsyaDrive-xdg\\x2dopen@{random}.service");
         let program_text = program.to_string_lossy().into_owned();
         let mut argv = vec![program_text.clone()];
         argv.extend(
@@ -549,7 +549,7 @@ impl Browser {
         let mut properties: Vec<(&str, Variant<'_>)> = vec![
             (
                 "Description",
-                Variant::from("Browser for my-drive's sign-in"),
+                Variant::from("Browser for Asya Drive's sign-in"),
             ),
             ("Type", Variant::from("exec")),
             // The unit lives as long as anything in it (the browser xdg-open may start), not
@@ -956,7 +956,7 @@ mod tests {
             Some(PathBuf::from("/bin/sh"))
         );
         assert!(resolve(Path::new("sh")).is_some());
-        assert_eq!(resolve(Path::new("my-drive-no-such-program")), None);
+        assert_eq!(resolve(Path::new("asya-drive-no-such-program")), None);
         assert_eq!(resolve(Path::new("/nonexistent/xdg-open")), None);
         // A file that is not executable is not a program.
         let dir = tempfile::tempdir().unwrap();

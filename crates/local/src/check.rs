@@ -45,7 +45,7 @@ pub struct Places {
     pub programs: Vec<PathBuf>,
     /// Trash folders.
     pub trash: Vec<PathBuf>,
-    /// my-drive's own data.
+    /// Asya Drive's own data.
     pub own: Vec<PathBuf>,
     /// Folders the system empties.
     pub temporary: Vec<PathBuf>,
@@ -82,7 +82,7 @@ impl Places {
                 folders.push(folder);
             }
             for folder in folders {
-                own.push(folder.join("my-drive"));
+                own.push(folder.join("asya-drive"));
                 if name == "XDG_DATA_HOME" {
                     trash.push(folder.join("Trash"));
                 }
@@ -227,8 +227,8 @@ pub enum Refusal {
     /// It contains the home folder.
     #[error("contains the home folder")]
     ContainsHome,
-    /// It is, contains or is in my-drive's own data.
-    #[error("my-drive's own data")]
+    /// It is, contains or is in Asya Drive's own data.
+    #[error("Asya Drive's own data")]
     OwnData,
     /// It is, contains or is in a folder of private keys.
     #[error("a folder of private keys")]
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn a_flatpak_reaches_what_the_user_granted() {
-        let info = "[Application]\nname=io.github.dogusp.MyDrive\n\n[Context]\nshared=network;\n\
+        let info = "[Application]\nname=io.github.dogusp.AsyaDrive\n\n[Context]\nshared=network;\n\
                     filesystems=home;/data;/mnt/a:rw;/mnt/b:ro;xdg-run/x;/new:create;/a\\;b\\sc;\n";
         let sandbox = Sandbox::from_flatpak_info(info).unwrap();
         assert_eq!(
@@ -945,7 +945,9 @@ mod tests {
         );
         assert_eq!(
             sandbox.command(Path::new("/data/my files")).as_deref(),
-            Some("flatpak override --user --filesystem='/data/my files' io.github.dogusp.MyDrive")
+            Some(
+                "flatpak override --user --filesystem='/data/my files' io.github.dogusp.AsyaDrive"
+            )
         );
         for path in ["/a'b", "/a\\b", "/a:ro", "/a\nb", "/run/user/1000/doc/x"] {
             assert_eq!(sandbox.command(Path::new(path)), None, "{path:?}");

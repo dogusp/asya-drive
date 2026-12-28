@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use my_drive_ipc::{
+use asya_drive_ipc::{
     DaemonError,
     types::{
         FindResult, FolderContents, FolderTreeStatus, FolderTreeSummary, FoundFolder,
@@ -11,7 +11,7 @@ use my_drive_ipc::{
         UnusableReason,
     },
 };
-use my_drive_state::{
+use asya_drive_state::{
     Contents, DriveId, HeldReason, ItemId, ItemKind, Lookup, UnusableReason as StateReason,
 };
 
@@ -286,7 +286,7 @@ impl Running {
             });
             return Err(DaemonError::Failed(format!(
                 "cannot write the account file: {}",
-                my_drive_log::chain(&error)
+                asya_drive_log::chain(&error)
             )));
         }
         Ok(())

@@ -1,4 +1,4 @@
-# my-drive
+# Asya Drive
 
 The owner's own cloud drive client **for Linux, and only Linux**: Rust core, Qt Quick interface, the
 same product on every distribution and desktop. Windows and macOS have their providers' own clients;
@@ -27,7 +27,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   and reports input. The window and the CLI reach the core only through the daemon's D-Bus interface.
 - **Secrets.** Refresh tokens only in the Secret Service; never in files, logs, test fixtures or
   commits. The app is a public client and has no client secret.
-- **The repository is public** (github.com/dogusp/my-drive). Nothing private goes in: no real files,
+- **The repository is public** (github.com/dogusp/asya-drive). Nothing private goes in: no real files,
   account names, tenant ids of real organisations, host names, IPs or credentials. Check the diff
   before every commit. The commit email is the GitHub noreply address (set in this repo's config).
 - **Decisions are recorded**: each one with its date in the list below and its reasoning in the
@@ -98,7 +98,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
      headless browser, no `offscreen` platform.
   2. Tests that start a display of their own stay isolated but visible: the display is a window on
      the owner's desktop (`kwin_wayland --wayland-display …` instead of `--virtual`, a browser in
-     headed mode). The switch is the environment variable `MY_DRIVE_TEST_SCREEN=visible`; it is always
+     headed mode). The switch is the environment variable `ASYA_DRIVE_TEST_SCREEN=visible`; it is always
      set here. CI has no screen, leaves it unset and stays hidden.
   3. Simulated keys and clicks go only into the test's own window or display, never into the owner's
      other windows. If that can't be guaranteed for a test, the owner is told and asked before it runs.
@@ -164,8 +164,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
 - **Rust + Qt Quick, `cxx-qt` bridge** (2026-12-14): one look of our own, identical on every
   desktop; Qt is a library here, not KDE, and brings Wayland, AT-SPI accessibility and input methods.
 - **Linux only** (2026-12-15, the owner): Windows and macOS left the plan (ARCHITECTURE §1).
-- **Two processes** (2026-12-15): the daemon `my-drived` (no Qt) and the window `my-drive`, over
-  D-Bus with `zbus`; plus `my-drive-cli` for headless machines (ARCHITECTURE §4).
+- **Two processes** (2026-12-15): the daemon `asya-drived` (no Qt) and the window `asya-drive`, over
+  D-Bus with `zbus`; plus `asya-drive-cli` for headless machines (ARCHITECTURE §4).
 - **The user's own client id** as an advanced setting per account (2026-12-15, ARCHITECTURE §5).
 - **Signing in again only as the same account**; a sync root is rebound only when its identity
   matches, otherwise merged with nothing deleted (2026-12-15, ARCHITECTURE §5, §6).
@@ -175,7 +175,10 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   (ARCHITECTURE §6).
 - **Tokens: the Secret Service only**, not the Secret portal (2026-12-15); a server with nobody
   logged in waits for the owner's decision (ARCHITECTURE §8, ROADMAP).
-- **Name: `my-drive`** (2026-12-14), a technical name.
+- **Name: Asya Drive** (2026-12-28, the owner; until then `my-drive`). "Asya Drive" wherever a person
+  reads it; `asya-drive` for packages, programs, folders and the repository; `AsyaDrive` in
+  `io.github.dogusp.AsyaDrive`; `ASYA_DRIVE_` for variables. No migration from the old names: nothing
+  was released under them.
 - **OneDrive first, as a synced folder** (2026-12-14); files on demand in phase 3, through FUSE.
 - **Packaging** (2026-12-14, Linux only since 2026-12-15): Flatpak for sync-folder mode, with the
   permissions listed in ARCHITECTURE §9; .rpm and .deb for files on demand (FUSE is not allowed in
@@ -196,12 +199,12 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   key at once (or queues it when the store is unreachable) and revokes nothing at Microsoft;
   storage in OneDrive's 1024-based units, used and free rounded down; single instance through
   `org.freedesktop.Application` with the activation token passed on; size, maximised state and
-  last account in `$XDG_STATE_HOME/my-drive/window.toml`.
+  last account in `$XDG_STATE_HOME/asya-drive/window.toml`.
 - **Sign-in, password store and owner-check states** (2026-12-15, `docs/DESIGN.md` §2): local
   faults never blame Microsoft; every error has a code and details; a replaced OneDrive stops an
-  account with a folder and asks, one without a folder takes it silently; my-drive asks the store
+  account with a folder and asks, one without a folder takes it silently; Asya Drive asks the store
   to create a missing keyring but never picks a default keyring for the user; a store that only
-  takes unencrypted messages is refused; my-drive never closes the desktop's unlock window; "Not
+  takes unencrypted messages is refused; Asya Drive never closes the desktop's unlock window; "Not
   our service" says "isn't" only when the check proved it.
 - **Signed-out reasons, failed sign-outs and unloadable accounts** (2026-12-15, `docs/DESIGN.md`
   §2): each reason for "signed out" has its own title and fix, with Show details; a refused own

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# my-drive for Fedora and openSUSE. packaging/package.py sources renders this file (the version and
+# Asya Drive for Fedora and openSUSE. packaging/package.py sources renders this file (the version and
 # the date) next to the two archives it names; packaging/README.md says how it is built.
 #
-# Three packages: my-drive-daemon (the service, no Qt), my-drive (the window) and my-drive-cli (the
+# Three packages: asya-drive-daemon (the service, no Qt), Asya Drive (the window) and asya-drive-cli (the
 # command line, no Qt); the last two need the first. A machine without a desktop takes the service
 # and the command line.
 
@@ -26,17 +26,17 @@
 %global _lto_cflags %{nil}
 %{!?build_rustflags:%global build_rustflags -Cdebuginfo=2 -Cstrip=none -Cforce-frame-pointers=yes}
 
-%global app_id io.github.dogusp.MyDrive
+%global app_id io.github.dogusp.AsyaDrive
 
-Name:           my-drive
+Name:           asya-drive
 Version:        @NATIVE_VERSION@
-Release:        %{?my_drive_release}%{!?my_drive_release:1}%{?dist}
+Release:        %{?asya_drive_release}%{!?asya_drive_release:1}%{?dist}
 Summary:        Cloud drive client for OneDrive
 License:        GPL-3.0-or-later AND Apache-2.0 AND BSD-3-Clause AND ISC AND MIT AND MIT-0 AND OFL-1.1 AND Unicode-3.0 AND Zlib
 %if 0%{?suse_version}
 Group:          Productivity/Networking/File-Sharing
 %endif
-URL:            https://github.com/dogusp/my-drive
+URL:            https://github.com/dogusp/asya-drive
 # Both are attached to the GitHub release of the version.
 Source0:        %{url}/releases/download/v@VERSION@/%{name}-@VERSION@.tar.xz
 # Every crate of Cargo.lock, for a build without a network: cargo vendor --locked.
@@ -76,7 +76,7 @@ Requires:       (%{qt_gui} >= %{qt_version} with %{qt_gui} < %{qt_next}~)
 Requires:       (%{qt_qml} >= %{qt_version} with %{qt_qml} < %{qt_next}~)
 
 %description
-my-drive is a free cloud drive client for Linux, the same on every distribution
+Asya Drive is a free cloud drive client for Linux, the same on every distribution
 and every desktop. It starts with OneDrive.
 
 This is an early development version: it does not sync files yet.
@@ -84,7 +84,7 @@ This is an early development version: it does not sync files yet.
 This package holds the window.
 
 %package daemon
-Summary:        Background service of the my-drive cloud drive client
+Summary:        Background service of the Asya Drive cloud drive client
 %if 0%{?suse_version}
 Group:          Productivity/Networking/File-Sharing
 %endif
@@ -101,18 +101,18 @@ Recommends:     xdg-utils
 %{?systemd_requires}
 
 %description daemon
-The background service of my-drive, a cloud drive client: a systemd user
+The background service of Asya Drive, a cloud drive client: a systemd user
 service that the session bus starts when it is needed. It needs no desktop.
 
 %package cli
-Summary:        Command line of the my-drive cloud drive client
+Summary:        Command line of the Asya Drive cloud drive client
 %if 0%{?suse_version}
 Group:          Productivity/Networking/File-Sharing
 %endif
 Requires:       %{name}-daemon%{?_isa} = %{version}-%{release}
 
 %description cli
-The command line of my-drive, a cloud drive client: shows the accounts and the
+The command line of Asya Drive, a cloud drive client: shows the accounts and the
 folders on their drives. It needs no desktop.
 
 %prep
@@ -135,29 +135,29 @@ sh packaging/install.sh %{buildroot} %{_prefix}
 # session bus, a keyring and the development-only crates. Here: what the package adds.
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/%{app_id}.metainfo.xml
-%{buildroot}%{_bindir}/my-drived --version | grep -q -F -w -- '@VERSION@'
-%{buildroot}%{_bindir}/my-drive-cli --version | grep -q -F -w -- '@VERSION@'
+%{buildroot}%{_bindir}/asya-drived --version | grep -q -F -w -- '@VERSION@'
+%{buildroot}%{_bindir}/asya-drive-cli --version | grep -q -F -w -- '@VERSION@'
 
 %post daemon
-%systemd_user_post my-drived.service
+%systemd_user_post asya-drived.service
 
 %preun daemon
-%systemd_user_preun my-drived.service
+%systemd_user_preun asya-drived.service
 
 %postun daemon
-%systemd_user_postun_with_restart my-drived.service
+%systemd_user_postun_with_restart asya-drived.service
 
 %files
 %license LICENSE THIRD-PARTY-LICENSES
 %if 0%{?fedora}
 %license cargo-vendor.txt
 %endif
-%{_bindir}/my-drive
+%{_bindir}/asya-drive
 %{_datadir}/applications/%{app_id}.desktop
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 %{_datadir}/metainfo/%{app_id}.metainfo.xml
-%{_mandir}/man1/my-drive.1*
+%{_mandir}/man1/asya-drive.1*
 
 %files daemon
 %license LICENSE THIRD-PARTY-LICENSES
@@ -165,19 +165,19 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/%{app_id}.metain
 %license cargo-vendor.txt
 %endif
 %doc CHANGELOG.md README.md
-%{_bindir}/my-drived
+%{_bindir}/asya-drived
 %{_datadir}/dbus-1/services/%{app_id}.Daemon.service
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-tray-*-symbolic.svg
-%{_mandir}/man1/my-drived.1*
-%{_userunitdir}/my-drived.service
+%{_mandir}/man1/asya-drived.1*
+%{_userunitdir}/asya-drived.service
 
 %files cli
 %license LICENSE THIRD-PARTY-LICENSES
 %if 0%{?fedora}
 %license cargo-vendor.txt
 %endif
-%{_bindir}/my-drive-cli
-%{_mandir}/man1/my-drive-cli.1*
+%{_bindir}/asya-drive-cli
+%{_mandir}/man1/asya-drive-cli.1*
 
 %changelog
 * @RPM_DATE@ @MAINTAINER@ - @NATIVE_VERSION@-1

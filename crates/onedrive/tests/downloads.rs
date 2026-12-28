@@ -17,12 +17,12 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use common::{Account, fixture, json, token_fixture};
-use content_host::{Act, Canned, HashGiven, SECRET, Setup, Tag, canned, drive, item, remote};
-use my_drive_onedrive::{
+use asya_drive_onedrive::{
     Checked, DownloadError, Downloaded, Error, FileHash, FileVersion, Graph, Partial, PartialFile,
     Progress, QuickXorHash, QuickXorHasher, Refusal,
 };
+use common::{Account, fixture, json, token_fixture};
+use content_host::{Act, Canned, HashGiven, SECRET, Setup, Tag, canned, drive, item, remote};
 use proptest::prelude::*;
 use tokio::io::AsyncWrite;
 
@@ -985,7 +985,7 @@ async fn a_failed_flush_does_not_hide_the_error() {
 fn temporary(content: &[u8]) -> std::fs::File {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = format!("my-drive-download-{}-{count}", std::process::id());
+    let name = format!("asya-drive-download-{}-{count}", std::process::id());
     let path = std::env::temp_dir().join(name);
     let mut file = std::fs::File::options()
         .read(true)

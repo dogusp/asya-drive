@@ -2,7 +2,7 @@
 // when it is open. What it opens is the view's: bind it to `expanded`.
 import QtQuick
 import QtQuick.Templates as T
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 T.AbstractButton {
     id: control

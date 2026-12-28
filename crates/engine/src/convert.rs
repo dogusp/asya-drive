@@ -1,12 +1,12 @@
-//! The same things in the words of the three crates the engine joins: `my-drive-state` keeps them,
-//! `my-drive-local` finds them on the disk, `my-drive-sync` compares them.
+//! The same things in the words of the three crates the engine joins: `asya-drive-state` keeps them,
+//! `asya-drive-local` finds them on the disk, `asya-drive-sync` compares them.
 
 use std::{os::unix::ffi::OsStrExt as _, path::Path};
 
-use my_drive_local as local;
-use my_drive_onedrive as provider;
-use my_drive_state as state;
-use my_drive_sync as sync;
+use asya_drive_local as local;
+use asya_drive_onedrive as provider;
+use asya_drive_state as state;
+use asya_drive_sync as sync;
 
 /// A local identity for the planner.
 pub(crate) fn identity(identity: local::Identity) -> sync::Identity {
@@ -196,7 +196,7 @@ pub(crate) fn modified(item: &state::RemoteItem) -> Option<local::Timestamp> {
     local::Timestamp::new(millis.div_euclid(1000), nsec)
 }
 
-/// `path`, relative to the sync folder, as `my-drive-local` takes it; `None` when a part of it is
+/// `path`, relative to the sync folder, as `asya-drive-local` takes it; `None` when a part of it is
 /// no name.
 pub(crate) fn rel_path(path: &Path) -> Option<local::RelPath> {
     path.as_os_str()
@@ -211,10 +211,10 @@ pub(crate) fn rel_path(path: &Path) -> Option<local::RelPath> {
 
 /// What the database is to keep of a folder's marker.
 #[must_use]
-pub fn kept_mark(record: &my_drive_local::RootRecord) -> my_drive_state::RootMark {
-    my_drive_state::RootMark {
+pub fn kept_mark(record: &asya_drive_local::RootRecord) -> asya_drive_state::RootMark {
+    asya_drive_state::RootMark {
         id: record.id.to_bytes(),
-        disk: record.disk.map(my_drive_local::DiskId::to_bytes),
+        disk: record.disk.map(asya_drive_local::DiskId::to_bytes),
         round: record.round,
     }
 }

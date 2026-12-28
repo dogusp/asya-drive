@@ -1,4 +1,4 @@
-//! The account file, `$XDG_STATE_HOME/my-drive/accounts.json`: what the daemon keeps about each
+//! The account file, `$XDG_STATE_HOME/asya-drive/accounts.json`: what the daemon keeps about each
 //! account between runs, and the sign-ins still to delete from the password store. Never a
 //! token (ARCHITECTURE §8: refresh tokens live only in the Secret Service).
 //!
@@ -24,14 +24,14 @@
 //! A file of a newer format (`version` above [`VERSION`]) stops the daemon rather than being
 //! overwritten. A file of format 1 is converted to [`VERSION`] as it is read and written back so
 //! (see "Formats"). Every new field or value this file may hold raises [`VERSION`], so a file
-//! with a field or value this build does not know was not written by my-drive: unknown fields are
+//! with a field or value this build does not know was not written by Asya Drive: unknown fields are
 //! refused, not carried along. A file that cannot be read (not JSON, an unknown field at the
 //! top, more than [`MAX_ACCOUNTS`] accounts) is set aside and the daemon starts without accounts.
 //! A record that breaks a rule (unreadable, an unknown field, an id that is not an id, a
 //! duplicate id, an unknown provider) is dropped and logged, and the original file is set aside
 //! before the cleaned one is written, so nothing a person may want back is lost; the sign-in of
 //! a dropped record is left in the password store, never queued for deletion (the record may be
-//! the account of a newer my-drive). Only the cut-short changes above and the conversion are
+//! the account of a newer Asya Drive). Only the cut-short changes above and the conversion are
 //! finished without setting the file aside.
 //!
 //! # Files set aside
@@ -65,7 +65,7 @@
 //! its id in the queue, so a crash
 //! in between leaves neither an account without its database nor a database nobody remembers.
 //! A record a crash left marked puts its id in both queues. A record that is dropped because it
-//! cannot be read does not: its database, like its sign-in, may be a newer my-drive's.
+//! cannot be read does not: its database, like its sign-in, may be a newer Asya Drive's.
 //!
 //! # Formats
 //!
@@ -89,9 +89,9 @@ use std::{
     path::PathBuf,
 };
 
-use my_drive_ipc::types::{StatusReason, TreeNotice, check_name, is_id};
-use my_drive_onedrive::{AccountIdentity, ClientId, IdentityParts, Quota};
-use my_drive_secrets::PromptOwner;
+use asya_drive_ipc::types::{StatusReason, TreeNotice, check_name, is_id};
+use asya_drive_onedrive::{AccountIdentity, ClientId, IdentityParts, Quota};
+use asya_drive_secrets::PromptOwner;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -253,7 +253,7 @@ pub(crate) struct AccountRecord {
     /// The last storage figures and when they were read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) storage: Option<StoredStorage>,
-    /// The id of the state database it last used ([`my_drive_state::DatabaseId`]): given to
+    /// The id of the state database it last used ([`asya_drive_state::DatabaseId`]): given to
     /// every opening of it, which then notices one that was lost or exchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) database_id: Option<String>,
@@ -356,7 +356,7 @@ pub(crate) enum SignedOut {
     AdminConsentRequired,
     /// A policy of the organisation blocks the sign-in.
     BlockedByPolicy,
-    /// The sign-in no longer grants a permission my-drive needs.
+    /// The sign-in no longer grants a permission Asya Drive needs.
     PermissionsNotGranted,
     /// Microsoft refuses the app registration, or answers the refresh with another lasting
     /// error.
@@ -460,9 +460,9 @@ pub enum FileError {
         /// The folder.
         path: PathBuf,
     },
-    /// A newer version of my-drive wrote the file: this one does not overwrite it.
+    /// A newer version of Asya Drive wrote the file: this one does not overwrite it.
     #[error(
-        "{path} was written by a newer my-drive (format {found}, this one reads up to \
+        "{path} was written by a newer Asya Drive (format {found}, this one reads up to \
          {VERSION}); start the newer version"
     )]
     Newer {
@@ -471,10 +471,10 @@ pub enum FileError {
         /// The format it has.
         found: u32,
     },
-    /// The file holds something this my-drive cannot read, and the original could not be kept
+    /// The file holds something this Asya Drive cannot read, and the original could not be kept
     /// beside it (a full disk, a folder that cannot be written): it is left as it is.
     #[error(
-        "{path} holds something my-drive cannot read, and it could not be kept beside a new \
+        "{path} holds something Asya Drive cannot read, and it could not be kept beside a new \
          one; it is left as it is"
     )]
     NotKept {
@@ -500,12 +500,12 @@ pub enum FileError {
 /// The account file in a state folder.
 #[derive(Debug, Clone)]
 pub(crate) struct AccountFile {
-    /// `$XDG_STATE_HOME/my-drive`.
+    /// `$XDG_STATE_HOME/asya-drive`.
     folder: PathBuf,
 }
 
 impl AccountFile {
-    /// The file in `folder` (`$XDG_STATE_HOME/my-drive`); nothing is read or made yet.
+    /// The file in `folder` (`$XDG_STATE_HOME/asya-drive`); nothing is read or made yet.
     pub(crate) fn new(folder: PathBuf) -> Self {
         Self { folder }
     }
@@ -566,7 +566,7 @@ impl AccountFile {
         match self.open_folder() {
             Ok(folder) => remove_old_copies(&folder, crate::unix_now()),
             Err(error) => {
-                warn!(error = %my_drive_log::chain(&error), "cannot look for old account files set aside");
+                warn!(error = %asya_drive_log::chain(&error), "cannot look for old account files set aside");
             }
         }
     }
@@ -1169,7 +1169,7 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
             dropped(&mut cleaned);
             continue;
         }
-        if record.provider != my_drive_ipc::types::PROVIDER_ONEDRIVE {
+        if record.provider != asya_drive_ipc::types::PROVIDER_ONEDRIVE {
             warn!(account = %record.id, "dropped an account of an unknown provider; its sign-in is left in the password store");
             dropped(&mut cleaned);
             continue;
@@ -1289,7 +1289,7 @@ pub(crate) fn queue_deletion(queue: &mut Vec<QueuedDeletion>, id: &str, prompts:
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use my_drive_onedrive::{AccountKind, DriveType, TenantId};
+    use asya_drive_onedrive::{AccountKind, DriveType, TenantId};
     use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -1363,7 +1363,7 @@ pub(crate) mod tests {
 
     fn folder() -> (tempfile::TempDir, AccountFile) {
         let dir = tempfile::tempdir().unwrap();
-        let file = AccountFile::new(dir.path().join("state/my-drive"));
+        let file = AccountFile::new(dir.path().join("state/asya-drive"));
         (dir, file)
     }
 
@@ -1384,7 +1384,7 @@ pub(crate) mod tests {
         let mut second = record(2);
         second.signed_out = Some(SignedOutRecord::new(
             SignedOut::AccountMismatch,
-            "my-drive error: account_mismatch\n",
+            "Asya Drive error: account_mismatch\n",
         ));
         second.other_client_ids = vec![client(1), client(2)];
         second.prompts = vec![left(7, 1), left(9, 3)];
@@ -1542,7 +1542,7 @@ pub(crate) mod tests {
         assert_eq!(ids, [format!("{:032x}", 1), format!("{:032x}", 4)]);
         assert_eq!(stored.accounts[1].name, "Example");
         // A record that cannot be read (3) or of an unknown provider (5) may be a newer
-        // my-drive's: its sign-in is never queued for deletion.
+        // Asya Drive's: its sign-in is never queued for deletion.
         assert_eq!(stored.pending_key_deletions, [queued(7)]);
         // The original is kept for a person to look at.
         let aside = set_aside(&file);
@@ -2060,8 +2060,8 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("elsewhere");
         std::fs::create_dir(&target).unwrap();
-        std::os::unix::fs::symlink(&target, dir.path().join("my-drive")).unwrap();
-        let file = AccountFile::new(dir.path().join("my-drive"));
+        std::os::unix::fs::symlink(&target, dir.path().join("asya-drive")).unwrap();
+        let file = AccountFile::new(dir.path().join("asya-drive"));
         assert!(matches!(file.load(), Err(FileError::NotOurs { .. })));
         assert!(matches!(
             file.save(&Stored::default()),
@@ -2076,7 +2076,7 @@ pub(crate) mod tests {
     }
 
     /// Set in this test binary's environment when it runs itself as the writer that is killed.
-    const WRITER: &str = "MY_DRIVE_CORE_TEST_WRITER";
+    const WRITER: &str = "ASYA_DRIVE_CORE_TEST_WRITER";
 
     /// A process that writes the file over and over is killed at random moments: every load
     /// afterwards finds one whole version, never a mixture, and no temporary file survives it.

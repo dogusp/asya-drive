@@ -2,7 +2,7 @@
 // Its children are laid out in a column.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 Rectangle {
     id: card

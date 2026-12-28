@@ -1,6 +1,6 @@
 # Desktop tests
 
-Runs the my-drive window and daemon on **GNOME** and on **KDE Plasma's KWin**, each in a throw-away
+Runs the Asya Drive window and daemon on **GNOME** and on **KDE Plasma's KWin**, each in a throw-away
 rootless podman container with its own compositor, session bus and user, and drives the window
 with **real key events sent through the compositor**. A third runs the window on **X11**, under
 Xvfb and the Openbox window manager, and checks its X11 path over the X protocol. A fourth boots
@@ -14,16 +14,16 @@ screenshots of your screen (the one trace rootless podman itself leaves is below
 "Containers"). The containers have no network. The scripts that run inside the containers
 (`entrypoint.sh`, `drive.py`, `x11_checks.py`, `systemd_checks.py`) refuse to run anywhere else: they exit with
 status 2 unless `/run/.containerenv` exists (podman writes it into every container) and
-`MY_DRIVE_DESKTOP_TESTS=1` is set (`run.sh` passes it), because on a real session they would
+`ASYA_DRIVE_DESKTOP_TESTS=1` is set (`run.sh` passes it), because on a real session they would
 change your appearance settings, stop your own daemon and, as root, rewrite `/run` and
 `/usr/local`.
 
 ## Running it
 
 ```bash
-cargo build -p my-drive --example fake_daemon --locked
-cargo build -p my-drive -p my-drived --features my-drive/dev-unchecked-daemon --locked
-cargo build -p my-drive-cli --locked              # for the systemd target
+cargo build -p asya-drive --example fake_daemon --locked
+cargo build -p asya-drive -p asya-drived --features asya-drive/dev-unchecked-daemon --locked
+cargo build -p asya-drive-cli --locked              # for the systemd target
 tools/desktop-tests/run.sh                        # all four; prints where the output went
 tools/desktop-tests/run.sh --desktop gnome        # one of gnome, kde, x11, systemd
 tools/desktop-tests/run.sh --out /some/folder     # a chosen output folder
@@ -39,14 +39,14 @@ any (exit status 2).
 
 ### The images
 
-The first run builds the images (`localhost/my-drive-desktop-{gnome,kde,x11,systemd}:45`, 0.5
+The first run builds the images (`localhost/asya-drive-desktop-{gnome,kde,x11,systemd}:45`, 0.5
 to 1.5 GB each). They hold the distribution's Qt, compositor or init only; the binaries under test
 and the files from `packaging/` are mounted read-only, so the images change only when Fedora
 moves on or a Containerfile (or a tool it builds, `kwin-key`, `kwin-launch`) changes. Every run
 builds them from podman's layer cache, which takes a few seconds when nothing changed and
 rebuilds only the steps from the first change on. The host builds the binaries against its own Qt, so the host and the images must be the
 same Fedora release (45) with the same Qt: each image records the `qt6-qtbase` it was built with
-(`/usr/share/my-drive-desktop-tests/qt6-qtbase.version`), and `run.sh` compares it with the
+(`/usr/share/asya-drive-desktop-tests/qt6-qtbase.version`), and `run.sh` compares it with the
 host's before every run. An image with another Qt is rebuilt from scratch; if the rebuilt one
 still differs (the host is behind Fedora's updates, or ahead of them), the run stops with status
 2 and says which. On a host without Fedora's `qt6-qtbase` the run stops the same way.
@@ -68,7 +68,7 @@ image build, podman's own errors, a container killed at its time limit, or Ctrl+
 
 ### Containers
 
-Each target runs in its own container, named `my-drive-desktop-tests-<target>-<pid of run.sh>`
+Each target runs in its own container, named `asya-drive-desktop-tests-<target>-<pid of run.sh>`
 (the short one that reads an image's Qt version: `…-qt-<target>-<pid>`), which is removed when
 the target ends, and by a trap when `run.sh` ends any other way. This is everything a container
 gets beyond podman's rootless defaults, and why:
@@ -81,7 +81,7 @@ gets beyond podman's rootless defaults, and why:
 | `--security-opt label=disable` | all | the binaries, `packaging/` and the output folder are mounted from the host as they are, without relabelling your files for SELinux |
 | `--security-opt no-new-privileges` | GNOME, KDE | no program in the container gains privileges through setuid or file capabilities. The one effect on the run: the system bus cannot start services through its setuid launch helper, so GNOME's UDisks2 and RealtimeKit are not started (nothing here uses them; the session behaves as on a machine without them). Not for systemd: it would give every process `no_new_privs`, and the check that the unit itself sets it on the daemon could no longer tell (with it, the daemon and the user manager both showed `NoNewPrivs: 1` and the check failed) |
 | `--timeout 600` | all | podman kills a container still running after ten minutes; a passing run takes under a minute, one whose checks time out a few |
-| `--env MY_DRIVE_DESKTOP_TESTS=1`, `MY_DRIVE_IMAGE`, `MY_DRIVE_BASE_IMAGE` | all | the scripts' guard (above), and the image and its base image's digest for `results.json` |
+| `--env ASYA_DRIVE_DESKTOP_TESTS=1`, `ASYA_DRIVE_IMAGE`, `ASYA_DRIVE_BASE_IMAGE` | all | the scripts' guard (above), and the image and its base image's digest for `results.json` |
 | `--device <render node>` | KDE | KWin composites only with OpenGL on a GPU; a render node draws off screen and shows nothing on your displays |
 | `--cap-add=SYS_NICE` | KDE | `kwin_wayland` carries `cap_sys_nice` as a file capability, and a program whose file capability is outside the container's bounding set cannot be started at all; with `no-new-privileges` it starts without gaining it |
 | `--systemd=always` | systemd | systemd as PID 1, as on a booted machine |
@@ -92,7 +92,7 @@ whole GNOME and a whole KDE run, it held no file at all.
 Rootless podman registers a transient systemd scope for every container in your own user
 manager (a transient `libpod-<container id>.scope`, "libcrun container"; `systemctl --user
 list-units 'libpod-*'` shows it while the container runs). It goes away with the container; it is the only
-thing a run adds to your session, and it holds no unit or service of my-drive.
+thing a run adds to your session, and it holds no unit or service of Asya Drive.
 
 ## What it does
 
@@ -131,35 +131,35 @@ change signal. The window reads both through the Settings portal, as on a real d
    the page is drawn in the scheme asked for; the portal's scheme reaches the window.
    **The desktop entry and icon** (packaging/README.md): the portal takes the window's app id
    (a `dbus-monitor` on the session bus sees the window's own connection call
-   `org.freedesktop.host.portal.Registry.Register("io.github.dogusp.MyDrive")` and the portal
+   `org.freedesktop.host.portal.Registry.Register("io.github.dogusp.AsyaDrive")` and the portal
    answer it with success; the window's connection is told apart by its process id); the
    compositor matches the window to the entry (GNOME Shell: `Shell.WindowTracker` gives the app
-   `io.github.dogusp.MyDrive.desktop` with the icon `io.github.dogusp.MyDrive`; KWin: the window's
-   `desktopFileName` is `io.github.dogusp.MyDrive`); and a screenshot where the icon shows beyond
+   `io.github.dogusp.AsyaDrive.desktop` with the icon `io.github.dogusp.AsyaDrive`; KWin: the window's
+   `desktopFileName` is `io.github.dogusp.AsyaDrive`); and a screenshot where the icon shows beyond
    the title bar: GNOME's overview (window thumbnail and dash), KWin's window switcher (Alt+Tab
    held through `kwin-key`). On KWin the title bar's icon is in every window screenshot.
 2. **Ctrl+W** closes the window (exit status 0) and the daemon keeps running, same process.
 3. A new window uses the running daemon; **Ctrl+Q** closes it, the daemon keeps running.
-4. `SIGTERM` to the daemon: the window shows "my-drive stopped" and does not restart it.
+4. `SIGTERM` to the daemon: the window shows "Asya Drive stopped" and does not restart it.
 5. **Tab** gives **Start again** a visible focus ring (the screenshot gains the ring's accent
    pixels).
 6. **Space** presses it: a new daemon starts and the running page returns. **Enter** does too.
-7. With the stopped page showing, `my-drived` started by hand: the page leaves by itself.
+7. With the stopped page showing, `asya-drived` started by hand: the page leaves by itself.
 8. **Not our service** (DESIGN §4.5): a window started without the development variable (below)
    refuses a daemon started by hand, because this session has no systemd user manager to ask;
    the page is drawn in the scheme asked for; **Try again** (Tab, Space) checks again and starts
    nothing.
 9. **Single instance** (DESIGN §4.1): with the window open and minimised (through the
-   compositor: GNOME Shell's `Eval`, a KWin script), a second `my-drive` started as from a
+   compositor: GNOME Shell's `Eval`, a KWin script), a second `asya-drive` started as from a
    terminal exits 0 within 5 seconds without a window of its own, the open window logs that it
    was asked and that it asked the compositor for activation without a token, and the compositor
    either brings it back or marks it as demanding attention (its own focus rules decide; GNOME
    marks it, KWin brings it back). Then, minimised again, a start **from the launcher**, with the
    activation token the compositor gives a launcher (GNOME: `Shell.App.launch` with the current
    time, as the dash does; KWin: `kwin-launch`): the window logs that it activated itself with
-   that token, and the compositor shows it unminimised and focused; still one `my-drive` process.
+   that token, and the compositor shows it unminimised and focused; still one `asya-drive` process.
 10. **Remembered size** (DESIGN §4.1): the window's frame resized by the compositor to 1000×700,
-    Ctrl+W, and `~/.local/state/my-drive/window.toml` holds the size, `maximized = false`, mode
+    Ctrl+W, and `~/.local/state/asya-drive/window.toml` holds the size, `maximized = false`, mode
     0600; reopened, the compositor shows the same frame size. Maximised (GNOME: Super+Up; KWin:
     a script), Ctrl+W: the file keeps the normal size with `maximized = true`, and the window
     reopens maximised. A file asking for 5000×4000 opens no larger than the 1280×800 screen, and
@@ -181,7 +181,7 @@ change signal. The window reads both through the Settings portal, as on a real d
 These containers have no systemd: their session bus is the reference `dbus-daemon`, which starts
 `Exec=` itself. So the window's owner check (ARCHITECTURE §4) refuses every owner here (a
 session without a systemd user manager fails closed), and every window except the one of step 8
-runs with `MY_DRIVE_DEV_UNCHECKED_DAEMON=1`, which only a debug build made with the
+runs with `ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1`, which only a debug build made with the
 `dev-unchecked-daemon` feature honours: run these targets with the binaries of the `cargo build`
 above (the default `--bin`), not a release build. The check itself is tested against a real
 systemd in the third container.
@@ -229,7 +229,7 @@ Xvfb on `:1` (1280×800) with Openbox, a session bus from `dbus-run-session`, th
    holds 900×640 and the next start opens at it; maximised (`_NET_WM_STATE`) and closed, the file
    keeps 900×640 with `maximized = true`, the next start opens maximised and un-maximised returns
    to 900×640.
-4. The owner check (DESIGN §4.1): the same `my-drive` holding the application id from another user
+4. The owner check (DESIGN §4.1): the same `asya-drive` holding the application id from another user
    namespace (`unshare --user`, as from a container) is sent nothing; the start logs why and opens
    its own window.
 5. The account screens, shorter than on GNOME and KDE, with keys sent through XTEST: a sign-in
@@ -240,14 +240,14 @@ The output folder has each window's log, the Xvfb and Openbox logs, `startup-mes
 
 ### The systemd checks (`--desktop systemd`)
 
-The window runs offscreen; what it shows is read from its log (`MY_DRIVE_LOG=debug`), where every
+The window runs offscreen; what it shows is read from its log (`ASYA_DRIVE_LOG=debug`), where every
 input of its connection state machine is written.
 
 The unit is installed as a package installs it: root-owned, in `/usr/local/lib/systemd/user`;
-the failure scenarios change it with drop-ins in `/etc/systemd/user/my-drived.service.d/`, as an
+the failure scenarios change it with drop-ins in `/etc/systemd/user/asya-drived.service.d/`, as an
 administrator would. Both are folders the owner check trusts.
 
-1. `my-drived.service` loads on this systemd from that file; every sandbox option is in effect
+1. `asya-drived.service` loads on this systemd from that file; every sandbox option is in effect
    (`systemctl --user show`); `systemd-analyze --user verify` is clean; the journal has no
    complaint about the unit.
 2. `busctl --user get-property … Version` activates the daemon **through the unit** (the unit is
@@ -255,30 +255,30 @@ administrator would. Both are folders the owner check trusts.
    that sandbox the core answers `ListAccounts` (none) from its state folder, which is `0700`,
    reaches the Secret Service for `CheckSecretStore` (GNOME Keyring, started by the bus: a state
    other than `missing`), and refuses `BeginSignIn` from `busctl` with "accepts this only from
-   the my-drive window and my-drive-cli", having told `busctl` from the window through `/proc`.
-   Then `my-drive-cli` against the unit, with a signed-out account in the account file: it accepts
+   the Asya Drive window and asya-drive-cli", having told `busctl` from the window through `/proc`.
+   Then `asya-drive-cli` against the unit, with a signed-out account in the account file: it accepts
    the unit and lists the account, the core makes the account's state database inside the
    sandbox, a drive never read gives exit status 5, and `busctl` is refused the folder names.
    The window does the same, its owner check passes (`verification="SystemdUnit"` in its log), and
    it shows the running page; closing the window leaves the unit running.
-3. A daemon that exits 1 at start (a drop-in with a wrapper): the window shows "my-drive stopped"
+3. A daemon that exits 1 at start (a drop-in with a wrapper): the window shows "Asya Drive stopped"
    with "It couldn't be started: …", not "isn't installed".
 4. No activation file: "It isn't installed for this session, so it can't be started from here."
 5. docs/DEVELOPMENT.md's activation file for a build tree (`Name=` and `Exec=` only, no unit):
    dbus-broker runs it in a transient unit of its own (`dbus-:1.2-…@0.service`), which the
-   window refuses ("Not our service"); a window with `MY_DRIVE_DEV_UNCHECKED_DAEMON=1` reaches it
+   window refuses ("Not our service"); a window with `ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1` reaches it
    (recorded as *not verified* when the window under test was built without the
    `dev-unchecked-daemon` feature or debug assertions, and so ignores it).
 6. **The owner check** against this systemd and dbus-broker, the user manager on the session bus
-   vouched for by the system manager on the system bus: a `my-drived` started by hand that
+   vouched for by the system manager on the system bus: an `asya-drived` started by hand that
    owns the name first is refused and nothing is started in its place; when it goes and the unit
    takes the name, the window checks the new owner and shows the running page; a transient
-   `my-drived.service` (`systemd-run --user --unit=my-drived.service`) is refused; a
-   `my-drived` the user started in a transient unit and moved into the running unit's cgroup
+   `asya-drived.service` (`systemd-run --user --unit=asya-drived.service`) is refused; an
+   `asya-drived` the user started in a transient unit and moved into the running unit's cgroup
    (`cgroup.procs`) is refused, as it is not the unit's main process; a drop-in in
-   `~/.config/systemd/user/my-drived.service.d/` and a copy of the unit in
+   `~/.config/systemd/user/asya-drived.service.d/` and a copy of the unit in
    `~/.config/systemd/user/` (which systemd then loads instead of the packaged one) are refused
-   with their paths; a debug window with `MY_DRIVE_DEV_UNCHECKED_DAEMON=1` uses the daemon
+   with their paths; a debug window with `ASYA_DRIVE_DEV_UNCHECKED_DAEMON=1` uses the daemon
    started by hand and logs that it did not check it.
 7. `SIGKILL` is restarted (`Restart=on-failure`); exit 3 (another daemon owns the name), exit 2
    (a wrong command line) and exit 4 (an account file of a newer format, put in place by the

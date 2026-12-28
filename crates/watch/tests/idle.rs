@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use my_drive_watch::{Options, Scan, Update, Watcher};
+use asya_drive_watch::{Options, Scan, Update, Watcher};
 
 /// The watcher's threads.
 fn threads() -> Vec<PathBuf> {

@@ -104,7 +104,7 @@ mod tests {
         Properties {
             id: Some(UNIT.to_owned()),
             transient: Some(false),
-            fragment_path: Some("/usr/lib/systemd/user/my-drived.service".to_owned()),
+            fragment_path: Some("/usr/lib/systemd/user/asya-drived.service".to_owned()),
             drop_in_paths: Some(vec![
                 "/usr/lib/systemd/user/service.d/10-timeout-abort.conf".to_owned(),
             ]),
@@ -161,7 +161,7 @@ mod tests {
         assert_eq!(
             judge(UNIT, &packaged(), OWNER).unwrap(),
             [
-                "/usr/lib/systemd/user/my-drived.service",
+                "/usr/lib/systemd/user/asya-drived.service",
                 "/usr/lib/systemd/user/service.d/10-timeout-abort.conf"
             ]
         );
@@ -169,7 +169,11 @@ mod tests {
 
     #[test]
     fn another_unit_is_refused() {
-        for unit in ["app-org.kde.konsole-1234.scope", "my-drived@x.service", ""] {
+        for unit in [
+            "app-org.kde.konsole-1234.scope",
+            "asya-drived@x.service",
+            "",
+        ] {
             assert!(
                 matches!(judge(unit, &packaged(), OWNER), Err(OwnerError::WrongUnit { unit: named }) if named == unit),
                 "{unit}"
@@ -191,7 +195,7 @@ mod tests {
         let transient = Properties {
             transient: Some(true),
             // `systemd-run` writes the unit to the runtime folder.
-            fragment_path: Some("/run/user/1000/systemd/transient/my-drived.service".to_owned()),
+            fragment_path: Some("/run/user/1000/systemd/transient/asya-drived.service".to_owned()),
             ..packaged()
         };
         assert!(matches!(
@@ -261,7 +265,7 @@ mod tests {
         map.insert("Transient".to_owned(), variant(false));
         map.insert(
             "FragmentPath".to_owned(),
-            variant("/usr/lib/systemd/user/my-drived.service"),
+            variant("/usr/lib/systemd/user/asya-drived.service"),
         );
         map.insert(
             "DropInPaths".to_owned(),
@@ -274,7 +278,7 @@ mod tests {
             Properties {
                 id: Some(UNIT.to_owned()),
                 transient: Some(false),
-                fragment_path: Some("/usr/lib/systemd/user/my-drived.service".to_owned()),
+                fragment_path: Some("/usr/lib/systemd/user/asya-drived.service".to_owned()),
                 drop_in_paths: Some(vec!["/etc/a.conf".to_owned()]),
                 active_state: Some("active".to_owned()),
                 main_pid: None,

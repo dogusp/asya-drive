@@ -1,4 +1,4 @@
-# my-drive
+# Asya Drive
 
 A native cloud drive client **for Linux**, written in **Rust** with a **Qt Quick** interface:
 OneDrive, Google Drive and more in one app, the same on every distribution and every desktop.
@@ -13,7 +13,7 @@ Free and open source for good.
 
 Windows and macOS users get their cloud provider's own client. Linux users get a command-line
 tool, a paid app, or a file manager that can browse the cloud but not keep a folder in sync.
-my-drive is the client Linux has been missing: a real app, free, for every provider.
+Asya Drive is the client Linux has been missing: a real app, free, for every provider.
 
 ## What it will be
 

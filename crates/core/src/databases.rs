@@ -11,8 +11,8 @@
 
 use std::sync::Arc;
 
-use my_drive_log::chain;
-use my_drive_state::{AccountKey, Error as StateError, Store};
+use asya_drive_log::chain;
+use asya_drive_state::{AccountKey, Error as StateError, Store};
 use tracing::{debug, warn};
 
 use crate::{shared::Shared, tree, waiting::backoff};
@@ -111,15 +111,15 @@ mod tests {
     struct NoBrowser;
 
     impl crate::OpenBrowser for NoBrowser {
-        fn open<'a>(&'a self, _: &'a str) -> my_drive_ipc::BoxFuture<'a, bool> {
+        fn open<'a>(&'a self, _: &'a str) -> asya_drive_ipc::BoxFuture<'a, bool> {
             Box::pin(std::future::ready(false))
         }
     }
 
     /// A daemon's shared state over an empty folder.
-    async fn shared(bus: &my_drive_test_bus::TestBus, folder: &std::path::Path) -> Arc<Shared> {
+    async fn shared(bus: &asya_drive_test_bus::TestBus, folder: &std::path::Path) -> Arc<Shared> {
         let env = crate::Environment {
-            store: my_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
+            store: asya_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
             browser: Arc::new(NoBrowser),
             microsoft: Arc::new(crate::MicrosoftOnline),
             state_folder: folder.to_owned(),
@@ -139,7 +139,7 @@ mod tests {
     /// even when the worker comes by for another entry.
     #[tokio::test]
     async fn a_database_is_deleted_only_once_it_is_let_go() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let folder = tempfile::tempdir().unwrap();
         let shared = shared(&bus, folder.path()).await;
         let id = crate::file::tests::record(1).id;
@@ -167,7 +167,7 @@ mod tests {
     /// without it.
     #[tokio::test]
     async fn a_file_that_is_not_the_accounts_is_let_go() {
-        let bus = my_drive_test_bus::TestBus::builder().start_or_fail();
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let folder = tempfile::tempdir().unwrap();
         let shared = shared(&bus, folder.path()).await;
         let databases = tree::folder(&shared);

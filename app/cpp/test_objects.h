@@ -7,10 +7,10 @@
 
 #include <memory>
 
-#include "my-drive/src/bridge/accounts.cxxqt.h"
-#include "my-drive/src/bridge/daemon_status.cxxqt.h"
+#include "asya-drive/src/bridge/accounts.cxxqt.h"
+#include "asya-drive/src/bridge/daemon_status.cxxqt.h"
 
-namespace my_drive {
+namespace asya_drive {
 
 // A new `DaemonStatus`, with no parent.
 std::unique_ptr<::DaemonStatus> new_daemon_status();
@@ -21,4 +21,4 @@ std::unique_ptr<::Accounts> new_accounts();
 // Delivers the events posted to the current thread, `qt_thread().queue` calls included.
 void process_events();
 
-} // namespace my_drive
+} // namespace asya_drive

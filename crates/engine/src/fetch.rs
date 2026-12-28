@@ -11,8 +11,8 @@ use std::{
     task::{Context, Poll},
 };
 
-use my_drive_local::{ContentCheck, Error, LocalFile, ReadyFile, TempFile, Timestamp};
-use my_drive_onedrive::{MAX_RESTARTS, Partial, QuickXorHash, QuickXorHasher};
+use asya_drive_local::{ContentCheck, Error, LocalFile, ReadyFile, TempFile, Timestamp};
+use asya_drive_onedrive::{MAX_RESTARTS, Partial, QuickXorHash, QuickXorHasher};
 use tokio::{io::AsyncWrite, runtime::Handle, sync::watch};
 
 use crate::drive::{Drive, FetchError, Fetched, Wanted};

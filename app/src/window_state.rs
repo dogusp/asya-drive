@@ -1,6 +1,6 @@
 //! What the window remembers between runs (DESIGN §4.1): its normal size in logical pixels,
 //! whether it was maximised, and the account it showed last, in
-//! `$XDG_STATE_HOME/my-drive/window.toml` (`~/.local/state/my-drive/window.toml` by default; in
+//! `$XDG_STATE_HOME/asya-drive/window.toml` (`~/.local/state/asya-drive/window.toml` by default; in
 //! the Flatpak, the sandbox's own state folder).
 //!
 //! - **Reading** ([`load`]): a missing or unreadable file, one that is not a regular file of its
@@ -165,7 +165,7 @@ pub fn parse(bytes: &[u8]) -> WindowState {
 #[must_use]
 pub fn render(state: &WindowState) -> String {
     let mut text = format!(
-        "# my-drive remembers the window here; it is rewritten when the window closes.\n\
+        "# Asya Drive remembers the window here; it is rewritten when the window closes.\n\
          width = {}\nheight = {}\nmaximized = {}\n",
         state.size.width, state.size.height, state.maximized
     );
@@ -193,7 +193,7 @@ pub fn fit(size: Size, available: Option<Size>) -> Size {
     }
 }
 
-/// The state in `home/my-drive/window.toml`, or the defaults when it cannot be used (see the
+/// The state in `home/asya-drive/window.toml`, or the defaults when it cannot be used (see the
 /// module's documentation). Never fails; why the defaults were taken is logged.
 #[must_use]
 pub fn load(home: &Path) -> WindowState {
@@ -216,7 +216,7 @@ fn read(home: &Path) -> Result<Option<Vec<u8>>, String> {
         {
             return Ok(None);
         }
-        Err(error) => return Err(my_drive_log::chain(&error)),
+        Err(error) => return Err(asya_drive_log::chain(&error)),
     };
     let file = match rustix::fs::openat(
         &folder,
@@ -262,7 +262,7 @@ fn refusal(file_type: FileType, owner: u32, uid: u32) -> Option<String> {
     None
 }
 
-/// Writes `state` to `home/my-drive/window.toml`, whole and atomically (see the module's
+/// Writes `state` to `home/asya-drive/window.toml`, whole and atomically (see the module's
 /// documentation). Makes the folder private first.
 ///
 /// # Errors
@@ -597,7 +597,7 @@ pub fn save_current() {
         .ok_or(Error::NoHome)
         .and_then(|home| save(&home, &state));
     if let Err(error) = result {
-        warn!(error = %my_drive_log::chain(&error), "cannot remember the window's size");
+        warn!(error = %asya_drive_log::chain(&error), "cannot remember the window's size");
     }
 }
 

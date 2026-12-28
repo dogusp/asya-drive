@@ -1,7 +1,7 @@
 // The window cannot reach the session bus, so it cannot reach the daemon at all.
 import QtQuick
 import QtQuick.Layouts
-import io.github.dogusp.MyDrive
+import io.github.dogusp.AsyaDrive
 
 StatusPage {
     id: page
@@ -14,8 +14,8 @@ StatusPage {
     busy: retrying
     iconName: "unplug"
     tone: Theme.Danger
-    title: "my-drive can't be reached"
-    body: "The window talks to the part of my-drive that syncs over your session's message bus, and the bus can't be reached."
+    title: "Asya Drive can't be reached"
+    body: "The window talks to the part of Asya Drive that syncs over your session's message bus, and the bus can't be reached."
 
     Button {
         objectName: "tryAgain"

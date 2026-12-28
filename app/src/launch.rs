@@ -251,12 +251,12 @@ mod tests {
     #[test]
     fn usable_values_are_kept_and_others_dropped() {
         let ids = LaunchIds::from_environment(
-            Some(b"gnome-shell/my-drive/1234-5-host_TIME77"),
+            Some(b"gnome-shell/asya-drive/1234-5-host_TIME77"),
             Some(b"x"),
         );
         assert_eq!(
             ids.activation_token.as_deref(),
-            Some("gnome-shell/my-drive/1234-5-host_TIME77")
+            Some("gnome-shell/asya-drive/1234-5-host_TIME77")
         );
         assert_eq!(ids.startup_id.as_deref(), Some("x"));
 

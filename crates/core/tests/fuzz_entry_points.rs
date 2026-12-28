@@ -1,7 +1,7 @@
 //! The fuzz target's entry point (`fuzz/`) under `proptest`, so `cargo test` exercises it too:
 //! the account file's parser never panics, and what it reads reads back as itself.
 
-use my_drive_core::fuzzing::account_file;
+use asya_drive_core::fuzzing::account_file;
 use proptest::prelude::*;
 
 /// A file as the daemon writes it, with one account.
@@ -24,7 +24,7 @@ const WRITTEN: &str = r#"{
       "prompts": [
         { "bus": "0123456789abcdef0123456789abcdef", "service": ":1.42", "open": 2 }
       ],
-      "signed_out": { "reason": "ended", "details": "my-drive error: sign_in_again\n" },
+      "signed_out": { "reason": "ended", "details": "Asya Drive error: sign_in_again\n" },
       "database_id": "00112233445566778899aabbccddeeff",
       "tree_notice": { "what": "replaced", "at": 1797000000 }
     }

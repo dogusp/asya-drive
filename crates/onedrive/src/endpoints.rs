@@ -10,7 +10,7 @@
 //! unify them: once the daemon depends on this crate, its *test* binaries have the feature too,
 //! which is harmless, since nothing in them is shipped. What keeps it out of the programs that
 //! are shipped is checked, not assumed: CI fails when `cargo tree` shows the feature in a normal
-//! build of `my-drived` or `my-drive` (`.github/workflows/ci.yml`, the `deny` job). Two guards
+//! build of `asya-drived` or `asya-drive` (`.github/workflows/ci.yml`, the `deny` job). Two guards
 //! remain even then: the addresses must be plain `http` on a loopback address (`127.0.0.1`,
 //! `::1` or `localhost`), so a token can never be sent to another machine through them, and the
 //! production constructor [`OAuthClient::new`](crate::OAuthClient::new) never reads them.

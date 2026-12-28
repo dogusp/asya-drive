@@ -1,6 +1,6 @@
 //! Starting the daemon when the user logs in (ARCHITECTURE §8).
 //!
-//! - Natively, the systemd user unit `my-drived.service` is enabled or disabled through the user's
+//! - Natively, the systemd user unit `asya-drived.service` is enabled or disabled through the user's
 //!   systemd manager, as `systemctl --user enable` does. The running daemon is not touched.
 //! - In the Flatpak, the Background portal is asked; the desktop may ask the user, and may refuse.
 //!   The user's answer counts whenever it comes: the portal cannot take back its question, so an
@@ -18,9 +18,9 @@ use crate::{
 };
 
 /// The daemon's systemd user unit.
-pub const UNIT: &str = "my-drived.service";
+pub const UNIT: &str = "asya-drived.service";
 /// The daemon's program, started by the Flatpak at login.
-const PROGRAM: &str = "my-drived";
+const PROGRAM: &str = "asya-drived";
 /// Why the Background portal is asked, in words the desktop shows.
 const REASON: &str = "Keeps your files in step after you close the window.";
 
@@ -51,13 +51,13 @@ pub enum StartAtLogin {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AutostartError {
-    /// The user or the desktop refused ("Your desktop didn't allow my-drive to start at login",
+    /// The user or the desktop refused ("Your desktop didn't allow Asya Drive to start at login",
     /// DESIGN §9.2).
     #[error("the desktop does not allow starting at login")]
     Denied,
-    /// The desktop refused to turn it off, so what was before stays: my-drive may not run in the
+    /// The desktop refused to turn it off, so what was before stays: Asya Drive may not run in the
     /// background, and then the portal does not touch its entry.
-    #[error("the desktop does not let my-drive change starting at login")]
+    #[error("the desktop does not let Asya Drive change starting at login")]
     NotTurnedOff,
     /// The desktop took the request and did not answer in time. The user may still answer, which
     /// [`Autostart::granted`] tells.
