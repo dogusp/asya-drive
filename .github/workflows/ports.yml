@@ -1,0 +1,71 @@
+# Windows and macOS: the crates that are ported so far, built, linted and tested on the systems themselves
+# (ARCHITECTURE §8, "Windows and macOS"; ROADMAP W1). `PORTED` names them; one that is ported joins it in
+# the change that ports it, and at the end of W1 it is the whole workspace. Until then the others do not
+# build there, and nothing here says that they do.
+#
+# All of these machines are free for a public repository
+# (docs.github.com/en/actions/reference/runners/github-hosted-runners); names with "-large" or "-xlarge"
+# cost money. It publishes nothing, has no cache and no secret. Actions are pinned as in ci.yml.
+
+name: Ports
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ports-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # Git's bash on Windows.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # A full debug build is large, and these machines are not.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: "1"
+  # The cryptography of TLS brings its assembler code ready made for Windows; without it NASM is needed.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+  # The oldest macOS that Qt 6.12 runs on.
+  MACOSX_DEPLOYMENT_TARGET: "14.4"
+  PORTED: >-
+    -p asya-drive-auth -p asya-drive-gdrive -p asya-drive-log -p asya-drive-onedrive
+    -p asya-drive-portable -p asya-drive-state -p asya-drive-sync
+
+jobs:
+  crates:
+    name: Crates (${{ matrix.system }})
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    strategy:
+      # What one system says is worth knowing whatever another one said.
+      fail-fast: false
+      matrix:
+        # Both kinds of Mac, on two versions of macOS.
+        system: [windows-2025, macos-26, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          rustup default stable
+          rustc --version
+      - name: Clippy
+        run: |
+          read -ra ported <<< "$PORTED"
+          cargo clippy "${ported[@]}" --all-targets --locked -- -D warnings
+      - name: Test
+        # Also when only the linter had something to say.
+        if: ${{ !cancelled() }}
+        run: |
+          read -ra ported <<< "$PORTED"
+          cargo test "${ported[@]}" --locked --no-fail-fast
