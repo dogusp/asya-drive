@@ -1,4 +1,4 @@
-//! The tray icon as pixels, for trays that do not find our icons in the icon theme.
+//! The tray icon as pixels: for Windows and macOS, and for trays that do not find our icons in the icon theme.
 //!
 //! The same shapes as the symbolic icons in `icons/`, which the packages install and trays
 //! prefer, because the desktop colours those to match its panel. Pixels cannot follow the panel,
@@ -7,9 +7,10 @@
 use super::TrayIcon;
 
 /// Width, height, and the pixels as ARGB in network byte order, row by row.
-pub(super) type Pixmap = (i32, i32, Vec<u8>);
+pub(crate) type Pixmap = (i32, i32, Vec<u8>);
 
 /// The sizes drawn: panels of 16 to 48 pixels, at their usual scales.
+#[cfg(any(test, target_os = "linux"))]
 const SIZES: [u8; 5] = [16, 22, 24, 32, 48];
 /// #808080: at least 3.9:1 on white and 5:1 on black.
 const GREY: u8 = 0x80;
@@ -22,11 +23,13 @@ const CIRCLES: [(f32, f32, f32); 3] = [(4.5, 9.5, 3.0), (8.0, 6.5, 4.0), (11.5, 
 const HALF_LINE: f32 = 0.5;
 
 /// The icon in every size.
-pub(super) fn pixmaps(icon: TrayIcon) -> Vec<Pixmap> {
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn pixmaps(icon: TrayIcon) -> Vec<Pixmap> {
     SIZES.iter().map(|&size| draw(icon, size)).collect()
 }
 
-fn draw(icon: TrayIcon, size: u8) -> Pixmap {
+/// The icon, `size` pixels wide and high.
+pub(crate) fn draw(icon: TrayIcon, size: u8) -> Pixmap {
     let mut pixels = Vec::with_capacity(usize::from(size) * usize::from(size) * 4);
     let step = 16.0 / f32::from(size);
     let place = |pixel: u8, sample: u8| {

@@ -1,20 +1,16 @@
-//! The tray's menu (`docs/DESIGN.md` §11.2) over `com.canonical.dbusmenu`, the interface every
-//! such tray reads menus from. The desktop draws it.
+//! The tray's menu (`docs/DESIGN.md` §11.2), which every system draws itself.
 
-use std::collections::{BTreeMap, HashMap};
-
-use zbus::{OwnedVariant, Variant};
+use std::collections::BTreeMap;
 
 use super::{TrayCommand, TrayState};
 use crate::Sentence;
 
 /// The most folders in the menu; the window shows the others.
-pub(super) const MOST_FOLDERS: usize = 20;
+pub(crate) const MOST_FOLDERS: usize = 20;
 /// The most characters of a label.
 const LABEL_LIMIT: usize = 80;
 
-/// The menu itself; its items follow.
-pub(super) const ROOT: i32 = 0;
+/// Zero is left for the menu itself.
 const HEADER: i32 = 1;
 const SUMMARY: i32 = 2;
 const FIRST_SEPARATOR: i32 = 3;
@@ -23,14 +19,9 @@ const PAUSE: i32 = 5;
 const RESUME: i32 = 6;
 const MORE_FOLDERS: i32 = 7;
 const LAST_SEPARATOR: i32 = 8;
-const QUIT: i32 = 9;
+pub(crate) const QUIT: i32 = 9;
 /// Folders are numbered from here.
 const FIRST_FOLDER: i32 = 100;
-
-/// An item's properties, as the interface names them.
-pub(super) type Properties = HashMap<String, OwnedVariant>;
-/// An item: its number, its properties and the items below it.
-pub(super) type Layout = (i32, Properties, Vec<OwnedVariant>);
 
 /// The menu and the numbers of its items.
 ///
@@ -38,21 +29,21 @@ pub(super) type Layout = (i32, Properties, Vec<OwnedVariant>);
 /// menu does what the user saw, or nothing. So "Pause" and "Resume" have a number each, and an
 /// account's number is never given to another.
 #[derive(Debug, Default)]
-pub(super) struct Menu {
-    items: Vec<Item>,
+pub(crate) struct Menu {
+    pub(crate) items: Vec<Item>,
     folders: BTreeMap<String, i32>,
-    /// Counts the changes, for the tray.
-    pub(super) revision: u32,
+    /// Counts the changes.
+    pub(crate) revision: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Item {
-    id: i32,
-    kind: Kind,
+pub(crate) struct Item {
+    pub(crate) id: i32,
+    pub(crate) kind: Kind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Separator,
     /// A line that cannot be pressed.
     Heading(String),
@@ -61,7 +52,7 @@ enum Kind {
 
 impl Menu {
     /// Makes the menu for `state`; whether anything changed.
-    pub(super) fn set(&mut self, state: &TrayState) -> bool {
+    pub(crate) fn set(&mut self, state: &TrayState) -> bool {
         let heading = |id, label: &Sentence| Item {
             id,
             kind: Kind::Heading(self::label(label)),
@@ -125,7 +116,7 @@ impl Menu {
     }
 
     /// What pressing the item `id` does, if it is in the menu and can be pressed.
-    pub(super) fn command(&self, id: i32) -> Option<TrayCommand> {
+    pub(crate) fn command(&self, id: i32) -> Option<TrayCommand> {
         self.items
             .iter()
             .find(|item| item.id == id)
@@ -134,81 +125,17 @@ impl Menu {
                 Kind::Separator | Kind::Heading(_) => None,
             })
     }
-
-    /// The item `id` with what is below it, `depth` levels of it or, below zero, all; `None` when
-    /// there is no such item. Only the properties in `wanted` are given, or all when it is empty.
-    pub(super) fn layout(&self, id: i32, depth: i32, wanted: &[String]) -> Option<Layout> {
-        let properties = self.properties(id, wanted)?;
-        let below = if id == ROOT && depth != 0 {
-            self.items
-                .iter()
-                .filter_map(|item| {
-                    let nothing_below: Vec<OwnedVariant> = Vec::new();
-                    let layout = (item.id, item.properties(wanted), nothing_below);
-                    Variant::from(layout).try_into_owned().ok()
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Some((id, properties, below))
-    }
-
-    /// The properties of the item `id`; `None` when there is no such item.
-    pub(super) fn properties(&self, id: i32, wanted: &[String]) -> Option<Properties> {
-        if id == ROOT {
-            let submenu = ("children-display", Variant::from("submenu"));
-            return Some(chosen(vec![submenu], wanted));
-        }
-        self.items
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| item.properties(wanted))
-    }
-
-    /// The properties of the items `ids`, or of all when it is empty; unknown ones are left out.
-    pub(super) fn group(&self, ids: &[i32], wanted: &[String]) -> Vec<(i32, Properties)> {
-        let with = |id: i32| Some((id, self.properties(id, wanted)?));
-        if ids.is_empty() {
-            let every = self.items.iter().map(|item| item.id);
-            std::iter::once(ROOT)
-                .chain(every)
-                .filter_map(with)
-                .collect()
-        } else {
-            ids.iter().copied().filter_map(with).collect()
-        }
-    }
 }
 
-impl Item {
-    fn properties(&self, wanted: &[String]) -> Properties {
-        let all = match &self.kind {
-            Kind::Separator => vec![("type", Variant::from("separator"))],
-            Kind::Heading(label) => vec![
-                ("label", Variant::from(label.as_str())),
-                ("enabled", Variant::from(false)),
-            ],
-            Kind::Command(label, _) => vec![("label", Variant::from(label.as_str()))],
-        };
-        chosen(all, wanted)
-    }
-}
-
-fn chosen(all: Vec<(&str, Variant<'_>)>, wanted: &[String]) -> Properties {
-    all.into_iter()
-        .filter(|(name, _)| wanted.is_empty() || wanted.iter().any(|wanted| wanted == name))
-        .filter_map(|(name, value)| Some((name.to_owned(), value.try_into_owned().ok()?)))
-        .collect()
-}
-
-/// A label. One underscore marks a shortcut's letter there, so each is written twice.
+/// A label as plain text: how a shortcut's letter is marked, and so what has to be written twice, is each system's own.
 fn label(sentence: &Sentence) -> String {
-    sentence.to_text(LABEL_LIMIT).replace('_', "__")
+    sentence.to_text(LABEL_LIMIT)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::tray::{TrayFolder, TrayIcon};
     use proptest::prelude::*;
@@ -251,7 +178,7 @@ mod tests {
                 "-",
                 "Open Asya Drive",
                 "Pause syncing",
-                "Open \u{2068}Drive__a\u{2069} folder",
+                "Open \u{2068}Drive_a\u{2069} folder",
                 "-",
                 "Quit"
             ]
@@ -283,15 +210,7 @@ mod tests {
             menu.command(FIRST_FOLDER + 2),
             Some(TrayCommand::OpenFolder("c".to_owned()))
         );
-        for id in [
-            HEADER,
-            SUMMARY,
-            FIRST_SEPARATOR,
-            ROOT,
-            -1,
-            i32::MAX,
-            i32::MIN,
-        ] {
+        for id in [HEADER, SUMMARY, FIRST_SEPARATOR, 0, -1, i32::MAX, i32::MIN] {
             assert_eq!(menu.command(id), None);
         }
     }
@@ -304,20 +223,6 @@ mod tests {
         menu.set(&state(false, &accounts));
         assert_eq!(menu.items.len(), 5 + MOST_FOLDERS + 3);
         assert_eq!(menu.command(MORE_FOLDERS), Some(TrayCommand::OpenWindow));
-    }
-
-    #[test]
-    fn a_tray_gets_the_depth_and_the_properties_it_asks_for() {
-        let mut menu = Menu::default();
-        menu.set(&state(false, &["a"]));
-        assert_eq!(menu.layout(ROOT, 0, &[]).unwrap().2.len(), 0);
-        assert_eq!(menu.layout(ROOT, -1, &[]).unwrap().2.len(), 8);
-        assert_eq!(menu.layout(QUIT, -1, &[]).unwrap().0, QUIT);
-        assert!(menu.layout(77, -1, &[]).is_none());
-        assert_eq!(menu.group(&[], &[]).len(), 9);
-        assert_eq!(menu.group(&[QUIT, 77], &[]).len(), 1);
-        let only = menu.properties(HEADER, &["enabled".to_owned()]).unwrap();
-        assert_eq!(only.keys().collect::<Vec<_>>(), ["enabled"]);
     }
 
     proptest! {

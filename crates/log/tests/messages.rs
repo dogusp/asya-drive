@@ -255,7 +255,7 @@ const SHOWN: &[(&str, &str, &str)] = &[
         "%reason",
     ),
     ("crates/desktop/src/linux/sleep.rs", "reason", "%reason"),
-    ("crates/desktop/src/tray/mod.rs", "reason", "%reason"),
+    ("crates/desktop/src/linux/tray/mod.rs", "reason", "%reason"),
     ("crates/engine/src/engine.rs", "halt", "?halt"),
     ("crates/engine/src/engine.rs", "mode", "?mode"),
     ("crates/engine/src/engine.rs", "pause", "?pause"),

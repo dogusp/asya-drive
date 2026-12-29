@@ -43,7 +43,7 @@ mod task;
 mod text;
 mod token;
 pub mod trash;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 pub mod tray;
 #[cfg(target_os = "linux")]
 pub mod window;

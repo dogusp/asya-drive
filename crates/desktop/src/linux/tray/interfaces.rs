@@ -11,11 +11,17 @@ use std::{collections::BTreeSet, sync::Arc, time::Instant};
 use zbus::{OwnedObjectPath, OwnedVariant, fdo, interface};
 
 use super::{
-    MENU_PATH, Shared, TrayCommand, TrayIcon,
-    icon::{self, Pixmap},
-    menu::{Layout, Properties},
+    MENU_PATH, Shared,
+    layout::{self, Layout, Properties},
 };
-use crate::{APPLICATION_ID, ActivationToken, linux::escape_markup};
+use crate::{
+    APPLICATION_ID, ActivationToken,
+    linux::escape_markup,
+    tray::{
+        TrayCommand, TrayIcon,
+        icon::{self, Pixmap},
+    },
+};
 
 /// The most characters of the summary in the tooltip.
 const SUMMARY_LIMIT: usize = 120;
@@ -181,9 +187,7 @@ impl DbusMenu {
     ) -> fdo::Result<(u32, Layout)> {
         property_names.truncate(MOST_NAMES);
         let shown = self.0.shown();
-        let layout = shown
-            .menu
-            .layout(parent_id, recursion_depth, &property_names)
+        let layout = layout::layout(&shown.menu, parent_id, recursion_depth, &property_names)
             .ok_or_else(no_such_item)?;
         Ok((shown.menu.revision, layout))
     }
@@ -197,12 +201,12 @@ impl DbusMenu {
         property_names.truncate(MOST_NAMES);
         let ids: BTreeSet<i32> = ids.into_iter().take(MOST_ASKED).collect();
         let ids: Vec<i32> = ids.into_iter().collect();
-        self.0.shown().menu.group(&ids, &property_names)
+        layout::group(&self.0.shown().menu, &ids, &property_names)
     }
 
     fn get_property(&self, id: i32, name: &str) -> fdo::Result<OwnedVariant> {
         let shown = self.0.shown();
-        let properties = shown.menu.properties(id, &[name.to_owned()]);
+        let properties = layout::properties(&shown.menu, id, &[name.to_owned()]);
         properties
             .and_then(|mut properties| properties.remove(name))
             .ok_or_else(no_such_item)
@@ -250,7 +254,7 @@ impl DbusMenu {
         let unknown = ids
             .iter()
             .take(MOST_EVENTS)
-            .filter(|id| shown.menu.properties(**id, &[]).is_none())
+            .filter(|id| layout::properties(&shown.menu, **id, &[]).is_none())
             .copied()
             .collect();
         (Vec::new(), unknown)

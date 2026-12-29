@@ -3647,6 +3647,11 @@ shows toasts only for a program whose name and icon are in the registry under it
 with the packages: that a click in Windows' notification centre reaches the daemon after the banner is gone, and that
 macOS tells a daemon without a window of a click.
 
+**The tray on Windows** (`crates/desktop`, 2026-12-30): an icon in the notification area, from a window that is never
+shown and a thread of its own. What the menu holds and what its numbers mean is the same code as on Linux, and
+Windows draws it. The icon comes back when the Explorer starts again. It is drawn in the middle grey that stands out
+on a light and a dark taskbar alike.
+
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
 name's owner by the pipe or the socket, of which there is one; the sender of a call, which such a connection
