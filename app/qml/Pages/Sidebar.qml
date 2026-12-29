@@ -30,11 +30,15 @@ FocusScope {
         add.forceActiveFocus(reason)
     }
 
+    // The steps before there is an account.
+    readonly property bool adding:
+        ["services", "googleClient", "addAccount"].includes(accounts.screen)
+
     // F6: the row of what the page shows.
     function land(reason) {
         if (accounts.screen === "settings")
             settings.forceActiveFocus(reason)
-        else if (accounts.screen === "addAccount")
+        else if (adding)
             add.forceActiveFocus(reason)
         else
             focusAccount(reason)
@@ -126,10 +130,11 @@ FocusScope {
 
             objectName: "account" + index
             width: ListView.view.width
-            // The Folder step, and the pages an account's page leads to, are about that account.
+            // The steps after the sign-in, and the pages an account's page leads to, are about that
+            // account.
             selected: index === sidebar.accounts.current
-                      && ["account", "folder", "files", "activity", "stop", "stopFiles"]
-                          .includes(sidebar.accounts.screen)
+                      && ["account", "folder", "switchOn", "choose", "files", "activity",
+                          "conflicts", "stop", "stopFiles"].includes(sidebar.accounts.screen)
             // The list is the stop for Tab, and gives the focus to its current row.
             focusPolicy: Qt.ClickFocus
             onClicked: sidebar.choose(index, Qt.MouseFocusReason)
@@ -153,7 +158,7 @@ FocusScope {
         iconName: "plus"
         text: "Add account"
         dashed: true
-        selected: sidebar.accounts.screen === "addAccount"
+        selected: sidebar.adding
         onClicked: sidebar.accounts.act("addAccount")
     }
 

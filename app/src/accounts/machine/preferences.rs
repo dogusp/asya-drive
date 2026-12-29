@@ -508,7 +508,9 @@ impl Machine {
             return;
         }
         let page = &requested.page;
-        let reads_state = page.account.as_ref().is_some_and(|id| {
+        let of_account = !matches!(page.page, Some(Wanted::AddAccount | Wanted::Settings));
+        let account = page.account.as_ref().or(self.current.as_ref());
+        let reads_state = account.is_some_and(|id| {
             [
                 Call::Accounts,
                 Call::Status(id.clone()),
@@ -517,8 +519,8 @@ impl Machine {
             .iter()
             .any(|call| self.reads.contains_key(call))
         });
-        if page.sign_in == Some(true) && reads_state {
-            // The sign-in ended a moment ago: whether there is one to offer is known in the next.
+        if of_account && reads_state {
+            // Its setup or its sign-in ended a moment ago: which pages it has is known in the next.
             return;
         }
         if page.sign_in == Some(true)

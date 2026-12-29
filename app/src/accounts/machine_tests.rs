@@ -4927,6 +4927,73 @@ fn a_notification_signs_in_what_was_signed_out_a_moment_ago() {
     assert_eq!(daemon.last(), &Call::SignInAgain(id(2)));
 }
 
+/// An account whose folder was chosen a moment ago has its pages as soon as the window knows of it.
+#[test]
+fn a_page_asked_for_with_the_news_of_the_account_opens() {
+    for (page, screen) in [
+        (ReportedPage::Files, Screen::Files),
+        (ReportedPage::Activity, Screen::Activity),
+        (ReportedPage::Conflicts, Screen::Conflicts),
+        (ReportedPage::ChooseFolders, Screen::Choose),
+    ] {
+        let mut daemon = Daemon::new(vec![summary(1, AccountState::SetupNotFinished)]);
+        daemon.connect();
+        daemon.accounts[0] = AccountSummary {
+            setup_finished: true,
+            ..summary(1, AccountState::UpToDate)
+        };
+        daemon.path = Some(FOLDER.to_owned());
+        let reads = daemon.machine.handle(Input::AccountsChanged);
+        daemon.request(wants(page, 1));
+        daemon.take(reads);
+        assert_eq!(daemon.screen(), screen, "{page:?}");
+    }
+}
+
+/// A window opened for a page shows no other one first, also while the account's news are on their way.
+#[test]
+fn the_first_page_is_the_one_asked_for() {
+    let accounts = (1..=2)
+        .map(|n| AccountSummary {
+            setup_finished: true,
+            ..summary(n, AccountState::UpToDate)
+        })
+        .collect();
+    let mut daemon = Daemon::new(accounts);
+    daemon.path = Some(FOLDER.to_owned());
+    daemon.page.set(wants(ReportedPage::Activity, 2));
+    // Its state changes while the window opens, and the read of it is answered last.
+    let mut waiting = Vec::new();
+    let mut effects = daemon
+        .machine
+        .handle(Input::Connected(crate::VERSION.to_owned()));
+    while let Some(effect) = effects.pop() {
+        let Effect::Call(request, call) = effect else {
+            continue;
+        };
+        if call == Call::Status(id(2)) {
+            waiting.push((request, call));
+            continue;
+        }
+        let reply = daemon.reply(&call).expect("an answer");
+        effects.extend(daemon.machine.handle(Input::Answered(request, reply)));
+        if call == Call::Accounts {
+            effects.extend(daemon.machine.handle(Input::AccountChanged(id(2))));
+        }
+        assert_eq!(daemon.screen(), Screen::Loading, "after {call:?}");
+    }
+    assert_eq!(waiting.len(), 1);
+    for (request, call) in waiting {
+        let reply = daemon.reply(&call).expect("an answer");
+        let effects = daemon.machine.handle(Input::Answered(request, reply));
+        daemon.take(effects);
+    }
+    assert_eq!(
+        (daemon.screen(), daemon.view().current),
+        (Screen::Activity, Some(1))
+    );
+}
+
 #[test]
 fn a_requested_page_ends_nothing_that_is_under_way() {
     // After a dialog that works on something, it follows.

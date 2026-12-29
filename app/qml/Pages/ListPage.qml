@@ -108,7 +108,18 @@ FocusScope {
         land(reason)
     }
 
+    // The page stands at its beginning, until the reader or the keyboard goes on from there.
+    property bool begins: true
+
+    function toBeginning() {
+        if (!page.parent || !begins)
+            return
+        view.forceLayout()
+        view.positionViewAtBeginning()
+    }
+
     function toHeading(reason) {
+        begins = true
         view.positionViewAtBeginning()
         view.headerItem?.heading.forceActiveFocus(reason)
     }
@@ -121,6 +132,7 @@ FocusScope {
 
     // Brings the row into view, clear of a toast.
     function show(row) {
+        begins = false
         view.positionViewAtIndex(row, ListView.Contain)
         page.reveal(view.itemAtIndex(row))
     }
@@ -132,6 +144,8 @@ FocusScope {
             return
         const top = item.mapToItem(view.contentItem, 0, 0).y
         const under = top + item.height - (view.contentY + view.height - page.covered)
+        if (under > 0 || top < view.contentY)
+            begins = false
         if (under > 0)
             view.contentY += under
         if (top < view.contentY)
@@ -177,6 +191,7 @@ FocusScope {
 
     // Page Up and Page Down from the top bar, where no row takes them.
     function scrollPage(direction) {
+        begins = false
         const least = view.originY
         const most = Math.max(least, least + view.contentHeight - view.height)
         view.contentY = Math.max(least, Math.min(most, view.contentY
@@ -260,6 +275,7 @@ FocusScope {
         // A ListView gives the keyboard to its current item as that comes, also when it was on the
         // heading or on a button above the rows.
         const above = !walked && view.activeFocus ? Window.activeFocusItem : null
+        const began = begins
         const before = places()
         rows.refresh()
         // The view takes the new rows at its next layout. Until then its current row is the one of
@@ -277,6 +293,9 @@ FocusScope {
             else if (!page.inRows)
                 view.currentItem?.take(Qt.TabFocusReason)
         } else if (above && Window.activeFocusItem !== above) {
+            // The page went to that row with it.
+            begins = began
+            Qt.callLater(page.toBeginning)
             if (above.visible)
                 above.forceActiveFocus(Qt.OtherFocusReason)
             else
@@ -352,7 +371,10 @@ FocusScope {
         highlightFollowsCurrentItem: false
         onContentYChanged: reporting.start()
         onHeightChanged: reporting.start()
-        T.ScrollBar.vertical: ScrollBar {}
+        onMovementStarted: page.begins = false
+        T.ScrollBar.vertical: ScrollBar {
+            onPressedChanged: if (pressed) page.begins = false
+        }
 
         Accessible.role: Accessible.List
         Accessible.name: page.list.title
@@ -395,6 +417,10 @@ FocusScope {
 
         header: Item {
             readonly property alias heading: heading
+
+            // A ListView keeps its header's lower edge in place, and with it whatever is above that out of
+            // view.
+            onHeightChanged: Qt.callLater(page.toBeginning)
 
             width: view.width
             implicitHeight: column.implicitHeight + Theme.space2 + Theme.space4

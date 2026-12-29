@@ -92,6 +92,12 @@ T.Control {
         }
     }
 
+    Expandable {
+        target: row
+        expandable: row.entry.opens
+        expanded: row.entry.opened
+    }
+
     contentItem: RowLayout {
         spacing: 0
 
@@ -188,7 +194,9 @@ T.Control {
 
                 objectName: "rowTitle"
                 Layout.fillWidth: true
-                Layout.maximumWidth: Math.ceil(implicitWidth)
+                // Only what stands beside it ends its column: alone, it takes the whole width.
+                Layout.maximumWidth: row.compact ? Number.POSITIVE_INFINITY
+                                                 : Math.ceil(implicitWidth)
                 // A long reason leaves the name its part.
                 Layout.minimumWidth: row.compact ? 0 : Math.min(Math.ceil(implicitWidth),
                                                                 row.width / 3)
@@ -249,8 +257,6 @@ T.Control {
     Accessible.name: entry.title
     Accessible.description: entry.spoken
     Accessible.focusable: true
-    Accessible.expandable: entry.opens
-    Accessible.expanded: entry.opened
     Accessible.checkable: boxed
     Accessible.checked: on
     Accessible.checkStateMixed: partly

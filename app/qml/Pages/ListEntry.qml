@@ -105,6 +105,8 @@ FocusScope {
                 objectName: "face"
                 Layout.row: 0
                 Layout.column: 0
+                // The buttons under it would share their width among the empty columns.
+                Layout.columnSpan: !row.below ? 1 : (showFile.visible ? 2 : 3)
                 Layout.fillWidth: true
                 implicitHeight: Math.max(row.heading ? 0 : Theme.rowHeight,
                                          implicitContentHeight + topPadding + bottomPadding)
@@ -279,8 +281,12 @@ FocusScope {
                 Accessible.name: row.group ? row.entry.title : row.entry.spoken
                 Accessible.description: row.group ? row.entry.text
                     : (row.entry.opens ? "" : row.entry.hint)
-                Accessible.expandable: row.entry.opens
-                Accessible.expanded: row.entry.opened
+
+                Expandable {
+                    target: face
+                    expandable: row.entry.opens
+                    expanded: row.entry.opened
+                }
             }
 
             Flow {
@@ -325,6 +331,8 @@ FocusScope {
             }
 
             IconButton {
+                id: showFile
+
                 objectName: "showFile"
                 Layout.row: 0
                 Layout.column: 2

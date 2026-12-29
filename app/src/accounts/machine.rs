@@ -3207,7 +3207,8 @@ impl Machine {
         // The first page is the one that was asked for, in the light or dark the user chose.
         let told = [Call::TakePage, Call::Settings, Call::Providers]
             .iter()
-            .all(|call| !self.reads.contains_key(call));
+            .all(|call| !self.reads.contains_key(call))
+            && self.requested.is_none();
         self.settled = self.settled
             || told
                 && self

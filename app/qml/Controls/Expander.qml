@@ -76,6 +76,9 @@ T.AbstractButton {
 
     Accessible.role: Accessible.Button
     Accessible.name: text
-    Accessible.expandable: true
-    Accessible.expanded: expanded
+
+    Expandable {
+        target: control
+        expanded: control.expanded
+    }
 }

@@ -74,8 +74,12 @@ ColumnLayout {
 
         Accessible.role: Accessible.Button
         Accessible.name: text
-        Accessible.expandable: row.note !== ""
-        Accessible.expanded: row.expanded
+
+        Expandable {
+            target: button
+            expandable: row.note !== ""
+            expanded: row.expanded
+        }
     }
 
     Label {

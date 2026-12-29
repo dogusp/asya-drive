@@ -79,6 +79,14 @@ TestCase {
         return item(name, app.contentItem) ?? item(name, work()?.dialog.contentItem)
     }
 
+    // What a screen reader is told of something that opens and closes. Qt 6.8 has no words for it.
+    function saysOpen(item, open) {
+        if (item.Accessible.expanded === undefined)
+            return
+        verify(item.Accessible.expandable)
+        compare(item.Accessible.expanded, open)
+    }
+
     // The visible item of this name.
     function item(name, root) {
         if (!root || !root.visible)
@@ -390,7 +398,7 @@ TestCase {
         const box = shows("detailsBox")
         const code = data.tag.split(" ")[0]
         verify(box.text.startsWith("Asya Drive error: " + code), box.text)
-        verify(expander.Accessible.expanded)
+        saysOpen(expander, true)
         const copy = item("copyDetails", box)
         copy.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
@@ -986,10 +994,10 @@ TestCase {
         // Right opens, and goes into it; Left goes out, and closes.
         const documents = folderRow("Documents")
         compare(documents.Accessible.role, Accessible.TreeItem)
-        verify(documents.Accessible.expandable && !documents.Accessible.expanded)
+        saysOpen(documents, false)
         keyClick(Qt.Key_Right)
         tryVerify(() => folderRow("Letters") !== null)
-        verify(documents.Accessible.expanded)
+        saysOpen(documents, true)
         onRow("Documents")
         keyClick(Qt.Key_Right)
         onRow("Letters")
@@ -1691,7 +1699,7 @@ TestCase {
         keyClick(Qt.Key_Down)
         tryVerify(() => rowWithFocus() === 1)
         const face = item("face", find("row1"))
-        verify(face.Accessible.expandable && face.Accessible.expanded)
+        saysOpen(face, true)
         fitsEverywhere()
 
         // Tab does not walk through every row.
@@ -2885,6 +2893,7 @@ TestCase {
         keyClick(Qt.Key_Down)
         tryVerify(() => find("account1").selected)
         verify(!app.accounts.account.ready)
+        tryVerify(() => find("header")?.Accessible.name === "Work")
         keyClick(Qt.Key_F6)
         focused("header")
         compare(find("header").Accessible.name, "Work")
@@ -2960,6 +2969,120 @@ TestCase {
         focused("primary")
         keyClick(Qt.Key_F5)
         tryVerify(() => calls("CheckNow(") === 1)
+    }
+
+    // In the smallest window a long page opens at its beginning, although its heading takes more lines
+    // there, and what stands under a row takes nothing from it.
+    function test_a_long_page_in_the_smallest_window() {
+        open("Personal")
+        app.width = 640
+        app.height = 480
+        tell("folder 1 /home/alex/OneDrive")
+        tell("both-ways 1 on")
+        tell("issues 1 rename_here fix 3")
+        tell("issues 1 only_here waiting 2")
+        tell("page files 1")
+        says("listTitle", "Files that can't sync")
+        focused("heading")
+        const view = find("rows")
+        const top = () => app.activeFocusItem.mapToItem(find("rows"), 0, 0).y
+        tryVerify(() => view.count > 3 && view.atYBeginning)
+        verify(top() >= 0)
+        view.positionViewAtEnd()
+        let checked = 0
+        for (let i = 0; i < view.count; ++i) {
+            const row = view.itemAtIndex(i)
+            const button = row ? item("rowButton", row) : null
+            if (!button)
+                continue
+            const face = item("face", row)
+            fuzzyCompare(face.width, row.width - 2 * Theme.pagePaddingHorizontal, 1)
+            verify(button.mapToItem(row, 0, 0).y >= face.y + face.height)
+            checked += 1
+        }
+        verify(checked > 0, "no row with a button")
+        view.positionViewAtBeginning()
+
+        // The button beside the heading comes later, and goes under it.
+        tell("page conflicts 1")
+        says("listTitle", "Conflicts")
+        focused("heading")
+        tell("conflicts 1 2")
+        tryVerify(() => find("row1") !== null)
+        wait(Theme.base)
+        verify(find("rows").atYBeginning)
+        verify(top() >= 0)
+
+        // Who has scrolled on stays there.
+        const conflicts = find("rows")
+        mouseWheel(conflicts, conflicts.width / 2, conflicts.height / 2, 0, -240)
+        tryVerify(() => !conflicts.moving && !conflicts.atYBeginning)
+        const read = conflicts.contentY - conflicts.originY
+        tell("conflicts 1 1")
+        tell("conflicts 1 2")
+        wait(Theme.base)
+        verify(!conflicts.atYBeginning, "back at the beginning, from " + read)
+    }
+
+    // The boxes and the sizes of the folders stand in line, with and without a caption under the name.
+    function test_the_folders_stand_in_line_data() {
+        return [{ tag: "smallest", width: 640 }, { tag: "wide", width: 1000 }]
+    }
+    function test_the_folders_stand_in_line(data) {
+        open("Personal")
+        app.width = data.width
+        app.height = 720
+        tell("folder 1 /home/alex/OneDrive")
+        tell("page choose_folders 1")
+        tryVerify(() => folderRow("Photos") !== null)
+        const rows = ["Files outside folders", "Documents", "Photos"].map(folderRow)
+        for (const name of ["box", "rowSize"]) {
+            const right = row => {
+                const part = item(name, row)
+                return part.mapToItem(row, part.width, 0).x - row.leftPadding
+            }
+            for (const row of rows)
+                fuzzyCompare(right(row), right(rows[0]), 1, name + " of " + row.entry.title)
+        }
+    }
+
+    // Every page that belongs to an account shows in the sidebar whose it is.
+    function test_the_sidebar_shows_whose_page_it_is_data() {
+        return ["account", "files", "activity", "conflicts", "safety_stop", "choose_folders"]
+            .map(page => ({ tag: page }))
+    }
+    function test_the_sidebar_shows_whose_page_it_is(data) {
+        open("Personal Work")
+        tell("folder 2 /home/alex/Work")
+        tell("activity 2 3")
+        tell("conflicts 2 1")
+        if (data.tag === "safety_stop")
+            tell("stop 2 remote limit 120")
+        tell("page settings")
+        tryVerify(() => find("sidebarSettings").selected)
+        tell("page " + data.tag + " 2")
+        tryVerify(() => find("account1").selected)
+        verify(!find("account0").selected)
+        verify(!find("sidebarSettings").selected)
+        verify(work().accounts.screen !== "account" || data.tag === "account")
+    }
+
+    // Beside each other where the page has the room for both, else along its right edge.
+    function test_the_buttons_of_the_header_stand_in_line() {
+        open("Personal")
+        app.width = Theme.wideLayout + 60
+        tell("folder 1 /home/alex/OneDrive")
+        tryVerify(() => find("primary")?.text === "Open folder" && find("secondary") !== null)
+        const place = item => item.mapToItem(work(), 0, 0)
+        const right = item => place(item).x + item.width
+        tryVerify(() => place(find("secondary")).y === place(find("primary")).y
+                        && right(find("secondary")) < place(find("primary")).x)
+
+        tell("state 1 signed_out admin_consent_required")
+        tryVerify(() => find("secondary")?.text === "Copy a request for your administrator")
+        tryVerify(() => place(find("secondary")).y + find("secondary").height
+                        <= place(find("primary")).y)
+        tryVerify(() => Math.abs(right(find("secondary")) - right(find("primary"))) < 1)
     }
 
     function test_the_storage_card() {
@@ -4489,7 +4612,7 @@ TestCase {
         const first = item("answerButton", shows("answer0"))
         first.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
-        verify(first.Accessible.expanded)
+        saysOpen(first, true)
         verify(item("answerNote", find("answer0")) !== null)
         // The second is a code, which has its page.
         const second = item("answerButton", find("answer1"))

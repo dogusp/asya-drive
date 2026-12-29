@@ -40,6 +40,7 @@ const QML: &[&str] = &[
     "qml/Controls/CommandBox.qml",
     "qml/Controls/DetailsBox.qml",
     "qml/Controls/Dialog.qml",
+    "qml/Controls/Expandable.qml",
     "qml/Controls/Expander.qml",
     "qml/Controls/FlowBar.qml",
     "qml/Controls/FocusRing.qml",

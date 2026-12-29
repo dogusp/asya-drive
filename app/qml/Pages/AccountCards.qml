@@ -29,12 +29,16 @@ ListView {
     currentIndex: -1
     keyNavigationEnabled: false
     activeFocusOnTab: false
-    T.ScrollBar.vertical: ScrollBar {}
+    onMovementStarted: follows = false
+    T.ScrollBar.vertical: ScrollBar {
+        onPressedChanged: if (pressed) list.follows = false
+    }
 
     Accessible.role: Accessible.List
     Accessible.name: "Accounts"
 
     function scrollPage(direction) {
+        follows = false
         const top = originY - topMargin
         const bottom = Math.max(top, originY + contentHeight + bottomMargin - height)
         contentY = Math.max(top, Math.min(bottom, contentY + direction * (height - Theme.space8)))
@@ -75,7 +79,14 @@ ListView {
         }
         return null
     }
-    onFocusedItemChanged: if (focusedItem) Qt.callLater(list.showFocused)
+    // The keyboard came to a control, and the user has not scrolled since.
+    property bool follows: false
+
+    onFocusedItemChanged: {
+        follows = focusedItem !== null
+        if (follows)
+            Qt.callLater(list.showFocused)
+    }
     onHeightChanged: Qt.callLater(list.showFocused)
 
     function showFocused() {
@@ -127,7 +138,25 @@ ListView {
         contentY = Math.max(contentY, Math.min(bottom, first))
     }
 
-    onContentHeightChanged: if (revealed) Qt.callLater(list.showRevealed)
+    onContentHeightChanged: settle()
+    onOriginYChanged: settle()
+
+    // Cards beside the view came or went, or one has another height: what was in view may have moved.
+    function settle() {
+        if (revealed)
+            Qt.callLater(list.showRevealed)
+        else if (follows)
+            Qt.callLater(list.followFocus)
+    }
+
+    // Only what is out of view is brought back: nothing else moves by itself.
+    function followFocus() {
+        if (!follows || !focusedItem)
+            return
+        const top = focusedItem.mapToItem(list, 0, 0).y
+        if (top < 0 || top + focusedItem.height > height - covered)
+            showFocused()
+    }
 
     Timer {
         id: placing
