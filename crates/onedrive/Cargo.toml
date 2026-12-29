@@ -21,6 +21,8 @@ test-endpoints = ["asya-drive-auth/test-endpoints"]
 fuzzing = ["asya-drive-auth/fuzzing"]
 
 [dependencies]
+# Names from bytes, and reading at a position, on every system.
+asya-drive-portable.workspace = true
 # The sign-in flows, the session and the HTTPS client, shared by the providers.
 asya-drive-auth.workspace = true
 base64 = "0.23.1"

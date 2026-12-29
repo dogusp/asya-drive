@@ -15,6 +15,8 @@ publish.workspace = true
 fuzzing = []
 
 [dependencies]
+# Names from bytes, and reading at a position, on every system.
+asya-drive-portable.workspace = true
 # The database id: 128 bits from the operating system's CSPRNG.
 getrandom = { version = "0.4.4", features = ["std"] }
 # SQLite, built from the copy libsqlite3-sys bundles (ARCHITECTURE §6, "The state database":

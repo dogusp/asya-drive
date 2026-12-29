@@ -71,7 +71,7 @@ pub trait UploadSource: Send + Sync + 'static {
 
 impl UploadSource for std::fs::File {
     fn read_exact_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-        std::os::unix::fs::FileExt::read_exact_at(self, buffer, offset)
+        asya_drive_portable::read_exact_at(self, buffer, offset)
     }
 }
 

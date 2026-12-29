@@ -5,11 +5,9 @@
 //! its place and its identity, so it is found again after it was moved, or saved anew under its name; the
 //! engine follows both, and ends the record once one of them is gone.
 
-use std::{
-    os::unix::ffi::{OsStrExt as _, OsStringExt as _},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
+use asya_drive_portable::os_name;
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, params};
 
 use crate::{
@@ -192,7 +190,7 @@ fn file_from(row: &Row<'_>, first: usize) -> rusqlite::Result<ConflictFile> {
     let path: Vec<u8> = row.get(first)?;
     let fs_id: Vec<u8> = row.get(first + 1)?;
     Ok(ConflictFile {
-        path: PathBuf::from(std::ffi::OsString::from_vec(path)),
+        path: PathBuf::from(os_name(&path).into_owned()),
         identity: LocalIdentity {
             fs_id: fs_id_from(first + 1, &fs_id)?,
             inode: unbits(row.get(first + 2)?),
@@ -246,7 +244,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ConflictRecord> {
 type Kept<'a> = (&'a [u8], [u8; 8], i64, Option<i64>, Option<u32>);
 
 fn kept(file: &ConflictFile) -> Result<Kept<'_>, Error> {
-    let path = file.path.as_os_str().as_bytes();
+    let path = file.path.as_os_str().as_encoded_bytes();
     if path.is_empty() || path.len() > MAX_PATH || file.path.is_absolute() {
         return Err(Error::InvalidBase(
             "a file of a conflict is in the sync folder, at a path of at most 4096 bytes"

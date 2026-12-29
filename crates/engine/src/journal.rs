@@ -23,9 +23,7 @@
 
 use std::{
     collections::HashSet,
-    ffi::OsStr,
     fs, io,
-    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -34,6 +32,7 @@ use std::{
 use asya_drive_local::{
     FileState, Identity, Name, RelPath, RootId, Sealed, TempName, TempRecord, Timestamp,
 };
+use asya_drive_portable::os_name;
 use asya_drive_state::ItemId;
 use asya_drive_sync::{RemoteId, Side};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, types::ValueRef};
@@ -283,13 +282,13 @@ impl Entry {
     ) -> Self {
         Self {
             name: name.as_name().as_os_str().to_string_lossy().into_owned(),
-            folder: folder.as_path().as_os_str().as_bytes().to_vec(),
+            folder: folder.as_path().as_os_str().as_encoded_bytes().to_vec(),
             folder_identity: None,
             identity: None,
             sealed: None,
             item: item.id.as_str().to_owned(),
             version: version_key(item),
-            target: target.as_os_str().as_bytes().to_vec(),
+            target: target.as_os_str().as_encoded_bytes().to_vec(),
             purpose,
             coming: None,
             restarts: 0,
@@ -298,7 +297,12 @@ impl Entry {
 
     /// Takes in what `record` says: who the file is, where, and whether it is sealed.
     pub(crate) fn take(&mut self, record: &TempRecord) {
-        self.folder = record.folder.as_path().as_os_str().as_bytes().to_vec();
+        self.folder = record
+            .folder
+            .as_path()
+            .as_os_str()
+            .as_encoded_bytes()
+            .to_vec();
         self.folder_identity = Some(record.folder_identity.into());
         self.identity = Some(record.identity.into());
         self.sealed = record
@@ -311,24 +315,24 @@ impl Entry {
     }
 
     pub(crate) fn folder(&self) -> Option<RelPath> {
-        crate::convert::rel_path(Path::new(OsStr::from_bytes(&self.folder)))
+        crate::convert::rel_path(Path::new(&os_name(&self.folder)))
     }
 
     pub(crate) fn move_to(&mut self, folder: &RelPath) {
-        self.folder = folder.as_path().as_os_str().as_bytes().to_vec();
+        self.folder = folder.as_path().as_os_str().as_encoded_bytes().to_vec();
     }
 
     pub(crate) fn target(&self) -> Option<Name> {
-        Name::from_disk(OsStr::from_bytes(&self.target)).ok()
+        Name::from_disk(os_name(&self.target)).ok()
     }
 
     pub(crate) fn is_in(&self, folder: &RelPath) -> bool {
-        self.folder == folder.as_path().as_os_str().as_bytes()
+        self.folder == folder.as_path().as_os_str().as_encoded_bytes()
     }
 
     /// The same content for another plan's step.
     pub(crate) fn is_now_for(&mut self, target: &Name, purpose: Purpose) {
-        self.target = target.as_os_str().as_bytes().to_vec();
+        self.target = target.as_os_str().as_encoded_bytes().to_vec();
         self.purpose = purpose;
         self.coming = None;
     }
@@ -382,7 +386,9 @@ fn set_aside(path: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder)? {
         let name = entry?.file_name();
-        let number = name.as_bytes().strip_prefix(start.as_bytes());
+        let number = name
+            .as_encoded_bytes()
+            .strip_prefix(start.as_encoded_bytes());
         if number.is_some_and(|number| number.iter().all(u8::is_ascii_digit)) {
             found.push(folder.join(name));
         }
@@ -669,7 +675,7 @@ impl Journal {
             .query_map([root], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let files = files.into_iter().map(|(id, path)| {
-            let path = OsStr::from_bytes(&path).into();
+            let path = os_name(&path).into_owned().into();
             ItemId::new(&id)
                 .map(|id| StopFile { id, path })
                 .map_err(|_| unknown("file"))
@@ -775,7 +781,7 @@ impl Journal {
                 "INSERT INTO stop_file (root, place, id, path) VALUES (?1, ?2, ?3, ?4)",
             )?;
             for (place, file) in (0_i64..).zip(stop.files.iter()) {
-                let path = file.path.as_os_str().as_bytes();
+                let path = file.path.as_os_str().as_encoded_bytes();
                 line.execute((root, place, file.id.as_str(), path))?;
             }
         }
@@ -797,7 +803,7 @@ impl Journal {
         self.connection
             .prepare_cached("INSERT OR REPLACE INTO trashed (path, bytes) VALUES (?1, ?2)")?
             .execute((
-                path.as_os_str().as_bytes(),
+                path.as_os_str().as_encoded_bytes(),
                 i64::try_from(bytes).unwrap_or(i64::MAX),
             ))?;
         Ok(())
@@ -846,7 +852,7 @@ fn still_there(connection: &Connection) -> rusqlite::Result<(u64, Vec<Vec<u8>>)>
     let mut sum = 0_u64;
     let mut gone = Vec::new();
     for (path, bytes) in lines {
-        let there = fs::symlink_metadata(OsStr::from_bytes(&path));
+        let there = fs::symlink_metadata(&*os_name(&path));
         if there.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
             gone.push(path);
         } else {
@@ -971,29 +977,25 @@ impl From<rusqlite::Error> for Attempt {
 
 /// A path as JSON keeps it: its bytes, for it need not be text.
 pub(crate) mod path_bytes {
-    use std::{
-        os::unix::ffi::{OsStrExt as _, OsStringExt as _},
-        path::{Path, PathBuf},
-    };
+    use std::path::{Path, PathBuf};
 
+    use asya_drive_portable::os_name;
     use serde::{Deserialize as _, Deserializer, Serializer};
 
     pub(crate) fn serialize<S: Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
-        to.collect_seq(path.as_os_str().as_bytes())
+        to.collect_seq(path.as_os_str().as_encoded_bytes())
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<PathBuf, D::Error> {
-        Vec::<u8>::deserialize(from).map(|bytes| std::ffi::OsString::from_vec(bytes).into())
+        Vec::<u8>::deserialize(from).map(|bytes| os_name(&bytes).into_owned().into())
     }
 }
 
 /// The same for a path that need not be there.
 pub(crate) mod maybe_path_bytes {
-    use std::{
-        os::unix::ffi::{OsStrExt as _, OsStringExt as _},
-        path::PathBuf,
-    };
+    use std::path::PathBuf;
 
+    use asya_drive_portable::os_name;
     use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
 
     #[allow(clippy::ref_option, reason = "the shape serde calls")]
@@ -1001,7 +1003,9 @@ pub(crate) mod maybe_path_bytes {
         path: &Option<PathBuf>,
         to: S,
     ) -> Result<S::Ok, S::Error> {
-        let bytes = path.as_ref().map(|path| path.as_os_str().as_bytes());
+        let bytes = path
+            .as_ref()
+            .map(|path| path.as_os_str().as_encoded_bytes());
         bytes.serialize(to)
     }
 
@@ -1009,7 +1013,7 @@ pub(crate) mod maybe_path_bytes {
         from: D,
     ) -> Result<Option<PathBuf>, D::Error> {
         let bytes = Option::<Vec<u8>>::deserialize(from)?;
-        Ok(bytes.map(|bytes| std::ffi::OsString::from_vec(bytes).into()))
+        Ok(bytes.map(|bytes| os_name(&bytes).into_owned().into()))
     }
 }
 
@@ -1097,7 +1101,7 @@ mod tests {
         journal.keep_stop(root(), None, Some(&none)).unwrap();
         let file = |id: &str, path: &[u8]| StopFile {
             id: ItemId::new(id).unwrap(),
-            path: OsStr::from_bytes(path).into(),
+            path: os_name(path).into_owned().into(),
         };
         let first = Stop {
             id: 7,

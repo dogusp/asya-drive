@@ -1,9 +1,10 @@
 //! The same things in the words of the three crates the engine joins: `asya-drive-state` keeps them,
 //! `asya-drive-local` finds them on the disk, `asya-drive-sync` compares them.
 
-use std::{os::unix::ffi::OsStrExt as _, path::Path};
+use std::path::Path;
 
 use asya_drive_local as local;
+use asya_drive_portable::os_name;
 use asya_drive_state as state;
 use asya_drive_sync as sync;
 
@@ -259,11 +260,11 @@ pub(crate) fn modified(item: &state::RemoteItem) -> Option<local::Timestamp> {
 /// no name.
 pub(crate) fn rel_path(path: &Path) -> Option<local::RelPath> {
     path.as_os_str()
-        .as_bytes()
-        .split(|byte| *byte == b'/')
+        .as_encoded_bytes()
+        .split(|byte| std::path::is_separator(char::from(*byte)))
         .filter(|part| !part.is_empty())
         .try_fold(local::RelPath::root(), |folder, part| {
-            let name = local::Name::from_disk(std::ffi::OsStr::from_bytes(part)).ok()?;
+            let name = local::Name::from_disk(os_name(part)).ok()?;
             Some(folder.join(&name))
         })
 }
@@ -412,7 +413,8 @@ mod tests {
 
     #[test]
     fn paths_keep_their_bytes() {
-        let odd = Path::new(std::ffi::OsStr::from_bytes(b"a/\xff b/c"));
+        let name = os_name(b"a/\xff b/c");
+        let odd = Path::new(&*name);
         assert_eq!(rel_path(odd).unwrap().as_path(), odd);
         assert!(rel_path(Path::new("a/../b")).is_none());
         assert!(rel_path(Path::new("")).unwrap().is_root());

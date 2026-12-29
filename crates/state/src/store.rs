@@ -735,9 +735,8 @@ fn next_copy(folder: &Folder, name: &str) -> Result<String, Error> {
 /// Opens the database at `path` only to look at it: nothing is written, not even beside it, and
 /// its log is not read.
 fn peek(path: &Path) -> rusqlite::Result<Connection> {
-    use std::os::unix::ffi::OsStrExt as _;
     let mut address = String::from("file:");
-    for byte in path.as_os_str().as_bytes() {
+    for byte in path.as_os_str().as_encoded_bytes() {
         // Writing to a `String` cannot fail.
         let _ = std::fmt::Write::write_fmt(&mut address, format_args!("%{byte:02X}"));
     }

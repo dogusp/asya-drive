@@ -31,7 +31,6 @@ mod merge;
 mod names;
 mod naming;
 mod order;
-mod os_name;
 mod plan;
 
 #[cfg(feature = "fuzzing")]

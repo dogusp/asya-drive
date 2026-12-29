@@ -4,7 +4,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow,
-    os::unix::ffi::OsStrExt as _,
     path::PathBuf,
     time::Duration,
 };
@@ -147,8 +146,8 @@ fn take(folders: &mut BTreeMap<RelPath, Folder>, event: ScanEvent<'_>) {
                     folder
                         .as_path()
                         .as_os_str()
-                        .as_bytes()
-                        .starts_with(path.as_path().as_os_str().as_bytes())
+                        .as_encoded_bytes()
+                        .starts_with(path.as_path().as_os_str().as_encoded_bytes())
                 })
                 .filter(|folder| folder.as_path().starts_with(path.as_path()))
                 .cloned()
@@ -358,7 +357,7 @@ impl Found {
                     let added = scan.add(
                         above,
                         LocalItem {
-                            name: name.as_os_str().as_bytes().into(),
+                            name: name.as_os_str().as_encoded_bytes().into(),
                             kind: LocalKind::Folder,
                             facts: LocalFacts {
                                 identity: convert::identity(folder.state.identity),
@@ -473,7 +472,7 @@ fn local_item(
         }
     };
     LocalItem {
-        name: name.as_os_str().as_bytes().into(),
+        name: name.as_os_str().as_encoded_bytes().into(),
         kind,
         facts,
         hash,

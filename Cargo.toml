@@ -10,6 +10,7 @@ members = [
     "crates/local",
     "crates/log",
     "crates/onedrive",
+    "crates/portable",
     "crates/secrets",
     "crates/state",
     "crates/sync",
@@ -41,6 +42,7 @@ asya-drive-gdrive = { path = "crates/gdrive" }
 asya-drive-ipc = { path = "crates/ipc" }
 asya-drive-log = { path = "crates/log" }
 asya-drive-onedrive = { path = "crates/onedrive" }
+asya-drive-portable = { path = "crates/portable" }
 asya-drive-secrets = { path = "crates/secrets" }
 asya-drive-state = { path = "crates/state" }
 asya-drive-test-bus = { path = "crates/test-bus" }

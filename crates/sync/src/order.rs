@@ -11,6 +11,8 @@ use std::{
     sync::Arc,
 };
 
+use asya_drive_portable::os_name;
+
 use crate::{
     input::{
         Identity, LocalFacts, LocalKind, LocalRef, NONE, RemoteId, RemoteRef, Side, Timestamp, at,
@@ -19,7 +21,6 @@ use crate::{
     merge::{Content, Fate, Merge, ROOT, Seen},
     names::with_note,
     naming::Names,
-    os_name::os_name,
     plan::{Action, Adopt, BaseUpdate, Choice, LocalPath, Mode, RemoteFolder, Step, StepId, Why},
 };
 

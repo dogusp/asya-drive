@@ -2,10 +2,9 @@
 
 use std::{collections::HashSet, ffi::OsStr, path::Path, path::PathBuf, sync::Arc};
 
-use crate::{
-    input::{Hash, Identity, LocalFacts, LocalRef, RemoteId, RemoteRef, Side},
-    os_name::os_name,
-};
+use asya_drive_portable::os_name;
+
+use crate::input::{Hash, Identity, LocalFacts, LocalRef, RemoteId, RemoteRef, Side};
 
 /// Which way changes go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

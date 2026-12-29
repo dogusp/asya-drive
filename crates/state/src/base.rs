@@ -4,11 +4,9 @@
 //! Local files are known by (file system id, inode, birth time), never `st_dev`; hard links
 //! share an inode, so one local identity may belong to several base items.
 
-use std::{
-    os::unix::ffi::{OsStrExt as _, OsStringExt as _},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
+use asya_drive_portable::os_name;
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, TransactionBehavior};
 
 use crate::{
@@ -295,7 +293,7 @@ fn root_from_row(row: &Row<'_>) -> rusqlite::Result<SyncRoot> {
         key: RootKey(row.get(0)?),
         drive: DriveKey(row.get(1)?),
         remote_folder: row.get(2)?,
-        local_path: PathBuf::from(std::ffi::OsString::from_vec(path)),
+        local_path: PathBuf::from(os_name(&path).into_owned()),
         identity: LocalIdentity {
             fs_id: fs_id_from(4, &fs_id)?,
             inode: unbits(row.get(5)?),
@@ -708,7 +706,7 @@ impl Store {
         identity: LocalIdentity,
         mark: &RootMark,
     ) -> Result<RootKey, Error> {
-        let bytes = local_path.as_os_str().as_bytes();
+        let bytes = local_path.as_os_str().as_encoded_bytes();
         if !local_path.is_absolute() || bytes.len() > MAX_PATH {
             return Err(Error::InvalidBase(
                 "a sync root's path must be absolute and at most 4096 bytes".to_owned(),
@@ -1033,7 +1031,7 @@ impl Store {
         local_path: &Path,
         identity: &LocalIdentity,
     ) -> Result<(), Error> {
-        let bytes = local_path.as_os_str().as_bytes();
+        let bytes = local_path.as_os_str().as_encoded_bytes();
         if !local_path.is_absolute() || bytes.len() > MAX_PATH {
             return Err(Error::InvalidBase(
                 "a sync root's path must be absolute and at most 4096 bytes".to_owned(),
@@ -1363,9 +1361,7 @@ mod tests {
     fn a_root_is_bound_once_and_read_back_whole() {
         let (mut store, drive) = store();
         // A path that is not UTF-8, and an inode above i64::MAX.
-        let path = PathBuf::from(std::ffi::OsString::from_vec(
-            b"/home/u/One\xffDrive".to_vec(),
-        ));
+        let path = PathBuf::from(os_name(b"/home/u/One\xffDrive").into_owned());
         let local = identity(u64::MAX - 1, None);
         let marked = RootMark {
             disk: Some([7; 16]),
