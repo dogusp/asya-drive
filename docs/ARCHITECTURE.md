@@ -12,8 +12,7 @@ fix it in the same change.
    distribution, any desktop (GNOME, KDE Plasma, Xfce, Cinnamon, tiling window managers) and sessions
    without a desktop (§8, "Secrets", says what those need). Where this file speaks of Linux's own means
    (D-Bus, the Secret Service, inotify, portals), that is how it is done on Linux; what takes their place
-   on Windows and macOS is decided part by part and written down here before it is built (ROADMAP,
-   "Windows and macOS").
+   on Windows and macOS is in §8, "Windows and macOS".
 3. **The same product on every desktop.** The app draws its own controls; nothing depends on KDE,
    GNOME or any desktop's style. Only freedesktop standards and portals are used.
 4. **Native, light and quiet.** It runs in the background all day: low memory, no CPU at rest,
@@ -3533,6 +3532,97 @@ Everything goes through freedesktop standards, and through the portal when runni
     anew is asked at once, without the waits its predecessor had earned.
   - **Tests** run fakes of every service on private buses (`crates/desktop/tests`): restarts, late
     and missing services, silence, wrong types, strangers' signals, floods.
+
+### Windows and macOS: what takes the place of Linux's own means
+
+Decided 2026-12-29 from Microsoft's and Apple's references and Asya Mail's experience; **none of it is
+written yet** (ROADMAP W1 to W5). What a reference leaves open is marked "to be tried": it is settled by a
+test on the system itself before the code that needs it, never by assumption.
+
+**How the code is divided.** The rules stay where they are, once. Where a crate asks the system, it does so
+through one small module with one file for each system (`sys/{linux,windows,macos}.rs`), chosen at compile
+time; no `cfg` anywhere else. There is no crate for "the system" as a whole, since what `crates/local` asks has
+nothing to do with what `crates/desktop` asks. `unsafe` stays inside those files, each block with its reason.
+
+| | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Window and CLI to the daemon | D-Bus session bus | the same interface over a named pipe | the same interface over a socket |
+| Who the daemon is | systemd's unit | owner of the pipe, then the program of its process | the peer's user, then its program and signature |
+| Refresh tokens | Secret Service | Credential Manager | login keychain |
+| Watching | inotify | `ReadDirectoryChangesW` | FSEvents |
+| Trash | freedesktop trash | Recycle Bin (`IFileOperation`) | Trash (`trashItemAtURL`) |
+| Start at login | systemd user unit, portal | the user's `Run` key | `SMAppService` |
+| Tray | StatusNotifierItem | notification area | menu bar |
+| Notifications | portal | toasts | `UNUserNotificationCenter` |
+| Title bar (DESIGN §4.6) | our own | our own bar, Windows' three buttons | our own bar, the Mac's three buttons |
+| Folders of our own | XDG | `%LOCALAPPDATA%` | `~/Library` |
+
+**The user's files.** The rules of §6 hold on every system: expect, look, act, look again; nothing is
+concluded from an absence that is not proven.
+
+- **Replacing a file is the great difference.** Linux exchanges two names in one step, and so does macOS
+  (`renameatx_np`, `RENAME_SWAP`). Windows cannot. `ReplaceFileW` is not used: it is several steps under one
+  name, may fail between them with the old file under another name, and writes the old file's attributes into
+  the new one before it is certain (its errors 1175 to 1177). So on Windows we take the steps ourselves, each
+  recorded before it is taken: the old file is renamed to a name of ours, replacing nothing; then the new one
+  gets the name, replacing nothing. **Between the two the name is empty.** After a crash there the record says
+  so, and until it is closed that path is never told as absent, never deleted at the provider, and the first
+  thing the next start does is finish the step or put the old file back. If the user has put another file
+  there meanwhile, theirs stays and both others become copies.
+- **Renaming without replacing**: `RENAME_EXCL` on macOS; on Windows `SetFileInformationByHandle` with
+  `FileRenameInfo` and no `ReplaceIfExists`, through the handle that was looked at, so that nothing can take
+  the file's place in between.
+- **Staying below the root**: on both, one name at a time from the folder before it, following no link. On
+  Windows that is `NtCreateFile` with a root handle and `FILE_OPEN_REPARSE_POINT`; junctions, mount points and
+  symbolic links are reported and not entered. OneDrive's own placeholders are reparse points too: a file that
+  is not on the disk is never read, for that would download it, and a folder of Microsoft's client is refused
+  as a root. macOS has flags for whole paths (`O_NOFOLLOW_ANY`, `O_RESOLVE_BENEATH`); from which version is to
+  be tried, and the walk works without them.
+- **Identity**: on Windows the volume's serial number, the 128-bit file id (`FILE_ID_INFO`) and the creation
+  time; on macOS the volume's UUID, the inode and the birth time. To be tried: that an NTFS id is not given
+  again with the same creation time, as Windows can hand a new file the time of an old one of its name.
+- **Where a root may be**: NTFS on a fixed disk, and APFS. FAT, exFAT, network drives and, at first, ReFS and
+  HFS+ are refused. The forbidden places are each system's own: `AppData`, `Startup`, the PowerShell profile
+  folder, `Program Files`, `Windows`; `~/Library`, `/Applications`, `/System`, `/Volumes` itself; and hidden
+  folders of home on both.
+- **A file in use**: Windows says it better than Linux. Opened without sharing for writing, a file that a
+  program writes to refuses us (`InUse`), and while we hold it no program can begin. macOS has nothing of the
+  kind for other programs' files: there the file is compared again after the exchange, and what a program
+  saves late is kept in the Trash or as a copy, as on Linux where no lease can be had.
+- **On the disk for certain**: `FlushFileBuffers` on Windows, `F_FULLFSYNC` on macOS, whose `fsync` alone
+  does not make the drive write. Windows documents no flush of a folder; what a power cut leaves of a rename is
+  to be tried in the virtual machine, as `tools/local-tests` does on Linux, and the records must stand it.
+- **The bins may delete instead.** Windows deletes for good what is too large for the bin, or where the bin is
+  switched off; that is refused before it happens, and the file stays, reported. Both bins take a path and not
+  a handle, so the item is compared again in the bin, by its identity, and put back when it is not the one.
+- **Names**: Windows refuses `< > : " / \ | ? *`, control characters, a dot or a space at the end, and device
+  names (`CON`, `NUL`…). A file of the drive with such a name is reported and left where it is; it is never
+  renamed. Both systems take upper and lower case for one name by default, and APFS takes composed and
+  decomposed letters for one: two files of the drive that would be one here are reported, and neither
+  overwrites the other. Paths are opened in the long form (`\\?\`). A Windows name that is no valid UTF-16 is
+  reported. In the database a name stays what it is now, bytes in UTF-8.
+- **Permissions**: a new file gets what its folder hands down. A replacement keeps the old one's access list,
+  named streams (Windows) or extended attributes (macOS). What comes from a drive is marked as from the
+  internet (`Zone.Identifier`, `com.apple.quarantine`), so that the system warns before a program is run.
+- **Watching**: one handle on the root for the whole tree on Windows; when its buffer overflows everything in
+  it is lost, and the answer says so: a full scan. FSEvents tells folders, sometimes only "look again below
+  here". Both only say where to look, as inotify does here. Windows' handle must not keep the user from
+  renaming the root or removing the disk (to be tried).
+
+**The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
+(peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
+name's owner by the pipe or the socket, of which there is one; the sender of a call, which such a connection
+does not have, by the process at its other end, asked once when it connects. The pipe carries the user's id and
+session in its name, only that user may open it, and clients check its owner before a word is said; the socket
+lies in a folder only the user can enter. The window starts the daemon when nobody answers.
+
+**Keys.** Credential Manager takes at most 2,560 bytes for one entry, which a refresh token with its
+client secret can pass; a longer one goes into several entries, written so that a crash in between leaves
+the old key whole. The login keychain is used on macOS, as the newer one needs a paid certificate.
+
+**Proof.** The crates' tests, the engine's simulation and the planted faults run on `windows-2025`, `macos-26`
+and `macos-15-intel` in CI; Windows also in a virtual machine of our own, where the power can be cut. A
+milestone W2 is done when a crash at every single step loses nothing on NTFS and on APFS.
 
 ## 9. Packaging
 
