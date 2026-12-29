@@ -3553,6 +3553,8 @@ nothing to do with what `crates/desktop` asks. `unsafe` stays inside those files
 | Watching | inotify | `ReadDirectoryChangesW` | FSEvents |
 | Trash | freedesktop trash | Recycle Bin (`IFileOperation`) | Trash (`trashItemAtURL`) |
 | Start at login | systemd user unit, portal | the user's `Run` key | `SMAppService` |
+| Network, metered or not | NetworkManager, portal | the connectivity hint | `nw_path_monitor` |
+| Sleep | logind | suspend and resume notification | `IORegisterForSystemPower` |
 | Tray | StatusNotifierItem | notification area | menu bar |
 | Notifications | portal | toasts | `UNUserNotificationCenter` |
 | Title bar (DESIGN §4.6) | our own | our own bar, Windows' three buttons | our own bar, the Mac's three buttons |
@@ -3621,6 +3623,13 @@ Explorer, on a thread of its own with a time limit, as an extension of the shell
 as the item it found and with the verb for folders, never as text, for it would try `name.exe` too. On a Mac
 `/usr/bin/open` does both, and a folder that macOS takes for one thing (an app) is shown, never opened. Both want
 a path: the open file is asked where it is, and what is there is compared with it.
+
+**Network and sleep** (`crates/desktop`, 2026-12-30): both systems call us on a thread of their own, and no window is
+needed for it. Windows' hint tells the level and the cost, and roaming or a data limit counts as metered; it is there
+from Windows 10, version 2004, which is therefore the oldest Windows that Asya Drive runs on. On a Mac a phone's
+network, a hotspot, and one in Low Data Mode count as metered; a login page is not told apart there. Before it sleeps
+Windows waits about two seconds and a Mac up to thirty; we take two and four at most, only while transfers run, and
+the engines get three quarters of that. Nothing ever keeps the computer awake.
 
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the

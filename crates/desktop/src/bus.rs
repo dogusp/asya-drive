@@ -8,12 +8,14 @@
 use std::{num::NonZeroUsize, time::Duration};
 
 use futures_util::StreamExt as _;
-use tokio::{sync::watch, task::AbortHandle};
+use tokio::sync::watch;
 use zbus::{
     Connection, MatchRule, MessageStream, OwnedVariant,
     message::{Message, Type},
     names::OwnedUniqueName,
 };
+
+use crate::{Unavailable, task::Background};
 
 /// The bus itself.
 const BUS_NAME: &str = "org.freedesktop.DBus";
@@ -47,52 +49,6 @@ const QUEUE: NonZeroUsize = match NonZeroUsize::new(64) {
     Some(queue) => queue,
     None => NonZeroUsize::MIN,
 };
-
-/// Why a service of the desktop cannot be used. `service` is its name on the bus.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unavailable {
-    /// Nothing provides it, or what does lacks this part of it.
-    #[error("nothing here provides {service}")]
-    Missing {
-        /// The service's bus name.
-        service: &'static str,
-    },
-    /// It did not answer in time, or quit while it was asked.
-    #[error("{service} did not answer")]
-    NotAnswering {
-        /// The service's bus name.
-        service: &'static str,
-    },
-    /// It answered with an error.
-    #[error("{service} refused the request ({error})")]
-    Refused {
-        /// The service's bus name.
-        service: &'static str,
-        /// The D-Bus name of the error; its free text is left out.
-        error: String,
-    },
-    /// It answered with something the standard does not allow.
-    #[error("{service} gave an answer that makes no sense")]
-    BadAnswer {
-        /// The service's bus name.
-        service: &'static str,
-    },
-    /// The connection to the bus is closed.
-    #[error("the connection to the bus is closed")]
-    BusClosed,
-}
-
-/// Whether a service that runs in the background here is of use at the moment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Availability {
-    /// Not known yet.
-    Starting,
-    /// It works.
-    Available,
-    /// It does not, and why. It is used as soon as it appears.
-    Unavailable(Unavailable),
-}
 
 /// The D-Bus name of the error a peer answered with; `None` for an error of our own side.
 pub(crate) fn error_name(error: &zbus::Error) -> Option<String> {
@@ -394,22 +350,6 @@ impl Owners {
                 _ => false,
             }
         }
-    }
-}
-
-/// A task that ends when this is dropped.
-#[derive(Debug)]
-pub(crate) struct Background(AbortHandle);
-
-impl Background {
-    pub(crate) fn spawn(task: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self(tokio::spawn(task).abort_handle())
-    }
-}
-
-impl Drop for Background {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

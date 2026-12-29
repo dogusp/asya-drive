@@ -12,11 +12,11 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
+tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util.workspace = true
 getrandom = "0.4.4"
-tracing.workspace = true
 zbus.workspace = true
 
 [target.'cfg(unix)'.dependencies]
@@ -29,8 +29,12 @@ asya-drive-portable.workspace = true
 windows-sys = { version = "0.61.2", features = [
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_WindowsProgramming",
@@ -40,8 +44,12 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Apple's declarations, generated from the headers: whether a folder is an app.
+# Apple's declarations, generated from the headers: whether a folder is an app, and the computer's sleep.
+# The network's (`src/macos/network.rs`) are our own: no crate has them yet.
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
 objc2-core-foundation = { version = "0.3.2", features = ["CFError", "CFURL"] }
+objc2-io-kit = { version = "0.3.2", features = ["dispatch2", "pwr_mgt"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 asya-drive-test-bus.workspace = true

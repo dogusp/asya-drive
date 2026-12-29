@@ -2,6 +2,8 @@
 
 pub(crate) mod browser;
 pub(crate) mod files;
+pub(crate) mod network;
 mod opener;
+pub(crate) mod sleep;
 pub(crate) mod system;
 pub(crate) mod trash;

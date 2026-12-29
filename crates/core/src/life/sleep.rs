@@ -7,7 +7,7 @@
 
 use std::{pin::pin, sync::Arc, time::Duration};
 
-use asya_drive_desktop::sleep::{SleepEvent, SleepMonitor};
+use asya_drive_desktop::sleep::{LONGEST_DELAY, SleepEvent, SleepMonitor};
 use futures_util::future::join_all;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
@@ -15,8 +15,9 @@ use tracing::{debug, info};
 use super::network;
 use crate::shared::Shared;
 
-/// How long the engines have to end before the computer may sleep anyway: less than the delay there is.
-const READY: Duration = Duration::from_secs(3);
+/// How long the engines have to end before the computer may sleep anyway: three quarters of the delay that
+/// this system gives, so that we let go before it stops waiting.
+const READY: Duration = LONGEST_DELAY.saturating_mul(3).checked_div(4).unwrap();
 
 /// How long the engines are held at most while the computer is awake, should nobody say that it woke up. The
 /// clock of this wait stands still while the computer sleeps.

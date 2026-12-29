@@ -249,7 +249,7 @@ const SHOWN: &[(&str, &str, &str)] = &[
     ("crates/desktop/src/linux/browser.rs", "reason", "%portal"),
     ("crates/desktop/src/linux/files.rs", "reason", "%portal"),
     ("crates/desktop/src/notifications.rs", "reason", "%reason"),
-    ("crates/desktop/src/sleep.rs", "reason", "%reason"),
+    ("crates/desktop/src/linux/sleep.rs", "reason", "%reason"),
     ("crates/desktop/src/tray/mod.rs", "reason", "%reason"),
     ("crates/engine/src/engine.rs", "halt", "?halt"),
     ("crates/engine/src/engine.rs", "mode", "?mode"),

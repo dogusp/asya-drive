@@ -21,6 +21,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod autostart;
+mod availability;
 pub mod browser;
 #[cfg(target_os = "linux")]
 mod bus;
@@ -29,15 +30,16 @@ pub mod files;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "linux")]
 pub mod network;
 #[cfg(target_os = "linux")]
 pub mod notifications;
 #[cfg(target_os = "linux")]
 mod portal;
-#[cfg(target_os = "linux")]
+#[cfg(any(test, not(target_os = "linux")))]
+mod relay;
 pub mod sleep;
 pub mod system;
+mod task;
 mod text;
 mod token;
 pub mod trash;
@@ -57,13 +59,12 @@ use windows as sys;
 
 use std::path::Path;
 
+pub use availability::{Availability, Unavailable};
 pub use browser::{
     AddressRefused, Browser, GOOGLE_SIGN_IN_HOST, NoBrowser, NotOpened, SIGN_IN_HOST, SignInAddress,
 };
 #[cfg(target_os = "linux")]
 pub use browser::{FallbackFailure, Launcher, Opened};
-#[cfg(target_os = "linux")]
-pub use bus::{Availability, Unavailable};
 #[cfg(target_os = "linux")]
 pub use files::ShownBy;
 pub use files::{FileManager, NoFileManager, NotShown};

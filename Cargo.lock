@@ -172,9 +172,12 @@ version = "0.1.0-dev"
 dependencies = [
  "asya-drive-portable",
  "asya-drive-test-bus",
+ "block2",
+ "dispatch2",
  "futures-util",
  "getrandom 0.4.4",
  "objc2-core-foundation",
+ "objc2-io-kit",
  "proptest",
  "rustix",
  "tempfile",
@@ -1775,6 +1778,20 @@ name = "objc2-encode"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33"
+
+[[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "bitflags",
+ "block2",
+ "dispatch2",
+ "libc",
+ "objc2",
+ "objc2-core-foundation",
+]
 
 [[package]]
 name = "objc2-security"

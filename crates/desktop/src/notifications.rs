@@ -22,9 +22,10 @@ use zbus::{
 
 use crate::{
     APPLICATION_ID, ActivationToken, Sentence, Surroundings, Unavailable,
-    bus::{Background, Owners, Service, subscribe},
+    bus::{Owners, Service, subscribe},
     linux::escape_markup,
     portal::{PORTAL_NAME, PORTAL_PATH},
+    task::Background,
 };
 
 /// The longest one call may take, by default.
