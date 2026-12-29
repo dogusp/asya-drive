@@ -18,9 +18,27 @@
 #include <vector>
 
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 namespace {
+
+// Whether `path` is a part of the Flatpak the window runs in: the app's own files (/app) or its
+// runtime's (/usr), mounted read-only. In a Flatpak installed for one user they belong to that
+// user, Qt and this program with them, so who owns them says nothing here: whoever can change
+// Qt's QML modules can change this program. Outside a sandbox there is no /.flatpak-info, which
+// only root could create.
+bool is_of_the_sandbox(const QString& path)
+{
+    static const bool sandboxed = QFile::exists(QStringLiteral("/.flatpak-info"));
+    if (!sandboxed
+        || !(path.startsWith(QLatin1String("/usr/")) || path.startsWith(QLatin1String("/app/")))) {
+        return false;
+    }
+    struct statvfs mounted {};
+    return ::statvfs(QFile::encodeName(path).constData(), &mounted) == 0
+        && (mounted.f_flag & ST_RDONLY) != 0;
+}
 
 // Whether the user running the window could change what `path` holds, or replace it: it is
 // theirs, or its group (one of the user's) or everyone may write to it. A path that cannot be
@@ -30,6 +48,9 @@ namespace {
 // write bits off is still one they can open up again.
 bool user_can_change(const QString& path)
 {
+    if (is_of_the_sandbox(path)) {
+        return false;
+    }
     struct stat status {};
     if (::stat(QFile::encodeName(path).constData(), &status) != 0) {
         return true;

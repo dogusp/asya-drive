@@ -59,10 +59,13 @@ def permissions() -> dict[tuple[str, str], set[str]]:
     parser = configparser.ConfigParser(delimiters=("=",))
     parser.optionxform = str  # type: ignore[assignment,method-assign]
     parser.read_string(run("flatpak", "info", "--user", "--show-permissions", APP_ID).stdout)
-    # The KDE runtime's own default, in every app built on it.
-    return {(section, key): {item for item in value.split(";") if item}
-            for section in parser.sections() for key, value in parser[section].items()
-            if (section, key) != ("Context", "features")}
+    given = {(section, key): {item for item in value.split(";") if item}
+             for section in parser.sections() for key, value in parser[section].items()}
+    # The KDE runtime's own defaults, in every app built on it: features, and reading one file
+    # that --filesystem=home gives anyway. What else it gives, the manifest takes back ("none").
+    given.pop(("Context", "features"), None)
+    given.get(("Context", "filesystems"), set()).discard("xdg-config/kdeglobals:ro")
+    return {name: values for name, values in given.items() if values != {"none"}}
 
 
 def window_command(on: str | None) -> tuple[list[str], dict[str, str]]:

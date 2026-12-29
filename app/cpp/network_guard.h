@@ -8,7 +8,8 @@
 //   resources) and files inside the folders of its import path (the QML modules it imports,
 //   Qt's own among them), without the program's own folder, which Qt puts there and the guard
 //   removes, and without any folder the user can change (theirs, or writable by their group or
-//   by everyone; not judged when running as root, who owns Qt's own folders). A file is allowed
+//   by everyone; not judged when running as root, who owns Qt's own folders, nor in a Flatpak's
+//   read-only /usr and /app, which come with the program). A file is allowed
 //   only by where it really is: a path with `.` or `..` segments or a NUL (after
 //   percent-decoding), a file on another host or one that does not exist is refused; symbolic
 //   links are followed before the folder is compared, then the file and every folder between
