@@ -42,6 +42,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macr
 toml_edit.workspace = true
 tracing.workspace = true
 zbus.workspace = true
+# Overwrites a client's secret once it is on its way to the daemon; the provider crates have it already.
+zeroize = "1.9.2"
 
 [build-dependencies]
 cc.workspace = true

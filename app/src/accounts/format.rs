@@ -175,6 +175,27 @@ pub fn ago(then: i64, clock: &dyn Clock) -> String {
     }
 }
 
+/// `{date, time}` of a version of a file (DESIGN §10.1): "15 Dec 2026, 10:24". Always whole, so that two of
+/// them can be compared.
+#[must_use]
+pub fn moment(time: i64, clock: &dyn Clock) -> String {
+    let day = clock.local(time);
+    format!(
+        "{} {} {}, {}",
+        day.day,
+        month(day),
+        day.year,
+        time_of_day(day, clock.twelve_hour())
+    )
+}
+
+/// `{date}` of "This sign-in ends on {date}" (DESIGN §18.6): "12 Dec".
+#[must_use]
+pub fn day_month(time: i64, clock: &dyn Clock) -> String {
+    let day = clock.local(time);
+    format!("{} {}", day.day, month(day))
+}
+
 /// `{time}` of "Try again after {time}" (DESIGN §7.3): when a wait ends, rounded up to the
 /// minute: "10:24" today, "tomorrow at 10:24", "24 Dec at 10:24" on a later day.
 #[must_use]
@@ -187,6 +208,16 @@ pub fn wait_end(end: i64, clock: &dyn Clock) -> String {
         1 => format!("tomorrow at {time}"),
         _ => format!("{} {} at {time}", day.day, month(day)),
     }
+}
+
+/// The name proposed for a report (DESIGN §9.5): "asya-drive-diagnostics-2026-12-29.tar.gz".
+#[must_use]
+pub fn report_name(clock: &dyn Clock) -> String {
+    let today = clock.local(clock.now());
+    format!(
+        "asya-drive-diagnostics-{:04}-{:02}-{:02}.tar.gz",
+        today.year, today.month, today.day
+    )
 }
 
 #[cfg(test)]
@@ -245,6 +276,18 @@ pub(crate) mod tests {
             now: NOW,
             twelve_hour: false,
         }
+    }
+
+    #[test]
+    fn a_report_is_named_after_its_day() {
+        let clock = FixedClock {
+            now: 1_767_571_200,
+            twelve_hour: true,
+        };
+        assert_eq!(
+            report_name(&clock),
+            "asya-drive-diagnostics-2026-01-05.tar.gz"
+        );
     }
 
     const KB: u64 = 1 << 10;
@@ -328,6 +371,12 @@ pub(crate) mod tests {
             ago(NOW - 2 * day + 4 * hour, &twelve),
             "on 20 Dec at 2:24 PM"
         );
+    }
+
+    #[test]
+    fn a_day_is_named_without_its_year() {
+        assert_eq!(day_month(NOW, &clock()), "22 Dec");
+        assert_eq!(day_month(NOW + 10 * 86_400, &clock()), "1 Jan");
     }
 
     #[test]

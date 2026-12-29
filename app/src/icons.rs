@@ -15,6 +15,16 @@ pub const GRID: f64 = 24.0;
 /// Every bundled icon, by name.
 pub const ICONS: &[(&str, &str)] = &[
     (
+        "arrow-down",
+        include_str!("../resources/icons/arrow-down.svg"),
+    ),
+    (
+        "arrow-left",
+        include_str!("../resources/icons/arrow-left.svg"),
+    ),
+    ("arrow-up", include_str!("../resources/icons/arrow-up.svg")),
+    ("check", include_str!("../resources/icons/check.svg")),
+    (
         "chevron-right",
         include_str!("../resources/icons/chevron-right.svg"),
     ),
@@ -37,22 +47,41 @@ pub const ICONS: &[(&str, &str)] = &[
         include_str!("../resources/icons/cloud-off.svg"),
     ),
     ("copy", include_str!("../resources/icons/copy.svg")),
+    ("eye", include_str!("../resources/icons/eye.svg")),
+    ("eye-off", include_str!("../resources/icons/eye-off.svg")),
+    ("file", include_str!("../resources/icons/file.svg")),
+    ("files", include_str!("../resources/icons/files.svg")),
+    ("folder", include_str!("../resources/icons/folder.svg")),
+    ("folder-x", include_str!("../resources/icons/folder-x.svg")),
+    (
+        "hard-drive",
+        include_str!("../resources/icons/hard-drive.svg"),
+    ),
     (
         "key-round",
         include_str!("../resources/icons/key-round.svg"),
     ),
     ("log-in", include_str!("../resources/icons/log-in.svg")),
+    ("minus", include_str!("../resources/icons/minus.svg")),
+    ("notebook", include_str!("../resources/icons/notebook.svg")),
+    ("pause", include_str!("../resources/icons/pause.svg")),
     ("plus", include_str!("../resources/icons/plus.svg")),
+    (
+        "refresh-cw",
+        include_str!("../resources/icons/refresh-cw.svg"),
+    ),
     ("settings", include_str!("../resources/icons/settings.svg")),
     (
         "shield-exclamation-point",
         include_str!("../resources/icons/shield-exclamation-point.svg"),
     ),
+    ("trash", include_str!("../resources/icons/trash.svg")),
     (
         "triangle-exclamation-point",
         include_str!("../resources/icons/triangle-exclamation-point.svg"),
     ),
     ("unplug", include_str!("../resources/icons/unplug.svg")),
+    ("users", include_str!("../resources/icons/users.svg")),
 ];
 
 /// Why an SVG file could not be turned into path data.

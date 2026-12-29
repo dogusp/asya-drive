@@ -19,7 +19,7 @@ ScrollArea {
         Label {
             objectName: "version"
             Layout.fillWidth: true
-            text: "Asya Drive " + tab.accounts.version
+            words: "Asya Drive " + tab.accounts.version
             textStyle: Theme.Heading
             wrapMode: Text.Wrap
         }
@@ -36,7 +36,7 @@ ScrollArea {
             objectName: "service"
             Layout.fillWidth: true
             visible: text !== ""
-            text: tab.accounts.service
+            words: tab.accounts.service
             textStyle: Theme.Caption
             color: Theme.muted
             wrapMode: Text.Wrap
@@ -48,6 +48,17 @@ ScrollArea {
         text: "Free software under the GNU GPL, version 3 or later. No ads, no tracking, no "
               + "server of ours."
         color: Theme.textSoft
+        wrapMode: Text.Wrap
+    }
+
+    Label {
+        objectName: "trademarks"
+        Layout.fillWidth: true
+        visible: tab.accounts?.services?.several ?? false
+        words: "Google Drive is a trademark of Google LLC. Microsoft and OneDrive are trademarks of "
+               + "the Microsoft group of companies. Asya Drive is not made or endorsed by either."
+        textStyle: Theme.Caption
+        color: Theme.muted
         wrapMode: Text.Wrap
     }
 
@@ -66,6 +77,38 @@ ScrollArea {
             text: "Report a problem"
             address: tab.accounts.issuesAddress
             onClicked: tab.accounts.act("reportProblem")
+        }
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        spacing: Theme.space2
+
+        Label {
+            Layout.fillWidth: true
+            text: "Diagnostics"
+            textStyle: Theme.Heading
+            Accessible.role: Accessible.Heading
+        }
+
+        Card {
+            Layout.fillWidth: true
+
+            SettingRow {
+                id: diagnosticsRow
+
+                accounts: tab.accounts
+                label: "Save diagnostics"
+                description: "An archive to attach to a problem report. You see what's in it before "
+                             + "it's saved; Asya Drive never sends anything."
+
+                Button {
+                    objectName: "saveDiagnostics"
+                    text: "Save diagnostics…"
+                    description: diagnosticsRow.spoken
+                    onClicked: tab.accounts.act("saveDiagnostics")
+                }
+            }
         }
     }
 }

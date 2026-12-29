@@ -1,10 +1,14 @@
-// The shadow under what floats, dialogs and toasts (DESIGN §3.4): put it in the floating
-// rectangle, which must have `radiusDialog`.
+// The shadow under what floats: dialogs, toasts and open lists (DESIGN §3.4). Put it in the
+// floating rectangle and set `targetRadius` to its radius, unless that is `radiusDialog`.
 import QtQuick
 import QtQuick.Effects
 import io.github.dogusp.AsyaDrive
 
 MultiEffect {
+    id: shadow
+
+    property real targetRadius: Theme.radiusDialog
+
     z: -1
     anchors.fill: parent
     source: shape
@@ -21,7 +25,7 @@ MultiEffect {
 
         width: parent.width
         height: parent.height
-        radius: Theme.radiusDialog
+        radius: shadow.targetRadius
         color: Theme.surface
         visible: false
         layer.enabled: true

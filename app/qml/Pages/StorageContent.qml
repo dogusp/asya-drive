@@ -54,7 +54,7 @@ ColumnLayout {
         Label {
             objectName: "storageFigure"
             Layout.fillWidth: true
-            text: content.storage.figure
+            words: content.storage.figure
             textStyle: content.storage.known ? content.figureStyle : Theme.Body
             strong: content.storage.known
             tabular: true
@@ -105,6 +105,16 @@ ColumnLayout {
         wrapMode: Text.Wrap
     }
 
+    Label {
+        objectName: "storageInBin"
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: content.storage.inBin
+        textStyle: Theme.Caption
+        color: Theme.muted
+        wrapMode: Text.Wrap
+    }
+
     RowLayout {
         Layout.fillWidth: true
         visible: freshness.text !== "" || retry.wanted
@@ -115,7 +125,7 @@ ColumnLayout {
 
             objectName: "storageFreshness"
             Layout.fillWidth: true
-            text: content.storage.freshness
+            words: content.storage.freshness
             textStyle: Theme.Caption
             color: Theme.muted
             wrapMode: Text.Wrap

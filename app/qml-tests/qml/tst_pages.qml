@@ -94,10 +94,11 @@ TestCase {
         Theme.textScale = 1
     }
 
+    // Every text on the page, with ordinary spaces.
     function texts(item) {
         let found = []
         if (item.textFormat !== undefined && item.visible)
-            found.push(item.text)
+            found.push(item.text.replace(/\u00a0/g, " "))
         for (const child of item.children)
             found = found.concat(texts(child))
         return found
@@ -188,6 +189,9 @@ TestCase {
             verify(box.y >= 0 && box.y + box.height <= page.height + 0.5,
                    (item.text ?? item.objectName) + " is cut off vertically: " + JSON.stringify(box))
         }
+        // The app's name never breaks over two lines (DESIGN §14).
+        for (const item of items)
+            verify(!(item.text ?? "").includes("Asya Drive"), item.text)
         // The card and the buttons are centred.
         for (const name of ["startAgain", "tryAgain", "appVersion"]) {
             const item = findChild(page, name)
@@ -378,7 +382,7 @@ TestCase {
             accounts: versions
         })
         const label = findChild(page, "version")
-        compare(label.text, "Asya Drive 0.1.0-dev")
+        compare(label.words, "Asya Drive 0.1.0-dev")
         verify(!("tnum" in label.font.features), JSON.stringify(label.font.features))
         const plain = createTemporaryObject(plainLabelComponent, testCase, { text: "0.1.0-dev" })
         const tabular = createTemporaryObject(plainLabelComponent, testCase,

@@ -80,6 +80,24 @@ Window {
         }
     }
 
+    // Light, dark or as the desktop is: what the user chose in Settings, on every page.
+    Binding {
+        target: Theme
+        property: "choice"
+        value: window.accounts?.appearance ?? Theme.FollowSystem
+        restoreMode: Binding.RestoreNone
+    }
+
+    // Asya Drive quits, from here, the tray or the command line: the window goes with it (§4.5).
+    Connections {
+        target: window.accounts
+        ignoreUnknownSignals: true
+
+        function onQuitting() {
+            window.close()
+        }
+    }
+
     // A name still being typed is saved.
     onClosing: window.accounts?.closing()
 

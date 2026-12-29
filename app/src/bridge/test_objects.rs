@@ -33,12 +33,20 @@ pub(crate) mod ffi {
         /// A new `Accounts`, with no parent.
         fn new_accounts() -> UniquePtr<Accounts>;
 
+        /// The bridge's `RowList`.
+        #[namespace = ""]
+        type RowList = crate::bridge::row_list::qobject::RowList;
+
+        /// A new `RowList`, with no parent.
+        fn new_row_list() -> UniquePtr<RowList>;
+
         /// Delivers the events posted to the current thread.
         fn process_events();
     }
     // They come from other bridges: owning one from Rust needs these.
     impl UniquePtr<DaemonStatus> {}
     impl UniquePtr<Accounts> {}
+    impl UniquePtr<RowList> {}
 }
 
 /// A job for the Qt thread, which sends back its result or its panic.

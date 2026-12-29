@@ -27,6 +27,7 @@ ColumnLayout {
             objectName: "showDetails"
             visible: section.details !== ""
             text: "Show details"
+            opens: box
         }
 
         LinkButton {
@@ -40,6 +41,8 @@ ColumnLayout {
     }
 
     DetailsBox {
+        id: box
+
         objectName: "detailsBox"
         Layout.fillWidth: true
         visible: expander.expanded && section.details !== ""

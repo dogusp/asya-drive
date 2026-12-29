@@ -7,6 +7,10 @@ import io.github.dogusp.AsyaDrive
 T.Label {
     id: control
 
+    // A sentence or title of the app's own, in place of `text`: "Asya Drive" stays on one line in
+    // it (DESIGN §14). A screen reader gets the words as they are.
+    property string words
+
     // One of Theme.TextStyle.
     property int textStyle: Theme.Body
     // The style's heavier weight: names, buttons, card labels.
@@ -17,6 +21,7 @@ T.Label {
     // there replaces this whole font with the desktop's.
     property bool underlined: false
 
+    text: words.replace(/Asya Drive/g, "Asya\u00a0Drive")
     textFormat: Text.PlainText
     color: Theme.text
     font: {
@@ -29,5 +34,5 @@ T.Label {
     verticalAlignment: Text.AlignVCenter
 
     Accessible.role: Accessible.StaticText
-    Accessible.name: text
+    Accessible.name: words !== "" ? words : text
 }

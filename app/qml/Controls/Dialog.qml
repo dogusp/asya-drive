@@ -24,6 +24,11 @@ T.Dialog {
     // Enter, where the control with the focus does nothing with it.
     signal accepting()
 
+    // Scrolls to `item` of the body, which has just appeared.
+    function bringIntoView(item) {
+        scroller.reveal(item, item)
+    }
+
     parent: T.Overlay.overlay
     x: Math.round((parent.width - width) / 2)
     y: Math.round((parent.height - height) / 2)
@@ -124,7 +129,7 @@ T.Dialog {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: Theme.space6
-            text: dialog.title
+            words: dialog.title
             textStyle: Theme.DialogTitle
             wrapMode: Text.Wrap
             Accessible.role: Accessible.Heading
@@ -185,6 +190,37 @@ T.Dialog {
                                                     box.y + box.height + Theme.space2 - height))
             }
 
+            // What an Expander opens, and the expander, until the layout has placed it.
+            property Item opener: null
+            property Item revealed: null
+
+            // Brings `item`, which `from` opens now, into view.
+            function reveal(from, item) {
+                opener = from
+                revealed = item
+                placing.restart()
+            }
+
+            function showRevealed() {
+                if (!revealed?.visible)
+                    return
+                const bottom = revealed.mapToItem(column, 0, revealed.height).y
+                    + Theme.space2 - height
+                const first = opener.mapToItem(column, 0, 0).y - Theme.space2
+                contentY = Math.max(0, Math.min(contentHeight - height,
+                                                Math.max(contentY, Math.min(bottom, first))))
+            }
+
+            Timer {
+                id: placing
+
+                interval: Theme.slow
+                onTriggered: {
+                    scroller.showRevealed()
+                    scroller.revealed = null
+                }
+            }
+
             onFocusedItemChanged: if (focusedItem) Qt.callLater(scroller.showFocused)
             anchors.left: parent.left
             anchors.right: parent.right
@@ -205,6 +241,7 @@ T.Dialog {
                 x: Theme.space6
                 width: scroller.width - 2 * Theme.space6
                 spacing: Theme.space4
+                onImplicitHeightChanged: if (scroller.revealed) Qt.callLater(scroller.showRevealed)
             }
         }
     }

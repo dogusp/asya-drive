@@ -11,8 +11,8 @@ FocusScope {
     Accessible.role: Accessible.Pane
     Accessible.name: "Sidebar"
 
-    // The keyboard is on an account.
-    readonly property bool onAccounts: list.activeFocus
+    // The keyboard is on an account. (A name of the form `onAccounts` would be a signal handler to QML.)
+    readonly property bool atAccounts: list.activeFocus
 
     // Gives the keyboard focus to the account's row.
     function focusAccount(reason) {
@@ -126,7 +126,10 @@ FocusScope {
 
             objectName: "account" + index
             width: ListView.view.width
-            selected: index === sidebar.accounts.current && sidebar.accounts.screen === "account"
+            // The Folder step, and the pages an account's page leads to, are about that account.
+            selected: index === sidebar.accounts.current
+                      && ["account", "folder", "files", "activity", "stop", "stopFiles"]
+                          .includes(sidebar.accounts.screen)
             // The list is the stop for Tab, and gives the focus to its current row.
             focusPolicy: Qt.ClickFocus
             onClicked: sidebar.choose(index, Qt.MouseFocusReason)

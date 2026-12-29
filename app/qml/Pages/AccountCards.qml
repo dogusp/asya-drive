@@ -9,6 +9,9 @@ ListView {
 
     required property QtObject accounts
 
+    // How much of the bottom a toast covers: the list scrolls that much further.
+    property real covered: 0
+
     // Tab went past the last card, or Shift+Tab before the first.
     signal leftForward()
     signal leftBackward()
@@ -19,7 +22,7 @@ ListView {
     clip: true
     spacing: Theme.space4
     topMargin: Theme.space5
-    bottomMargin: Theme.pagePaddingVertical
+    bottomMargin: Theme.pagePaddingVertical + covered
     // One card more above and below, so a neighbour is there when Tab reaches it.
     cacheBuffer: Math.max(height, Theme.windowMinHeight)
     // No current item: the focus is the cards' own business.
@@ -80,11 +83,60 @@ ListView {
             return
         const box = focusedItem.mapToItem(contentItem, 0, 0, focusedItem.width, focusedItem.height)
         const top = Math.max(originY - topMargin, box.y - Theme.space8)
-        const bottom = box.y + box.height + Theme.space6 - height
+        const bottom = box.y + box.height + Theme.space6 - (height - covered)
         if (contentY > top)
             contentY = top
+        // What is taller than the room left shows its top.
         else if (contentY < bottom)
-            contentY = bottom
+            contentY = Math.min(bottom, top)
+    }
+
+    onCoveredChanged: Qt.callLater(list.uncover)
+
+    // A toast came over the control with the focus: it moves out from under it. When the toast is
+    // gone the list ends where it did.
+    function uncover() {
+        if (covered === 0) {
+            returnToBounds()
+            return
+        }
+        if (!focusedItem)
+            return
+        const bottom = focusedItem.mapToItem(list, 0, focusedItem.height).y
+        if (bottom > height - covered && bottom <= height)
+            showFocused()
+    }
+
+    // What an Expander opens, and the expander, until the layout has placed it.
+    property Item opener: null
+    property Item revealed: null
+
+    // Brings `item`, which `from` opens now, into view, as far as `from` can stay there too.
+    function reveal(from, item) {
+        opener = from
+        revealed = item
+        placing.restart()
+    }
+
+    function showRevealed() {
+        if (!revealed?.visible)
+            return
+        const bottom = revealed.mapToItem(contentItem, 0, revealed.height).y
+            + Theme.space6 - (height - covered)
+        const first = opener.mapToItem(contentItem, 0, 0).y - Theme.space2
+        contentY = Math.max(contentY, Math.min(bottom, first))
+    }
+
+    onContentHeightChanged: if (revealed) Qt.callLater(list.showRevealed)
+
+    Timer {
+        id: placing
+
+        interval: Theme.slow
+        onTriggered: {
+            list.showRevealed()
+            list.revealed = null
+        }
     }
 
     delegate: AccountCard {

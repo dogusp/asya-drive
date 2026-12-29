@@ -5,14 +5,18 @@
 use asya_drive_ipc::types::{
     AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
     AccountSummary, RenameResult, SignInError, SignOutResult, StatusReason, StorageError,
-    StorageLevel, codes,
+    StorageLevel, TreeProblem, codes,
 };
 
 use super::{
     format::{Clock, Rounding, ago, size, wait_end},
+    service::{Service, Words},
+    states::{self, Facts},
     view::{AccountView, Action, Button, SignInStage, SignInView, StorageView, Tone},
 };
 use crate::text::{details_from_outside, from_outside, isolated};
+
+pub mod google;
 
 /// The line under **Cancel** while the password store's window is open (DESIGN §7.3).
 pub const KEYRING_NOTE: &str = "If you cancel, your desktop's window stays open; close it there.";
@@ -23,6 +27,7 @@ pub const NOT_A_CLIENT_ID: &str =
 
 const TRY_AGAIN: &str = "Try again";
 const COPY_DETAILS: &str = "Copy details";
+const UNKNOWN_STATE: &str = "Asya Drive can't show this account's state";
 const COPY_REQUEST: &str = "Copy a request for your administrator";
 
 // The icons, by their file names in Lucide 1.92 (DESIGN writes their aliases `shield-alert`,
@@ -33,6 +38,24 @@ const SIGN_IN: &str = "log-in";
 const SHIELD: &str = "shield-exclamation-point";
 const TRIANGLE: &str = "triangle-exclamation-point";
 const CIRCLE: &str = "circle-exclamation-point";
+
+/// Why the background service gave no answer about an account that the window can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// It is of another version: it does not know the call, or its answer cannot be read.
+    OtherVersion,
+    /// It said that it could not.
+    Refused,
+}
+
+/// What is said when the background service answers `Busy`: it could not begin, so nothing has
+/// changed.
+pub const STILL_WORKING: &str = "Asya Drive is still working on this account's files, or a disk with a synced folder doesn't \
+     answer. Nothing was changed. Try again in a moment.";
+
+/// What is said when the background service does not offer what was asked for any more.
+pub const NOT_OFFERED: &str =
+    "The account changed meanwhile, so this isn't possible any more. Nothing was changed.";
 
 /// Whether `text` is a GUID, the shape of a client or tenant id.
 #[must_use]
@@ -54,10 +77,16 @@ pub fn client_id(text: &str) -> Option<String> {
     is_guid(text).then(|| text.to_ascii_lowercase())
 }
 
-/// "personal account" or "work or school account"; nothing for a kind this version does not
-/// know.
-fn kind(kind: AccountKind) -> Option<&'static str> {
-    match kind {
+/// What stands beside an address: "personal account" or "work or school account" of a `OneDrive`
+/// account, and the service of another, which has no such kinds (DESIGN §18.8). Nothing for what
+/// this version does not know.
+#[must_use]
+pub fn kind(summary: &AccountSummary) -> Option<&'static str> {
+    let service = Service::of(summary);
+    if !service.is_onedrive {
+        return service.is_known.then_some(service.name);
+    }
+    match summary.kind {
         AccountKind::Personal => Some("personal account"),
         AccountKind::Work => Some("work or school account"),
         AccountKind::Unknown => None,
@@ -69,11 +98,37 @@ fn kind(kind: AccountKind) -> Option<&'static str> {
 /// has one direction, and a copied address must not hold characters nobody sees.
 #[must_use]
 pub fn identity(summary: &AccountSummary) -> String {
+    identity_with(summary, kind(summary))
+}
+
+/// [`identity`] where accounts of several services can be added: "{email} · OneDrive, personal
+/// account" (DESIGN §18.8).
+#[must_use]
+pub fn identity_among(summary: &AccountSummary) -> String {
+    identity_with(summary, service_and_kind(summary).as_deref())
+}
+
+fn identity_with(summary: &AccountSummary, kind: Option<&str>) -> String {
     let email = from_outside(&summary.email);
-    match kind(summary.kind) {
+    match kind {
         Some(kind) if email.is_ascii() => format!("{email} · {kind}"),
         Some(kind) => format!("\u{2068}{email}\u{2069} · {kind}"),
         None => email,
+    }
+}
+
+/// [`kind`] where accounts of several services can be added: "OneDrive, personal account".
+#[must_use]
+pub fn service_and_kind(summary: &AccountSummary) -> Option<String> {
+    let service = Service::of(summary);
+    let kind = kind(summary);
+    if service.is_onedrive {
+        Some(kind.map_or_else(
+            || service.name.to_owned(),
+            |kind| format!("{}, {kind}", service.name),
+        ))
+    } else {
+        kind.map(ToOwned::to_owned)
     }
 }
 
@@ -86,55 +141,66 @@ pub fn initial(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The sidebar's second line and the dot (DESIGN §15.4).
+/// The row's accessible name: "{name}, {service}, Up to date" (DESIGN §15.4). The service is left
+/// out where the name says it already, and where it is not known.
 #[must_use]
-pub fn sidebar(state: AccountState) -> (&'static str, Tone) {
-    match state {
-        AccountState::SetupNotFinished => ("Not syncing yet", Tone::Muted),
-        AccountState::KeyringLocked => ("Waiting for keyring", Tone::Muted),
-        AccountState::SignedOut
-        | AccountState::SecretStoreMissing
-        | AccountState::NoDefaultKeyring
-        | AccountState::DriveReplaced => ("Needs attention", Tone::Warning),
-        AccountState::Unknown => ("OneDrive", Tone::Muted),
-    }
-}
-
-/// The row's accessible name: "{name}, OneDrive, Not syncing yet" (DESIGN §15.4).
-#[must_use]
-pub fn accessible_row(name: &str, state: &str) -> String {
-    if state == "OneDrive" {
-        format!("{name}, OneDrive")
+pub fn accessible_row(name: &str, service: Service, state: &str) -> String {
+    let service = if service.is_known && name != service.name {
+        service.name
     } else {
-        format!("{name}, OneDrive, {state}")
-    }
+        ""
+    };
+    [name, service, state]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-/// The status header of `summary`'s account (DESIGN §15.5). Without `status` (not read yet) the
-/// header is not ready.
+/// The status header of `summary`'s account (DESIGN §5.2, §5.6, §5.7, §15.5). Without `facts`
+/// (the status was not read yet) the header is not ready.
 #[must_use]
 pub fn account(
     summary: &AccountSummary,
-    status: Option<&AccountStatus>,
+    facts: Option<Facts<'_>>,
     details: Option<&AccountDetails>,
     problem: &AccountProblem,
 ) -> AccountView {
-    let mut view = AccountView {
-        id: summary.id.clone(),
-        name: from_outside(&summary.name),
-        identity: identity(summary),
-        ..AccountView::default()
-    };
-    let Some(status) = status else {
+    let mut view = named(summary);
+    let service = Service::of(summary);
+    let Some(facts) = facts else {
         return view;
     };
     view.ready = true;
-    header(&mut view, status, details, problem);
-    let explains = !matches!(
-        status.state,
-        AccountState::SetupNotFinished | AccountState::KeyringLocked | AccountState::Unknown
-    );
-    if explains && let Some(details) = &problem.details {
+    view.quiet = states::is_quiet(facts.status.state);
+    if facts.status.state == AccountState::Waiting
+        && facts.status.problem == Some(TreeProblem::ApiNotEnabled)
+    {
+        google::api_off(&mut view, problem);
+    } else if let Some(header) = states::header(facts) {
+        view.icon = header.icon;
+        view.spinner = header.spinner;
+        view.tone = header.tone;
+        view.title = header.title;
+        view.detail = header.detail;
+        view.secondary = header.secondary;
+        view.primary = header.primary;
+    } else {
+        let folder = summary
+            .setup_finished
+            .then(|| facts.path.map_or_else(|| service.your_folder(), isolated));
+        header(
+            &mut view,
+            facts.status,
+            service,
+            folder.as_deref(),
+            details,
+            problem,
+        );
+    }
+    if explains(facts.status.state)
+        && let Some(details) = &problem.details
+    {
         view.details = details_from_outside(details);
     }
     // Nothing to copy: no button that copies nothing.
@@ -144,10 +210,87 @@ pub fn account(
     view
 }
 
-/// Fills in the circle, the texts and the buttons.
+/// Whether a state comes from an error, so `AccountProblem` has something to say of it and the
+/// header has **Show details**.
+#[must_use]
+pub fn explains(state: AccountState) -> bool {
+    matches!(
+        state,
+        AccountState::SignedOut
+            | AccountState::SecretStoreMissing
+            | AccountState::NoDefaultKeyring
+            | AccountState::DriveReplaced
+            | AccountState::Database
+            | AccountState::FolderProblem
+            | AccountState::Waiting
+    )
+}
+
+/// Whether `AccountProblem` has something to say of this status: one that comes from an error, and a
+/// project whose API is off, before there is a folder too.
+#[must_use]
+pub fn has_a_problem(status: &AccountStatus) -> bool {
+    explains(status.state) || status.problem == Some(TreeProblem::ApiNotEnabled)
+}
+
+/// Whose page it is, without a header.
+fn named(summary: &AccountSummary) -> AccountView {
+    AccountView {
+        id: summary.id.clone(),
+        name: from_outside(&summary.name),
+        identity: identity(summary),
+        ..AccountView::default()
+    }
+}
+
+/// The header of an account whose status could not be read (DESIGN §15.5); `problem` holds what
+/// the background service said.
+#[must_use]
+pub fn unread_account(
+    summary: &AccountSummary,
+    unread: Unread,
+    problem: &AccountProblem,
+) -> AccountView {
+    let (detail, primary) = match unread {
+        // Asking again would give the same answer.
+        Unread::OtherVersion => (
+            "The background service is another version than this window. Close this window and \
+             open it again; if that doesn't help, log out and back in.",
+            Button::default(),
+        ),
+        Unread::Refused => (
+            "The background service couldn't say how this account is. Try again; the details \
+             below say what it was.",
+            Button::new(TRY_AGAIN, Action::CheckNow),
+        ),
+    };
+    AccountView {
+        ready: true,
+        icon: CLOUD,
+        tone: Tone::Muted,
+        title: UNKNOWN_STATE.to_owned(),
+        detail: detail.to_owned(),
+        primary,
+        details: problem
+            .details
+            .as_deref()
+            .map(details_from_outside)
+            .unwrap_or_default(),
+        ..named(summary)
+    }
+}
+
+/// Fills in the circle, the texts and the buttons of a state of the sign-in; `folder` is the path
+/// of the account's folder, in a sentence, when it has one.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one table, kept in the order of DESIGN §5.2 so the two can be compared"
+)]
 fn header(
     view: &mut AccountView,
     status: &AccountStatus,
+    service: Service,
+    folder: Option<&str>,
     details: Option<&AccountDetails>,
     problem: &AccountProblem,
 ) {
@@ -164,23 +307,17 @@ fn header(
     };
     let none = Button::default;
     match status.state {
-        AccountState::SetupNotFinished => show(
-            CLOUD,
-            Tone::Muted,
-            "Not syncing yet",
-            "This version of Asya Drive signs in and shows your storage; syncing comes later. \
-             Nothing on OneDrive is changed."
-                .to_owned(),
-            none(),
-            none(),
-        ),
         AccountState::KeyringLocked => show(
             KEY,
             Tone::Muted,
             "Waiting for your keyring",
-            "Asya Drive keeps your sign-in in your keyring, and it's locked. Unlock it so Asya Drive \
-             can read and save your sign-in."
-                .to_owned(),
+            if folder.is_some() {
+                "Unlock it so Asya Drive can keep syncing."
+            } else {
+                "Asya Drive keeps your sign-in in your keyring, and it's locked. Unlock it so Asya \
+                 Drive can read and save your sign-in."
+            }
+            .to_owned(),
             none(),
             Button::new("Unlock", Action::Unlock),
         ),
@@ -225,7 +362,17 @@ fn header(
             check(),
         ),
         AccountState::SignedOut => {
-            let row = signed_out(status.reason, &email, details, problem);
+            let own = google::signed_out(status, &email, folder.is_some());
+            let row = own.filter(|_| service.is_google).unwrap_or_else(|| {
+                signed_out(
+                    status.reason,
+                    service,
+                    &email,
+                    folder.is_some(),
+                    details,
+                    problem,
+                )
+            });
             show(
                 row.icon,
                 Tone::Warning,
@@ -235,13 +382,32 @@ fn header(
                 row.primary.unwrap_or_else(sign_in),
             );
             view.report = row.report;
+            if folder.is_some() {
+                view.extra = Button::new("Open folder", Action::OpenFolder);
+            }
         }
-        // Never sent to a window of this version (DESIGN §5.2, §15.4): both ends would have to
-        // be of different versions.
-        AccountState::DriveReplaced | AccountState::Unknown => show(
+        AccountState::DriveReplaced => show(
+            "cloud-exclamation-point",
+            Tone::Warning,
+            &format!("Your {} was replaced", service.own),
+            format!(
+                "{email} now has a different {} from the one {} syncs with; your organisation may \
+                 have recreated it. Syncing stopped to keep your files safe. Nothing was deleted.",
+                service.own,
+                folder.map_or_else(|| service.your_folder(), ToOwned::to_owned)
+            ),
+            Button::new("Open folder", Action::OpenFolder),
+            Button::new(
+                &format!("Sync with the new {}…", service.own),
+                Action::AdoptDrive,
+            ),
+        ),
+        // The states of the folder and of syncing have their words in `states`; what is left is one
+        // a newer daemon sent.
+        _ => show(
             CLOUD,
             Tone::Muted,
-            "Asya Drive can't show this account's state",
+            UNKNOWN_STATE,
             "The background service is a newer version than this window. Close this window and \
              open it again."
                 .to_owned(),
@@ -267,11 +433,14 @@ struct SignedOut {
 )]
 fn signed_out(
     reason: Option<StatusReason>,
+    service: Service,
     email: &str,
+    syncs: bool,
     details: Option<&AccountDetails>,
     problem: &AccountProblem,
 ) -> SignedOut {
     let organisation = organisation(problem.organisation.as_deref());
+    let company = service.company_start;
     let row = |icon, title, detail| SignedOut {
         icon,
         title,
@@ -280,11 +449,36 @@ fn signed_out(
         primary: None,
         report: false,
     };
-    match (reason, details) {
+    // With a folder every row says what became of the files (DESIGN §5.2).
+    let stopped = |mut row: SignedOut| {
+        if syncs {
+            row.detail
+                .push_str(" Syncing has stopped; your files are safe.");
+        }
+        row
+    };
+    stopped(match (reason, details) {
+        (Some(StatusReason::Ended), _) if syncs => {
+            return row(
+                SIGN_IN,
+                "Sign in to keep syncing",
+                format!("{company} ended the sign-in for {email}. Your files are safe."),
+            );
+        }
+        (Some(StatusReason::AccountMismatch), _) if syncs => {
+            return row(
+                SIGN_IN,
+                "Sign in to keep syncing",
+                format!(
+                    "The saved sign-in for {email} belongs to a different account, so Asya Drive \
+                     stopped using it. Sign in to keep syncing; your files are safe."
+                ),
+            );
+        }
         (Some(StatusReason::Ended), _) => row(
             SIGN_IN,
             "You're signed out",
-            format!("Microsoft ended the sign-in for {email}. Sign in to continue."),
+            format!("{company} ended the sign-in for {email}. Sign in to continue."),
         ),
         (Some(StatusReason::AccountMismatch), _) => row(
             SIGN_IN,
@@ -300,13 +494,14 @@ fn signed_out(
                 KEY,
                 "Asya Drive can't find your sign-in",
                 format!(
-                    "Your password store's default keyring has no sign-in for {email}. If you \
-                     changed your default keyring, make the old one the default again and try \
-                     again; otherwise sign in again."
+                    "Your password store's default keyring has no sign-in for {email} that Asya \
+                     Drive can use. If you changed your default keyring, make the old one the \
+                     default again and try again; otherwise sign in again."
                 ),
             )
         },
-        (Some(StatusReason::AdminConsentRequired), _) => SignedOut {
+        // These three are about Microsoft's own things and its built-in client ID (DESIGN §18.9).
+        (Some(StatusReason::AdminConsentRequired), _) if service.is_onedrive => SignedOut {
             secondary: Button::new(COPY_REQUEST, Action::CopyRequest),
             ..row(
                 SHIELD,
@@ -342,7 +537,9 @@ fn signed_out(
                  grant them."
             ),
         ),
-        (Some(StatusReason::ClientRefused), Some(details)) if details.builtin_client_id => {
+        (Some(StatusReason::ClientRefused), Some(details))
+            if service.is_onedrive && details.builtin_client_id =>
+        {
             SignedOut {
                 secondary: Button::new("Use your own client ID…", Action::ChangeClientId),
                 report: true,
@@ -357,7 +554,7 @@ fn signed_out(
                 )
             }
         }
-        (Some(StatusReason::ClientRefused), Some(_)) => SignedOut {
+        (Some(StatusReason::ClientRefused), Some(_)) if service.is_onedrive => SignedOut {
             secondary: Button::new("Change client ID…", Action::ChangeClientId),
             primary: Some(Button::new(
                 "Sign in with the built-in ID",
@@ -379,7 +576,7 @@ fn signed_out(
             "You're signed out",
             format!("Asya Drive can't use the sign-in for {email} any more. Sign in to continue."),
         ),
-    }
+    })
 }
 
 /// "{Organisation}" at the start of a sentence and inside one (DESIGN §5.2, §7.3).
@@ -435,29 +632,48 @@ fn consent_client_id(address: &str) -> Option<&str> {
     (is_guid(tenant) && is_guid(id)).then_some(id)
 }
 
-/// The Storage card (DESIGN §5.5). `checking` is a check this window asked for and has not
+/// **Try again** beside the freshness line.
+fn check_again(checking: bool) -> Button {
+    Button::new(
+        if checking { "Checking…" } else { TRY_AGAIN },
+        Action::CheckNow,
+    )
+    .busy(checking)
+}
+
+/// The Storage card (DESIGN §5.5). `unread` says why the last read gave nothing, `storage` is
+/// what an earlier one gave, and `checking` is a check or read this window asked for and has not
 /// heard of yet.
 #[must_use]
-pub fn storage(storage: Option<&AccountStorage>, checking: bool, clock: &dyn Clock) -> StorageView {
+pub fn storage(
+    storage: Option<&AccountStorage>,
+    unread: Option<Unread>,
+    checking: bool,
+    service: Service,
+    clock: &dyn Clock,
+) -> StorageView {
+    if let Some(unread) = unread {
+        return unread_storage(storage, unread, checking, service, clock);
+    }
     let Some(storage) = storage else {
         return StorageView::default();
     };
     let checking = checking || storage.checking;
     let retry = match storage.last_error {
-        Some(StorageError::Offline | StorageError::Provider) => Button::new(
-            if checking { "Checking…" } else { TRY_AGAIN },
-            Action::CheckNow,
-        )
-        .busy(checking),
+        Some(StorageError::Offline | StorageError::Provider) => check_again(checking),
         _ => Button::default(),
     };
     let reason = match storage.last_error {
-        Some(StorageError::Offline) => "You're offline.",
-        Some(StorageError::Provider) => "Microsoft didn't answer.",
-        Some(StorageError::Throttled) => {
-            "Microsoft asked Asya Drive to wait; it tries again by itself."
+        Some(StorageError::Offline) => "You're offline.".to_owned(),
+        Some(StorageError::Provider) => format!("{} didn't answer.", service.company_start),
+        Some(StorageError::Throttled) => format!(
+            "{} asked Asya Drive to wait; it tries again by itself.",
+            service.company_start
+        ),
+        Some(StorageError::ProviderNotOffered) => {
+            format!("This version of Asya Drive doesn't work with {service}.")
         }
-        _ => "",
+        _ => String::new(),
     };
     let Some(used) = storage.used else {
         return if storage.last_error.is_none() {
@@ -469,7 +685,7 @@ pub fn storage(storage: Option<&AccountStorage>, checking: bool, clock: &dyn Clo
         } else {
             StorageView {
                 figure: "Couldn't check your storage.".to_owned(),
-                freshness: reason.to_owned(),
+                freshness: reason,
                 retry,
                 ..StorageView::default()
             }
@@ -479,25 +695,73 @@ pub fn storage(storage: Option<&AccountStorage>, checking: bool, clock: &dyn Clo
         (Some(_), Some(updated)) => format!("Last updated {}. {reason}", ago(updated, clock))
             .trim_end()
             .to_owned(),
-        (Some(_), None) => reason.to_owned(),
+        (Some(_), None) => reason,
         (None, _) => String::new(),
     };
     StorageView {
         known: true,
         freshness,
         retry,
-        ..figure(used, storage.total, storage.level)
+        ..figure(used, storage, service)
+    }
+}
+
+/// The card when the background service did not say what the storage is: never left out without
+/// a word (DESIGN §5.5). A figure it gave before stays, with its age.
+fn unread_storage(
+    storage: Option<&AccountStorage>,
+    unread: Unread,
+    checking: bool,
+    service: Service,
+    clock: &dyn Clock,
+) -> StorageView {
+    let (reason, retry) = match unread {
+        Unread::OtherVersion => (
+            "The background service is another version than this window.",
+            Button::default(),
+        ),
+        Unread::Refused => (
+            "The background service couldn't say.",
+            check_again(checking),
+        ),
+    };
+    let Some((storage, used)) = storage.and_then(|storage| Some((storage, storage.used?))) else {
+        return StorageView {
+            figure: "Couldn't read your storage.".to_owned(),
+            freshness: reason.to_owned(),
+            retry,
+            ..StorageView::default()
+        };
+    };
+    StorageView {
+        known: true,
+        freshness: storage.updated_at.map_or_else(
+            || reason.to_owned(),
+            |updated| format!("Last updated {}. {reason}", ago(updated, clock)),
+        ),
+        retry,
+        ..figure(used, storage, service)
     }
 }
 
 /// The figure, the bar and the state line of a level.
-fn figure(used: u64, total: Option<u64>, level: StorageLevel) -> StorageView {
+fn figure(used: u64, storage: &AccountStorage, service: Service) -> StorageView {
+    let (total, level) = (storage.total, storage.level);
+    let (own, make_room) = (service.storage, service.make_room);
+    let (note, in_bin) = if service.is_google {
+        google_counts(storage)
+    } else {
+        (String::new(), String::new())
+    };
     let used_text = size(used, Rounding::Down);
     let total = total.filter(|total| *total > 0);
     let (Some(total), false) = (total, level == StorageLevel::NoLimit) else {
         return StorageView {
             figure: format!("{used_text} used"),
-            note: "Microsoft doesn't report a storage limit for this account.".to_owned(),
+            note: format!(
+                "{} doesn't report a storage limit for this account.",
+                service.company_start
+            ),
             ..StorageView::default()
         };
     };
@@ -516,9 +780,9 @@ fn figure(used: u64, total: Option<u64>, level: StorageLevel) -> StorageView {
             filled: Some(1.0),
             tone: Tone::Danger,
             value_text: "full".to_owned(),
-            state: "Your OneDrive is full. Free up space or get more storage from Microsoft to \
-                    add files to it."
-                .to_owned(),
+            state: format!("Your {own} is full. {make_room}"),
+            note,
+            in_bin,
             level: "full",
             ..StorageView::default()
         },
@@ -528,10 +792,11 @@ fn figure(used: u64, total: Option<u64>, level: StorageLevel) -> StorageView {
             tone: Tone::Danger,
             value_text: "over the limit".to_owned(),
             state: format!(
-                "Your OneDrive is {} over its limit. Free up space or get more storage from \
-                 Microsoft to add files to it.",
+                "Your {own} is {} over its limit. {make_room}",
                 size(used.saturating_sub(total), Rounding::Up)
             ),
+            note,
+            in_bin,
             level: "over",
             ..StorageView::default()
         },
@@ -541,9 +806,11 @@ fn figure(used: u64, total: Option<u64>, level: StorageLevel) -> StorageView {
             tone: Tone::Warning,
             value_text: percent,
             state: format!(
-                "Your OneDrive is almost full: {} left.",
+                "Your {own} is almost full: {} left.",
                 size(total.saturating_sub(used), Rounding::Down)
             ),
+            note,
+            in_bin,
             level: "nearlyFull",
             ..StorageView::default()
         },
@@ -553,18 +820,56 @@ fn figure(used: u64, total: Option<u64>, level: StorageLevel) -> StorageView {
             filled: Some(filled),
             tone: Tone::Accent,
             value_text: percent,
+            note,
             ..StorageView::default()
         },
     }
 }
 
+/// From how much on the trash on Google Drive is worth naming.
+const IN_BIN_WORTH_NAMING: u64 = 100 << 20;
+
+/// What Google's figure is made of, and what of it can be freed (DESIGN §18.8): the caption under the
+/// bar, and the one for a storage that is nearly full.
+fn google_counts(storage: &AccountStorage) -> (String, String) {
+    let in_drive = storage.used_in_drive.map_or_else(String::new, |bytes| {
+        format!(" {} of it is in Drive.", size(bytes, Rounding::Down))
+    });
+    let in_bin = storage
+        .used_in_trash
+        .filter(|bytes| *bytes >= IN_BIN_WORTH_NAMING)
+        .map_or_else(String::new, |bytes| {
+            format!(
+                "{} is in the trash on Google Drive. Emptying it there frees the space.",
+                size(bytes, Rounding::Down)
+            )
+        });
+    (
+        format!("Google counts Drive, Gmail and Photos together.{in_drive}"),
+        in_bin,
+    )
+}
+
 /// What a sign-in is for, as far as its words depend on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Purpose<'a> {
+    /// What the account's service is called.
+    pub service: Service,
     /// The account signed in again: its name and address; `None` when one is added.
     pub again: Option<(&'a str, &'a str)>,
-    /// The address of the account `already_added` names, when the window knows it.
-    pub added: Option<&'a str>,
+    /// The account `already_added` names, when the window knows it.
+    pub added: Option<Added<'a>>,
+}
+
+/// An account that is added already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Added<'a> {
+    /// Its address.
+    pub email: &'a str,
+    /// It has a sync folder.
+    pub finished: bool,
+    /// The folder's path, when the window knows it.
+    pub path: Option<&'a str>,
 }
 
 /// The state a failed sign-in shows (DESIGN §7.3, "Which row shows"; §5.2 for a busy account).
@@ -629,6 +934,17 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
         ..Failure::default()
     };
     let copy_details = || Button::new(COPY_DETAILS, Action::CopyDetails);
+    let service = purpose.service;
+    if service.is_google
+        && let Some(row) = google::failure(error, purpose)
+    {
+        return row;
+    }
+    let Words {
+        company,
+        company_start,
+        ..
+    } = *service;
     match error.code.as_str() {
         codes::NO_SECRET_STORE => match error.reason {
             Some(StatusReason::NotRunning) => row(
@@ -683,7 +999,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
              set. In the app that manages your passwords, make one of your keyrings the default, \
              then try again.",
         ),
-        codes::ADMIN_CONSENT_REQUIRED => Failure {
+        codes::ADMIN_CONSENT_REQUIRED if service.is_onedrive => Failure {
             secondary: Button::new(COPY_REQUEST, Action::CopyRequest),
             advanced: true,
             ..row(
@@ -728,24 +1044,37 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
         codes::OFFLINE => row(
             "cloud-off",
             Tone::Muted,
-            "Can't reach Microsoft",
+            &format!("Can't reach {company}"),
             "Check your internet connection, then try again.",
         ),
         codes::ALREADY_ADDED => Failure {
-            primary: Some(purpose.added.map_or_else(Button::default, |_| {
-                Button::new("Show account", Action::ShowAccount)
-            })),
+            primary: Some(match purpose.added {
+                None => Button::default(),
+                Some(Added { finished: true, .. }) => {
+                    Button::new("Show account", Action::ShowAccount)
+                }
+                Some(_) => Button::new("Continue setup", Action::ShowAccount),
+            }),
             ..row(
                 "cloud-check",
                 Tone::Muted,
                 "This account is already added",
                 &purpose.added.map_or_else(
                     || "Asya Drive already has this account.".to_owned(),
-                    |email| format!("{} is already added.", isolated(email)),
+                    |added| {
+                        let email = isolated(added.email);
+                        match added.path {
+                            _ if !added.finished => {
+                                format!("{email} is already added; its setup isn't finished.")
+                            }
+                            Some(path) => format!("{email} already syncs to {}.", isolated(path)),
+                            None => format!("{email} is already added."),
+                        }
+                    },
                 ),
             )
         },
-        codes::NO_DRIVE => row(
+        codes::NO_DRIVE if service.is_onedrive => row(
             "cloud-exclamation-point",
             Tone::Warning,
             "This account has no OneDrive yet",
@@ -777,9 +1106,9 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
         codes::THROTTLED => row(
             "clock",
             Tone::Muted,
-            "Microsoft asked Asya Drive to wait",
+            &format!("{company_start} asked Asya Drive to wait"),
             &format!(
-                "Microsoft is handling too many requests and asked Asya Drive to wait before \
+                "{company_start} is handling too many requests and asked Asya Drive to wait before \
                  signing in. {}",
                 error.retry_at.map_or_else(
                     || "Try again in a few minutes.".to_owned(),
@@ -808,8 +1137,10 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 CIRCLE,
                 Tone::Danger,
                 "Sign-in didn't work",
-                "Microsoft's answer wasn't what Asya Drive expected. Try again; if it happens \
-                 again, copy the details and report the problem.",
+                &format!(
+                    "{company_start}'s answer wasn't what Asya Drive expected. Try again; if it \
+                     happens again, copy the details and report the problem."
+                ),
             )
         },
         codes::LOCAL_FAILURE => Failure {
@@ -819,8 +1150,10 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 CIRCLE,
                 Tone::Danger,
                 "Sign-in couldn't start",
-                "The problem is on this computer, not at Microsoft. Try again; if it happens \
-                 again, copy the details and report the problem.",
+                &format!(
+                    "The problem is on this computer, not at {company}. Try again; if it happens \
+                     again, copy the details and report the problem."
+                ),
             )
         },
         codes::PROVIDER_ERROR => Failure {
@@ -829,7 +1162,23 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                 CIRCLE,
                 Tone::Danger,
                 "Sign-in didn't work",
-                "Microsoft answered with an error. The details below say what it was.",
+                &format!(
+                    "{company_start} answered with an error. The details below say what it was."
+                ),
+            )
+        },
+        codes::PROVIDER_NOT_OFFERED => Failure {
+            // Trying again gives the same answer.
+            primary: Some(Button::default()),
+            ..row(
+                TRIANGLE,
+                Tone::Warning,
+                &states::not_offered(service),
+                if purpose.again.is_some() {
+                    states::KEPT_AS_IT_IS
+                } else {
+                    "Update Asya Drive, or add an account of another service."
+                },
             )
         },
         TOO_MANY_ACCOUNTS => row(
@@ -935,6 +1284,7 @@ pub fn rename(result: RenameResult) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use asya_drive_ipc::types::GooglePage;
     use proptest::prelude::*;
 
     use super::*;
@@ -962,16 +1312,43 @@ mod tests {
         builtin: bool,
         problem: &AccountProblem,
     ) -> AccountView {
+        shown_of(&summary(), state, reason, builtin, problem)
+    }
+
+    /// The header of an account that has a folder.
+    fn syncing(state: AccountState, reason: Option<StatusReason>) -> AccountView {
+        let summary = AccountSummary {
+            setup_finished: true,
+            ..summary()
+        };
+        shown_of(&summary, state, reason, true, &with_details())
+    }
+
+    fn shown_of(
+        summary: &AccountSummary,
+        state: AccountState,
+        reason: Option<StatusReason>,
+        builtin: bool,
+        problem: &AccountProblem,
+    ) -> AccountView {
         account(
-            &summary(),
-            Some(&AccountStatus {
-                state,
-                reason,
-                email: "ada@example.com".to_owned(),
+            summary,
+            Some(Facts {
+                status: &AccountStatus {
+                    reason,
+                    ..AccountStatus::new(state, "ada@example.com".to_owned())
+                },
+                service: Service::of(summary),
+                kind: summary.kind,
+                path: summary.setup_finished.then_some("~/OneDrive"),
+                root: None,
+                progress: None,
+                clock: &clock(),
             }),
             Some(&AccountDetails {
                 client_id: CLIENT.to_owned(),
                 builtin_client_id: builtin,
+                path: None,
             }),
             problem,
         )
@@ -997,9 +1374,9 @@ mod tests {
                 true,
                 "cloud",
                 Tone::Muted,
-                "Not syncing yet",
+                "Finish setting up",
                 "",
-                "",
+                "Continue setup",
             ),
             (
                 State::KeyringLocked,
@@ -1171,6 +1548,76 @@ mod tests {
         }
     }
 
+    /// The rows of DESIGN §5.2 that differ once the account has a folder.
+    #[test]
+    fn a_folder_is_named_and_its_files_are_safe() {
+        for reason in [
+            StatusReason::Ended,
+            StatusReason::AccountMismatch,
+            StatusReason::Missing,
+            StatusReason::AdminConsentRequired,
+            StatusReason::BlockedByPolicy,
+            StatusReason::PermissionsNotGranted,
+            StatusReason::ClientRefused,
+            StatusReason::Unknown,
+        ] {
+            let view = syncing(AccountState::SignedOut, Some(reason));
+            assert!(
+                view.detail.ends_with("our files are safe."),
+                "{reason:?}: {}",
+                view.detail
+            );
+            assert_eq!(view.extra.action, Some(Action::OpenFolder), "{reason:?}");
+            assert_eq!(
+                shown(AccountState::SignedOut, Some(reason), true, &with_details()).extra,
+                Button::default(),
+                "there is no folder to open"
+            );
+        }
+        let view = syncing(AccountState::KeyringLocked, None);
+        assert_eq!(view.detail, "Unlock it so Asya Drive can keep syncing.");
+        let view = syncing(AccountState::DriveReplaced, None);
+        assert_eq!(view.title, "Your OneDrive was replaced");
+        assert!(
+            view.detail
+                .contains("\u{2068}~/OneDrive\u{2069} syncs with")
+        );
+        assert_eq!(view.secondary.action, Some(Action::OpenFolder));
+        assert_eq!(view.primary.action, Some(Action::AdoptDrive));
+        assert_ne!(view.details, "");
+    }
+
+    #[test]
+    fn an_account_that_syncs_already_is_named_with_its_folder() {
+        let error = SignInError {
+            code: codes::ALREADY_ADDED.to_owned(),
+            ..SignInError::default()
+        };
+        let shown = |path| {
+            let added = Added {
+                email: "ada@example.com",
+                finished: true,
+                path,
+            };
+            let purpose = Purpose {
+                service: Service::ONEDRIVE,
+                again: None,
+                added: Some(added),
+            };
+            failed_sign_in(&error, purpose, &clock())
+        };
+        let view = shown(Some("~/OneDrive"));
+        assert_eq!(
+            view.body,
+            "\u{2068}ada@example.com\u{2069} already syncs to \u{2068}~/OneDrive\u{2069}."
+        );
+        assert_eq!(view.primary.text, "Show account");
+        assert_eq!(
+            shown(None).body,
+            "\u{2068}ada@example.com\u{2069} is already added."
+        );
+    }
+
     #[test]
     fn an_error_state_without_details_offers_none() {
         let view = shown(
@@ -1224,6 +1671,24 @@ mod tests {
         assert_eq!(view.identity, "ada@example.com · personal account");
     }
 
+    #[test]
+    fn a_status_that_cannot_be_read_says_so() {
+        let problem = AccountProblem {
+            details: Some("Asya Drive error: x\nmade up\u{202E}".to_owned()),
+            ..AccountProblem::default()
+        };
+        let view = unread_account(&summary(), Unread::Refused, &problem);
+        assert!(view.ready);
+        assert_eq!(view.title, "Asya Drive can't show this account's state");
+        assert_eq!(view.primary, Button::new("Try again", Action::CheckNow));
+        assert_eq!(view.details, "Asya Drive error: x\nmade up\\u{202E}");
+        assert_eq!(view.identity, "ada@example.com · personal account");
+        // The same answer would come again: no button that changes nothing.
+        let view = unread_account(&summary(), Unread::OtherVersion, &problem);
+        assert!(view.detail.contains("another version than this window"));
+        assert_eq!(view.primary, Button::default());
+    }
+
     /// An address that could turn the direction of the line stands in isolates; an ordinary one
     /// is copied from the page as it is.
     #[test]
@@ -1235,32 +1700,218 @@ mod tests {
             identity(&summary),
             "\u{2068}\u{5d0}@example.com\u{2069} · personal account"
         );
+        // Google doesn't say of which kind an account is.
+        summary.email = "ada@example.com".to_owned();
+        summary.provider = "google".to_owned();
+        assert_eq!(identity(&summary), "ada@example.com · Google Drive");
+        summary.provider = "something_new".to_owned();
+        assert_eq!(identity(&summary), "ada@example.com");
     }
 
     #[test]
-    fn the_sidebar_says_the_state_in_a_few_words() {
+    fn a_row_is_named_with_its_state() {
         assert_eq!(
-            sidebar(AccountState::SetupNotFinished),
-            ("Not syncing yet", Tone::Muted)
-        );
-        for state in [
-            AccountState::SignedOut,
-            AccountState::SecretStoreMissing,
-            AccountState::NoDefaultKeyring,
-        ] {
-            assert_eq!(sidebar(state), ("Needs attention", Tone::Warning));
-        }
-        assert_eq!(
-            accessible_row("Personal", "Not syncing yet"),
-            "Personal, OneDrive, Not syncing yet"
+            accessible_row("Personal", Service::ONEDRIVE, "Up to date"),
+            "Personal, OneDrive, Up to date"
         );
         assert_eq!(
-            accessible_row("Work", "Needs attention"),
+            accessible_row("Work", Service::ONEDRIVE, "Needs attention"),
             "Work, OneDrive, Needs attention"
         );
-        assert_eq!(accessible_row("Work", "OneDrive"), "Work, OneDrive");
+        assert_eq!(
+            accessible_row("Work", Service::ONEDRIVE, ""),
+            "Work, OneDrive"
+        );
+        // Said once where the account is called that, and not at all where it is not known.
+        for (service, name) in [
+            (Service::GOOGLE_DRIVE, "Google Drive"),
+            (Service::UNKNOWN, "Work"),
+        ] {
+            assert_eq!(
+                accessible_row(name, service, "Paused"),
+                format!("{name}, Paused")
+            );
+        }
         assert_eq!(initial("  élan"), "É");
         assert_eq!(initial("…"), "");
+    }
+
+    /// What only Microsoft has never shows for an account of another service: its approvals, its
+    /// admin center, a built-in client ID, a drive that is made on the first visit.
+    #[test]
+    fn an_account_of_another_service_is_not_sent_to_microsoft() {
+        for provider in ["google", "something_new"] {
+            let summary = AccountSummary {
+                provider: provider.to_owned(),
+                ..summary()
+            };
+            let service = Service::of(&summary);
+            for reason in [
+                StatusReason::AdminConsentRequired,
+                StatusReason::ClientRefused,
+                StatusReason::Ended,
+            ] {
+                for builtin in [true, false] {
+                    let view = shown_of(
+                        &summary,
+                        AccountState::SignedOut,
+                        Some(reason),
+                        builtin,
+                        &with_details(),
+                    );
+                    let text = format!("{view:?}");
+                    assert!(!text.contains("Microsoft"), "{text}");
+                    assert_ne!(view.secondary.action, Some(Action::ChangeClientId));
+                    assert_ne!(view.secondary.action, Some(Action::CopyRequest));
+                }
+            }
+            let purpose = Purpose {
+                service,
+                again: Some(("Work", "ada@example.com")),
+                added: None,
+            };
+            for code in [
+                codes::ADMIN_CONSENT_REQUIRED,
+                codes::NO_DRIVE,
+                codes::OFFLINE,
+                codes::THROTTLED,
+                codes::INVALID_RESPONSE,
+                codes::LOCAL_FAILURE,
+                codes::PROVIDER_ERROR,
+            ] {
+                let view = failed_sign_in(&failure(code), purpose, &clock());
+                let text = format!("{view:?}");
+                assert!(
+                    !text.contains("Microsoft") && !text.contains("OneDrive"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn google_s_storage_is_more_than_its_drive() {
+        let storage = |level, used| {
+            super::storage(
+                Some(&checked(used, Some(100 << 30), level)),
+                None,
+                false,
+                Service::GOOGLE_DRIVE,
+                &clock(),
+            )
+        };
+        assert_eq!(
+            storage(StorageLevel::NearlyFull, 97 << 30).state,
+            "Your Google storage is almost full: 3 GB left."
+        );
+        assert_eq!(
+            storage(StorageLevel::Full, 100 << 30).state,
+            "Your Google storage is full. Free up space in Drive, Gmail or Photos, or get more from \
+             Google, to add files."
+        );
+        assert_eq!(
+            storage(StorageLevel::NoLimit, 1 << 30).note,
+            "Google doesn't report a storage limit for this account."
+        );
+    }
+
+    #[test]
+    fn what_google_counts_is_said_and_a_large_trash_named_when_space_is_short() {
+        let show = |level, used_in_drive, used_in_trash, service| {
+            let storage = AccountStorage {
+                used_in_drive,
+                used_in_trash,
+                ..checked(97 << 30, Some(100 << 30), level)
+            };
+            super::storage(Some(&storage), None, false, service, &clock())
+        };
+        let google = Service::GOOGLE_DRIVE;
+        let view = show(
+            StorageLevel::NearlyFull,
+            Some(40 << 30),
+            Some(2 << 30),
+            google,
+        );
+        assert_eq!(
+            view.note,
+            "Google counts Drive, Gmail and Photos together. 40 GB of it is in Drive."
+        );
+        assert_eq!(
+            view.in_bin,
+            "2 GB is in the trash on Google Drive. Emptying it there frees the space."
+        );
+        // Google did not say how much, or there is not enough to be worth the trouble.
+        let view = show(StorageLevel::Full, None, Some(50 << 20), google);
+        assert_eq!(view.note, "Google counts Drive, Gmail and Photos together.");
+        assert_eq!(view.in_bin, "");
+        // With space left nobody has to empty anything.
+        assert_eq!(
+            show(StorageLevel::Normal, None, Some(2 << 30), google).in_bin,
+            ""
+        );
+        let view = show(
+            StorageLevel::NearlyFull,
+            Some(40 << 30),
+            Some(2 << 30),
+            Service::ONEDRIVE,
+        );
+        assert_eq!((view.note.as_str(), view.in_bin.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn beside_accounts_of_another_service_each_names_its_own() {
+        let onedrive = summary();
+        assert_eq!(identity(&onedrive), "ada@example.com · personal account");
+        assert_eq!(
+            identity_among(&onedrive),
+            "ada@example.com · OneDrive, personal account"
+        );
+        let google = AccountSummary {
+            provider: "google".to_owned(),
+            ..summary()
+        };
+        assert_eq!(identity_among(&google), "ada@example.com · Google Drive");
+        assert_eq!(identity_among(&google), identity(&google));
+    }
+
+    #[test]
+    fn an_api_that_is_off_has_its_header_before_any_other_wait() {
+        let google = AccountSummary {
+            provider: "google".to_owned(),
+            setup_finished: true,
+            ..summary()
+        };
+        // Before there is a folder too.
+        let mut status = AccountStatus::new(AccountState::SetupNotFinished, google.email.clone());
+        assert!(!has_a_problem(&status));
+        status.problem = Some(TreeProblem::ApiNotEnabled);
+        assert!(has_a_problem(&status));
+        status.state = AccountState::Waiting;
+        let problem = AccountProblem {
+            project: Some("asya-drive-1".to_owned()),
+            ..with_details()
+        };
+        let view = account(
+            &google,
+            Some(Facts {
+                status: &status,
+                service: Service::GOOGLE_DRIVE,
+                kind: google.kind,
+                path: Some("~/Google Drive"),
+                root: None,
+                progress: None,
+                clock: &clock(),
+            }),
+            None,
+            &problem,
+        );
+        assert_eq!(view.title, "The Google Drive API is off");
+        assert!(view.detail.contains("asya-drive-1"));
+        assert_eq!(view.primary.action, Some(Action::CheckNow));
+        assert_eq!(
+            view.secondary.action,
+            Some(Action::GooglePage(GooglePage::EnableApi))
+        );
     }
 
     fn checked(used: u64, total: Option<u64>, level: StorageLevel) -> AccountStorage {
@@ -1271,13 +1922,22 @@ mod tests {
             updated_at: Some(NOW - 120),
             checking: false,
             last_error: None,
+            used_in_drive: None,
+            used_in_trash: None,
         }
     }
 
     #[test]
     fn each_level_has_its_figure_bar_and_line() {
-        let show =
-            |used, total, level| storage(Some(&checked(used, total, level)), false, &clock());
+        let show = |used, total, level| {
+            storage(
+                Some(&checked(used, total, level)),
+                None,
+                false,
+                Service::ONEDRIVE,
+                &clock(),
+            )
+        };
         let view = show(312 * GB, Some(1024 * GB), StorageLevel::Normal);
         assert_eq!(view.figure, "312 GB of 1 TB used");
         assert_eq!(view.filled, Some(0.3046));
@@ -1316,7 +1976,7 @@ mod tests {
                 last_error: Some(last_error),
                 ..checked(GB, Some(5 * GB), StorageLevel::Normal)
             };
-            storage(Some(&storage_), false, &clock())
+            storage(Some(&storage_), None, false, Service::ONEDRIVE, &clock())
         };
         let view = failed(StorageError::Offline);
         assert_eq!(
@@ -1331,6 +1991,9 @@ mod tests {
         );
         let view = failed(StorageError::Throttled);
         assert!(view.freshness.ends_with("it tries again by itself."));
+        assert_eq!(view.retry, Button::default());
+        let view = failed(StorageError::ProviderNotOffered);
+        assert!(view.freshness.ends_with(" doesn't work with OneDrive."));
         assert_eq!(view.retry, Button::default());
         for error in [
             StorageError::NeedsSignIn,
@@ -1347,8 +2010,65 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_this_version_has_no_service_for_offers_nothing_that_cannot_help() {
+        let error = failure(codes::PROVIDER_NOT_OFFERED);
+        let again = Purpose {
+            service: Service::GOOGLE_DRIVE,
+            again: Some(("Work", "ada@example.com")),
+            added: None,
+        };
+        let view = failed_sign_in(&error, again, &clock());
+        assert_eq!(
+            view.title,
+            "This version of Asya Drive can't sync Google Drive"
+        );
+        assert!(view.body.contains("are kept as they are"));
+        assert_eq!(view.primary, Button::default());
+        let view = failed_sign_in(
+            &error,
+            Purpose {
+                again: None,
+                ..again
+            },
+            &clock(),
+        );
+        assert!(view.body.starts_with("Update Asya Drive"));
+    }
+
+    #[test]
+    fn a_storage_that_cannot_be_read_says_so() {
+        let show = |before: Option<&AccountStorage>, unread, checking| {
+            storage(before, Some(unread), checking, Service::ONEDRIVE, &clock())
+        };
+        let view = show(None, Unread::Refused, false);
+        assert_eq!(view.figure, "Couldn't read your storage.");
+        assert_eq!(view.freshness, "The background service couldn't say.");
+        assert_eq!(view.retry, Button::new("Try again", Action::CheckNow));
+        assert!(!view.known && view.filled.is_none());
+        assert!(show(None, Unread::Refused, true).retry.busy);
+        let view = show(None, Unread::OtherVersion, false);
+        assert_eq!(
+            view.freshness,
+            "The background service is another version than this window."
+        );
+        assert_eq!(view.retry, Button::default());
+        // What it said before stays on screen, with its age.
+        let before = checked(GB, Some(5 * GB), StorageLevel::Normal);
+        let view = show(Some(&before), Unread::Refused, false);
+        assert_eq!(view.figure, "1 GB of 5 GB used");
+        assert_eq!(
+            view.freshness,
+            "Last updated 2 minutes ago. The background service couldn't say."
+        );
+        assert!(view.known && view.filled.is_some());
+    }
+
+    #[test]
     fn a_storage_never_checked_says_what_happens() {
-        assert_eq!(storage(None, false, &clock()), StorageView::default());
+        assert_eq!(
+            storage(None, None, false, Service::ONEDRIVE, &clock()),
+            StorageView::default()
+        );
         let never = AccountStorage {
             used: None,
             total: None,
@@ -1356,8 +2076,10 @@ mod tests {
             updated_at: None,
             checking: true,
             last_error: None,
+            used_in_drive: None,
+            used_in_trash: None,
         };
-        let view = storage(Some(&never), false, &clock());
+        let view = storage(Some(&never), None, false, Service::ONEDRIVE, &clock());
         assert_eq!(view.figure, "Checking storage…");
         assert!(view.first_check && !view.known);
         let offline = AccountStorage {
@@ -1365,10 +2087,10 @@ mod tests {
             last_error: Some(StorageError::Offline),
             ..never
         };
-        let view = storage(Some(&offline), false, &clock());
+        let view = storage(Some(&offline), None, false, Service::ONEDRIVE, &clock());
         assert_eq!(view.figure, "Couldn't check your storage.");
         assert_eq!(view.freshness, "You're offline.");
-        let view = storage(Some(&offline), true, &clock());
+        let view = storage(Some(&offline), None, true, Service::ONEDRIVE, &clock());
         assert_eq!(
             view.retry,
             Button::new("Checking…", Action::CheckNow).busy(true)
@@ -1384,6 +2106,7 @@ mod tests {
     }
 
     const ADDING: Purpose<'_> = Purpose {
+        service: Service::ONEDRIVE,
         again: None,
         added: None,
     };
@@ -1590,6 +2313,7 @@ mod tests {
     #[test]
     fn the_words_carry_what_the_daemon_sent() {
         let again = Purpose {
+            service: Service::ONEDRIVE,
             again: Some(("Work", "ada@example.com")),
             added: None,
         };
@@ -1643,13 +2367,18 @@ mod tests {
     #[test]
     fn an_account_already_added_can_be_shown_when_it_is_known() {
         let known = Purpose {
+            service: Service::ONEDRIVE,
             again: None,
-            added: Some("ada@example.com"),
+            added: Some(Added {
+                email: "ada@example.com",
+                finished: false,
+                path: None,
+            }),
         };
         let view = failed_sign_in(&failure(codes::ALREADY_ADDED), known, &clock());
         assert_eq!(
             view.body,
-            "\u{2068}ada@example.com\u{2069} is already added."
+            "\u{2068}ada@example.com\u{2069} is already added; its setup isn't finished."
         );
         assert_eq!(view.primary.action, Some(Action::ShowAccount));
         let view = failed_sign_in(&failure(codes::ALREADY_ADDED), ADDING, &clock());

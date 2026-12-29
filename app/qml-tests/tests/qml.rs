@@ -1,5 +1,7 @@
-//! The QML tests: every `tst_*.qml` in `qml/`, run by Qt Quick Test on the offscreen
-//! platform, against the window's own QML module (its controls, pages, `Theme` and `Main`).
+//! The QML tests: every `tst_*.qml` in `qml/`, run by Qt Quick Test on the tests' screen
+//! (`app/tests/support/screen.rs`: hidden, or a nested display on the desktop), against the
+//! window's own QML module (its controls, pages, `Theme` and `Main`). Their keys and clicks are
+//! Qt's own events inside this process: they reach no other program on any display.
 //!
 //! The tests run on a private session bus (`asya-drive-test-bus`): the process starts a bus, then
 //! runs itself again on it, so `Main.qml`'s link to the daemon and `Appearance`'s portal reads
@@ -18,11 +20,14 @@
     reason = "a test runner reports why it could not run on standard error"
 )]
 
+#[path = "../../tests/support/screen.rs"]
+mod screen;
+
 use std::{
     io::ErrorKind,
     net::TcpListener,
     path::Path,
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, ExitStatus},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -32,6 +37,13 @@ use std::{
 };
 
 use asya_drive_test_bus::TestBus;
+use screen::{Screen, Size};
+
+/// The visible screen's size: the largest window the tests open is 1000×700, and has a frame.
+const SCREEN_SIZE: Size = Size {
+    width: 1280,
+    height: 800,
+};
 
 /// Set in the child process that runs the tests on the private bus.
 const CHILD: &str = "ASYA_DRIVE_QML_TESTS_ON_PRIVATE_BUS";
@@ -42,9 +54,8 @@ fn main() -> ExitCode {
     }
     // Of the arguments `cargo test` passes on, only the names of Qt Quick Test's own tests mean
     // something to it: `cargo test -p asya-drive-qml-tests -- Accounts::test_renaming` runs one.
-    let arguments: Vec<String> = ["asya-drive-qml-tests", "-platform", "offscreen"]
-        .map(String::from)
-        .into_iter()
+    // Qt's platform is the parent's to say, by environment (`Screen::place`).
+    let arguments: Vec<String> = std::iter::once("asya-drive-qml-tests".to_owned())
         .chain(
             std::env::args()
                 .skip(1)
@@ -296,13 +307,17 @@ fn child(
         .env(asya_drive_ipc::DEVELOPMENT_VARIABLE, "1")
         // Nothing here may open a browser on the user's desktop: without a portal on this bus
         // the window would try `xdg-open`, which is not on this path.
-        .env("PATH", guard)
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        // The window's own choice of style or platform theme must not change what is tested.
-        .env_remove("QT_QUICK_CONTROLS_STYLE")
-        .env_remove("QT_QPA_PLATFORMTHEME");
+        .env("PATH", guard);
     command
+}
+
+/// Runs `command` with its windows on `screen`, in folders of its own and with nothing of the
+/// desktop's settings.
+fn run_on(screen: &Screen, command: &mut Command) -> std::io::Result<ExitStatus> {
+    let _home = screen
+        .place(command)
+        .map_err(|error| std::io::Error::other(asya_drive_test_bus::report(&error)))?;
+    command.status()
 }
 
 /// Starts a private session bus and runs this program again on it.
@@ -313,6 +328,17 @@ fn run_on_private_bus() -> ExitCode {
         Err(error) => {
             eprintln!(
                 "cannot start the test bus: {}",
+                asya_drive_test_bus::report(&error)
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    // Closed when this function returns, after the tests ran on it.
+    let screen = match Screen::open(SCREEN_SIZE) {
+        Ok(screen) => screen,
+        Err(error) => {
+            eprintln!(
+                "cannot open the tests' screen: {}",
                 asya_drive_test_bus::report(&error)
             );
             return ExitCode::FAILURE;
@@ -360,7 +386,7 @@ fn run_on_private_bus() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ran = child(
+    let mut command = child(
         &bus,
         &program,
         state.path(),
@@ -368,8 +394,8 @@ fn run_on_private_bus() -> ExitCode {
         guard.path(),
         &next_to_program.0,
         &inside_judged,
-    )
-    .status();
+    );
+    let ran = run_on(&screen, &mut command);
     // Writable again, so the folder and its file can be removed.
     if let Err(error) = set_mode(&guard.path().join("read-only"), 0o755) {
         eprintln!("cannot make the read-only folder writable again to remove it: {error}");

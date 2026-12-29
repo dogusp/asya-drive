@@ -40,7 +40,8 @@ FocusScope {
                                          + 2 * Theme.space2)
                 hoverEnabled: true
                 focus: active
-                focusPolicy: active ? Qt.StrongFocus : Qt.ClickFocus
+                // Qt lets no item give up its stop while it has the keyboard.
+                focusPolicy: active || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
                 onClicked: bar.chosen(index)
                 Keys.onLeftPressed: bar.move(-1)
                 Keys.onRightPressed: bar.move(1)

@@ -13,18 +13,40 @@
 //! sign-in goes on in the daemon when only one call was not answered.
 //!
 //! - [`view`]: what the window draws, as plain values.
-//! - [`rows`]: the accounts as a list model's changes.
+//! - [`rows`]: a list as a model's changes.
+//! - [`paged`]: a long list, read page by page.
 //! - [`words`]: the texts of every state, reason, error and result.
 //! - [`mod@format`]: sizes and times.
-//! - [`open`]: the browser: a sign-in's page once more, and the project's own pages.
+//! - [`states`]: the texts of an account that has a sync folder.
+//! - [`issues`]: the texts of what does not sync.
+//! - [`stops`]: the texts of the safety stop.
+//! - [`places`]: the texts of choosing a folder.
+//! - [`preferences`]: the texts of the settings of Asya Drive itself.
+//! - [`tree`] and [`folders`]: the folders of a drive and which of them sync, and their words.
+//! - [`choose`]: the desktop's choosers of a folder, a file, and the place of a report.
+//! - [`open`]: the browser: a sign-in's page once more, Google's pages, and the project's own; and the
+//!   file manager, for a saved report.
+//! - [`sealed`]: the secret of a Google client on its way to the daemon.
 //!
-//! A sign-in's address is taken from the daemon only when it is Microsoft's sign-in page
-//! (`SignInAddress`), whose `Debug` leaves out its secrets; it is never logged.
+//! A sign-in's address is taken from the daemon only when it is Microsoft's or Google's sign-in page
+//! ([`SignInAddress`]), whose `Debug` leaves out its secrets; it is never logged.
 
+pub mod choose;
+pub mod conflicts;
+pub mod folders;
 pub mod format;
+pub mod issues;
 pub mod machine;
 pub mod open;
+pub mod paged;
+pub mod places;
+pub mod preferences;
 pub mod rows;
+pub mod sealed;
+pub mod service;
+pub mod states;
+pub mod stops;
+pub mod tree;
 pub mod view;
 pub mod words;
 
@@ -36,25 +58,28 @@ use std::{
 use asya_drive_desktop::SignInAddress;
 use asya_drive_ipc::{
     DaemonClient, Error,
-    types::{SignInStep, SignOutData, SignOutStep, StepData},
+    types::{
+        ChangeOutcome, ChangeStep, PAGE_MAX, PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, SignInStep,
+        SignOutData, SignOutStep, StepData, StopSort,
+    },
 };
 use futures_util::StreamExt as _;
 use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
-    task::{JoinHandle, JoinSet},
+    task::{AbortHandle, JoinHandle, JoinSet},
 };
 use tracing::{debug, warn};
 use zbus::Message;
 
-use crate::connection::Session;
+use crate::{appearance::Choice, connection::Session};
 use asya_drive_log::chain;
 use format::Clock;
-use machine::{Call, CallError, Effect, Input, Machine, ProjectPage, Reply};
+use machine::{Call, CallError, Decision, Effect, Input, Machine, ProjectPage, Reply};
+use open::GoogleAddress;
+use paged::{Cursor, PAGE};
+use tree::TOP;
 use view::View;
-
-/// The provider accounts are added for: the only one there is (DESIGN §7.2).
-const PROVIDER: &str = "onedrive";
 
 /// How long the window's end waits for a name on its way to the daemon. Shorter than the time
 /// after which a signal to quit ends a window that hangs (`crate::signals::PATIENCE`).
@@ -65,13 +90,17 @@ const TICK: Duration = Duration::from_secs(30);
 
 /// How long a call may take before the window says the daemon isn't answering. Every method
 /// answers at once and does its work afterwards (its progress comes as signals), except the ones
-/// that write the daemon's files.
+/// that write the daemon's files or look through a folder, and the ones that wait for the desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Calls that only read.
     pub read: Duration,
     /// Calls that start or change something.
     pub change: Duration,
+    /// Calls that show something in the file manager, or ask the desktop to start Asya Drive at
+    /// login: the daemon waits for the desktop, which may ask the user first. And writing a report
+    /// where the user wants it.
+    pub desktop: Duration,
 }
 
 impl Default for Limits {
@@ -79,6 +108,7 @@ impl Default for Limits {
         Self {
             read: Duration::from_secs(10),
             change: Duration::from_secs(30),
+            desktop: Duration::from_secs(90),
         }
     }
 }
@@ -96,6 +126,17 @@ pub enum Report {
     Alert,
     /// The account to remember.
     Remember(Option<String>),
+    /// Asya Drive quits: the window closes.
+    Quit,
+}
+
+/// What the window remembers from last time.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Remembered {
+    /// The account shown last.
+    pub account: Option<String>,
+    /// Light, dark or as the desktop is.
+    pub look: Choice,
 }
 
 /// The running account screens. Dropping it stops them, and every call under way.
@@ -115,14 +156,14 @@ enum Told {
 }
 
 impl Link {
-    /// Starts on `runtime`, following `sessions`. `remembered` is the account shown last time;
+    /// Starts on `runtime`, following `sessions`; `remembered` is from last time.
     /// `report` is called with every [`Report`], on the runtime's thread.
     pub fn spawn<F>(
         runtime: &Handle,
         sessions: watch::Receiver<Option<Session>>,
         clock: Arc<dyn Clock>,
         limits: Limits,
-        remembered: Option<String>,
+        remembered: Remembered,
         report: F,
     ) -> Self
     where
@@ -130,7 +171,9 @@ impl Link {
     {
         let (inputs, received) = mpsc::unbounded_channel();
         let screens = Screens {
-            machine: Machine::new(remembered),
+            machine: Machine::new(remembered.account)
+                .with_home(home())
+                .with_look(remembered.look),
             clock,
             limits,
             shown: View::default(),
@@ -138,6 +181,7 @@ impl Link {
             signals: None,
             closing: None,
             work: JoinSet::new(),
+            chooser: None,
             report,
         };
         let task = runtime.spawn(screens.run(sessions, received));
@@ -162,6 +206,11 @@ impl Link {
     }
 }
 
+/// The user's home folder, when it is text.
+fn home() -> Option<String> {
+    std::env::home_dir()?.into_os_string().into_string().ok()
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
         self.task.abort();
@@ -181,6 +230,8 @@ struct Screens<F> {
     closing: Option<blocking::Sender<()>>,
     /// The calls under way, each giving the input its answer is.
     work: JoinSet<Option<Input>>,
+    /// The one that waits for the desktop's save dialog. The dialog closes with it.
+    chooser: Option<AbortHandle>,
     report: F,
 }
 
@@ -297,12 +348,15 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one table: how each effect is done")]
     fn carry_out(&mut self, effect: Effect) {
         let Some(session) = &self.session else {
             // Nothing is asked without a session; what needs none is still done.
             match effect {
                 Effect::Copy(text) => (self.report)(Report::Copy(text)),
                 Effect::Remember(account) => (self.report)(Report::Remember(account)),
+                // The daemon may be gone before its last signal is read.
+                Effect::Quit => (self.report)(Report::Quit),
                 _ => {}
             }
             return;
@@ -327,8 +381,67 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
                 });
             }
             Effect::OpenPage(page) => self.open_page(page),
+            Effect::OpenGoogle(address) => {
+                let connection = session.client().connection().clone();
+                self.work.spawn(async move {
+                    (!open::google(&connection, &address).await)
+                        .then_some(Input::GoogleNotOpened(address))
+                });
+            }
+            Effect::ChooseClientFile => {
+                let connection = session.client().connection().clone();
+                self.work.spawn(async move {
+                    Some(Input::ClientFile(choose::client_file(&connection).await))
+                });
+            }
+            Effect::OpenDropped(address) => {
+                self.work
+                    .spawn(async move { Some(Input::ClientFile(choose::opened(address).await)) });
+            }
+            Effect::ChooseReportPlace(question) => {
+                let connection = session.client().connection().clone();
+                let name = format::report_name(self.clock.as_ref());
+                self.chooser = Some(self.work.spawn(async move {
+                    let place = choose::report_place(connection, name).await;
+                    Some(Input::ReportPlace(question, place))
+                }));
+            }
+            Effect::CloseReportPlace => {
+                if let Some(chooser) = self.chooser.take() {
+                    chooser.abort();
+                }
+            }
+            Effect::OpenReportFile(question, address) => {
+                self.work.spawn(async move {
+                    Some(Input::ReportFile(
+                        question,
+                        choose::report_file(address).await,
+                    ))
+                });
+            }
+            Effect::ShowReport(file) => {
+                let connection = session.client().connection().clone();
+                self.work.spawn(async move {
+                    let shown = open::report(connection, &file).await;
+                    Some(Input::ReportShown(file, shown))
+                });
+            }
             Effect::Alert => (self.report)(Report::Alert),
             Effect::Remember(account) => (self.report)(Report::Remember(account)),
+            Effect::Quit => (self.report)(Report::Quit),
+            Effect::Wait(timer, time) => {
+                self.work.spawn(async move {
+                    tokio::time::sleep(time).await;
+                    Some(Input::Elapsed(timer))
+                });
+            }
+            Effect::ChooseFolder(from) => {
+                let connection = session.client().connection().clone();
+                self.work.spawn(async move {
+                    let choice = choose::folder(&connection, from.as_deref()).await;
+                    Some(Input::FolderChosen(choice))
+                });
+            }
         }
     }
 
@@ -392,6 +505,17 @@ fn read_signal(message: &Message) -> Option<Input> {
     let input = match member {
         "AccountsChanged" => Ok(Input::AccountsChanged),
         "AccountChanged" => body.deserialize::<String>().map(Input::AccountChanged),
+        "PendingChangeFinished" => body
+            .deserialize::<(String, ChangeOutcome)>()
+            .map(|(change, outcome)| Input::ChangeFinished(change, outcome)),
+        "FolderTreeChanged" => body.deserialize::<String>().map(Input::TreeChanged),
+        "SyncProgressChanged" => body.deserialize::<String>().map(Input::ProgressChanged),
+        "ConflictsChanged" => body.deserialize::<String>().map(Input::ConflictsChanged),
+        "ActivityChanged" => body.deserialize::<String>().map(Input::ActivityChanged),
+        "SyncIssuesChanged" => body.deserialize::<String>().map(Input::IssuesChanged),
+        "SettingsChanged" => Ok(Input::SettingsChanged),
+        "PageRequested" => Ok(Input::PageRequested),
+        "Quitting" => Ok(Input::Quitting),
         "SignInProgress" => body
             .deserialize::<(String, String, StepData)>()
             .map(|(id, step, data)| Input::SignIn(id, SignInStep::from_wire(&step, data))),
@@ -405,20 +529,53 @@ fn read_signal(message: &Message) -> Option<Input> {
         .ok()
 }
 
-/// Calls the daemon and says what it answered; a call without an answer is told to the
-/// connection, whose page takes the window over.
-async fn answer(session: &Session, call: Call, limits: Limits) -> Result<Reply, CallError> {
-    let limit = match call {
+/// How long the answer to `call` may take.
+const fn limit(call: &Call, limits: Limits) -> Duration {
+    match call {
         Call::Accounts
         | Call::RedirectUri
         | Call::Status(_)
         | Call::Problem(_)
         | Call::Storage(_)
         | Call::Details(_)
+        | Call::Tree(_)
+        | Call::Selection(_)
+        | Call::Summary(_)
+        | Call::Change(_, ChangeStep::Hold | ChangeStep::Release)
+        | Call::Folder(_)
+        | Call::Progress(_)
+        | Call::Activity(_)
+        | Call::Entries(..)
+        | Call::Issues(_)
+        | Call::IssueItems(..)
+        | Call::IssueIds(..)
+        | Call::WebPage(..)
+        | Call::Stops(_)
+        | Call::StopPreview(..)
+        | Call::StopFiles(..)
+        | Call::Settings
+        | Call::TakePage
+        | Call::Providers
+        | Call::CheckClient(..)
+        | Call::GooglePage(..)
         | Call::CopyAddress(_)
         | Call::OpenAddress(_) => limits.read,
+        // A report may go to a server, which is as slow.
+        Call::OpenFolder(_)
+        | Call::ShowFile(..)
+        | Call::SetLogin(_)
+        | Call::SaveDiagnostics(..) => limits.desktop,
+        // Also `Level`, though it reads: its row offers to try again long before, and one folder that is
+        // slow doesn't take the window away. And `Conflicts`, for which the background service looks at the
+        // disk, which can be slow by itself.
         _ => limits.change,
-    };
+    }
+}
+
+/// Calls the daemon and says what it answered; a call without an answer is told to the
+/// connection, whose page takes the window over.
+async fn answer(session: &Session, call: Call, limits: Limits) -> Result<Reply, CallError> {
+    let limit = limit(&call, limits);
     let member = member(&call);
     let outcome = tokio::time::timeout(limit, ask(session.client(), call)).await;
     match outcome {
@@ -498,9 +655,11 @@ async fn ask(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
             client.unlock_keyring().await?;
             Reply::Done
         }
-        Call::BeginSignIn(client_id) => {
-            Reply::Started(client.begin_sign_in(PROVIDER, client_id.as_deref()).await?)
-        }
+        Call::BeginSignIn(client_id) => Reply::Started(
+            client
+                .begin_sign_in(PROVIDER_ONEDRIVE, client_id.as_deref())
+                .await?,
+        ),
         Call::SignInAgain(id) => Reply::Started(client.reauthenticate_account(&id).await?),
         Call::SetClientId(id, client_id) => {
             Reply::Started(client.set_client_id(&id, client_id.as_deref()).await?)
@@ -533,6 +692,307 @@ async fn ask(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
                 .await?;
             Reply::Done
         }
+        call => ask_syncing(client, call).await?,
+    })
+}
+
+/// The calls about an account's sync folder.
+async fn ask_syncing(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    let setup = |answer| Reply::Setup(Box::new(answer));
+    let check = |check| Reply::Check(Box::new(check));
+    Ok(match call {
+        Call::ProposedFolder(id) => Reply::Path(client.proposed_sync_root(&id).await?),
+        Call::CheckFolder(id, path) | Call::CheckForDrive(id, path) => {
+            check(client.check_sync_root(&id, &path).await?)
+        }
+        Call::FinishSetup(id, token, excluded) => {
+            setup(client.finish_setup(&id, &token, &texts(&excluded)).await?)
+        }
+        Call::Tree(id) => Reply::Tree(client.folder_tree_status(&id).await?),
+        Call::LocateFolder(id, path) | Call::CountFolder(id, path) => {
+            check(client.locate_sync_root(&id, &path).await?)
+        }
+        Call::UseFolder(id, token) => setup(client.use_sync_root(&id, &token).await?),
+        Call::DownloadAgain(id) => setup(client.download_again(&id).await?),
+        Call::GoOnWithFolder(id, files, more) => {
+            setup(client.continue_with_folder(&id, files, more).await?)
+        }
+        Call::PrepareAdopt(id) => Reply::Adoption(client.prepare_adopt_drive(&id).await?),
+        Call::AdoptDrive(id, token) => {
+            Reply::Adopted(client.adopt_replaced_drive(&id, &token).await?)
+        }
+        Call::AdoptIn(id, token) => setup(client.adopt_drive_in_folder(&id, &token).await?),
+        Call::SyncBothWays(id) => {
+            client.sync_both_ways(&id).await?;
+            Reply::Done
+        }
+        Call::Folder(id) => Reply::Folder(client.sync_root_status(&id).await?),
+        Call::Progress(id) => Reply::Progress(client.sync_progress(&id).await?),
+        Call::Activity(id) => Reply::Activity(client.activity(&id, None, Call::RECENT).await?),
+        // The window has no activation token to pass on: Qt gives none for a click.
+        Call::OpenFolder(id) => Reply::Shown(client.open_sync_root(&id, None).await?),
+        Call::ShowFile(id, path) => Reply::Shown(client.show_in_folder(&id, &path, None).await?),
+        Call::Pause(id) => {
+            client.pause(&id).await?;
+            Reply::Done
+        }
+        Call::Resume(id) => {
+            client.resume(&id).await?;
+            Reply::Done
+        }
+        call => ask_folders(client, call).await?,
+    })
+}
+
+/// The ids as the client takes them.
+fn texts(ids: &[String]) -> Vec<&str> {
+    ids.iter().map(String::as_str).collect()
+}
+
+/// The calls about the folders of the drive, and which of them sync.
+async fn ask_folders(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    Ok(match call {
+        Call::Level(id, ask) => {
+            let folder = Some(ask.folder.as_str()).filter(|folder| *folder != TOP);
+            let after = ask
+                .after
+                .as_ref()
+                .map(|(name, id)| (name.as_str(), id.as_str()));
+            if ask.others {
+                let page = client
+                    .list_remote_others(&id, folder, after, tree::PAGE)
+                    .await?;
+                Reply::Others(page)
+            } else {
+                let page = client
+                    .list_remote_folders(&id, folder, after, tree::PAGE)
+                    .await?;
+                Reply::Folders(Box::new(page))
+            }
+        }
+        Call::Selection(id) => Reply::Selection(client.selection(&id).await?.excluded),
+        Call::Summary(id) => Reply::Summary(client.folder_tree_summary(&id).await?),
+        Call::Weigh(id, choice, token) => Reply::Preview(Box::new(
+            client
+                .preview_selection(
+                    &id,
+                    &texts(&choice.excluded),
+                    &texts(&choice.include),
+                    token.as_deref(),
+                )
+                .await?,
+        )),
+        Call::Apply(id, choice, grace) => Reply::Applied(
+            client
+                .apply_selection(
+                    &id,
+                    &texts(&choice.excluded),
+                    &texts(&choice.include),
+                    grace,
+                )
+                .await?,
+        ),
+        Call::Change(change, step) => {
+            client.pending_change(&change, step).await?;
+            Reply::Done
+        }
+        call => ask_lists(client, call).await?,
+    })
+}
+
+/// The calls about what does not sync, what was done, and the safety stop.
+async fn ask_lists(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    Ok(match call {
+        Call::Issues(id) => Reply::Issues(client.sync_issues(&id).await?),
+        Call::IssueItems(id, group, section, cursor) => {
+            let after = match &cursor {
+                Cursor::After(item) => Some(item.as_str()),
+                _ => None,
+            };
+            Reply::IssueItems(
+                client
+                    .sync_issue_items(&id, group, section, after, PAGE)
+                    .await?,
+            )
+        }
+        Call::RetryIssues(id, group) => {
+            client.retry_sync_issues(&id, group).await?;
+            Reply::Done
+        }
+        Call::DismissIssues(id, group) => {
+            client.dismiss_sync_issues(&id, group).await?;
+            Reply::Done
+        }
+        Call::DismissNotices(id, group, until) => {
+            client.dismiss_notices(&id, group, until).await?;
+            Reply::Done
+        }
+        Call::Entries(id, cursor) => {
+            let before = match cursor {
+                Cursor::Before(entry) => Some(entry),
+                _ => None,
+            };
+            Reply::Activity(client.activity(&id, before, PAGE).await?)
+        }
+        Call::Stops(id) => Reply::Stops(client.safety_stops(&id).await?),
+        Call::StopPreview(id, stop) => Reply::StopFiles(
+            client
+                .safety_stop_files(&id, &stop, 0, Call::PREVIEW, StopSort::Name)
+                .await?,
+        ),
+        Call::StopFiles(id, stop, sort, cursor) => {
+            let offset = match cursor {
+                Cursor::Offset(rows) => rows,
+                _ => 0,
+            };
+            Reply::StopFiles(
+                client
+                    .safety_stop_files(&id, &stop, offset, PAGE, sort)
+                    .await?,
+            )
+        }
+        Call::AnswerStop(id, stop, choice) => {
+            Reply::StopAnswer(client.resolve_safety_stop(&id, &stop, choice).await?)
+        }
+        call => ask_documents(client, call).await?,
+    })
+}
+
+/// The calls about the documents of a Google account that have a link here.
+async fn ask_documents(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    Ok(match call {
+        Call::IssueIds(id, group, section, after) => Reply::IssueItems(
+            client
+                .sync_issue_items(&id, group, section, after.as_deref(), PAGE_MAX)
+                .await?,
+        ),
+        Call::AnswerLinks(id, answer, items) => Reply::Taken(
+            client
+                .answer_deleted_links(&id, &texts(&items), answer)
+                .await?,
+        ),
+        Call::RestoreDocuments(id, items) => {
+            Reply::Taken(client.restore_documents(&id, &texts(&items)).await?)
+        }
+        Call::WebPage(id, item) => {
+            let address = client.web_page(&id, item.as_deref()).await?;
+            let checked = if item.is_some() {
+                GoogleAddress::of_item(&address)
+            } else {
+                GoogleAddress::of_trash(&address)
+            };
+            Reply::GooglePage(checked.ok_or_else(|| {
+                warn!("the daemon's address of a page of Google Drive is not used");
+                Error::Call(zbus::Error::InvalidReply)
+            })?)
+        }
+        call => ask_conflicts(client, call).await?,
+    })
+}
+
+/// The calls about files that changed in two places.
+async fn ask_conflicts(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    Ok(match call {
+        Call::Conflicts(id, cursor) => {
+            let before = match cursor {
+                Cursor::Before(conflict) => Some(conflict),
+                _ => None,
+            };
+            Reply::Conflicts(client.conflicts(&id, before, PAGE).await?)
+        }
+        Call::ConflictIds(id, before) => {
+            Reply::Conflicts(client.conflicts(&id, Some(before), PAGE_MAX).await?)
+        }
+        Call::Decide(id, decided) => Reply::Decided(match decided.decision {
+            Decision::Keep {
+                conflict,
+                generation,
+                keep,
+            } => {
+                let shown = (conflict, generation.as_str());
+                client
+                    .keep_conflict_version(&id, shown, keep, Call::GRACE)
+                    .await?
+            }
+            Decision::Both(conflict) => client.review_conflict(&id, conflict, Call::GRACE).await?,
+            Decision::All(ids) => client.review_conflicts(&id, &ids, Call::GRACE).await?,
+        }),
+        call => ask_daemon(client, call).await?,
+    })
+}
+
+/// The calls about Asya Drive itself, and the network an account syncs on.
+async fn ask_daemon(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    Ok(match call {
+        Call::Settings => Reply::Settings(client.settings().await?),
+        Call::SetLogin(on) => Reply::Login(client.set_start_at_login(on).await?),
+        Call::SetTray(shown) => {
+            client.set_show_tray(shown).await?;
+            Reply::Done
+        }
+        Call::SetMetered(on) => {
+            client.set_pause_on_metered(on).await?;
+            Reply::Done
+        }
+        Call::SetAppearance(appearance) => {
+            client.set_appearance(appearance).await?;
+            Reply::Done
+        }
+        Call::TakePage => Reply::Page(client.take_requested_page().await?),
+        Call::PrepareDiagnostics(names) => {
+            Reply::Diagnostics(Box::new(client.prepare_diagnostics(names).await?))
+        }
+        Call::SaveDiagnostics(id, file) => {
+            client.save_diagnostics(&id, file.file.file()).await?;
+            Reply::Done
+        }
+        Call::Quit => {
+            client.quit().await?;
+            Reply::Done
+        }
+        Call::SyncAnyway(id) => {
+            client.sync_anyway(&id).await?;
+            Reply::Done
+        }
+        call => ask_google(client, call).await?,
+    })
+}
+
+/// The calls about what accounts can be added of, and a Google account's client.
+async fn ask_google(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    Ok(match call {
+        Call::Providers => Reply::Providers(client.providers().await?),
+        Call::ReadClientFile(file) => {
+            Reply::Client(Box::new(client.read_client_file(file.file()).await?))
+        }
+        Call::CheckClient(id, secret) => {
+            Reply::ClientChecked(client.check_client(&id, secret.file()).await?)
+        }
+        Call::UseClientOf(id) => Reply::Client(Box::new(client.use_client_of(&id).await?)),
+        Call::DropClient(draft) => {
+            client.drop_client(&draft).await?;
+            Reply::Done
+        }
+        Call::BeginWithClient(draft) => Reply::Started(
+            client
+                .begin_sign_in_with_client(PROVIDER_GOOGLE, &draft)
+                .await?,
+        ),
+        Call::SetClient(id, draft) => Reply::Started(client.set_client(&id, &draft).await?),
+        Call::GooglePage(id, draft, page, _) => {
+            let address = client
+                .google_page(id.as_deref(), draft.as_deref(), page)
+                .await?;
+            Reply::GooglePage(GoogleAddress::of(page, &address).ok_or_else(|| {
+                warn!(
+                    ?page,
+                    "the daemon's address of a page of Google's is not used"
+                );
+                Error::Call(zbus::Error::InvalidReply)
+            })?)
+        }
+        // Every other call is taken by the functions before.
+        _ => Reply::Done,
     })
 }
 
@@ -556,6 +1016,70 @@ fn member(call: &Call) -> &'static str {
         Call::SignOut(..) => "SignOut",
         Call::CancelSignOut(_) => "CancelSignOut",
         Call::Report(_) => "ReportView",
+        Call::ProposedFolder(_) => "ProposedSyncRoot",
+        Call::CheckFolder(..) | Call::CheckForDrive(..) => "CheckSyncRoot",
+        Call::AdoptIn(..) => "AdoptDriveInFolder",
+        Call::SyncBothWays(_) => "SyncBothWays",
+        Call::FinishSetup(..) => "FinishSetup",
+        Call::Tree(_) => "FolderTreeStatus",
+        Call::LocateFolder(..) | Call::CountFolder(..) => "LocateSyncRoot",
+        Call::UseFolder(..) => "UseSyncRoot",
+        Call::DownloadAgain(_) => "DownloadAgain",
+        Call::GoOnWithFolder(..) => "ContinueWithFolder",
+        Call::Level(_, ask) if ask.others => "ListRemoteOthers",
+        Call::Level(..) => "ListRemoteFolders",
+        Call::Selection(_) => "Selection",
+        Call::Summary(_) => "FolderTreeSummary",
+        Call::Weigh(..) => "PreviewSelection",
+        Call::Apply(..) => "ApplySelection",
+        Call::Change(_, ChangeStep::Hold) => "HoldPendingChange",
+        Call::Change(_, ChangeStep::Release) => "ReleasePendingChange",
+        Call::Change(_, ChangeStep::Commit) => "CommitPendingChange",
+        Call::Change(_, ChangeStep::Cancel) => "CancelPendingChange",
+        Call::PrepareAdopt(_) => "PrepareAdoptDrive",
+        Call::AdoptDrive(..) => "AdoptReplacedDrive",
+        Call::Folder(_) => "SyncRootStatus",
+        Call::Progress(_) => "SyncProgress",
+        Call::Activity(_) | Call::Entries(..) => "Activity",
+        Call::OpenFolder(_) => "OpenSyncRoot",
+        Call::ShowFile(..) => "ShowInFolder",
+        Call::Pause(_) => "Pause",
+        Call::Resume(_) => "Resume",
+        Call::Issues(_) => "SyncIssues",
+        Call::IssueItems(..) | Call::IssueIds(..) => "SyncIssueItems",
+        Call::RetryIssues(..) => "RetrySyncIssues",
+        Call::DismissIssues(..) => "DismissSyncIssues",
+        Call::DismissNotices(..) => "DismissNotices",
+        Call::AnswerLinks(..) => "AnswerDeletedLinks",
+        Call::RestoreDocuments(..) => "RestoreDocuments",
+        Call::WebPage(..) => "WebPage",
+        Call::Conflicts(..) | Call::ConflictIds(..) => "Conflicts",
+        Call::Decide(_, decided) => match decided.decision {
+            Decision::Keep { .. } => "KeepConflictVersion",
+            Decision::Both(_) => "ReviewConflict",
+            Decision::All(_) => "ReviewConflicts",
+        },
+        Call::Stops(_) => "SafetyStops",
+        Call::StopPreview(..) | Call::StopFiles(..) => "SafetyStopFiles",
+        Call::AnswerStop(..) => "ResolveSafetyStop",
+        Call::SyncAnyway(_) => "SyncAnyway",
+        Call::Settings => "Settings",
+        Call::SetLogin(_) => "SetStartAtLogin",
+        Call::SetTray(_) => "SetShowTray",
+        Call::SetMetered(_) => "SetPauseOnMetered",
+        Call::SetAppearance(_) => "SetAppearance",
+        Call::TakePage => "TakeRequestedPage",
+        Call::Providers => "Providers",
+        Call::ReadClientFile(_) => "ReadClientFile",
+        Call::CheckClient(..) => "CheckClient",
+        Call::UseClientOf(_) => "UseClientOf",
+        Call::DropClient(_) => "DropClient",
+        Call::BeginWithClient(_) => "BeginSignInWithClient",
+        Call::SetClient(..) => "SetClient",
+        Call::GooglePage(..) => "GooglePage",
+        Call::PrepareDiagnostics(_) => "PrepareDiagnostics",
+        Call::SaveDiagnostics(..) => "SaveDiagnostics",
+        Call::Quit => "Quit",
     }
 }
 
@@ -571,8 +1095,42 @@ fn input_kind(input: &Input) -> &'static str {
         Input::SignIn(..) => "sign-in step",
         Input::SignOut(..) => "sign-out step",
         Input::AddressOpened(..) => "address opened",
-        Input::PageNotOpened(_) => "page not opened",
+        Input::PageNotOpened(_) | Input::GoogleNotOpened(_) => "page not opened",
         Input::Focused(_) => "focus",
+        Input::TreeChanged(_) => "folder tree changed",
+        Input::ChangeFinished(..) => "change finished",
+        Input::ProgressChanged(_) => "progress changed",
+        Input::ActivityChanged(_) => "activity changed",
+        Input::ConflictsChanged(_) => "conflicts changed",
+        Input::IssuesChanged(_) => "issues changed",
+        Input::SettingsChanged => "settings changed",
+        Input::PageRequested => "page requested",
+        Input::Quitting => "quitting",
+        Input::Elapsed(_) => "time passed",
+        Input::FolderChosen(_) => "folder chooser closed",
+        Input::ClientFile(_) => "client file",
+        Input::ReportPlace(..) => "save dialog closed",
+        Input::ReportFile(..) => "report file",
+        Input::ReportShown(..) => "report shown",
         _ => "user",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The row of a folder that is slow says so while the rest of the window can be used.
+    #[test]
+    fn a_folder_has_longer_than_its_row_waits() {
+        let ask = tree::Ask {
+            folder: String::new(),
+            after: None,
+            others: false,
+        };
+        let limits = Limits::default();
+        let level = limit(&Call::Level(String::new(), ask), limits);
+        assert!(level > machine::PATIENCE, "{level:?}");
+        assert_eq!(limit(&Call::Accounts, limits), limits.read);
     }
 }

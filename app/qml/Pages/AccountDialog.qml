@@ -16,32 +16,70 @@ Dialog {
 
     readonly property string kind: shown.kind
     readonly property var signIn: accounts.signIn
+    // "Save diagnostics": the user reads and ticks while it changes.
+    readonly property bool reading: kind === "diagnostics"
     // The client ID dialog asks for the ID: before the sign-in, and while it starts.
     readonly property bool form: kind === "clientId"
         && (signIn.stage === "ready" || signIn.stage === "starting")
-    readonly property bool signingIn: (kind === "signIn" || kind === "clientId") && !form
+    // The dialog that changes a Google client asks for it.
+    readonly property bool clientForm: kind === "googleClient"
+        && shown.primary.action === "saveClient"
+    readonly property bool signingIn: !form && !clientForm
+        && ["signIn", "clientId", "googleClient"].includes(kind)
 
     // Sent with every announcement, as it is made.
     signal announced(string text)
 
     visible: wanted.kind !== ""
     title: shown.title
-    sheetWidth: kind === "signIn" || kind === "clientId" || kind === "clientIdHelp"
-        ? Theme.dialogWidthWide : Theme.dialogWidth
+    sheetWidth: {
+        switch (kind) {
+        case "longerWay":
+        case "diagnostics": return Theme.dialogWidthLarge
+        case "signIn":
+        case "clientId":
+        case "clientIdHelp":
+        case "googleClient":
+        case "googleHelp": return Theme.dialogWidthWide
+        default: return Theme.dialogWidth
+        }
+    }
+
+    // A question about a folder that has just come, perhaps in the place of another: for a moment
+    // it takes no answer, which was meant for what stood there before.
+    readonly property int question: shown.question
+    readonly property bool guarded: guard.running
+    onQuestionChanged: if (question > 0) guard.restart()
+
+    Timer {
+        id: guard
+
+        interval: Theme.keyGuard
+    }
 
     // The action of the dialog.
     function accept() {
-        if (!primary.visible || !primary.enabled || shown.primary.busy)
+        if (guarded || !primary.visible || !primary.enabled || shown.primary.busy)
             return
         if (form)
             accounts.saveClientId(field.text)
+        else if (clientForm)
+            saveClient()
+        else if (shown.primary.action === "confirmFolder")
+            accounts.answerFolder(question)
         else
             accounts.act(shown.primary.action)
     }
 
+    // What was typed last goes first.
+    function saveClient() {
+        clientFields.item?.send()
+        accounts.act("saveClient")
+    }
+
     onCancelRequested: accounts.act("closeDialog")
     // Enter confirms, but nothing that removes something (DESIGN §12.14).
-    onAccepting: if (!shown.danger) accept()
+    onAccepting: if (!shown.danger && !shown.careful) accept()
 
     // Where the focus goes as it opens and when its state changes.
     function land() {
@@ -50,9 +88,12 @@ Dialog {
         let target = null
         if (form)
             target = field.input
+        else if (clientForm)
+            target = accounts.google.clientId !== "" ? clientFields.item?.secretInput
+                                                     : clientFile.chooseButton
         else if (signingIn && signIn.addressFirst)
             target = body.copyButton
-        else if (primary.visible && !shown.danger)
+        else if (primary.visible && !shown.danger && !shown.careful)
             target = primary
         else if (cancel.visible && cancel.enabled)
             target = cancel
@@ -62,8 +103,11 @@ Dialog {
     // The words of the state it is in: said when they change, with the focus on its control.
     readonly property string words: signingIn
         ? title + ". " + signIn.title + ". " + signIn.body
-        : title + ". " + shown.body
+        : [title + ".", reading ? shown.diagnostics.spoken : shown.body, shown.trouble]
+            .filter(part => part).join(" ")
     property string said
+    // The dialog the focus was placed in last.
+    property string landedIn
     onWordsChanged: Qt.callLater(dialog.follow)
     onVisibleChanged: {
         if (visible) {
@@ -71,16 +115,21 @@ Dialog {
             field.error = accounts.clientIdProblem(field.text)
         } else {
             said = ""
+            landedIn = ""
         }
     }
     onOpened: Qt.callLater(dialog.follow)
     onFormChanged: Qt.callLater(dialog.land)
+    onClientFormChanged: Qt.callLater(dialog.land)
 
     function follow() {
         if (!opened || wanted.kind === "" || words === said)
             return
         said = words
-        land()
+        // Where the user reads or ticks the box, the focus stays.
+        if (!reading || landedIn !== kind)
+            land()
+        landedIn = kind
         heard.Accessible.announce(words)
         announced(words)
     }
@@ -110,7 +159,7 @@ Dialog {
             enabled: !dialog.shown.cancel.busy
             keysHeld: dialog.keysHeld
             text: dialog.shown.cancel.text
-            Accessible.description: note.text
+            Accessible.description: note.words
             onClicked: dialog.accounts.act("closeDialog")
         },
         ActionButton {
@@ -127,8 +176,9 @@ Dialog {
             objectName: "dialogPrimary"
             variant: dialog.shown.danger ? Button.Secondary : Button.Primary
             danger: dialog.shown.danger
-            keysHeld: dialog.keysHeld
-            enabled: !dialog.form || (field.error === "" && field.text.trim() !== "")
+            keysHeld: dialog.keysHeld || dialog.guarded
+            enabled: dialog.reading ? !dialog.shown.diagnostics.preparing
+                : !dialog.form || (field.error === "" && field.text.trim() !== "")
             spec: dialog.shown.primary
             onRequested: dialog.accept()
         }
@@ -140,7 +190,7 @@ Dialog {
         objectName: "dialogBody"
         Layout.fillWidth: true
         visible: text !== "" && !dialog.signingIn
-        text: dialog.shown.body
+        words: dialog.shown.body
         color: Theme.textSoft
         wrapMode: Text.Wrap
     }
@@ -150,6 +200,13 @@ Dialog {
         Accessible.ignored: false
         Accessible.role: Accessible.Indicator
         Accessible.name: dialog.shown.spinner
+    }
+
+    CommandBox {
+        Layout.fillWidth: true
+        visible: command !== ""
+        command: dialog.shown.command
+        onCopyRequested: dialog.accounts.act("copyCommand")
     }
 
     EntraSettings {
@@ -181,16 +238,138 @@ Dialog {
         }
     }
 
+    ClientFile {
+        id: clientFile
+
+        Layout.fillWidth: true
+        visible: dialog.clientForm
+        enabled: !dialog.shown.primary.busy
+        accounts: dialog.accounts
+        onAnnounced: text => dialog.announced(text)
+    }
+
+    // Gone with the form, and the secret with it.
+    Loader {
+        id: clientFields
+
+        objectName: "clientFields"
+        Layout.fillWidth: true
+        active: dialog.clientForm && dialog.wanted.kind !== ""
+        visible: active
+        enabled: !dialog.shown.primary.busy
+        sourceComponent: ClientFields {
+            accounts: dialog.accounts
+            onAccepted: dialog.accept()
+        }
+    }
+
+    // The report, and whether names go into it. It is gone once the dialog has faded out, and with it
+    // which files were open.
+    Loader {
+        objectName: "diagnostics"
+        Layout.fillWidth: true
+        active: dialog.reading && dialog.visible
+        visible: active
+        sourceComponent: DiagnosticsContent {
+            accounts: dialog.accounts
+            report: dialog.shown.diagnostics
+        }
+    }
+
+    Label {
+        id: trouble
+
+        // It stands under what may be a long text.
+        onTextChanged: {
+            if (dialog.reading && trouble.text !== "")
+                dialog.bringIntoView(trouble)
+        }
+        objectName: "dialogTrouble"
+        Layout.fillWidth: true
+        visible: text !== "" && !dialog.signingIn
+        words: dialog.shown.trouble
+        color: Theme.danger
+        wrapMode: Text.Wrap
+    }
+
+    // How to make a client, to read (DESIGN §18.7).
+    Loader {
+        Layout.fillWidth: true
+        active: dialog.kind === "googleHelp"
+        visible: active
+        sourceComponent: ColumnLayout {
+            spacing: Theme.space3
+
+            TaskCard {
+                objectName: "help1"
+                Layout.fillWidth: true
+                number: 1
+                heading: "Make your client"
+                words: "Choose the application type \"Desktop app\", accept the terms and select "
+                       + "Continue."
+
+                PageButtons {
+                    Layout.fillWidth: true
+                    accounts: dialog.accounts
+                    page: "NewClient"
+                    purpose: "Make your client"
+                }
+            }
+
+            TaskCard {
+                objectName: "help2"
+                Layout.fillWidth: true
+                number: 2
+                heading: "Give it to Asya Drive"
+                words: "Google then shows \"OAuth client created\". Select Download JSON there, and "
+                       + "choose the file with Change… in Settings. Google shows the secret only "
+                       + "this once."
+            }
+
+            TaskCard {
+                objectName: "help3"
+                Layout.fillWidth: true
+                number: 3
+                heading: "Switch on the Google Drive API"
+                words: "Google keeps it off until you do. Check that the page shows the project of "
+                       + "the client, then select Enable."
+
+                PageButtons {
+                    Layout.fillWidth: true
+                    accounts: dialog.accounts
+                    page: "EnableApi"
+                    purpose: "Switch on the Google Drive API"
+                }
+            }
+        }
+    }
+
+    Loader {
+        Layout.fillWidth: true
+        active: dialog.kind === "longerWay"
+        visible: active
+        sourceComponent: LongerWayList {
+            accounts: dialog.accounts
+        }
+    }
+
     Label {
         id: note
 
         objectName: "dialogNote"
         Layout.fillWidth: true
         visible: text !== ""
-        text: dialog.signingIn ? "" : dialog.shown.note
+        words: dialog.signingIn ? "" : dialog.shown.note
         textStyle: Theme.Caption
         color: Theme.muted
         wrapMode: Text.Wrap
+    }
+
+    LinkButton {
+        objectName: "dialogConnections"
+        visible: dialog.shown.connections
+        text: "Google's page of connected apps"
+        onClicked: dialog.accounts.act("openGoogleConnections")
     }
 
     SignInContent {

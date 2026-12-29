@@ -17,10 +17,15 @@ T.Button {
     property int variant: Button.Secondary
     // Work started by this button is under way: a spinner shows beside the text.
     property bool busy: false
+    // What a screen reader says besides the words; while it is busy, after "Working".
+    property string description
     // What it does removes something: `danger` text (DESIGN §12.3).
     property bool danger: false
     // Keys do not press it for now (DESIGN §12.14).
     property bool keysHeld: false
+    // A key presses it, not a pointer or a screen reader: it is the one the user went to, wherever it
+    // has moved since.
+    property bool keyed: false
 
     readonly property color textColour: {
         if (danger)
@@ -51,6 +56,15 @@ T.Button {
     focusPolicy: Qt.StrongFocus
     opacity: enabled ? 1 : Theme.disabledOpacity
 
+    onPressedChanged: if (!pressed) Qt.callLater(control.letGo)
+    onActiveFocusChanged: if (!activeFocus) keyed = false
+
+    // After `clicked`, which follows the release.
+    function letGo() {
+        if (!pressed)
+            keyed = false
+    }
+
     Keys.onPressed: event => {
         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
         if (!enter && event.key !== Qt.Key_Space) {
@@ -59,10 +73,14 @@ T.Button {
             event.accepted = true
         } else if (enter) {
             event.accepted = true
-            if (!event.isAutoRepeat)
+            if (!event.isAutoRepeat) {
+                keyed = true
                 clicked()
+                keyed = false
+            }
         } else {
             // T.Button presses on Space itself.
+            keyed = true
             event.accepted = false
         }
     }
@@ -135,5 +153,6 @@ T.Button {
     // T.Button already answers the press action, and only when enabled.
     Accessible.role: Accessible.Button
     Accessible.name: text
-    Accessible.description: busy ? "Working" : ""
+    Accessible.description: [busy ? "Working" : "", description]
+        .filter(text => text !== "").join(". ")
 }

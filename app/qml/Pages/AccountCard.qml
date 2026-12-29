@@ -1,4 +1,5 @@
-// One account in Settings (DESIGN §9.4): its name, storage, client ID and **Sign out**.
+// One account in Settings (DESIGN §9.4): its name, folder, storage, trash, client ID and **Sign
+// out**.
 import QtQuick
 import QtQuick.Layouts
 import io.github.dogusp.AsyaDrive
@@ -18,6 +19,16 @@ Item {
     // Its name once everything sent is done.
     required property string givenName
     required property string nameError
+    // The path of its folder; empty without one.
+    required property string folderPath
+    // How much of its files is in the trash; empty where that is little.
+    required property string trashed
+    // What the trash of this computer is called for it.
+    required property string trashName
+    // Its client ID can be shown and changed.
+    required property bool changesClient
+    // It is a client of the user's own at Google.
+    required property bool googleClient
 
     // Tab (1) or Shift+Tab (-1) went past the card's last or first control.
     signal passed(int step)
@@ -74,7 +85,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 visible: text !== ""
-                text: row.description
+                words: row.description
                 textStyle: Theme.Caption
                 color: Theme.muted
                 wrapMode: Text.Wrap
@@ -151,13 +162,42 @@ Item {
                 TextField {
                     id: nameField
 
+                    // The text is the user's: the account is not called that yet.
+                    property bool changed: false
+
+                    // The daemon's name wins, but never over what the user typed.
+                    function follow() {
+                        const typed = text.trim()
+                        if (changed && (typed !== card.name || typed !== card.givenName))
+                            return
+                        if (text !== card.givenName) {
+                            const all = text !== "" && input.selectedText === text
+                            text = card.givenName
+                            if (all)
+                                selectAll()
+                        }
+                        // Nothing of the user's is left to save.
+                        if (changed)
+                            card.accounts.typeName(card.accountId, text)
+                        changed = false
+                    }
+
                     objectName: "name"
                     Layout.fillWidth: true
                     name: "Name"
                     error: card.nameError
                     Accessible.description: "Shown in the sidebar."
-                    onEdited: text => card.accounts.typeName(card.accountId, text)
-                    onCommitted: text => card.accounts.rename(card.accountId, text)
+                    onEdited: text => {
+                        changed = text !== card.givenName
+                        card.accounts.typeName(card.accountId, text)
+                    }
+                    // Also when the focus only passes by: nothing was typed, nothing is renamed.
+                    onCommitted: text => {
+                        if (!changed && card.nameError === "")
+                            return
+                        card.accounts.rename(card.accountId, text)
+                        follow()
+                    }
 
                     // Esc gives up the change; without one it goes back, as everywhere.
                     Keys.onShortcutOverride: event => {
@@ -168,6 +208,7 @@ Item {
                         event.accepted = nameField.text !== card.givenName
                         if (event.accepted) {
                             nameField.text = card.givenName
+                            nameField.changed = false
                             card.accounts.typeName(card.accountId, card.givenName)
                             nameField.selectAll()
                             if (card.nameError !== "")
@@ -176,21 +217,62 @@ Item {
                     }
                     Keys.onBacktabPressed: card.passed(-1)
 
-                    Component.onCompleted: text = card.name
+                    Component.onCompleted: text = card.givenName
 
                     Connections {
                         target: card
 
-                        // The daemon's name wins, but never over text being typed.
                         function onNameChanged() {
-                            if (!nameField.input.activeFocus || nameField.text.trim() === card.name)
-                                nameField.text = card.name
+                            nameField.follow()
+                        }
+
+                        function onGivenNameChanged() {
+                            nameField.follow()
                         }
                     }
                 }
             }
 
             Divider {}
+
+            SettingsRow {
+                visible: card.folderPath !== ""
+                label: "Folder"
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space2
+
+                    Label {
+                        objectName: "cardFolder"
+                        Layout.fillWidth: true
+                        text: card.folderPath
+                        wrapMode: Text.WrapAnywhere
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2
+
+                        Button {
+                            objectName: "cardOpenFolder"
+                            text: "Open"
+                            Accessible.name: "Open the folder"
+                            onClicked: card.accounts.openFolder(card.accountId)
+                        }
+
+                        Button {
+                            objectName: "cardChooseFolders"
+                            text: "Choose folders"
+                            onClicked: card.accounts.chooseFolders(card.accountId)
+                        }
+                    }
+                }
+            }
+
+            Divider {
+                visible: card.folderPath !== ""
+            }
 
             SettingsRow {
                 label: "Storage"
@@ -204,43 +286,94 @@ Item {
                 }
             }
 
+            Divider {
+                visible: card.trashed !== ""
+            }
+
+            SettingsRow {
+                visible: card.trashed !== ""
+                label: "In " + card.trashName
+                description: "Older versions and removed files Asya Drive put there. Asya Drive "
+                             + "never empties " + card.trashName + "; emptying it frees the space."
+
+                Label {
+                    objectName: "cardTrashed"
+                    Layout.fillWidth: true
+                    text: card.trashed
+                    wrapMode: Text.Wrap
+                }
+            }
+
             Divider {}
 
             Expander {
                 id: advanced
 
                 objectName: "cardAdvanced"
+                visible: card.changesClient
                 Layout.margins: Theme.space2
                 text: "Advanced"
+                opens: clientRow
             }
 
             SettingsRow {
-                visible: advanced.expanded
+                id: clientRow
+
+                visible: card.changesClient && advanced.expanded
                 Layout.topMargin: 0
-                label: "Client ID"
+                label: card.googleClient ? "Google client" : "Client ID"
 
-                RowLayout {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space3
+                    spacing: Theme.space1
 
-                    Label {
-                        objectName: "cardClientId"
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: card.clientId
-                        wrapMode: Text.WrapAnywhere
+                        spacing: Theme.space3
+
+                        Label {
+                            id: clientId
+
+                            objectName: "cardClientId"
+                            Layout.fillWidth: true
+                            text: card.clientId
+                            // Google's is long; its start and its end tell which it is.
+                            wrapMode: card.googleClient ? Text.NoWrap : Text.WrapAnywhere
+                            elide: card.googleClient ? Text.ElideMiddle : Text.ElideNone
+
+                            HoverHandler {
+                                id: clientHover
+                            }
+
+                            ToolTip {
+                                text: card.clientId
+                                visible: clientId.truncated && clientHover.hovered
+                            }
+                        }
+
+                        Button {
+                            objectName: "changeClientId"
+                            // A client that can't be read is one to give again.
+                            enabled: card.clientId !== "" || card.googleClient
+                            text: "Change…"
+                            Accessible.name: card.googleClient ? "Change the Google client"
+                                                               : "Change client ID"
+                            onClicked: card.accounts.changeClientId(card.accountId)
+                        }
                     }
 
-                    Button {
-                        objectName: "changeClientId"
-                        enabled: card.clientId !== ""
-                        text: "Change…"
-                        Accessible.name: "Change client ID"
-                        onClicked: card.accounts.changeClientId(card.accountId)
+                    LinkButton {
+                        objectName: "clientHelp"
+                        visible: card.googleClient
+                        text: "How to make one"
+                        onClicked: card.accounts.clientHelp(card.accountId)
                     }
                 }
             }
 
-            Divider {}
+            Divider {
+                visible: card.changesClient
+            }
 
             Button {
                 id: signOut

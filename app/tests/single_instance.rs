@@ -1,5 +1,6 @@
 //! One window per session (DESIGN §4.1, §15.9), with the real program on a private session
-//! bus, offscreen: the first start holds the application id and serves
+//! bus, on the tests' screen (`support/screen.rs`: hidden, or one nested display on the desktop
+//! for all of them): the first start holds the application id and serves
 //! `org.freedesktop.Application`; a second start hands its launch ids over and exits 0, and
 //! several at once leave exactly one window; an owner of the name that is not this program gets
 //! nothing, and one that does not answer does not keep a start from opening its own window; a
@@ -16,6 +17,8 @@
     reason = "integration tests: a panic is how a test fails"
 )]
 
+#[path = "support/screen.rs"]
+mod screen;
 #[path = "support/stall.rs"]
 mod stall;
 
@@ -58,14 +61,15 @@ struct Window {
     child: Child,
     lines: mpsc::Receiver<String>,
     seen: Vec<String>,
+    /// Its own folders; removed after `drop` has ended the program.
+    _home: screen::Home,
 }
 
 impl Window {
-    /// Starts the window on `bus`, offscreen, with its state in `state` and `environment` added.
+    /// Starts the window on `bus`, with its state in `state` and `environment` added.
     fn start(bus: &TestBus, state: &Path, environment: &[(&str, &str)]) -> Self {
         let mut command: Command = bus.command(env!("CARGO_BIN_EXE_asya-drive"));
         command
-            .env("QT_QPA_PLATFORM", "offscreen")
             .env("XDG_STATE_HOME", state)
             .env("XDG_CACHE_HOME", state.join("cache"))
             // Every `Activate` is logged at debug, the first of a burst also at info.
@@ -81,8 +85,9 @@ impl Window {
         Self::run(command)
     }
 
-    /// Starts `command` and reads its log.
+    /// Starts `command` on the tests' screen and reads its log.
     fn run(mut command: Command) -> Self {
+        let home = screen::place(&mut command, screen::HIDDEN_SIZE);
         let mut child = command.spawn().unwrap();
         RUNNING.lock().unwrap().push(child.id());
         let stderr = child.stderr.take().unwrap();
@@ -98,6 +103,7 @@ impl Window {
             child,
             lines,
             seen: Vec::new(),
+            _home: home,
         }
     }
 
@@ -336,6 +342,8 @@ async fn an_owner_that_is_not_this_program_gets_nothing() {
     let bus = TestBus::builder().start_or_fail();
     let state = tempfile::tempdir().unwrap();
     let (_connection, received) = foreign_window(&bus).await;
+    // Opened before the clock runs: a visible screen takes its own time to start.
+    let _ = screen::shared(screen::HIDDEN_SIZE);
     let started = Instant::now();
     let mut start = Window::start(
         &bus,
@@ -895,7 +903,6 @@ fn without_a_bus_the_window_opens_alone() {
     let missing = state.path().join("no-bus");
     let mut command = Command::new(env!("CARGO_BIN_EXE_asya-drive"));
     command
-        .env("QT_QPA_PLATFORM", "offscreen")
         .env("XDG_STATE_HOME", state.path())
         .env("XDG_CACHE_HOME", state.path().join("cache"))
         .env(
@@ -912,9 +919,9 @@ fn without_a_bus_the_window_opens_alone() {
     window.until("window started");
 }
 
-/// The size the window opens with: the remembered one, shrunk to the offscreen screen
-/// (800×800), never below the minimum; the defaults (820×600, so 800×600) when the file is
-/// broken or a value out of range.
+/// The size the window opens with: the remembered one, shrunk to the tests' screen (800×800,
+/// hidden or visible: `screen::HIDDEN_SIZE`), never below the minimum; the defaults (820×600, so
+/// 800×600) when the file is broken or a value out of range.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_window_opens_with_its_remembered_size_fitted_to_the_screen() {
     let cases = [

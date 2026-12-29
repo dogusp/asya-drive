@@ -1,5 +1,6 @@
 // A quiet button that opens and closes what stands under it (DESIGN §12.16): its chevron turns
-// when it is open. What it opens is the view's: bind it to `expanded`.
+// when it is open. What it opens is the view's: bind it to `expanded`, and name it in `opens`, so
+// that the page brings it into view when the user opens it.
 import QtQuick
 import QtQuick.Templates as T
 import io.github.dogusp.AsyaDrive
@@ -8,6 +9,7 @@ T.AbstractButton {
     id: control
 
     property bool expanded: false
+    property Item opens: null
 
     implicitWidth: implicitContentWidth + leftPadding + rightPadding
     implicitHeight: Math.max(Theme.controlHeight,
@@ -18,7 +20,22 @@ T.AbstractButton {
     bottomPadding: Theme.space2
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
-    onClicked: expanded = !expanded
+    onClicked: {
+        // Asked first: the layout changes with `expanded`.
+        if (!expanded && opens)
+            reveal()
+        expanded = !expanded
+    }
+
+    // What scrolls around it (ScrollArea, Dialog, the cards of Settings) follows.
+    function reveal() {
+        for (let item = parent; item; item = item.parent) {
+            if (item.reveal) {
+                item.reveal(control, opens)
+                return
+            }
+        }
+    }
 
     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }

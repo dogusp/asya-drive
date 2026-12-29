@@ -9,6 +9,7 @@
 
 #include "asya-drive/src/bridge/accounts.cxxqt.h"
 #include "asya-drive/src/bridge/daemon_status.cxxqt.h"
+#include "asya-drive/src/bridge/row_list.cxxqt.h"
 
 namespace asya_drive {
 
@@ -17,6 +18,9 @@ std::unique_ptr<::DaemonStatus> new_daemon_status();
 
 // A new `Accounts`, with no parent.
 std::unique_ptr<::Accounts> new_accounts();
+
+// A new `RowList`, with no parent.
+std::unique_ptr<::RowList> new_row_list();
 
 // Delivers the events posted to the current thread, `qt_thread().queue` calls included.
 void process_events();

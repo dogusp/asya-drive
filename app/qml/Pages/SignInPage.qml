@@ -9,6 +9,9 @@ FocusScope {
 
     required property QtObject accounts
     readonly property var signIn: accounts.signIn
+    // How much of the page a toast covers, above the bar at the bottom.
+    property real covered: 0
+    readonly property alias bottomBar: bar
 
     Accessible.role: Accessible.Pane
     Accessible.name: signIn.title
@@ -41,7 +44,7 @@ FocusScope {
     // from a field being typed in.
     function takeFocus() {
         landLater = accounts.dialog.kind !== ""
-        if (!landLater && !field.input.activeFocus && !cancelSetup.activeFocus)
+        if (!landLater && !field.input.activeFocus && !bar.cancelButton.activeFocus)
             page.land(Qt.OtherFocusReason)
     }
 
@@ -58,7 +61,7 @@ FocusScope {
                 return true
             }
         }
-        cancelSetup.forceActiveFocus(reason)
+        bar.cancelButton.forceActiveFocus(reason)
         return true
     }
 
@@ -76,6 +79,7 @@ FocusScope {
         anchors.bottom: bar.top
         columnWidth: Theme.flowWidth
         paddingTop: Theme.flowTopOffset
+        covered: page.covered
 
         SignInContent {
             id: content
@@ -97,6 +101,7 @@ FocusScope {
 
                 objectName: "advanced"
                 text: "Advanced"
+                opens: ownId
                 expanded: page.signIn.advancedOpen
 
                 // It opens by itself on the errors a client ID of one's own can fix.
@@ -111,6 +116,8 @@ FocusScope {
             }
 
             ColumnLayout {
+                id: ownId
+
                 Layout.fillWidth: true
                 visible: expander.expanded
                 spacing: Theme.space2
@@ -153,30 +160,19 @@ FocusScope {
         }
     }
 
-    Rectangle {
+    FlowBar {
         id: bar
 
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: cancelSetup.height + 2 * Theme.space4
-        color: Theme.surface
+        onRequested: action => page.accounts.act(action)
 
-        Rectangle {
-            width: parent.width
-            height: Theme.lineWidth
-            color: Theme.line
-        }
-
-        Button {
-            id: cancelSetup
-
-            objectName: "cancelSetup"
-            x: Theme.space6
-            anchors.verticalCenter: parent.verticalCenter
-            variant: Button.Quiet
-            text: "Cancel setup"
-            onClicked: page.accounts.act("cancelSetup")
+        // To the choice of the service, where there is one.
+        ActionButton {
+            objectName: "flowBack"
+            spec: page.signIn.back
+            onRequested: action => page.accounts.act(action)
         }
     }
 }

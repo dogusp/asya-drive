@@ -10,11 +10,9 @@ StatusPage {
 
     picture: Qt.resolvedUrl("../../resources/images/app-icon.png")
     title: "Welcome to Asya Drive"
-    body: "Asya Drive keeps a folder on this computer in step with your OneDrive. It works quietly "
-          + "in the background. Anything Asya Drive removes goes to the trash or the recycle bin "
-          + "first."
-    // Until syncing exists (DESIGN §15.10).
-    detail: "This early version signs in and shows your storage. It doesn't sync files yet."
+    body: "Asya Drive keeps a folder on this computer in step with your " + accounts.services.names
+          + ". It works quietly in the background. Anything Asya Drive removes goes to the trash or "
+          + "the recycle bin first."
 
     // Gives the keyboard focus to the page's first control.
     function land(reason) {

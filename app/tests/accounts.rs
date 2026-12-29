@@ -12,6 +12,7 @@ mod support;
 
 use std::{
     collections::HashMap,
+    os::fd::AsRawFd as _,
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -21,14 +22,19 @@ use asya_drive::{
     accounts::{
         self, Limits, Report,
         format::{Clock, LocalTime},
-        machine::Input,
-        view::{Action, DialogKind, Screen, SignInStage, View},
+        machine::{ClientFile, Input},
+        sealed::Sealed,
+        tree::Mark,
+        view::{Action, DialogKind, Look, RowKind, Screen, SignInStage, Switch, View, tabs},
+        words::google::TypedId,
     },
+    appearance::Choice,
     connection::{Bus, Link as Connection, Phase, Sessions, Status, Timeouts},
 };
+use asya_drive_ipc::types::GooglePage;
 use asya_drive_test_bus::TestBus;
 use support::{
-    fake_accounts::{self, BUILT_IN, SECRET_STATE, Served},
+    fake_accounts::{self, BUILT_IN, GOOGLE_CLIENT, SECRET_STATE, Served},
     systemd::Systemd,
 };
 use tokio::sync::{mpsc, watch};
@@ -115,7 +121,10 @@ impl Window {
             sessions.subscribe(),
             Arc::new(Noon),
             limits,
-            remembered,
+            accounts::Remembered {
+                account: remembered,
+                ..accounts::Remembered::default()
+            },
             move |report| {
                 let _ = sender.send(report);
             },
@@ -216,6 +225,7 @@ async fn asked(daemon: &Served, what: &str, wanted: impl Fn(&str) -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines, reason = "one account's life, step after step")]
 async fn a_first_account_is_added_signed_in_again_renamed_and_signed_out() {
     let bus = TestBus::builder().start_or_fail();
     let systemd = systemd(&bus).await;
@@ -244,27 +254,71 @@ async fn a_first_account_is_added_signed_in_again_renamed_and_signed_out() {
         .await;
     say(&daemon, "sign-in ok");
     let view = window
-        .until("the new account's page", |view| {
-            view.screen == Screen::Account && view.account.ready
+        .until("its folder", |view| {
+            view.screen == Screen::Folder && view.setup.can_start
         })
         .await;
-    assert_eq!(view.account.title, "Not syncing yet");
+    assert!(view.setup.who.starts_with("Signed in as "));
+    assert_eq!(view.setup.path.value, "/srv/example/OneDrive");
     assert_eq!(view.rows.len(), 1);
-    // In order: what was said first is shown first.
     assert_eq!(view.toast.text, "Address copied");
     let shown = Input::ToastShown(view.toast.serial);
     window.accounts.send(shown);
+
+    // The path that is typed is looked at, and starts.
     window
-        .until("whose account it is", |view| {
-            view.toast.text.starts_with("Signed in as ")
+        .accounts
+        .send(Input::TypeFolder("/srv/example/Mine".to_owned()));
+    window
+        .until("that it is looked at", |view| {
+            view.setup.result.look == Look::Checking
         })
         .await;
+    window
+        .until("the typed folder", |view| view.setup.can_start)
+        .await;
+    asked(&daemon, "about the typed folder", |call| {
+        call.starts_with("CheckSyncRoot(") && call.ends_with(", /srv/example/Mine)")
+    })
+    .await;
+    window.act(Action::ToFolders);
+    let view = window
+        .until("the folders, with what they come to", |view| {
+            view.screen == Screen::Choose
+                && view.choose.can_apply
+                && view.choose.summary.text.starts_with("Downloads ")
+                && view.list_rows.len() == 4
+        })
+        .await;
+    assert_eq!(view.choose.step, "Step 3 of 3");
+    window
+        .accounts
+        .send(Input::TurnRow("folder photos".to_owned()));
+    window
+        .until("the box without its mark", |view| {
+            unchecked(view, "folder photos")
+        })
+        .await;
+    window.act(Action::StartSyncing);
+    asked(&daemon, "to sync without the photos", |call| {
+        call.starts_with("FinishSetup(") && call.ends_with(", photos)")
+    })
+    .await;
+    let view = window
+        .until("the account that syncs", |view| {
+            view.screen == Screen::Account
+                && view.account.title == "Up to date"
+                && !view.folder.path.is_empty()
+        })
+        .await;
+    assert!(view.toast.text.contains("/srv/example/Mine"));
+    assert_eq!(view.folder.path, "/srv/example/OneDrive");
 
     // Microsoft ends the sign-in; the page follows by itself, and signing in again mends it.
     say(&daemon, "state 1 signed_out ended");
     window
         .until("signed out", |view| {
-            view.account.title == "You're signed out" && !view.account.details.is_empty()
+            view.account.title == "Sign in to keep syncing" && !view.account.details.is_empty()
         })
         .await;
     say(&daemon, "sign-in waiting");
@@ -277,7 +331,7 @@ async fn a_first_account_is_added_signed_in_again_renamed_and_signed_out() {
     say(&daemon, "sign-in ok");
     window
         .until("signed in again", |view| {
-            view.dialog.kind == DialogKind::None && view.account.title == "Not syncing yet"
+            view.dialog.kind == DialogKind::None && view.account.title == "Up to date"
         })
         .await;
 
@@ -291,6 +345,7 @@ async fn a_first_account_is_added_signed_in_again_renamed_and_signed_out() {
 
     // Signing out, in Settings, waits for the keyring, then the account leaves.
     window.act(Action::OpenSettings);
+    window.accounts.send(Input::Tab(tabs::ACCOUNTS));
     window
         .until("Settings", |view| view.screen == Screen::Settings)
         .await;
@@ -319,6 +374,610 @@ async fn a_first_account_is_added_signed_in_again_renamed_and_signed_out() {
             *report == Report::Remember(None)
         })
         .await;
+}
+
+fn unchecked(view: &View, key: &str) -> bool {
+    view.list_rows
+        .iter()
+        .any(|row| row.key == key && row.tree.mark == Some(Mark::Unchecked))
+}
+
+/// A window on the folders of an account that syncs, with the photos and the work unchecked.
+async fn choosing(bus: &TestBus, systemd: &Systemd, daemon: &Served) -> Window {
+    say(daemon, "accounts Personal");
+    say(daemon, "folder 1 /srv/example/OneDrive");
+    let mut window = Window::open(bus, systemd, Limits::default(), None);
+    window
+        .until("up to date", |view| view.account.title == "Up to date")
+        .await;
+    window.act(Action::ChooseFolders);
+    window
+        .until("the folders", |view| {
+            view.screen == Screen::Choose && view.list_rows.len() == 4
+        })
+        .await;
+    for key in ["folder photos", "folder work"] {
+        window.accounts.send(Input::TurnRow(key.to_owned()));
+    }
+    window
+        .until("what it removes", |view| {
+            unchecked(view, "folder work")
+                && view.choose.summary.text.starts_with("Removes 2 folders")
+        })
+        .await;
+    window
+}
+
+/// Folders are chosen, taken back, and chosen again; what the daemon tells of it reaches the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn folders_are_chosen_and_the_choice_is_taken_back() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    let mut window = choosing(&bus, &systemd, &daemon).await;
+
+    // The daemon is not sure yet; a moment later it is.
+    say(&daemon, "busy ApplySelection");
+    window.act(Action::ApplyFolders);
+    window
+        .until("that it can be tried again", |view| {
+            view.choose.note_button.action == Some(Action::ApplyFolders)
+        })
+        .await;
+    say(&daemon, "mend ApplySelection");
+    window.act(Action::ApplyFolders);
+    let view = window
+        .until("the toast", |view| {
+            view.screen == Screen::Account && view.toast.stays
+        })
+        .await;
+    assert_eq!(view.toast.text, "Removing 2 folders from this computer");
+    let serial = view.toast.serial;
+    asked(&daemon, "to wait 8 seconds", |call| {
+        call.starts_with("ApplySelection(")
+            && call.contains(", photos work, ")
+            && call.ends_with(", 8)")
+    })
+    .await;
+    window.accounts.send(Input::ToastHeld(serial, true));
+    asked(&daemon, "to hold it", |call| {
+        call.starts_with("HoldPendingChange(")
+    })
+    .await;
+    window.accounts.send(Input::ToastHeld(serial, false));
+    asked(&daemon, "to go on", |call| {
+        call.starts_with("ReleasePendingChange(")
+    })
+    .await;
+    window.act(Action::Undo);
+    let view = window
+        .until("that it was taken back", |view| {
+            view.toast.text == "Nothing was changed."
+        })
+        .await;
+    let shown = Input::ToastShown(view.toast.serial);
+    window.accounts.send(shown);
+
+    window.act(Action::ChooseFolders);
+    window
+        .until("the folders as they were", |view| {
+            view.screen == Screen::Choose
+                && view.list_rows.len() == 4
+                && !unchecked(view, "folder photos")
+        })
+        .await;
+    window
+        .accounts
+        .send(Input::TurnRow("folder photos".to_owned()));
+    window
+        .until("what it removes", |view| {
+            view.choose.summary.text.starts_with("Removes 1 folder ")
+        })
+        .await;
+    window.act(Action::ApplyFolders);
+    window
+        .until("the second toast", |view| view.toast.stays)
+        .await;
+    say(&daemon, "change applied");
+    say(&daemon, "leaving 1 1 paused");
+    window
+        .until("that the folder waits", |view| {
+            view.toast.serial == 0
+                && view.folder.leaving
+                    == "1 folder is waiting to be removed from this computer until you resume."
+        })
+        .await;
+}
+
+/// The user pressed Apply: a window that closes within the 8 seconds has it made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_that_waits_is_made_as_the_window_closes() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    let mut window = choosing(&bus, &systemd, &daemon).await;
+    window.act(Action::ApplyFolders);
+    window.until("the toast", |view| view.toast.stays).await;
+    let Window { accounts, .. } = window;
+    tokio::task::spawn_blocking(move || accounts.finish())
+        .await
+        .unwrap();
+    let calls = daemon.backend.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("CommitPendingChange(")),
+        "{calls:?}"
+    );
+}
+
+/// The signals of syncing reach the page, and what the page asks for reaches the daemon.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_syncs_is_followed_paused_and_shown() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("up to date", |view| view.account.title == "Up to date")
+        .await;
+    say(&daemon, "activity 1 8");
+    let view = window
+        .until("the activity", |view| view.activity.rows.len() == 6)
+        .await
+        .clone();
+    let entry = view.activity.rows[0].id.clone();
+    window
+        .accounts
+        .send(Input::ShowFile(view.account.id, entry));
+    asked(&daemon, "to show the file", |call| {
+        call.starts_with("ShowInFolder(") && call.ends_with("/Notes 8.txt)")
+    })
+    .await;
+
+    say(&daemon, "progress 1 9000 512");
+    say(&daemon, "state 1 syncing");
+    window
+        .until("the transfers", |view| {
+            view.transfers.rows.len() == 3 && view.rows[0].state == "Syncing 9,000 files"
+        })
+        .await;
+    window.act(Action::Pause);
+    window
+        .until("paused", |view| view.account.title == "Paused")
+        .await;
+    window.act(Action::Resume);
+    window
+        .until("going on", |view| view.account.title == "Up to date")
+        .await;
+    say(&daemon, "counts 1 2 0");
+    window
+        .until("the files that do not sync", |view| {
+            view.rows[0].state == "2 files can't sync"
+        })
+        .await;
+
+    say(&daemon, "shows failed");
+    window.act(Action::OpenFolder);
+    window
+        .until("that no file manager opened", |view| {
+            view.toast.button.action == Some(Action::CopyPath)
+        })
+        .await;
+    window.act(Action::CopyPath);
+    window
+        .told("the path", |report| {
+            *report == Report::Copy("/srv/example/OneDrive".to_owned())
+        })
+        .await;
+}
+
+/// The files that do not sync, read on as the reader goes, and what their buttons ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_that_do_not_sync_are_read_page_by_page() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    say(&daemon, "issues 1 refused fix 2000");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the banner", |view| view.banners.rows.len() == 1)
+        .await;
+    window.act(Action::ReviewFiles);
+    let files = |view: &View| {
+        view.list_rows
+            .iter()
+            .filter(|row| row.kind == RowKind::File)
+            .count()
+    };
+    let view = window.until("the first page", |view| files(view) > 0).await;
+    let first = files(view);
+    let group = view.list_rows[1].key.clone();
+    let last = view
+        .list_rows
+        .iter()
+        .rfind(|row| row.kind == RowKind::File)
+        .unwrap()
+        .key
+        .clone();
+    window.accounts.send(Input::RowsSeen(last.clone(), last));
+    window
+        .until("the next page", |view| files(view) > first)
+        .await;
+    window.accounts.send(Input::PressRow(group));
+    asked(&daemon, "to try them again", |call| {
+        call.starts_with("RetrySyncIssues(") && call.ends_with(", Refused)")
+    })
+    .await;
+    say(&daemon, "issues 1 refused fix 0");
+    window
+        .until("nothing left", |view| {
+            view.list.empty_title == "Everything syncs"
+        })
+        .await;
+}
+
+/// Documents whose links were deleted come back or go to the trash, all of them after a question, and one
+/// in the trash is seen in the browser.
+#[tokio::test(flavor = "multi_thread")]
+async fn documents_are_answered_for_and_seen_in_the_browser() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let (_portal, addresses) = portal(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Google_Drive");
+    say(&daemon, "folder 1 /srv/example/Google");
+    say(&daemon, "both-ways 1 on");
+    // More than one call reads.
+    say(&daemon, "issues 1 link_deleted fix 700");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the banner", |view| view.banners.rows.len() == 1)
+        .await;
+    window.act(Action::ReviewFiles);
+    let view = window
+        .until("the documents", |view| {
+            view.list_rows.iter().any(|row| row.kind == RowKind::File)
+        })
+        .await
+        .clone();
+    let group = view.list_rows[1].key.clone();
+    window
+        .accounts
+        .send(Input::PressRow(view.list_rows[2].key.clone()));
+    asked(&daemon, "to bring one back", |call| {
+        call.starts_with("AnswerDeletedLinks(") && call.ends_with(", BringBack, 1)")
+    })
+    .await;
+    window
+        .until("that it does", |view| {
+            view.toast.text == "1 link comes back with the next sync."
+        })
+        .await;
+    window
+        .accounts
+        .send(Input::ActOnRow(group, Action::BinDocuments));
+    window
+        .until("the question", |view| {
+            view.dialog.title == "Move 699 documents to the trash on Google Drive?"
+        })
+        .await;
+    window.act(Action::ConfirmBin);
+    asked(&daemon, "to move the others", |call| {
+        call.starts_with("AnswerDeletedLinks(") && call.ends_with(", Trash, 699)")
+    })
+    .await;
+    window
+        .until("nothing left", |view| {
+            view.list.empty_title == "Everything syncs"
+        })
+        .await;
+
+    say(&daemon, "issues 1 link_in_trash fix 1");
+    let view = window
+        .until("the document in the trash", |view| {
+            view.list_rows.iter().any(|row| row.kind == RowKind::File)
+        })
+        .await
+        .clone();
+    let file = view.list_rows[2].key.clone();
+    window
+        .accounts
+        .send(Input::ActOnRow(file.clone(), Action::SeeOnWeb));
+    window.accounts.send(Input::ActOnRow(
+        view.list_rows[1].key.clone(),
+        Action::SeeWebTrash,
+    ));
+    assert_eq!(
+        opened(&addresses, 2).await,
+        [
+            "https://drive.google.com/drive/trash",
+            "https://drive.google.com/open?id=made-up-00000000",
+        ]
+    );
+    window.accounts.send(Input::PressRow(file));
+    asked(&daemon, "to restore it", |call| {
+        call.starts_with("RestoreDocuments(") && call.ends_with(", 1)")
+    })
+    .await;
+}
+
+/// Files that changed in two places: the choice reaches the daemon with what was on screen, can be taken
+/// back, and "all" names every one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn conflicts_are_decided_and_taken_back() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    // More than one page of the list, and more than one of the ids.
+    say(&daemon, "conflicts 1 700");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the banner", |view| view.banners.rows.len() == 1)
+        .await;
+    window.act(Action::ReviewConflicts);
+    let view = window
+        .until("the cards", |view| !view.list_rows.is_empty())
+        .await;
+    assert_eq!(view.screen, Screen::Conflicts);
+    let first = view.list_rows[0].clone();
+    assert_eq!(first.key, "700");
+    let stamp = first.conflict.unwrap().stamp;
+    window.accounts.send(Input::ActOnConflict(
+        first.key.clone(),
+        stamp,
+        Action::KeepDriveVersion,
+    ));
+    asked(&daemon, "to keep one", |call| {
+        call.starts_with("KeepConflictVersion(") && call.ends_with(", 700, g700, Remote, 8)")
+    })
+    .await;
+    window
+        .until("the way back", |view| {
+            view.toast.button.action == Some(Action::Undo)
+        })
+        .await;
+    window.act(Action::Undo);
+    window
+        .until("that nothing was done", |view| {
+            view.toast.text == "Nothing was changed."
+        })
+        .await;
+
+    // The file changed, and the page heard of it: the card is about the new one.
+    say(&daemon, "conflict 1 700 newer");
+    window
+        .until("the newer one", |view| {
+            view.list_rows
+                .first()
+                .and_then(|row| row.conflict.as_ref())
+                .is_some_and(|conflict| conflict.stamp == "g700n")
+        })
+        .await;
+
+    window.accounts.send(Input::ActOnConflict(
+        first.key,
+        String::new(),
+        Action::KeepAllBoth,
+    ));
+    asked(&daemon, "to keep both of all", |call| {
+        call.starts_with("ReviewConflicts(") && call.ends_with(", 700, 8)")
+    })
+    .await;
+    window
+        .until("an empty list", |view| {
+            view.list.empty_title == "No conflicts"
+        })
+        .await;
+    // The seconds are over.
+    say(&daemon, "change applied");
+    window.act(Action::Back);
+    window
+        .until("no banner", |view| {
+            view.screen == Screen::Account && view.banners.rows.is_empty()
+        })
+        .await;
+}
+
+/// What is asked of a safety stop reaches the daemon with the stop that was on the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_safety_stop_is_reviewed_and_answered() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    say(&daemon, "stop 1 local limit 1204");
+    say(&daemon, "stop-more 1 remote limit 700");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the stop", |view| {
+            view.account.primary.action == Some(Action::ReviewStop)
+        })
+        .await;
+    window.act(Action::ReviewStop);
+    let view = window
+        .until("the question", |view| {
+            view.screen == Screen::Stop && view.stop.cards.len() == 2 && !view.stop.files.is_empty()
+        })
+        .await;
+    let first = view.stop.id.clone();
+    let answers: Vec<&'static str> = view.stop.cards.iter().map(|card| card.choice).collect();
+    // One of another stop is not sent.
+    window
+        .accounts
+        .send(Input::AnswerStop("0".repeat(32), answers[1].to_owned()));
+    window
+        .accounts
+        .send(Input::AnswerStop(first.clone(), answers[1].to_owned()));
+    asked(&daemon, "for the deletions", |call| {
+        call.starts_with("ResolveSafetyStop(")
+            && call.ends_with(&format!("{first}, ApplyDeletions)"))
+    })
+    .await;
+    let view = window
+        .until("the other one", |view| {
+            !view.stop.id.is_empty() && view.stop.id != first && !view.stop.held
+        })
+        .await;
+    assert_ne!(view.stop.note, "");
+    let second = view.stop.id.clone();
+    window
+        .accounts
+        .send(Input::AnswerStop(second, answers[0].to_owned()));
+    window
+        .until("going on", |view| {
+            view.screen == Screen::Account && view.account.title == "Up to date"
+        })
+        .await;
+    let answered = daemon.backend.calls();
+    let answered = answered
+        .iter()
+        .filter(|call| call.starts_with("ResolveSafetyStop("));
+    assert_eq!(answered.count(), 2);
+}
+
+/// An answer takes its time: the page stays by the stop until it is carried out, and asks again when it was
+/// lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answered_stop_stays_until_it_is_carried_out() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    say(&daemon, "both-ways 1 on");
+    say(&daemon, "stop-answers last");
+    say(&daemon, "stop 1 local limit 1204");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the stop", |view| {
+            view.account.primary.action == Some(Action::ReviewStop)
+        })
+        .await;
+    window.act(Action::ReviewStop);
+    let stop = window
+        .until("the question", |view| view.stop.cards.len() == 2)
+        .await
+        .stop
+        .clone();
+    let answer = Input::AnswerStop(stop.id.clone(), stop.cards[0].choice.to_owned());
+    window.accounts.send(answer.clone());
+    let view = window
+        .until("the answer to hold", |view| view.stop.answered)
+        .await;
+    assert_eq!((view.screen, &view.stop.id), (Screen::Stop, &stop.id));
+
+    say(&daemon, "stop-answered 1 lost");
+    window
+        .until("the question again", |view| {
+            view.stop.cards.len() == 2 && !view.stop.held && !view.stop.note.is_empty()
+        })
+        .await;
+    window.accounts.send(answer);
+    window
+        .until("the second answer to hold", |view| view.stop.answered)
+        .await;
+    say(&daemon, "stop-answered 1 done");
+    window
+        .until("going on", |view| view.screen == Screen::Account)
+        .await;
+}
+
+/// The stops are read again, with the next one first, before the daemon has replied.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_reply_to_an_answer_does_not_lock_the_next_stop() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    say(&daemon, "stop 1 local limit 1204");
+    say(&daemon, "stop-more 1 remote limit 700");
+    say(&daemon, "delay ResolveSafetyStop");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the stop", |view| {
+            view.account.primary.action == Some(Action::ReviewStop)
+        })
+        .await;
+    window.act(Action::ReviewStop);
+    let first = window
+        .until("the question", |view| view.stop.cards.len() == 2)
+        .await
+        .stop
+        .clone();
+    window.accounts.send(Input::AnswerStop(
+        first.id.clone(),
+        first.cards[0].choice.to_owned(),
+    ));
+    let view = window
+        .until("the other one", |view| {
+            !view.stop.id.is_empty() && view.stop.id != first.id
+        })
+        .await;
+    assert!(!view.stop.held);
+    assert_eq!(view.toast.text, "", "nothing is said before the reply");
+    say(&daemon, "answer ResolveSafetyStop");
+    let view = window
+        .until("what the answer did", |view| !view.toast.text.is_empty())
+        .await
+        .clone();
+    assert!(!view.stop.held);
+    assert_eq!(view.stop.note, "One more to look at.");
+    window.accounts.send(Input::AnswerStop(
+        view.stop.id,
+        view.stop.cards[0].choice.to_owned(),
+    ));
+    window
+        .until("going on", |view| view.screen == Screen::Account)
+        .await;
+}
+
+/// Changes here reach the drive only after the user agreed.
+#[tokio::test(flavor = "multi_thread")]
+async fn syncing_both_ways_is_agreed_to() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    say(&daemon, "both-ways 1 off");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("that it only downloads", |view| {
+            view.folder.both_ways.action == Some(Action::SyncBothWays)
+        })
+        .await;
+    window.act(Action::SyncBothWays);
+    let view = window
+        .until("the question", |view| {
+            view.dialog.kind == DialogKind::Folder
+        })
+        .await;
+    let question = view.dialog.question;
+    assert!(view.dialog.body.contains("deleted on OneDrive too"));
+    let asked_yet = |daemon: &Served| {
+        daemon
+            .backend
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("SyncBothWays("))
+    };
+    assert!(!asked_yet(&daemon));
+    window.accounts.send(Input::AnswerFolder(question));
+    window
+        .until("both ways", |view| {
+            view.dialog.kind == DialogKind::None && view.folder.note.is_empty()
+        })
+        .await;
+    assert!(asked_yet(&daemon));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -446,7 +1105,7 @@ async fn a_daemon_lost_in_the_middle_leaves_nothing_behind() {
         .until("the second account again", |view| {
             view.screen == Screen::Account
                 && view.current == Some(1)
-                && view.account.title == "Not syncing yet"
+                && view.account.title == "Finish setting up"
         })
         .await;
     assert_eq!(view.dialog.kind, DialogKind::None);
@@ -463,6 +1122,7 @@ async fn a_call_without_an_answer_shows_not_answering() {
     let limits = Limits {
         read: Duration::from_millis(500),
         change: Duration::from_millis(500),
+        ..Limits::default()
     };
     let mut window = Window::open(&bus, &systemd, limits, None);
     window
@@ -502,6 +1162,139 @@ async fn the_daemon_hears_what_the_window_shows() {
     .unwrap_or_else(|_| panic!("the daemon heard {:?}", daemon.backend.view()));
 }
 
+/// Each setting reaches the daemon, and what changes elsewhere reaches the window.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_are_kept_by_the_daemon() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "settings appearance dark");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    // The first page waits for the settings; whose account it is may be known before.
+    let view = window
+        .until("the account", |view| view.screen == Screen::Account)
+        .await;
+    assert_eq!(view.appearance, Choice::Dark, "before its first page");
+    window.act(Action::OpenSettings);
+    window
+        .until("Settings", |view| view.screen == Screen::Settings)
+        .await;
+
+    let send = |window: &Window, input| window.accounts.send(input);
+    send(&window, Input::Switch(Switch::Login, true));
+    send(&window, Input::Switch(Switch::Tray, false));
+    send(&window, Input::Switch(Switch::Metered, false));
+    send(&window, Input::ChooseAppearance(Choice::Light));
+    for call in [
+        "SetStartAtLogin(true)",
+        "SetShowTray(false)",
+        "SetPauseOnMetered(false)",
+        "SetAppearance(Light)",
+    ] {
+        asked(&daemon, call, |asked| asked == call).await;
+    }
+    window
+        .until("what was set", |view| {
+            let settings = &view.settings;
+            settings.login.on == Some(true)
+                && !settings.login.busy
+                && settings.tray.on == Some(false)
+                && settings.metered.on == Some(false)
+                && view.appearance == Choice::Light
+        })
+        .await;
+
+    say(&daemon, "settings login unknown");
+    say(&daemon, "settings tray on");
+    window
+        .until("what another program set", |view| {
+            view.settings.login.on.is_none() && view.settings.tray.on == Some(true)
+        })
+        .await;
+
+    say(&daemon, "fail SetShowTray");
+    send(&window, Input::Switch(Switch::Tray, false));
+    window
+        .until("that it was not saved", |view| {
+            view.toast.text.contains("couldn't save") && view.settings.tray.on == Some(true)
+        })
+        .await;
+}
+
+/// The page is taken at the start and at every signal, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_was_asked_for_is_opened() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal Work");
+    say(&daemon, "folder 2 /srv/example/Work");
+    say(&daemon, "page activity 2");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the first page", |view| {
+            matches!(view.screen, Screen::Account | Screen::Activity)
+        })
+        .await;
+    assert_eq!(window.view.current, Some(1), "no other page came first");
+    window
+        .until("its activity", |view| view.screen == Screen::Activity)
+        .await;
+
+    say(&daemon, "state 1 signed_out ended");
+    say(&daemon, "sign-in waiting");
+    say(&daemon, "page account 1 sign-in");
+    window
+        .until("the sign-in", |view| {
+            view.current == Some(0) && view.dialog.kind == DialogKind::SignIn
+        })
+        .await;
+}
+
+/// **Quit**, and a daemon that is told to quit by something else, close the window.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_closes_as_the_daemon_quits() {
+    for own in [true, false] {
+        let bus = TestBus::builder().start_or_fail();
+        let systemd = systemd(&bus).await;
+        let daemon = daemon(&bus).await;
+        say(&daemon, "accounts Personal");
+        let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+        window.until("the account", |view| view.account.ready).await;
+        if own {
+            window.act(Action::OpenSettings);
+            window.act(Action::Quit);
+            asked(&daemon, "to quit", |call| call == "Quit()").await;
+        } else {
+            say(&daemon, "quitting");
+        }
+        window
+            .told("to close", |report| matches!(report, Report::Quit))
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_files_are_let_go() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    say(&daemon, "state 1 metered");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("what it waits for", |view| {
+            view.account.secondary.action == Some(Action::SyncAnyway)
+        })
+        .await;
+    window.act(Action::SyncAnyway);
+    window
+        .until("that it goes on", |view| view.account.title == "Syncing")
+        .await;
+}
+
 /// The sign-in address holds the attempt's `state`, and an account's address is the user's: at no
 /// level does either reach the window's log, whatever the user does with them.
 #[tokio::test(flavor = "multi_thread")]
@@ -528,6 +1321,10 @@ async fn neither_the_sign_in_address_nor_an_email_is_logged() {
         })
         .await;
     say(&daemon, "sign-in ok");
+    window
+        .until("its folder", |view| view.screen == Screen::Folder)
+        .await;
+    say(&daemon, "folder 1 /srv/example/OneDrive");
     let identity = window
         .until("the account", |view| {
             view.screen == Screen::Account && view.account.ready
@@ -580,47 +1377,126 @@ impl Portal {
     ) -> zbus::fdo::Result<zbus::OwnedObjectPath> {
         assert_eq!(parent, "", "the window has no handle to give");
         self.addresses.lock().unwrap().push(address.to_owned());
-        let token = options
-            .get("handle_token")
-            .and_then(|token| <&str>::try_from(token).ok())
-            .unwrap_or("t")
-            .to_owned();
-        let sender = header.sender().unwrap().to_owned();
-        let path = format!(
-            "/org/freedesktop/portal/desktop/request/{}/{token}",
-            sender.trim_start_matches(':').replace('.', "_")
-        );
-        let request = zbus::OwnedObjectPath::try_from(path.clone()).unwrap();
-        let connection = connection.clone();
-        tokio::spawn(async move {
-            // After the reply, as the portal does.
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let emitter = SignalEmitter::new(&connection, path)
-                .unwrap()
-                .set_destination(sender.into());
-            let nothing: HashMap<&str, Variant<'_>> = HashMap::new();
-            emitter
-                .emit(
-                    "org.freedesktop.portal.Request",
-                    "Response",
-                    &(0_u32, nothing),
-                )
-                .await
-                .unwrap();
-        });
-        Ok(request)
+        Ok(respond(connection, &header, &options, None))
+    }
+
+    /// Shows a file in its folder; what is kept is where the file is.
+    #[allow(
+        clippy::needless_pass_by_value,
+        clippy::unnecessary_wraps,
+        reason = "as open_uri"
+    )]
+    fn open_directory(
+        &self,
+        parent: &str,
+        file: zbus::OwnedFd,
+        options: HashMap<String, OwnedVariant>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<zbus::OwnedObjectPath> {
+        assert_eq!(parent, "", "the window has no handle to give");
+        let place = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+        self.addresses
+            .lock()
+            .unwrap()
+            .push(place.to_str().unwrap().to_owned());
+        Ok(respond(connection, &header, &options, None))
     }
 }
 
-/// Only two kinds of address ever reach a browser: the sign-in page the daemon gives, checked,
-/// and the project's own.
-#[tokio::test(flavor = "multi_thread")]
-async fn addresses_open_through_the_portal() {
-    let bus = TestBus::builder().start_or_fail();
-    let systemd = systemd(&bus).await;
+/// The `FileChooser` portal of a user who always saves at the same address, and keeps the names that
+/// were proposed.
+struct Chooser {
+    address: String,
+    proposed: Arc<Mutex<Vec<String>>>,
+}
+
+#[interface(name = "org.freedesktop.portal.FileChooser")]
+impl Chooser {
+    #[allow(
+        clippy::needless_pass_by_value,
+        clippy::unnecessary_wraps,
+        reason = "as open_uri"
+    )]
+    fn save_file(
+        &self,
+        parent: &str,
+        title: &str,
+        options: HashMap<String, OwnedVariant>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<zbus::OwnedObjectPath> {
+        assert_eq!((parent, title), ("", "Save diagnostics"));
+        let name = options
+            .get("current_name")
+            .and_then(|name| <&str>::try_from(name).ok())
+            .unwrap_or_default();
+        self.proposed.lock().unwrap().push(name.to_owned());
+        Ok(respond(
+            connection,
+            &header,
+            &options,
+            Some(self.address.clone()),
+        ))
+    }
+}
+
+/// The path of the request a portal answers a call with.
+fn request_path(
+    header: &zbus::message::Header<'_>,
+    options: &HashMap<String, OwnedVariant>,
+) -> zbus::OwnedObjectPath {
+    let token = options
+        .get("handle_token")
+        .and_then(|token| <&str>::try_from(token).ok())
+        .unwrap_or("t");
+    let sender = header.sender().unwrap().trim_start_matches(':');
+    let sender = sender.replace('.', "_");
+    zbus::OwnedObjectPath::try_from(format!(
+        "/org/freedesktop/portal/desktop/request/{sender}/{token}"
+    ))
+    .unwrap()
+}
+
+/// The request a portal answers with, whose response follows: done, with the address that was chosen
+/// if there is one.
+fn respond(
+    connection: &zbus::Connection,
+    header: &zbus::message::Header<'_>,
+    options: &HashMap<String, OwnedVariant>,
+    chosen: Option<String>,
+) -> zbus::OwnedObjectPath {
+    let sender = header.sender().unwrap().to_owned();
+    let request = request_path(header, options);
+    let path = request.clone();
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        // After the reply, as the portal does.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let emitter = SignalEmitter::new(&connection, path)
+            .unwrap()
+            .set_destination(sender.into());
+        let results: HashMap<&str, Variant<'_>> = chosen
+            .map(|address| ("uris", Variant::from(vec![address])))
+            .into_iter()
+            .collect();
+        emitter
+            .emit(
+                "org.freedesktop.portal.Request",
+                "Response",
+                &(0_u32, results),
+            )
+            .await
+            .unwrap();
+    });
+    request
+}
+
+/// Serves the portal on `bus` as long as the connection lives; the addresses it opened.
+async fn portal(bus: &TestBus) -> (zbus::Connection, Arc<Mutex<Vec<String>>>) {
     let addresses = Arc::new(Mutex::new(Vec::new()));
-    let portal = bus.connect().await.unwrap();
-    portal
+    let connection = bus.connect().await.unwrap();
+    connection
         .object_server()
         .at(
             "/org/freedesktop/portal/desktop",
@@ -630,10 +1506,34 @@ async fn addresses_open_through_the_portal() {
         )
         .await
         .unwrap();
-    portal
+    connection
         .request_name("org.freedesktop.portal.Desktop")
         .await
         .unwrap();
+    (connection, addresses)
+}
+
+/// Waits until the portal opened `count` addresses; all of them, sorted.
+async fn opened(addresses: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
+    tokio::time::timeout(TIMEOUT, async {
+        while addresses.lock().unwrap().len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("opened only {:?}", addresses.lock().unwrap()));
+    let mut opened = addresses.lock().unwrap().clone();
+    opened.sort();
+    opened
+}
+
+/// Only two kinds of address ever reach a browser: the sign-in page the daemon gives, checked,
+/// and the project's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn addresses_open_through_the_portal() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let (_portal, addresses) = portal(&bus).await;
     let _daemon = daemon(&bus).await;
     let mut window = Window::open(&bus, &systemd, Limits::default(), None);
     window
@@ -648,17 +1548,417 @@ async fn addresses_open_through_the_portal() {
         })
         .await;
     window.act(Action::OpenSignInAddress);
-    tokio::time::timeout(TIMEOUT, async {
-        while addresses.lock().unwrap().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("opened only {:?}", addresses.lock().unwrap()));
-    let mut opened = addresses.lock().unwrap().clone();
-    opened.sort();
+    let opened = opened(&addresses, 2).await;
     assert_eq!(opened[0], "https://github.com/dogusp/asya-drive");
     assert!(opened[1].starts_with("https://login.microsoftonline.com/common/oauth2/"));
+}
+
+/// From the button on the About tab to the archive in the file the user chose, shown in its folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_is_saved_where_the_user_says_and_shown_there() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let folder = tempfile::tempdir().unwrap();
+    let place = folder.path().canonicalize().unwrap().join("report.tar.gz");
+    let (portal, addresses) = portal(&bus).await;
+    let proposed = Arc::new(Mutex::new(Vec::new()));
+    portal
+        .object_server()
+        .at(
+            "/org/freedesktop/portal/desktop",
+            Chooser {
+                address: format!("file://{}", place.display()),
+                proposed: Arc::clone(&proposed),
+            },
+        )
+        .await
+        .unwrap();
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Secret_Project");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window.until("the account", |view| view.account.ready).await;
+    window.act(Action::OpenSettings);
+    window.accounts.send(Input::Tab(tabs::ABOUT));
+    window.act(Action::SaveDiagnostics);
+    let text = |view: &View| -> String {
+        let files = &view.dialog.diagnostics.files;
+        files.iter().map(|file| file.text.as_str()).collect()
+    };
+    let view = window
+        .until("the report", |view| {
+            view.dialog.kind == DialogKind::Diagnostics && !view.dialog.diagnostics.rows.is_empty()
+        })
+        .await;
+    assert!(!text(view).contains("Secret Project"));
+    window.accounts.send(Input::IncludeNames(true));
+    window
+        .until("the names", |view| {
+            !view.dialog.diagnostics.preparing && text(view).contains("Secret Project")
+        })
+        .await;
+
+    // The daemon forgot it meanwhile: another one shows, and nothing is saved unseen.
+    say(&daemon, "forget-reports");
+    window.act(Action::SaveReport);
+    window
+        .until("that it was prepared again", |view| {
+            view.dialog.trouble.contains("prepared again") && !view.dialog.diagnostics.preparing
+        })
+        .await;
+    assert_eq!(std::fs::read_to_string(&place).unwrap(), "");
+    window.act(Action::SaveReport);
+    let view = window
+        .until("that it is saved", |view| {
+            view.dialog.kind == DialogKind::None && view.toast.text == "Diagnostics saved"
+        })
+        .await;
+    assert_eq!(view.toast.button.action, Some(Action::ShowSaved));
+    let archive = std::fs::read_to_string(&place).unwrap();
+    assert!(archive.starts_with("report "), "{archive}");
+    assert_eq!(
+        *proposed.lock().unwrap(),
+        ["asya-drive-diagnostics-2026-12-22.tar.gz"; 2]
+    );
+    window.act(Action::ShowSaved);
+    assert_eq!(opened(&addresses, 1).await, [place.to_str().unwrap()]);
+}
+
+/// The `FileChooser` portal of a user who does not answer; what became of its requests.
+struct Undecided {
+    seen: Arc<Mutex<Vec<&'static str>>>,
+}
+
+#[interface(name = "org.freedesktop.portal.FileChooser")]
+impl Undecided {
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "zbus hands the arguments over by value"
+    )]
+    async fn save_file(
+        &self,
+        parent: &str,
+        title: &str,
+        options: HashMap<String, OwnedVariant>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<zbus::OwnedObjectPath> {
+        // Named without an underscore, as the interface itself reads them from the message.
+        let _ = (parent, title);
+        let path = request_path(&header, &options);
+        let request = Request {
+            seen: Arc::clone(&self.seen),
+        };
+        connection.object_server().at(path.clone(), request).await?;
+        self.seen.lock().unwrap().push("opened");
+        Ok(path)
+    }
+}
+
+/// A request that waits for the user.
+struct Request {
+    seen: Arc<Mutex<Vec<&'static str>>>,
+}
+
+#[interface(name = "org.freedesktop.portal.Request")]
+impl Request {
+    fn close(&self) {
+        self.seen.lock().unwrap().push("closed");
+    }
+}
+
+/// The desktop's chooser does not outlive the dialog it was opened from.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chooser_closes_with_the_dialog_about_the_report() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let (portal, _addresses) = portal(&bus).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    portal
+        .object_server()
+        .at(
+            "/org/freedesktop/portal/desktop",
+            Undecided {
+                seen: Arc::clone(&seen),
+            },
+        )
+        .await
+        .unwrap();
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window.until("the account", |view| view.account.ready).await;
+    window.act(Action::OpenSettings);
+    window.accounts.send(Input::Tab(tabs::ABOUT));
+    window.act(Action::SaveDiagnostics);
+    window
+        .until("the report", |view| {
+            view.dialog.kind == DialogKind::Diagnostics && !view.dialog.diagnostics.rows.is_empty()
+        })
+        .await;
+    window.act(Action::SaveReport);
+    let until = async |wanted: &[&str]| {
+        tokio::time::timeout(TIMEOUT, async {
+            while *seen.lock().unwrap() != wanted {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{:?}, not {wanted:?}", seen.lock().unwrap()));
+    };
+    until(&["opened"]).await;
+    window.act(Action::CloseDialog);
+    window
+        .until("no dialog", |view| view.dialog.kind == DialogKind::None)
+        .await;
+    until(&["opened", "closed"]).await;
+}
+
+/// A client's file, as Google gives it; made up.
+const CLIENT_FILE: &str = r#"{"installed":{"client_id":"123456789012-madeup.apps.googleusercontent.com","project_id":"asya-drive-made-up","client_secret":"GOCSPX-madeupsecret"}}"#;
+
+fn sealed(text: &str) -> Sealed {
+    Sealed::new(text.to_owned()).unwrap()
+}
+
+/// On the page of a Google client, where accounts of two services can be added.
+async fn at_google(bus: &TestBus, systemd: &Systemd, daemon: &Served) -> Window {
+    say(daemon, "providers two");
+    let mut window = Window::open(bus, systemd, Limits::default(), None);
+    window
+        .until("the welcome page", |view| {
+            view.screen == Screen::Welcome && view.services.several
+        })
+        .await;
+    window.act(Action::AddAccount);
+    window
+        .until("which service", |view| view.screen == Screen::Services)
+        .await;
+    window
+        .accounts
+        .send(Input::ChooseService("google".to_owned()));
+    window
+        .until("Google's tasks", |view| view.screen == Screen::GoogleClient)
+        .await;
+    window
+}
+
+/// The client's secret goes from the file to the daemon, and is nowhere else: in no view, in no other
+/// report, in no argument on the bus and in no line of the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_google_account_is_added_with_the_file_of_a_client() {
+    record_log();
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    let mut window = at_google(&bus, &systemd, &daemon).await;
+
+    window
+        .accounts
+        .send(Input::ClientFile(ClientFile::Given(sealed(
+            "{\"web\": {}}",
+        ))));
+    window
+        .until("that it is of another type", |view| {
+            view.google.result.look == Look::Error
+        })
+        .await;
+    window
+        .accounts
+        .send(Input::ClientFile(ClientFile::Given(sealed(CLIENT_FILE))));
+    let view = window
+        .until("the client", |view| view.google.ready)
+        .await
+        .clone();
+    assert_eq!(daemon.backend.received(), CLIENT_FILE);
+    assert!(!format!("{view:?}").contains("GOCSPX"));
+
+    window.act(Action::StartSignIn);
+    window
+        .until("the browser", |view| {
+            view.sign_in.stage == SignInStage::Waiting
+        })
+        .await;
+    window.act(Action::CopySignInAddress);
+    window
+        .told("Google's address", |report| {
+            matches!(report, Report::CopyAddress(address)
+                if address.as_str().starts_with("https://accounts.google.com/o/oauth2/v2/auth?"))
+        })
+        .await;
+    say(&daemon, "sign-in ok");
+    let view = window
+        .until("its folder", |view| {
+            view.screen == Screen::Folder && view.setup.can_start
+        })
+        .await;
+    assert!(
+        view.setup.who.contains("robin@example.net"),
+        "{}",
+        view.setup.who
+    );
+    asked(&daemon, "to sign in with the client", |call| {
+        call.starts_with("BeginSignInWithClient(google, ")
+    })
+    .await;
+    assert_eq!(daemon.backend.drafts(), 0, "the client is the account's");
+
+    let calls = daemon.backend.calls();
+    assert!(
+        !calls.iter().any(|call| call.contains("GOCSPX")),
+        "{calls:?}"
+    );
+    let others = format!("{:?}", window.others);
+    assert!(!others.contains("GOCSPX"), "{others}");
+    let logged = String::from_utf8(LOGGED.lock().unwrap().clone()).unwrap();
+    let line = logged.lines().find(|line| line.contains("GOCSPX"));
+    assert_eq!(line, None, "the secret was logged");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_client_of_a_google_account_gets_a_new_secret() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "providers two");
+    say(&daemon, "accounts Google_Drive");
+    say(&daemon, "folder 1 /srv/example/Google");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window.until("the account", |view| view.account.ready).await;
+    let account = window.view.rows[0].id.clone();
+    window.act(Action::OpenSettings);
+    window.accounts.send(Input::Tab(tabs::ACCOUNTS));
+    window.accounts.send(Input::CardShown(account.clone()));
+    asked(&daemon, "for its client", |call| {
+        call.starts_with("AccountDetails(")
+    })
+    .await;
+    window.accounts.send(Input::ChangeClientId(account.clone()));
+    window
+        .until("the dialog", |view| {
+            view.dialog.kind == DialogKind::GoogleClient
+        })
+        .await;
+    let type_secret = |window: &Window| {
+        window.act(Action::EditClient);
+        window.accounts.send(Input::TypeClient(
+            TypedId::of(GOOGLE_CLIENT),
+            sealed("GOCSPX-another"),
+        ));
+    };
+
+    // The same client: only its secret is saved.
+    type_secret(&window);
+    window
+        .until("that it can be saved", |view| {
+            view.google.ready && view.dialog.primary.text == "Save"
+        })
+        .await;
+    assert_eq!(daemon.backend.received(), "GOCSPX-another");
+    say(&daemon, "sign-in saved");
+    window.act(Action::SaveClient);
+    window
+        .until("that it is saved", |view| {
+            view.dialog.kind == DialogKind::None && view.toast.text == "New secret saved"
+        })
+        .await;
+
+    // The sign-in had ended too: the browser opens for it.
+    window.accounts.send(Input::ChangeClientId(account));
+    window
+        .until("the dialog again", |view| {
+            view.dialog.kind == DialogKind::GoogleClient
+        })
+        .await;
+    type_secret(&window);
+    window
+        .until("that it can be saved", |view| view.google.ready)
+        .await;
+    say(&daemon, "sign-in goes_on");
+    window.act(Action::SaveClient);
+    window
+        .until("the browser", |view| {
+            view.sign_in.stage == SignInStage::Waiting && view.dialog.kind == DialogKind::SignIn
+        })
+        .await;
+    let shown = Input::ToastShown(window.view.toast.serial);
+    window.accounts.send(shown);
+    say(&daemon, "sign-in ok");
+    window
+        .until("that it is signed in", |view| {
+            view.dialog.kind == DialogKind::None && view.toast.text == "Signed in"
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn googles_pages_open_through_the_portal() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let (_portal, addresses) = portal(&bus).await;
+    let daemon = daemon(&bus).await;
+    let mut window = at_google(&bus, &systemd, &daemon).await;
+    window.act(Action::GooglePage(GooglePage::NewClient));
+    window
+        .until("that it was opened", |view| view.google.made)
+        .await;
+    window
+        .accounts
+        .send(Input::ClientFile(ClientFile::Given(sealed(CLIENT_FILE))));
+    window.until("the client", |view| view.google.ready).await;
+    window.act(Action::GooglePage(GooglePage::EnableApi));
+    let opened = opened(&addresses, 2).await;
+    assert_eq!(
+        opened,
+        [
+            "https://console.cloud.google.com/apis/enableflow;apiid=drive.googleapis.com?project=asya-drive-made-up",
+            "https://console.cloud.google.com/auth/overview/personal",
+        ]
+    );
+}
+
+/// What an account of Google Drive needs is on its page: the end of its sign-in, a client Google
+/// refuses, and an API that is off, which ends by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_google_account_says_what_it_needs() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Google_Drive");
+    say(&daemon, "folder 1 /srv/example/Google");
+    say(&daemon, "ends 1 5 testing_or_time_limit");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("when the sign-in ends", |view| {
+            view.banners
+                .rows
+                .iter()
+                .any(|banner| banner.text.starts_with("This sign-in ends on "))
+        })
+        .await;
+    say(&daemon, "expired 1 time_limit");
+    window
+        .until("that it ended", |view| {
+            view.account.detail.starts_with("You allowed the access")
+        })
+        .await;
+    say(&daemon, "client-refused 1 client_deleted");
+    window
+        .until("the client's fault", |view| {
+            view.account.primary.action == Some(Action::ChangeClient)
+                && view.account.title == "This client was deleted"
+        })
+        .await;
+    say(&daemon, "api-off 1 asya-drive-made-up");
+    window
+        .until("the switch", |view| {
+            view.account.title == "The Google Drive API is off"
+                && view.account.detail.contains("asya-drive-made-up")
+        })
+        .await;
+    say(&daemon, "state 1 up_to_date");
+    window
+        .until("that it goes on", |view| view.account.title == "Up to date")
+        .await;
 }
 
 /// One call without an answer takes the page away, not the sign-in in the browser: finished
@@ -672,6 +1972,7 @@ async fn a_sign_in_finished_while_the_window_reconnects_is_named() {
     let limits = Limits {
         read: Duration::from_secs(5),
         change: Duration::from_millis(500),
+        ..Limits::default()
     };
     let mut window = Window::open(&bus, &systemd, limits, None);
     window.until("the account", |view| view.account.ready).await;
@@ -691,6 +1992,8 @@ async fn a_sign_in_finished_while_the_window_reconnects_is_named() {
         .send(Input::Rename(first, "Home".to_owned()));
     window.phase(Phase::NotAnswering).await;
     say(&daemon, "sign-in ok");
+    // The name is sent again, and this time it is answered.
+    say(&daemon, "answer RenameAccount");
     // Its end is on the bus before the window asks again.
     tokio::time::sleep(Duration::from_millis(200)).await;
     window.connection.start_again();
@@ -702,6 +2005,12 @@ async fn a_sign_in_finished_while_the_window_reconnects_is_named() {
     assert!(view.toast.text.contains("sam@example.edu"));
     assert_eq!(view.current, Some(1));
     assert_eq!(view.screen, Screen::Account);
+    // The name that went unanswered is not lost.
+    window
+        .until("the new name", |view| {
+            view.rows.first().is_some_and(|row| row.name == "Home")
+        })
+        .await;
 }
 
 /// The page is replaced because a call went unanswered: the name in its field and the sentence on
@@ -715,18 +2024,29 @@ async fn a_name_and_a_toast_outlive_the_page() {
     let limits = Limits {
         read: Duration::from_secs(5),
         change: Duration::from_millis(500),
+        ..Limits::default()
     };
     let mut window = Window::open(&bus, &systemd, limits, None);
     window.until("the account", |view| view.account.ready).await;
-    say(&daemon, "sign-in ok");
     window.act(Action::AddAccount);
     window.act(Action::StartSignIn);
+    window
+        .until("the browser", |view| {
+            view.sign_in.stage == SignInStage::Waiting
+        })
+        .await;
+    window.act(Action::CopySignInAddress);
     let said = window
-        .until("whose account it is", |view| view.toast.serial != 0)
+        .until("that it was copied", |view| view.toast.serial != 0)
         .await
         .toast
         .clone();
+    say(&daemon, "sign-in ok");
+    window
+        .until("its folder", |view| view.screen == Screen::Folder)
+        .await;
     window.act(Action::OpenSettings);
+    window.accounts.send(Input::Tab(tabs::ACCOUNTS));
     let id = window.view.rows[0].id.clone();
     window
         .accounts
@@ -758,6 +2078,7 @@ async fn a_name_typed_last_is_saved_before_the_window_ends() {
     let mut window = Window::open(&bus, &systemd, Limits::default(), None);
     window.until("the account", |view| view.account.ready).await;
     window.act(Action::OpenSettings);
+    window.accounts.send(Input::Tab(tabs::ACCOUNTS));
     let id = window.view.rows[0].id.clone();
     window
         .accounts

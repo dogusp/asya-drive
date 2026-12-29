@@ -13,6 +13,9 @@
     reason = "integration tests: a panic is how a test fails"
 )]
 
+#[path = "support/screen.rs"]
+mod screen;
+
 use std::process::Command;
 
 use cxx_qt_lib::{QByteArray, QGuiApplication, QQmlApplicationEngine, QUrl};
@@ -49,14 +52,14 @@ QtObject {
 
 /// Runs the child in `mode` and returns its standard error.
 fn run_child(test: &str, mode: &str) -> String {
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", test, "--nocapture"])
         .env(CHILD, mode)
-        .env("QT_QPA_PLATFORM", "offscreen")
         // Debug for every target: Qt's must still be capped at info.
-        .env("ASYA_DRIVE_LOG", "debug")
-        .output()
-        .unwrap();
+        .env("ASYA_DRIVE_LOG", "debug");
+    let _home = screen::place(&mut command, screen::HIDDEN_SIZE);
+    let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stderr).unwrap()
 }
@@ -162,6 +165,7 @@ fn child() {
         asya_drive_log::init(asya_drive_log::Options {
             directives: None,
             format: Some(asya_drive_log::Format::Journal),
+            keep: false,
         })
         .unwrap();
     }

@@ -13,22 +13,38 @@ FocusScope {
     property string help
     // What is wrong with the text; shown instead of `help`.
     property string error
+    // The text cannot be taken, for a reason the view shows itself: `description`.
+    property bool invalid: false
+    // What a screen reader says of the field when the view draws the lines under it.
+    property string description
     // What the field is called: a screen reader says it, the view draws it.
     required property string name
     property alias maximumLength: input.maximumLength
+    // What is typed is hidden, and kept out of the clipboard and a screen reader (`SecretField`).
+    property bool secret: false
     readonly property alias input: input
     // The focus came by the keyboard; for text fields the ring is the border itself.
     readonly property bool visualFocus: input.activeFocus
 
     // The user changed the text.
     signal edited(string text)
-    // Enter, or the focus left after an edit.
+    // Enter, or the focus left, also without an edit (Qt says so of every loss of focus): the view
+    // asks itself whether there is anything to take.
     signal committed(string text)
     // Enter.
     signal accepted()
 
     function selectAll() {
         input.selectAll()
+    }
+
+    // Takes the text away with everything Qt keeps to undo it: another greatest length makes the
+    // input forget its steps.
+    function wipe() {
+        const length = input.maximumLength
+        input.clear()
+        input.maximumLength = length - 1
+        input.maximumLength = length
     }
 
     implicitWidth: input.implicitWidth
@@ -59,6 +75,13 @@ FocusScope {
             selectionColor: Theme.accent
             selectedTextColor: Theme.textOnAccent
             selectByMouse: true
+            echoMode: field.secret ? TextInput.Password : TextInput.Normal
+            // Not even the character typed last.
+            passwordMaskDelay: 0
+            inputMethodHints: field.secret
+                ? Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                  | Qt.ImhNoAutoUppercase
+                : Qt.ImhNone
             activeFocusOnTab: true
             opacity: enabled ? 1 : Theme.disabledOpacity
             // Tab stops at the input itself before a key handler of the field would see it.
@@ -91,21 +114,23 @@ FocusScope {
             background: Rectangle {
                 radius: Theme.radiusControl
                 color: Theme.field
-                border.color: field.error !== "" ? Theme.danger
+                border.color: field.error !== "" || field.invalid ? Theme.danger
                     : (input.activeFocus ? Theme.accent : Theme.control)
                 border.width: input.activeFocus ? Theme.focusRingWidth : Theme.lineWidth
             }
 
             Accessible.role: Accessible.EditableText
+            Accessible.passwordEdit: field.secret
             Accessible.name: field.name
-            Accessible.description: field.error !== "" ? field.error : field.help
+            Accessible.description: field.error !== "" ? field.error
+                : (field.description !== "" ? field.description : field.help)
         }
 
         Label {
             objectName: "message"
             width: parent.width
             visible: text !== ""
-            text: field.error !== "" ? field.error : field.help
+            words: field.error !== "" ? field.error : field.help
             textStyle: Theme.Caption
             color: field.error !== "" ? Theme.danger : Theme.muted
             wrapMode: Text.Wrap

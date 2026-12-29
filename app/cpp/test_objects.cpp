@@ -15,6 +15,11 @@ std::unique_ptr<::Accounts> new_accounts()
     return std::make_unique<::Accounts>();
 }
 
+std::unique_ptr<::RowList> new_row_list()
+{
+    return std::make_unique<::RowList>();
+}
+
 void process_events()
 {
     QCoreApplication::processEvents();

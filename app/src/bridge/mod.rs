@@ -5,6 +5,7 @@
 //! - `Appearance` (`appearance`): light or dark, contrast, motion and text scale, for `Theme`.
 //! - `IconSet` (`icon_set`): the bundled icons' path data, for the `Icon` control.
 //! - [`network_guard`]: the C++ guard that refuses every network request of the QML engine.
+//! - `RowList` (`row_list`): the rows of the pages with a long list.
 //! - [`qt_messages`]: Qt's own messages, sent to the window's log.
 //! - `WindowMemory` (`window_memory`): the size and state the window opens with, for `Main.qml`.
 //! - [`window_system`]: the launch ids handed to the compositor or the X server, the window
@@ -38,6 +39,7 @@ pub mod disk_caches;
 pub(crate) mod icon_set;
 pub mod network_guard;
 pub mod qt_messages;
+pub(crate) mod row_list;
 #[cfg(test)]
 mod test_objects;
 pub(crate) mod window_memory;

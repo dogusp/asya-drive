@@ -1,4 +1,4 @@
-// Settings (DESIGN §9, §15.6): in M1 its Accounts and About tabs.
+// Settings (DESIGN §9): its tab row and the tab that is open.
 import QtQuick
 import QtQuick.Layouts
 import io.github.dogusp.AsyaDrive
@@ -7,6 +7,8 @@ FocusScope {
     id: page
 
     required property QtObject accounts
+    // How much of the page's bottom a toast covers.
+    property real covered: 0
 
     // Tab went past the last control of the page.
     signal leftForward()
@@ -57,7 +59,8 @@ FocusScope {
             id: tabs
 
             objectName: "tabs"
-            tabs: ["Accounts", "About"]
+            // In the order of `tabs` in app/src/accounts/view.rs.
+            tabs: ["General", "Sync", "Accounts", "About"]
             current: page.accounts.tab
             onChosen: index => page.accounts.showTab(index)
         }
@@ -78,7 +81,30 @@ FocusScope {
         anchors.right: parent.right
         anchors.top: header.bottom
         anchors.bottom: parent.bottom
-        sourceComponent: page.accounts.tab === 1 ? about : accountCards
+        sourceComponent: [general, sync, accountCards, about][page.accounts.tab]
+        // Ctrl+Page Down from inside a tab: the focus went with it, and goes on at the tab row.
+        onLoaded: {
+            if (page.activeFocus && !tabs.activeFocus)
+                tabs.forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+
+    Component {
+        id: general
+
+        GeneralTab {
+            accounts: page.accounts
+            covered: page.covered
+        }
+    }
+
+    Component {
+        id: sync
+
+        SyncTab {
+            accounts: page.accounts
+            covered: page.covered
+        }
     }
 
     Component {
@@ -86,6 +112,7 @@ FocusScope {
 
         AccountCards {
             accounts: page.accounts
+            covered: page.covered
             onLeftBackward: tabs.forceActiveFocus(Qt.BacktabFocusReason)
             onLeftForward: page.leftForward()
         }
@@ -96,6 +123,7 @@ FocusScope {
 
         AboutTab {
             accounts: page.accounts
+            covered: page.covered
         }
     }
 }

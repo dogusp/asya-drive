@@ -29,7 +29,7 @@ use std::{
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use tracing::{debug, warn};
 
-use crate::private_folder;
+use crate::{appearance::Choice, private_folder};
 
 /// The file's name in the window's state folder.
 pub const FILE: &str = "window.toml";
@@ -75,6 +75,9 @@ pub struct WindowState {
     pub maximized: bool,
     /// The id of the account shown last, an opaque id (never an address).
     pub account: Option<String>,
+    /// Light or dark, as the daemon said last: the window opens that way instead of changing its
+    /// colours once the daemon has answered.
+    pub appearance: Choice,
 }
 
 impl Default for WindowState {
@@ -83,6 +86,7 @@ impl Default for WindowState {
             size: DEFAULT_SIZE,
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         }
     }
 }
@@ -158,6 +162,11 @@ pub fn parse(bytes: &[u8]) -> WindowState {
             .and_then(toml_edit::Item::as_str)
             .filter(|account| is_account_id(account))
             .map(ToOwned::to_owned),
+        appearance: document
+            .get("appearance")
+            .and_then(toml_edit::Item::as_str)
+            .and_then(Choice::from_name)
+            .unwrap_or(defaults.appearance),
     }
 }
 
@@ -173,6 +182,11 @@ pub fn render(state: &WindowState) -> String {
         // Letters, digits, `-` and `_` need no escaping in a TOML string.
         text.push_str("account = \"");
         text.push_str(account);
+        text.push_str("\"\n");
+    }
+    if state.appearance != Choice::FollowSystem {
+        text.push_str("appearance = \"");
+        text.push_str(state.appearance.name());
         text.push_str("\"\n");
     }
     text
@@ -582,6 +596,27 @@ pub fn remembered_account() -> Option<String> {
         .and_then(|tracker| tracker.state.account.clone())
 }
 
+/// The window is light, dark or as the desktop is from now on: it opens that way next time.
+pub fn show_appearance(appearance: Choice) {
+    if let Some(tracker) = CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        tracker.state.appearance = appearance;
+    }
+}
+
+/// The appearance remembered with the open window, once [`begin`] has read it.
+#[must_use]
+pub fn remembered_appearance() -> Choice {
+    CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map_or(Choice::FollowSystem, |tracker| tracker.state.appearance)
+}
+
 /// When the window has closed: writes what [`begin`] and [`report`] followed, if a window was
 /// restored, to the state [`home`]. A failure is logged; nothing else happens.
 pub fn save_current() {
@@ -614,6 +649,25 @@ mod tests {
     }
 
     #[test]
+    fn the_appearance_is_kept_and_only_a_known_one_is_read() {
+        for appearance in Choice::ALL {
+            let state = WindowState {
+                appearance,
+                ..WindowState::default()
+            };
+            assert_eq!(parse(render(&state).as_bytes()), state);
+        }
+        assert!(!render(&WindowState::default()).contains("appearance"));
+        for text in [
+            "appearance = \"pink\"\n",
+            "appearance = 2\n",
+            "appearance = \"\"\n",
+        ] {
+            assert_eq!(parse(text.as_bytes()), WindowState::default(), "{text}");
+        }
+    }
+
+    #[test]
     fn every_key_is_checked_on_its_own() {
         assert_eq!(
             parse(b"width = 1000\nheight = 700\nmaximized = true\naccount = \"0123abcd\"\n"),
@@ -621,6 +675,7 @@ mod tests {
                 size: size(1000, 700),
                 maximized: true,
                 account: Some("0123abcd".to_owned()),
+                appearance: Choice::FollowSystem,
             }
         );
         // Out of range, of the wrong type, missing: that key's default only.
@@ -630,6 +685,7 @@ mod tests {
                 size: size(820, 32_768),
                 maximized: false,
                 account: None,
+                appearance: Choice::FollowSystem,
             }
         );
         assert_eq!(parse(b"width = 32769\nheight = 479").size, DEFAULT_SIZE);
@@ -694,6 +750,7 @@ mod tests {
             size: size(1234, 777),
             maximized: true,
             account: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            appearance: Choice::FollowSystem,
         };
         assert_eq!(parse(render(&state).as_bytes()), state);
         let without = WindowState::default();
@@ -762,6 +819,7 @@ mod tests {
             size: size(900, 650),
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         });
         tracker.report(900, 650, Visibility::FullScreen);
         tracker.report(1280, 800, Visibility::FullScreen);
@@ -784,6 +842,7 @@ mod tests {
             size: size(1000, 700),
             maximized: true,
             account: Some("abc".to_owned()),
+            appearance: Choice::FollowSystem,
         };
         for reports in [
             &[(1000, 700), (1280, 770)][..],
@@ -827,6 +886,7 @@ mod tests {
             size: size(1100, 720),
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         save(&state_home, &state).unwrap();
         assert_eq!(load(&state_home), state);
@@ -1032,6 +1092,7 @@ mod tests {
             size: size(2400, 1500),
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         let opened = fit(remembered.size, Some(size(1280, 770)));
         let mut tracker = Tracker::opened(remembered.clone(), opened);
@@ -1070,6 +1131,7 @@ mod tests {
             size: size(2400, 1500),
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         let mut tracker = Tracker::opened(remembered.clone(), size(1280, 800));
         tracker.report(1280, 800, Visibility::Windowed);
@@ -1106,6 +1168,7 @@ mod tests {
             size: size(900, 640),
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         let mut tracker = Tracker::opened(normal.clone(), size(900, 640));
         tracker.report(900, 640, Visibility::Windowed);
@@ -1121,6 +1184,7 @@ mod tests {
             size: size(900, 640),
             maximized: true,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         let mut tracker = Tracker::opened(maximised.clone(), size(900, 640));
         tracker.report(900, 640, Visibility::Windowed);
@@ -1139,6 +1203,7 @@ mod tests {
             size: size(5000, 4000),
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         let mut tracker = Tracker::opened(large.clone(), size(1280, 800));
         tracker.report(1280, 800, Visibility::Windowed);
@@ -1169,6 +1234,7 @@ mod tests {
                 size: size(1000, 700),
                 maximized: true,
                 account: None,
+                appearance: Choice::FollowSystem,
             }
         );
     }
@@ -1181,6 +1247,7 @@ mod tests {
             size: size(5000, 4000),
             maximized: false,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         let mut tracker = Tracker::opened(large.clone(), size(1280, 800));
         tracker.shown();
@@ -1201,6 +1268,7 @@ mod tests {
             size: size(2400, 1500),
             maximized: true,
             account: None,
+            appearance: Choice::FollowSystem,
         };
         let mut tracker = Tracker::opened(remembered.clone(), size(1280, 770));
         assert_eq!(tracker.refit(Some(size(1920, 1150))), None);
@@ -1267,7 +1335,7 @@ mod tests {
             maximized in any::<bool>(),
             account in proptest::option::of("[A-Za-z0-9_-]{1,64}"),
         ) {
-            let state = WindowState { size: Size { width, height }, maximized, account };
+            let state = WindowState { size: Size { width, height }, maximized, account, appearance: Choice::FollowSystem };
             prop_assert_eq!(parse(render(&state).as_bytes()), state);
         }
 
@@ -1286,7 +1354,7 @@ mod tests {
             shown_at in 0_usize..40,
             reports in proptest::collection::vec((0_i32..6000, 0_i32..6000, 0_i32..7), 0..40),
         ) {
-            let remembered = WindowState { size: Size { width, height }, maximized: false, account: None };
+            let remembered = WindowState { size: Size { width, height }, maximized: false, account: None, appearance: Choice::FollowSystem };
             let opened = fit(remembered.size, Some(Size { width: area.0, height: area.1 }));
             let mut tracker = Tracker::opened(remembered.clone(), opened);
             let mut given = vec![remembered.size];

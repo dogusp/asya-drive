@@ -662,6 +662,7 @@ fn log_child(address: &str) {
     asya_drive_log::init(asya_drive_log::Options {
         directives: Some("info".to_owned()),
         format: Some(asya_drive_log::Format::Terminal),
+        keep: false,
     })
     .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();

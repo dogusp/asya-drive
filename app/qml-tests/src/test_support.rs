@@ -1,8 +1,8 @@
 //! `TestSupport`, a QML singleton for the QML tests (module `io.github.dogusp.AsyaDrive.Testing`):
 //! it changes the fake Settings portal's values, as a user changing a setting would, runs the
-//! fake daemon with made-up accounts and tells it what to do, and gives
-//! the address of the runner's counting TCP listener and of the files the window's URL guard
-//! must refuse or allow.
+//! fake daemon with made-up accounts and tells it what to do, has Qt work as it does with a
+//! screen reader, and gives the address of the runner's counting TCP listener and of the files the
+//! window's URL guard must refuse or allow.
 
 #![allow(
     unsafe_code,
@@ -10,6 +10,8 @@
     clippy::unnecessary_box_returns,
     reason = "cxx-qt's generated FFI glue; no hand-written unsafe code"
 )]
+
+use std::sync::OnceLock;
 
 use cxx_qt_lib::QString;
 
@@ -19,6 +21,20 @@ pub mod qobject {
         include!("cxx-qt-lib/qstring.h");
         /// Qt's string.
         type QString = cxx_qt_lib::QString;
+
+        include!(<QtGui/QAccessible>);
+        /// Qt's side of a screen reader.
+        type QAccessible;
+
+        /// Whether Qt works as it does while a screen reader runs.
+        #[Self = "QAccessible"]
+        #[cxx_name = "isActive"]
+        fn is_active() -> bool;
+
+        /// Has Qt work so, or not.
+        #[Self = "QAccessible"]
+        #[cxx_name = "setActive"]
+        fn set_active(active: bool);
     }
 
     extern "RustQt" {
@@ -57,6 +73,13 @@ pub mod qobject {
         /// The calls the fake daemon got so far, one a line, without `ReportView`.
         #[qinvokable]
         fn calls(self: &TestSupport) -> QString;
+
+        /// Has Qt write what it tells a screen reader, as it does while one runs, or go back to how it
+        /// was. Controls that are there already and those made later take it alike. Whether it does so
+        /// now: older versions of Qt only do it for a real screen reader.
+        #[qinvokable]
+        #[cxx_name = "setAccessibility"]
+        fn set_accessibility(self: &TestSupport, on: bool) -> bool;
     }
 }
 
@@ -118,5 +141,17 @@ impl qobject::TestSupport {
     fn calls(&self) -> QString {
         let calls = crate::with_daemon(Vec::new(), crate::fake_accounts::FakeAccounts::calls);
         QString::from(calls.join("\n").as_str())
+    }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "an invokable is a method of the QObject; Qt's accessibility is process-wide"
+    )]
+    fn set_accessibility(&self, on: bool) -> bool {
+        // A screen reader that really runs on this desktop is not cut off.
+        static BEFORE: OnceLock<bool> = OnceLock::new();
+        let before = *BEFORE.get_or_init(qobject::QAccessible::is_active);
+        qobject::QAccessible::set_active(on || before);
+        qobject::QAccessible::is_active()
     }
 }

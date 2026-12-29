@@ -1,4 +1,5 @@
-//! The window's program itself, run offscreen with no bus: it sets its Wayland app id (the
+//! The window's program itself, run on the tests' screen (`support/screen.rs`: hidden, or a nested
+//! display on the desktop) with no bus: it sets its Wayland app id (the
 //! desktop file's name, so the compositor matches the window with `io.github.dogusp.AsyaDrive.desktop`),
 //! makes its cache folder private before Qt writes there, and turns Qt's disk caches off.
 //!
@@ -10,6 +11,9 @@
     clippy::expect_used,
     reason = "integration tests: a panic is how a test fails"
 )]
+
+#[path = "support/screen.rs"]
+mod screen;
 
 use std::{
     io::{BufRead as _, BufReader},
@@ -30,8 +34,8 @@ fn the_window_sets_its_app_id_and_keeps_its_cache_private() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let mut window = Command::new(env!("CARGO_BIN_EXE_asya-drive"))
-        .env("QT_QPA_PLATFORM", "offscreen")
+    let mut command = Command::new(env!("CARGO_BIN_EXE_asya-drive"));
+    command
         .env("XDG_CACHE_HOME", &cache)
         // Never the user's own remembered size.
         .env("XDG_STATE_HOME", home.path().join("state"))
@@ -42,9 +46,10 @@ fn the_window_sets_its_app_id_and_keeps_its_cache_private() {
         .env("ASYA_DRIVE_LOG", "info")
         .env_remove("JOURNAL_STREAM")
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    // Kept to the end of the test: the window's folders are in it.
+    let _home = screen::place(&mut command, screen::HIDDEN_SIZE);
+    let mut window = command.spawn().unwrap();
     let stderr = window.stderr.take().unwrap();
     let (lines, received) = mpsc::channel();
     std::thread::spawn(move || {

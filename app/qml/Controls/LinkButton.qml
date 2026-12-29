@@ -25,6 +25,7 @@ T.AbstractButton {
         textStyle: Theme.Small
         strong: true
         underlined: control.hovered || control.visualFocus
+        wrapMode: Text.Wrap
         color: control.hovered ? Theme.linkHover : Theme.link
         Accessible.ignored: true
     }

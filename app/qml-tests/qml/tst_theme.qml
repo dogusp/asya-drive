@@ -75,13 +75,16 @@ TestCase {
             ["textOnAccent", "accent"], ["textOnAccent", "accentHover"], ["textOnAccent", "accentPressed"],
             ["accent", "surface"], ["link", "surface"], ["warning", "surface"],
             ["danger", "surface"], ["text", "field"], ["muted", "warningTint"],
-            ["muted", "successTint"], ["muted", "dangerTint"], ["text", "successTint"]
+            ["muted", "successTint"], ["muted", "dangerTint"], ["text", "successTint"],
+            ["text", "warningTint"], ["muted", "subtle"], ["text", "subtle"],
+            ["linkInverted", "text"]
         ]
         for (const [fore, back] of body)
             verify(contrast(Theme[fore], Theme[back]) >= 4.5,
                    fore + " on " + back + ": " + contrast(Theme[fore], Theme[back]).toFixed(2))
         const large = [
             ["control", "surface"], ["control", "ground"], ["control", "selected"],
+            ["control", "field"],
             ["success", "surface"], ["accent", "surface"], ["success", "successTint"],
             ["warning", "warningTint"], ["danger", "dangerTint"], ["accent", "accentTint"]
         ]

@@ -19,6 +19,8 @@ FocusScope {
     property string detail
     // The page's action is under way ("Starting…", "Trying again…").
     property bool busy: false
+    // How much of the page's bottom a toast covers.
+    property real covered: 0
 
     // What the page adds under its text (buttons, a card), each centred with
     // `Layout.alignment: Qt.AlignHCenter`.
@@ -61,6 +63,7 @@ FocusScope {
         objectName: "scroller"
         anchors.fill: parent
         columnWidth: Theme.paragraphWidth
+        covered: page.covered
         centred: true
 
         Image {
@@ -83,7 +86,7 @@ FocusScope {
 
         Label {
             Layout.fillWidth: true
-            text: page.title
+            words: page.title
             textStyle: Theme.Title
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
@@ -92,7 +95,7 @@ FocusScope {
         Label {
             Layout.fillWidth: true
             visible: text !== ""
-            text: page.body
+            words: page.body
             color: Theme.textSoft
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
@@ -101,7 +104,7 @@ FocusScope {
         Label {
             Layout.fillWidth: true
             visible: text !== ""
-            text: page.detail
+            words: page.detail
             textStyle: Theme.Small
             color: Theme.muted
             wrapMode: Text.Wrap

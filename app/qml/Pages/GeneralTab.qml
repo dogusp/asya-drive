@@ -1,0 +1,93 @@
+// Settings › General (DESIGN §9.2).
+import QtQuick
+import QtQuick.Layouts
+import io.github.dogusp.AsyaDrive
+
+ScrollArea {
+    id: tab
+
+    required property QtObject accounts
+    readonly property var settings: accounts.settings
+
+    objectName: "general"
+    paddingTop: Theme.space5
+    spacing: Theme.space5
+
+    component Divider: Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: Theme.lineWidth
+        color: Theme.divider
+    }
+
+    SettingsTrouble {
+        accounts: tab.accounts
+    }
+
+    Card {
+        Layout.fillWidth: true
+        visible: tab.settings.known
+
+        SwitchRow {
+            accounts: tab.accounts
+            label: "Start Asya Drive when you log in"
+            description: "Keeps your files in step after you close this window."
+            setting: tab.settings.login
+            setsSwitch: "login"
+        }
+
+        Divider {}
+
+        SwitchRow {
+            accounts: tab.accounts
+            label: "Show in the system tray"
+            description: "Where your desktop has a tray. The window and notifications always work."
+            setting: tab.settings.tray
+            setsSwitch: "tray"
+        }
+
+        Divider {}
+
+        SettingRow {
+            id: appearanceRow
+
+            accounts: tab.accounts
+            label: "Appearance"
+            onWordsClicked: appearance.forceActiveFocus(Qt.MouseFocusReason)
+
+            ComboBox {
+                id: appearance
+
+                objectName: "appearance"
+                name: appearanceRow.label
+                // In the order of `Theme.Choice`.
+                model: ["Follow system", "Light", "Dark"]
+                current: tab.settings.appearance
+                placeholder: "Not known"
+                onChosen: index => tab.accounts.chooseAppearance(index)
+            }
+        }
+    }
+
+    Card {
+        Layout.fillWidth: true
+        visible: tab.settings.known || tab.settings.trouble !== ""
+
+        SettingRow {
+            id: quitRow
+
+            accounts: tab.accounts
+            label: "Quit Asya Drive"
+            description: "Stops syncing and closes this window until you open Asya Drive or log "
+                         + "in again."
+
+            Button {
+                objectName: "quit"
+                text: tab.settings.quit.text
+                busy: tab.settings.quit.busy
+                Accessible.name: quitRow.label
+                description: quitRow.spoken
+                onClicked: tab.accounts.act(tab.settings.quit.action)
+            }
+        }
+    }
+}

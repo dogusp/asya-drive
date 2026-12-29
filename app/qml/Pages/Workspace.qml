@@ -44,10 +44,22 @@ FocusScope {
         onActivated: workspace.accounts.act("checkNow")
     }
     Key {
+        sequences: ["Ctrl+O"]
+        autoRepeat: false
+        onActivated: workspace.accounts.act("openFolder")
+    }
+    Key {
         sequences: ["Esc", "Alt+Left"]
         // Holding Esc closes a dialog, not the page behind it too.
         autoRepeat: false
         onActivated: workspace.accounts.act("back")
+    }
+    Key {
+        sequences: ["Ctrl+Z"]
+        autoRepeat: false
+        // A text field takes it first, for what was typed.
+        enabled: !workspace.dialogOpen && workspace.accounts.toast.button?.action === "undo"
+        onActivated: workspace.accounts.act("undo")
     }
     Key {
         sequences: ["Ctrl+?"]
@@ -60,12 +72,12 @@ FocusScope {
     Key {
         sequences: ["Ctrl+PgDown"]
         enabled: !workspace.dialogOpen && workspace.accounts.screen === "settings"
-        onActivated: workspace.accounts.showTab(Math.min(1, workspace.accounts.tab + 1))
+        onActivated: workspace.accounts.showTab(workspace.accounts.tab + 1)
     }
     Key {
         sequences: ["Ctrl+PgUp"]
         enabled: !workspace.dialogOpen && workspace.accounts.screen === "settings"
-        onActivated: workspace.accounts.showTab(Math.max(0, workspace.accounts.tab - 1))
+        onActivated: workspace.accounts.showTab(workspace.accounts.tab - 1)
     }
     Instantiator {
         model: 9
@@ -85,8 +97,14 @@ FocusScope {
     // ---- Focus (DESIGN §15.7) ---------------------------------------------------------------
 
     // What the pane shows; another account is another page.
-    readonly property string place: accounts.screen === "account"
-        ? "account/" + accounts.account.id : accounts.screen
+    readonly property string place: {
+        switch (accounts.screen) {
+        case "account": return "account/" + accounts.account.id
+        // The step of adding an account; only that has a way back beside **Cancel setup**.
+        case "choose": return accounts.choose.back.text !== "" ? "chooseStep" : "choose"
+        default: return accounts.screen
+        }
+    }
     property string placeBefore
     // What the pane showed before the add-account flow.
     property string beforeFlow
@@ -96,26 +114,36 @@ FocusScope {
     onPlaceChanged: Qt.callLater(workspace.arrive)
     Component.onCompleted: Qt.callLater(workspace.arrive)
 
+    // The pages of adding an account.
+    function inFlow(place) {
+        return ["services", "addAccount", "googleClient", "switchOn", "folder", "chooseStep"].includes(place)
+    }
+
     function arrive() {
         if (place === placeBefore || place === "loading")
             return
         const from = placeBefore
         placeBefore = place
-        if (place === "addAccount")
-            beforeFlow = from
+        // The Folder step belongs to the flow; opened from an account's page it is no flow.
+        if (inFlow(place) && !inFlow(from))
+            beforeFlow = place === "folder" || place === "chooseStep" || place === "switchOn" ? "" : from
         const asked = landing
         landing = false
         if (dialogOpen)
             return
-        if (from === "addAccount" && place === beforeFlow && accounts.sidebar) {
+        if (inFlow(from) && place === beforeFlow
+                && accounts.sidebar) {
             // The setup was cancelled: back to where it was started.
             sidebar.focusAdd(Qt.OtherFocusReason)
         } else if (from === "" && accounts.screen === "account") {
             sidebar.focusAccount(Qt.OtherFocusReason)
-        } else if (asked || !(accounts.screen === "account" && sidebar.onAccounts)) {
+        } else if (asked || !(accounts.screen === "account" && sidebar.atAccounts)) {
             workspace.land(Qt.OtherFocusReason)
         }
     }
+
+    // How much of the page's bottom the toast covers.
+    readonly property real covered: toast.open ? toast.height + Theme.space4 : 0
 
     // The page's first control, or the account's row where the page has none.
     function land(reason) {
@@ -124,8 +152,13 @@ FocusScope {
     }
 
     function changeRegion() {
-        if (sidebar.visible && !sidebar.activeFocus)
+        // A toast that offers something comes first: it does not stay.
+        if (toast.action.visible && !toast.action.activeFocus)
+            toast.action.forceActiveFocus(Qt.TabFocusReason)
+        else if (sidebar.visible && !sidebar.activeFocus)
             sidebar.land(Qt.TabFocusReason)
+        else if (pane.item?.enter)
+            pane.item.enter(Qt.TabFocusReason)
         else if (!pane.item?.land(Qt.TabFocusReason) && sidebar.visible)
             sidebar.focusAccount(Qt.TabFocusReason)
     }
@@ -194,9 +227,19 @@ FocusScope {
         sourceComponent: {
             switch (workspace.accounts.screen) {
             case "welcome": return welcome
+            case "services": return services
             case "addAccount": return addAccount
+            case "googleClient": return googleClient
+            case "switchOn": return switchOn
+            case "folder": return folder
+            case "choose": return choose
             case "settings": return settings
             case "account": return account
+            case "files": return files
+            case "conflicts": return conflicts
+            case "activity":
+            case "stopFiles": return list
+            case "stop": return stop
             default: return null
             }
         }
@@ -233,9 +276,12 @@ FocusScope {
         held: !Window.active || workspace.dialogOpen
         message: workspace.accounts.toast
         onFinished: serial => workspace.accounts.toastShown(serial)
+        onKept: (serial, here) => workspace.accounts.toastHeld(serial, here)
+        onRequested: action => workspace.accounts.act(action)
         anchors.horizontalCenter: pane.horizontalCenter
         anchors.bottom: pane.bottom
-        anchors.bottomMargin: Theme.space4
+        // Never over the buttons of a bar at the page's bottom.
+        anchors.bottomMargin: Theme.space4 + (pane.item?.bottomBar?.height ?? 0)
     }
 
     AccountDialog {
@@ -252,6 +298,7 @@ FocusScope {
 
         WelcomePage {
             accounts: workspace.accounts
+            covered: workspace.covered
         }
     }
 
@@ -260,6 +307,52 @@ FocusScope {
 
         SignInPage {
             accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: services
+
+        ServicesPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: googleClient
+
+        GoogleClientPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: switchOn
+
+        SwitchOnPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: folder
+
+        FolderPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: choose
+
+        ChoosePage {
+            accounts: workspace.accounts
+            covered: workspace.covered
         }
     }
 
@@ -268,6 +361,46 @@ FocusScope {
 
         AccountPage {
             accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    // Its own, so that it opens anew when the list of what was done leads to it.
+    Component {
+        id: files
+
+        ListPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    // As well: the list of what was done leads to it, too.
+    Component {
+        id: conflicts
+
+        ListPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: list
+
+        ListPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: stop
+
+        SafetyPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+            keysHeld: workspace.keysHeld
         }
     }
 
@@ -276,6 +409,7 @@ FocusScope {
 
         SettingsPage {
             accounts: workspace.accounts
+            covered: workspace.covered
             onLeftForward: sidebar.focusAccount(Qt.TabFocusReason)
         }
     }

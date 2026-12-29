@@ -2,9 +2,8 @@
 // Views and controls read these and never write a value of their own.
 //
 // Light or dark, high contrast, reduced motion and the text scale come from `Appearance`, which
-// the Rust side keeps in step with the Settings portal. `choice`, `highContrast`, `reducedMotion`
-// and `textScale` are writable only so that Settings › General (later) and the QML tests can set
-// them; views never write them.
+// the Rust side keeps in step with the Settings portal. `choice` is the user's, from Settings ›
+// General: `Main.qml` alone writes it. The other three are writable only for the QML tests.
 pragma Singleton
 
 import QtQuick
@@ -54,6 +53,8 @@ QtObject {
     readonly property color textOnAccent: dark ? "#0E1730" : "#FFFFFF"
     readonly property color link: dark ? "#8FB0FF" : "#2457D6"
     readonly property color linkHover: dark ? "#B5CBFF" : "#1B44A8"
+    // A link on a surface of the other theme, as a toast is.
+    readonly property color linkInverted: dark ? "#2457D6" : "#8FB0FF"
     readonly property color selected: dark ? "#26324F" : "#E3EAFB"
     readonly property color success: dark ? "#4CC38A" : "#1E8A4C"
     readonly property color warning: dark ? "#F0A54A" : "#A65A00"
@@ -92,6 +93,7 @@ QtObject {
     function toneNamed(name) {
         switch (name) {
         case "accent": return Theme.Accent
+        case "success": return Theme.Success
         case "warning": return Theme.Warning
         case "danger": return Theme.Danger
         default: return Theme.Muted
@@ -207,12 +209,34 @@ QtObject {
     readonly property int rowHeight: 48
     readonly property int rowHeightCompact: 40
     readonly property int settingsRowMin: 56
+    readonly property int treeRowHeight: 36
+    readonly property int tableHeaderHeight: 32
+    readonly property int treeIndent: 20
+    // A tree without room goes less far in per level, for its names to have so much.
+    readonly property int treeNameLeast: 80
+    // From this level on the rows of a tree go no further in.
+    readonly property int treeDeepest: 8
+    // The tree never gets shorter than so many rows.
+    readonly property int treeMinRows: 3
+    readonly property int disclosureTarget: 24
+    readonly property int checkBox: 18
+    readonly property real checkBoxBorder: 1.5
+    readonly property int switchTrackWidth: 40
+    readonly property int switchTrackHeight: 22
+    readonly property int switchThumb: 16
+    readonly property int switchInset: 3
     readonly property int avatar: 32
+    readonly property int chip: 30
+    readonly property int columnAction: 150
+    readonly property int columnTime: 130
+    readonly property int columnFolder: 200
+    readonly property int columnSize: 80
     readonly property int statusDot: 8
     readonly property int appIconLarge: 64
     readonly property int progressHeight: 6
     readonly property int dialogWidth: 440
     readonly property int dialogWidthWide: 480
+    readonly property int dialogWidthLarge: 560
     readonly property int toastMaxWidth: 480
     readonly property int tabUnderline: 2
     // The lines a box of details shows before it scrolls (DESIGN §5.2).
@@ -221,9 +245,12 @@ QtObject {
     // The dash and the gap of a dashed border, in line widths.
     readonly property list<real> dashes: [4, 3]
     readonly property int radiusControl: 8
+    readonly property int radiusChip: 7
     readonly property int radiusCard: 10
     readonly property int radiusDialog: 12
     readonly property int radiusProgress: 3
+    readonly property int radiusCheck: 5
+    readonly property int radiusSwitch: 11
     readonly property int focusRingWidth: highContrast ? 3 : 2
     readonly property int focusRingGap: 2
     readonly property int iconSmall: 16
@@ -270,6 +297,14 @@ QtObject {
     // How long it shows at least while another one waits.
     readonly property int toastTurn: 3000
     readonly property int toolTipDelay: 600
+    // The pause after typing before what was typed is checked.
+    readonly property int checkDelay: 300
     // Dialogs take no key for this long after the window was activated (DESIGN §12.14).
     readonly property int keyGuard: 500
+    // A list that never rests takes clicks again after this long.
+    readonly property int guardMost: 2000
+    // Letters typed in a tree without a longer pause belong to one name.
+    readonly property int typeAhead: 1000
+    // The pause before a screen reader hears what a choice does: clicks come one after the other.
+    readonly property int announceDelay: 500
 }

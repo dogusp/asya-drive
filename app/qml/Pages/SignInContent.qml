@@ -21,6 +21,15 @@ ColumnLayout {
 
     spacing: Theme.space4
 
+    Label {
+        objectName: "signInStep"
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: content.signIn.step
+        textStyle: Theme.Caption
+        color: Theme.muted
+    }
+
     StatusCircle {
         visible: content.signIn.icon !== ""
         iconName: visible ? content.signIn.icon : "log-in"
@@ -31,7 +40,7 @@ ColumnLayout {
         objectName: "signInTitle"
         Layout.fillWidth: true
         visible: text !== ""
-        text: content.signIn.title
+        words: content.signIn.title
         textStyle: content.titleStyle
         wrapMode: Text.Wrap
         Accessible.role: Accessible.Heading
@@ -41,7 +50,7 @@ ColumnLayout {
         objectName: "signInBody"
         Layout.fillWidth: true
         visible: text !== ""
-        text: content.signIn.body
+        words: content.signIn.body
         color: Theme.textSoft
         wrapMode: Text.Wrap
     }
@@ -92,9 +101,17 @@ ColumnLayout {
 
     Flow {
         Layout.fillWidth: true
-        visible: secondary.wanted
+        visible: secondary.wanted || waits.wanted
                  || (content.actions && (content.signIn.cancel || primary.wanted))
         spacing: Theme.space2
+
+        ActionButton {
+            id: waits
+
+            objectName: "signInWaits"
+            spec: content.signIn.waits
+            onRequested: action => content.accounts.act(action)
+        }
 
         ActionButton {
             id: secondary
@@ -133,10 +150,46 @@ ColumnLayout {
         objectName: "signInNote"
         Layout.fillWidth: true
         visible: text !== ""
-        text: content.signIn.note
+        words: content.signIn.note
         textStyle: Theme.Caption
         color: Theme.muted
         wrapMode: Text.Wrap
+    }
+
+    // What stands on Google's page is not told to the app; the user can look it up here.
+    ColumnLayout {
+        Layout.fillWidth: true
+        visible: content.signIn.answers.length > 0
+        spacing: Theme.space1
+
+        Expander {
+            id: asking
+
+            objectName: "googleAnswers"
+            text: "What does Google's page say?"
+            opens: answers
+        }
+
+        ColumnLayout {
+            id: answers
+
+            Layout.fillWidth: true
+            visible: asking.expanded
+            spacing: 0
+
+            Repeater {
+                model: content.signIn.answers.length
+
+                AnswerRow {
+                    required property int index
+
+                    objectName: "answer" + index
+                    Layout.fillWidth: true
+                    answer: content.signIn.answers[index] ?? null
+                    onAsked: code => content.accounts.googleSays(code)
+                }
+            }
+        }
     }
 
     DetailsSection {

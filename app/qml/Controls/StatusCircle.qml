@@ -9,6 +9,8 @@ Rectangle {
     required property string iconName
     // One of Theme.Tone.
     property int tone: Theme.Accent
+    // Something is under way: a spinner in place of the icon.
+    property bool busy: false
 
     implicitWidth: Theme.statusCircle
     implicitHeight: Theme.statusCircle
@@ -18,8 +20,17 @@ Rectangle {
     border.width: Theme.lineWidth
     Accessible.ignored: true
 
+    Spinner {
+        objectName: "circleSpinner"
+        anchors.centerIn: parent
+        size: Theme.iconStatus
+        color: Theme.toneColour(circle.tone)
+        visible: circle.busy
+    }
+
     Icon {
         anchors.centerIn: parent
+        visible: !circle.busy
         name: circle.iconName
         size: Theme.iconStatus
         color: Theme.toneColour(circle.tone)

@@ -4,6 +4,13 @@
 //! Every text in a view is finished: text from outside is cut, escaped and isolated (DESIGN
 //! §14) by the module that made the sentence.
 
+use std::sync::Arc;
+
+use asya_drive_ipc::types::{DiagnosticsFile, GooglePage};
+
+use super::{folders::InPlace, tree::Mark};
+use crate::appearance::Choice;
+
 /// A value QML reads. The bridge turns it into a `QVariant`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -15,6 +22,8 @@ pub enum Value {
     Number(f64),
     /// Named values.
     Record(Record),
+    /// Several of them, in order: a short list drawn whole, never one that can grow long.
+    List(Vec<Record>),
 }
 
 /// Named values, in the order they are declared.
@@ -50,6 +59,12 @@ impl From<Record> for Value {
     }
 }
 
+impl From<Vec<Record>> for Value {
+    fn from(records: Vec<Record>) -> Self {
+        Self::List(records)
+    }
+}
+
 /// The tone of a status circle, a dot or a bar; `Theme.toneNamed` in QML knows the names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tone {
@@ -58,6 +73,8 @@ pub enum Tone {
     Muted,
     /// Under way, ordinary.
     Accent,
+    /// All is well.
+    Success,
     /// Needs a look.
     Warning,
     /// Something failed.
@@ -71,6 +88,7 @@ impl Tone {
         match self {
             Self::Muted => "muted",
             Self::Accent => "accent",
+            Self::Success => "success",
             Self::Warning => "warning",
             Self::Danger => "danger",
         }
@@ -134,6 +152,148 @@ pub enum Action {
     OpenSource,
     /// **Report a problem**.
     ReportProblem,
+    /// **Continue setup**: the Folder step of the account shown.
+    ContinueSetup,
+    /// **Choose…** on the Folder step: the desktop's folder chooser.
+    ChooseFolder,
+    /// **Try again** under the folder field.
+    CheckFolder,
+    /// **Start syncing**.
+    StartSyncing,
+    /// **Use another account**.
+    UseAnotherAccount,
+    /// **Copy** beside a command for the user to run.
+    CopyCommand,
+    /// **Open folder** and Ctrl+O.
+    OpenFolder,
+    /// **Pause**.
+    Pause,
+    /// **Resume**.
+    Resume,
+    /// **Locate folder…**, **Choose another…**.
+    LocateFolder,
+    /// **Use this folder…**: the one that is at the path now.
+    UseFolder,
+    /// **Download again**; the dialog asks first.
+    DownloadAgain,
+    /// **Go on with this folder**.
+    GoOnWithFolder,
+    /// **Sync with the new {service}…**.
+    AdoptDrive,
+    /// The action of a dialog about the folder. The answer carries the question's number
+    /// ([`DialogView::question`]); this alone does nothing.
+    ConfirmFolder,
+    /// **Copy path** in a toast.
+    CopyPath,
+    /// **Sync both ways…**, for an account that only downloads; the dialog asks first.
+    SyncBothWays,
+    /// **Review** and the links to the page "Files that can't sync".
+    ReviewFiles,
+    /// **Got it** on the news about Live Photos.
+    DismissPhotos,
+    /// **Got it** on the news about documents that only open in the browser.
+    DismissDocuments,
+    /// **Bring back link**, in the row of a document whose link was deleted here.
+    BringBackLink,
+    /// **Move document to trash**, in the same row.
+    BinDocument,
+    /// **Restore document**, in the row of a link whose document is in the drive's trash.
+    RestoreDocument,
+    /// **Open on Google Drive**, in the row of a file.
+    SeeOnWeb,
+    /// **Move all to trash…**, in the row of the group.
+    BinDocuments,
+    /// **Open Google Drive's trash**, in the row of a group.
+    SeeWebTrash,
+    /// A click on a button that decides was not taken, as the row under it had just moved there.
+    ListMoved,
+    /// Yes to moving all of them to the trash.
+    ConfirmBin,
+    /// **Copy** beside the command that makes a trash.
+    CopyTrashCommand,
+    /// **Show all** beside the recent activity.
+    ShowActivity,
+    /// **Review** in the header of a safety stop.
+    ReviewStop,
+    /// **Review all** on the safety page.
+    ReviewStopFiles,
+    /// **Try again** where a list or the safety stop could not be read.
+    ReadAgain,
+    /// The files of a safety stop by name.
+    SortByName,
+    /// The same by folder.
+    SortByFolder,
+    /// The same, the largest first.
+    SortBySize,
+    /// **Sync anyway** on a metered network.
+    SyncAnyway,
+    /// **Try again** under starting at login.
+    RetryLogin,
+    /// **Try again** where the settings could not be read.
+    ReadSettings,
+    /// **Save diagnostics…** in Settings.
+    SaveDiagnostics,
+    /// **Try again** where no report could be prepared.
+    PrepareReport,
+    /// **Save…** in that dialog: the desktop asks where.
+    SaveReport,
+    /// **Show in folder** in a toast.
+    ShowSaved,
+    /// **Quit** in Settings: the daemon stops, and the window with it.
+    Quit,
+    /// **Back to waiting**, from what Google's page says to the sign-in that goes on.
+    BackToWaiting,
+    /// **Change client…** on an error or an account's page: give Asya Drive another Google client.
+    ChangeClient,
+    /// **Choose file…** and **Change** for the file of a Google client.
+    ChooseClientFile,
+    /// The typed client changed: the one it made before does not count any more.
+    EditClient,
+    /// **Save** and **Save and sign in** in the dialog about a Google client.
+    SaveClient,
+    /// **For several accounts or an organisation**.
+    LongerWay,
+    /// **Copy** beside the scope of the longer way.
+    CopyScope,
+    /// **Open Google's page**, the one that is meant.
+    GooglePage(GooglePage),
+    /// **Copy address** of that page.
+    CopyGooglePage(GooglePage),
+    /// **Continue** on the Folder step: on to the folders.
+    ToFolders,
+    /// **Choose folders** on an account's page.
+    ChooseFolders,
+    /// **Choose folders** in a toast about a choice that did not go through.
+    ReviewChoice,
+    /// **Apply** on the page with the folder tree.
+    ApplyFolders,
+    /// **Select all** there.
+    SelectAll,
+    /// **Clear** there.
+    ClearAll,
+    /// **Show them**: the folders as they were chosen somewhere else.
+    ShowStoredFolders,
+    /// **Discard** in "Discard your folder changes?".
+    DiscardChoice,
+    /// **Undo** in a toast.
+    Undo,
+    /// **Review** in the banner about files that changed in two places.
+    ReviewConflicts,
+    /// **Review** in a toast about a choice that did not go through.
+    SeeConflicts,
+    /// **Keep only this** on the drive's version. This and the four after it are sent with the row and the
+    /// state of the versions the user saw; alone they do nothing.
+    KeepDriveVersion,
+    /// **Keep only this** on this computer's version.
+    KeepHereVersion,
+    /// **Show in folder** of the drive's version.
+    ShowDriveVersion,
+    /// **Show in folder** of this computer's version.
+    ShowHereVersion,
+    /// **Keep both**.
+    KeepBoth,
+    /// **Keep both for all**, up to the newest one that was on screen.
+    KeepAllBoth,
 }
 
 impl Action {
@@ -166,10 +326,95 @@ impl Action {
         Self::Shortcuts,
         Self::OpenSource,
         Self::ReportProblem,
+        Self::ContinueSetup,
+        Self::ChooseFolder,
+        Self::CheckFolder,
+        Self::StartSyncing,
+        Self::UseAnotherAccount,
+        Self::CopyCommand,
+        Self::OpenFolder,
+        Self::Pause,
+        Self::Resume,
+        Self::LocateFolder,
+        Self::UseFolder,
+        Self::DownloadAgain,
+        Self::GoOnWithFolder,
+        Self::AdoptDrive,
+        Self::ConfirmFolder,
+        Self::CopyPath,
+        Self::SyncBothWays,
+        Self::ReviewFiles,
+        Self::DismissPhotos,
+        Self::DismissDocuments,
+        Self::BringBackLink,
+        Self::BinDocument,
+        Self::RestoreDocument,
+        Self::SeeOnWeb,
+        Self::BinDocuments,
+        Self::SeeWebTrash,
+        Self::ListMoved,
+        Self::ConfirmBin,
+        Self::CopyTrashCommand,
+        Self::ShowActivity,
+        Self::ReviewStop,
+        Self::ReviewStopFiles,
+        Self::ReadAgain,
+        Self::SortByName,
+        Self::SortByFolder,
+        Self::SortBySize,
+        Self::SyncAnyway,
+        Self::RetryLogin,
+        Self::ReadSettings,
+        Self::SaveDiagnostics,
+        Self::PrepareReport,
+        Self::SaveReport,
+        Self::ShowSaved,
+        Self::Quit,
+        Self::BackToWaiting,
+        Self::ChangeClient,
+        Self::ChooseClientFile,
+        Self::EditClient,
+        Self::SaveClient,
+        Self::LongerWay,
+        Self::CopyScope,
+        Self::ToFolders,
+        Self::ChooseFolders,
+        Self::ReviewChoice,
+        Self::ApplyFolders,
+        Self::SelectAll,
+        Self::ClearAll,
+        Self::ShowStoredFolders,
+        Self::DiscardChoice,
+        Self::Undo,
+        Self::ReviewConflicts,
+        Self::SeeConflicts,
+        Self::KeepDriveVersion,
+        Self::KeepHereVersion,
+        Self::ShowDriveVersion,
+        Self::ShowHereVersion,
+        Self::KeepBoth,
+        Self::KeepAllBoth,
+        Self::GooglePage(GooglePage::NewClient),
+        Self::GooglePage(GooglePage::EnableApi),
+        Self::GooglePage(GooglePage::Clients),
+        Self::GooglePage(GooglePage::Audience),
+        Self::GooglePage(GooglePage::Branding),
+        Self::GooglePage(GooglePage::DataAccess),
+        Self::GooglePage(GooglePage::NewProject),
+        Self::GooglePage(GooglePage::Connections),
+        Self::CopyGooglePage(GooglePage::NewClient),
+        Self::CopyGooglePage(GooglePage::EnableApi),
+        Self::CopyGooglePage(GooglePage::Clients),
+        Self::CopyGooglePage(GooglePage::Audience),
+        Self::CopyGooglePage(GooglePage::Branding),
+        Self::CopyGooglePage(GooglePage::DataAccess),
+        Self::CopyGooglePage(GooglePage::NewProject),
+        Self::CopyGooglePage(GooglePage::Connections),
     ];
 
     /// The name QML sends.
     #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one name for each action")]
     pub const fn name(self) -> &'static str {
         match self {
             Self::AddAccount => "addAccount",
@@ -199,6 +444,90 @@ impl Action {
             Self::Shortcuts => "shortcuts",
             Self::OpenSource => "openSource",
             Self::ReportProblem => "reportProblem",
+            Self::ContinueSetup => "continueSetup",
+            Self::ChooseFolder => "chooseFolder",
+            Self::CheckFolder => "checkFolder",
+            Self::StartSyncing => "startSyncing",
+            Self::UseAnotherAccount => "useAnotherAccount",
+            Self::CopyCommand => "copyCommand",
+            Self::OpenFolder => "openFolder",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::LocateFolder => "locateFolder",
+            Self::UseFolder => "useFolder",
+            Self::DownloadAgain => "downloadAgain",
+            Self::GoOnWithFolder => "goOnWithFolder",
+            Self::AdoptDrive => "adoptDrive",
+            Self::ConfirmFolder => "confirmFolder",
+            Self::CopyPath => "copyPath",
+            Self::SyncBothWays => "syncBothWays",
+            Self::ReviewFiles => "reviewFiles",
+            Self::DismissPhotos => "dismissPhotos",
+            Self::DismissDocuments => "dismissDocuments",
+            Self::BringBackLink => "bringBackLink",
+            Self::BinDocument => "binDocument",
+            Self::RestoreDocument => "restoreDocument",
+            Self::SeeOnWeb => "seeOnWeb",
+            Self::BinDocuments => "binDocuments",
+            Self::SeeWebTrash => "seeWebTrash",
+            Self::ListMoved => "listMoved",
+            Self::ConfirmBin => "confirmBin",
+            Self::CopyTrashCommand => "copyTrashCommand",
+            Self::ShowActivity => "showActivity",
+            Self::ReviewStop => "reviewStop",
+            Self::ReviewStopFiles => "reviewStopFiles",
+            Self::ReadAgain => "readAgain",
+            Self::SortByName => "sortByName",
+            Self::SortByFolder => "sortByFolder",
+            Self::SortBySize => "sortBySize",
+            Self::SyncAnyway => "syncAnyway",
+            Self::RetryLogin => "retryLogin",
+            Self::ReadSettings => "readSettings",
+            Self::SaveDiagnostics => "saveDiagnostics",
+            Self::PrepareReport => "prepareReport",
+            Self::SaveReport => "saveReport",
+            Self::ShowSaved => "showSaved",
+            Self::Quit => "quitAsyaDrive",
+            Self::BackToWaiting => "backToWaiting",
+            Self::ChangeClient => "changeClient",
+            Self::ChooseClientFile => "chooseClientFile",
+            Self::EditClient => "editClient",
+            Self::SaveClient => "saveClient",
+            Self::LongerWay => "longerWay",
+            Self::CopyScope => "copyScope",
+            Self::ToFolders => "toFolders",
+            Self::ChooseFolders => "chooseFolders",
+            Self::ReviewChoice => "reviewChoice",
+            Self::ApplyFolders => "applyFolders",
+            Self::SelectAll => "selectAll",
+            Self::ClearAll => "clearAll",
+            Self::ShowStoredFolders => "showStoredFolders",
+            Self::DiscardChoice => "discardChoice",
+            Self::Undo => "undo",
+            Self::ReviewConflicts => "reviewConflicts",
+            Self::SeeConflicts => "seeConflicts",
+            Self::KeepDriveVersion => "keepDriveVersion",
+            Self::KeepHereVersion => "keepHereVersion",
+            Self::ShowDriveVersion => "showDriveVersion",
+            Self::ShowHereVersion => "showHereVersion",
+            Self::KeepBoth => "keepBoth",
+            Self::KeepAllBoth => "keepAllBoth",
+            Self::GooglePage(GooglePage::NewClient) => "openGoogleNewClient",
+            Self::GooglePage(GooglePage::EnableApi) => "openGoogleEnableApi",
+            Self::GooglePage(GooglePage::Clients) => "openGoogleClients",
+            Self::GooglePage(GooglePage::Audience) => "openGoogleAudience",
+            Self::GooglePage(GooglePage::Branding) => "openGoogleBranding",
+            Self::GooglePage(GooglePage::DataAccess) => "openGoogleDataAccess",
+            Self::GooglePage(GooglePage::NewProject) => "openGoogleNewProject",
+            Self::GooglePage(GooglePage::Connections) => "openGoogleConnections",
+            Self::CopyGooglePage(GooglePage::NewClient) => "copyGoogleNewClient",
+            Self::CopyGooglePage(GooglePage::EnableApi) => "copyGoogleEnableApi",
+            Self::CopyGooglePage(GooglePage::Clients) => "copyGoogleClients",
+            Self::CopyGooglePage(GooglePage::Audience) => "copyGoogleAudience",
+            Self::CopyGooglePage(GooglePage::Branding) => "copyGoogleBranding",
+            Self::CopyGooglePage(GooglePage::DataAccess) => "copyGoogleDataAccess",
+            Self::CopyGooglePage(GooglePage::NewProject) => "copyGoogleNewProject",
+            Self::CopyGooglePage(GooglePage::Connections) => "copyGoogleConnections",
         }
     }
 
@@ -260,10 +589,30 @@ pub enum Screen {
     Unavailable,
     /// The first run.
     Welcome,
+    /// The add-account flow's first page, when there is more than one service: which one.
+    Services,
+    /// Its sign-in at Google, before it starts: the client the user makes.
+    GoogleClient,
     /// The add-account flow.
     AddAccount,
+    /// A later step, and an account whose setup goes on: where the files go.
+    Folder,
+    /// The last step, and an account's page: which folders are on this computer.
+    Choose,
+    /// Before that step: the Google Drive API is off for the user's project.
+    SwitchOn,
     /// An account's page.
     Account,
+    /// Its files that can't sync.
+    Files,
+    /// Everything that was done.
+    Activity,
+    /// Its files that changed in two places.
+    Conflicts,
+    /// Its safety stop.
+    Stop,
+    /// All the files of the stop.
+    StopFiles,
     /// Settings.
     Settings,
 }
@@ -276,8 +625,18 @@ impl Screen {
             Self::Loading => "loading",
             Self::Unavailable => "unavailable",
             Self::Welcome => "welcome",
+            Self::Services => "services",
+            Self::GoogleClient => "googleClient",
             Self::AddAccount => "addAccount",
+            Self::Folder => "folder",
+            Self::Choose => "choose",
+            Self::SwitchOn => "switchOn",
             Self::Account => "account",
+            Self::Files => "files",
+            Self::Activity => "activity",
+            Self::Conflicts => "conflicts",
+            Self::Stop => "stop",
+            Self::StopFiles => "stopFiles",
             Self::Settings => "settings",
         }
     }
@@ -320,8 +679,11 @@ pub struct StorageView {
     pub value_text: String,
     /// The state line; empty for none.
     pub state: String,
-    /// The caption when Microsoft gives no limit; empty otherwise.
+    /// The caption under the bar: that the service gives no limit, or what else its figure counts;
+    /// empty for none.
     pub note: String,
+    /// What is in the service's trash, once it is nearly full; empty for none.
+    pub in_bin: String,
     /// The freshness line; empty for none.
     pub freshness: String,
     /// **Try again** shows beside the freshness line.
@@ -344,6 +706,7 @@ impl StorageView {
             ("valueText", (&self.value_text).into()),
             ("state", (&self.state).into()),
             ("note", (&self.note).into()),
+            ("inBin", (&self.in_bin).into()),
             ("freshness", (&self.freshness).into()),
             ("retry", self.retry.record().into()),
             ("level", self.level.into()),
@@ -352,6 +715,10 @@ impl StorageView {
 }
 
 /// An account's page: its identity line and status header (DESIGN §5.1, §15.5).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says how one part of the page is drawn; they are what QML reads, not a state"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AccountView {
     /// The account's id, so a page knows when another account shows.
@@ -364,12 +731,18 @@ pub struct AccountView {
     pub ready: bool,
     /// The circle's icon.
     pub icon: &'static str,
+    /// A spinner turns in the circle instead of the icon.
+    pub spinner: bool,
+    /// The state comes and goes by itself: a screen reader is not told of it.
+    pub quiet: bool,
     /// The circle's tone.
     pub tone: Tone,
     /// The title.
     pub title: String,
     /// The detail line.
     pub detail: String,
+    /// A button before the secondary one: **Open folder** beside two others.
+    pub extra: Button,
     /// The secondary button.
     pub secondary: Button,
     /// The primary button.
@@ -390,13 +763,812 @@ impl AccountView {
             ("identity", (&self.identity).into()),
             ("ready", self.ready.into()),
             ("icon", self.icon.into()),
+            ("spinner", self.spinner.into()),
+            ("quiet", self.quiet.into()),
             ("tone", self.tone.name().into()),
             ("title", (&self.title).into()),
             ("detail", (&self.detail).into()),
+            ("extra", self.extra.record().into()),
             ("secondary", self.secondary.record().into()),
             ("primary", self.primary.record().into()),
             ("report", self.report.into()),
             ("details", (&self.details).into()),
+        ]
+    }
+}
+
+/// The Folder card (DESIGN §5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderCard {
+    /// Its path; empty for no card.
+    pub path: String,
+    /// How much is on this computer while the first sync runs; empty afterwards.
+    pub line: String,
+    /// That changes here do not reach the drive; empty when they do.
+    pub note: &'static str,
+    /// **Sync both ways…**, beside the note.
+    pub both_ways: Button,
+    /// The way to what does not sync, while there is any.
+    pub files: Button,
+    /// The folders that were left out and could not go yet; empty for none.
+    pub leaving: String,
+    /// **Choose folders**.
+    pub choose: Button,
+}
+
+impl FolderCard {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        vec![
+            ("path", (&self.path).into()),
+            ("line", (&self.line).into()),
+            ("note", self.note.into()),
+            ("bothWays", self.both_ways.record().into()),
+            ("files", self.files.record().into()),
+            ("leaving", (&self.leaving).into()),
+            ("choose", self.choose.record().into()),
+        ]
+    }
+}
+
+/// A file on its way.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TransferRow {
+    /// Which way it goes.
+    pub icon: &'static str,
+    /// Its name.
+    pub name: String,
+    /// "1.2 MB of 48 MB", or "queued".
+    pub figure: String,
+    /// How much of the bar is filled, 0 to 1.
+    pub filled: f64,
+    /// "{name}, 12 percent".
+    pub spoken: String,
+}
+
+/// The Transfers card (DESIGN §5.7), in place of the Folder and Storage cards.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TransfersView {
+    /// The first files; none for no card.
+    pub rows: Vec<TransferRow>,
+    /// "and 12 more"; empty for none.
+    pub more: String,
+}
+
+impl TransfersView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let rows: Vec<Record> = self
+            .rows
+            .iter()
+            .map(|row| {
+                vec![
+                    ("icon", row.icon.into()),
+                    ("name", (&row.name).into()),
+                    ("figure", (&row.figure).into()),
+                    ("filled", row.filled.into()),
+                    ("spoken", (&row.spoken).into()),
+                ]
+            })
+            .collect();
+        vec![("rows", rows.into()), ("more", (&self.more).into())]
+    }
+}
+
+/// Something that was done (DESIGN §5.1, "Recent activity").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ActivityRow {
+    /// The entry's id, as QML gives it back.
+    pub id: String,
+    /// The chip's icon.
+    pub icon: &'static str,
+    /// The file's name, or "12 files".
+    pub name: String,
+    /// The folder it is in.
+    pub place: String,
+    /// "Downloaded".
+    pub action: String,
+    /// When.
+    pub time: String,
+    /// The whole row in words.
+    pub spoken: String,
+    /// It leads somewhere: to the file in the file manager, or to the files that stayed.
+    pub shows: bool,
+    /// It leads to the files that stayed, on the page of what does not sync.
+    pub stayed: bool,
+    /// It leads to the page of conflicts.
+    pub conflict: bool,
+}
+
+/// Where a row that shows something leads.
+const fn hint(shows: bool, stayed: bool, conflict: bool) -> &'static str {
+    match (shows, stayed, conflict) {
+        (false, ..) => "",
+        (true, _, true) => "Show the conflicts",
+        (true, true, false) => "Show the files that stayed",
+        (true, false, false) => "Show in folder",
+    }
+}
+
+/// The account page's recent activity.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ActivityView {
+    /// The part shows: the account has a folder and its activity was read.
+    pub shows: bool,
+    /// The newest entries.
+    pub rows: Vec<ActivityRow>,
+}
+
+impl ActivityView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let rows: Vec<Record> = self
+            .rows
+            .iter()
+            .map(|row| {
+                vec![
+                    ("id", (&row.id).into()),
+                    ("icon", row.icon.into()),
+                    ("name", (&row.name).into()),
+                    ("place", (&row.place).into()),
+                    ("action", (&row.action).into()),
+                    ("time", (&row.time).into()),
+                    ("spoken", (&row.spoken).into()),
+                    ("shows", row.shows.into()),
+                    ("hint", hint(row.shows, row.stayed, row.conflict).into()),
+                ]
+            })
+            .collect();
+        vec![("shows", self.shows.into()), ("rows", rows.into())]
+    }
+}
+
+/// Something that needs a look while syncing goes on (DESIGN §5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BannerView {
+    /// Its colours.
+    pub tone: Tone,
+    /// Its icon.
+    pub icon: &'static str,
+    /// What it says.
+    pub text: String,
+    /// A command for the user to run; empty for none.
+    pub command: String,
+    /// What can be done about it.
+    pub button: Button,
+    /// Something to do before that; no text for nothing.
+    pub first: Button,
+}
+
+/// The banners of an account's page.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BannersView {
+    /// At most two.
+    pub rows: Vec<BannerView>,
+    /// "Also: …": what there was no room for; the button leads to it. Empty for nothing.
+    pub also: Vec<Button>,
+}
+
+impl BannersView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let rows: Vec<Record> = self
+            .rows
+            .iter()
+            .map(|row| {
+                vec![
+                    ("tone", row.tone.name().into()),
+                    ("icon", row.icon.into()),
+                    ("text", (&row.text).into()),
+                    ("command", (&row.command).into()),
+                    ("button", row.button.record().into()),
+                    ("first", row.first.record().into()),
+                ]
+            })
+            .collect();
+        let also: Vec<Record> = self.also.iter().map(Button::record).collect();
+        vec![("rows", rows.into()), ("also", also.into())]
+    }
+}
+
+/// What a [`ListRow`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RowKind {
+    /// The heading over groups.
+    #[default]
+    Section,
+    /// Files that do not sync for the same reason; opens to them.
+    Group,
+    /// One of them.
+    File,
+    /// Something that was done.
+    Entry,
+    /// A file of a safety stop.
+    StopFile,
+    /// More is being read.
+    Reading,
+    /// It could not be read; its button tries again.
+    Failed,
+    /// A folder of the drive, with its box.
+    Folder,
+    /// What is in no folder, and always comes.
+    Always,
+    /// More folders are being read. The keyboard can stop here, to hear it.
+    Wait,
+    /// A file that changed in two places, with both versions.
+    Conflict,
+    /// A sentence about what the list does not have. The keyboard can stop here, to hear it.
+    Note,
+}
+
+impl RowKind {
+    /// The name QML knows it by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Section => "section",
+            Self::Group => "group",
+            Self::File => "file",
+            Self::Entry => "entry",
+            Self::StopFile => "stopFile",
+            Self::Reading => "reading",
+            Self::Failed => "failed",
+            Self::Folder => "folder",
+            Self::Always => "always",
+            Self::Wait => "wait",
+            Self::Conflict => "conflict",
+            Self::Note => "note",
+        }
+    }
+
+    /// Whether the arrow keys stop at it.
+    #[must_use]
+    pub const fn stops(self) -> bool {
+        !matches!(self, Self::Section | Self::Reading)
+    }
+}
+
+/// What a row of the folder tree has beside the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TreeCell {
+    /// How deep it is, 0 for the top level.
+    pub level: usize,
+    /// Its box; `None` for a row without one.
+    pub mark: Option<Mark>,
+    /// The box waits for something, and turns by itself.
+    pub busy: bool,
+}
+
+/// One of the two versions of a file that changed in two places (DESIGN §10.1).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VersionView {
+    /// Whose it is: "OneDrive version".
+    pub label: String,
+    /// The name it has now.
+    pub name: String,
+    /// When it changed, and by whom.
+    pub changed: String,
+    /// How large it is.
+    pub size: String,
+    /// **Show in folder**.
+    pub show: Button,
+    /// What that is called without the box around it.
+    pub show_name: String,
+    /// **Keep only this**; not there when it can't be kept alone.
+    pub keep: Button,
+    /// What that is called without the box around it.
+    pub keep_name: String,
+}
+
+impl VersionView {
+    fn record(&self) -> Record {
+        vec![
+            ("label", (&self.label).into()),
+            ("name", (&self.name).into()),
+            ("changed", (&self.changed).into()),
+            ("size", (&self.size).into()),
+            ("show", self.show.record().into()),
+            ("showName", (&self.show_name).into()),
+            ("keep", self.keep.record().into()),
+            ("keepName", (&self.keep_name).into()),
+        ]
+    }
+}
+
+/// What a row has as a file that changed in two places.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConflictView {
+    /// Both versions as they are drawn, in one word: a choice carries it, so that it is about what the user saw.
+    pub stamp: String,
+    /// The drive's version.
+    pub drive: VersionView,
+    /// This computer's.
+    pub here: VersionView,
+    /// What becomes of it, or why nothing did.
+    pub line: Line,
+    /// Its choices wait for **Keep both for all** and take no press.
+    pub held: bool,
+    /// **Keep both**.
+    pub both: Button,
+}
+
+impl ConflictView {
+    fn record(&self) -> Record {
+        vec![
+            ("stamp", (&self.stamp).into()),
+            (
+                "versions",
+                vec![self.drive.record(), self.here.record()].into(),
+            ),
+            ("line", self.line.record().into()),
+            ("held", self.held.into()),
+            ("both", self.both.record().into()),
+        ]
+    }
+}
+
+/// A row of the one long list a page can have: files that can't sync, the activity, the files of
+/// a safety stop, the folders of the drive, the files that changed in two places.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says how one part of the row is drawn; they are no states of one thing"
+)]
+pub struct ListRow {
+    /// Names it, for the list model and for what the user does with it. Not to be shown.
+    pub key: String,
+    /// What it is.
+    pub kind: RowKind,
+    /// Its icon; empty for none.
+    pub icon: &'static str,
+    /// The first line.
+    pub title: String,
+    /// The line under it.
+    pub text: String,
+    /// Why, and where it is in the trash.
+    pub reason: String,
+    /// The first column at the right: what was done, or the folder.
+    pub action: String,
+    /// The last one: when, or how large.
+    pub figure: String,
+    /// All of it in words.
+    pub spoken: String,
+    /// The group is open.
+    pub opened: bool,
+    /// It opens and closes something: a group, or its details.
+    pub opens: bool,
+    /// What can be done about all of a group, or the file.
+    pub button: Button,
+    /// What else can be done; each has an action, which names it.
+    pub more: Vec<Button>,
+    /// It leads somewhere: to its file in the file manager, or to the files that stayed.
+    pub shows: bool,
+    /// It leads to the files that stayed, on the page of what does not sync.
+    pub stayed: bool,
+    /// Its full path in the trash, to be copied; empty for none.
+    pub path: String,
+    /// Its details, while they are open.
+    pub details: String,
+    /// What it has as a row of the folder tree.
+    pub tree: TreeCell,
+    /// Something that was done, which leads to the page of conflicts.
+    pub to_conflicts: bool,
+    /// What it has as a file that changed in two places.
+    pub conflict: Option<Box<ConflictView>>,
+}
+
+impl ListRow {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let more: Vec<Record> = self.more.iter().map(Button::record).collect();
+        vec![
+            ("key", (&self.key).into()),
+            ("kind", self.kind.name().into()),
+            ("icon", self.icon.into()),
+            ("title", (&self.title).into()),
+            ("text", (&self.text).into()),
+            ("reason", (&self.reason).into()),
+            ("action", (&self.action).into()),
+            ("figure", (&self.figure).into()),
+            ("spoken", (&self.spoken).into()),
+            ("opened", self.opened.into()),
+            ("opens", self.opens.into()),
+            ("button", self.button.record().into()),
+            ("more", more.into()),
+            ("shows", self.shows.into()),
+            (
+                "hint",
+                hint(self.shows, self.stayed, self.to_conflicts).into(),
+            ),
+            ("path", (&self.path).into()),
+            ("details", (&self.details).into()),
+            (
+                "level",
+                f64::from(u32::try_from(self.tree.level).unwrap_or(u32::MAX)).into(),
+            ),
+            (
+                "mark",
+                match self.tree.mark {
+                    Some(Mark::Checked) => "checked",
+                    Some(Mark::Partly) => "partly",
+                    Some(Mark::Unchecked) => "unchecked",
+                    None => "",
+                }
+                .into(),
+            ),
+            ("busy", self.tree.busy.into()),
+            (
+                "conflict",
+                self.conflict
+                    .as_deref()
+                    .map(ConflictView::record)
+                    .unwrap_or_default()
+                    .into(),
+            ),
+        ]
+    }
+}
+
+/// The page with the folder tree, but for its rows (DESIGN §7.5, §8).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says how one part of the page is drawn; they are no states of one thing"
+)]
+pub struct ChooseView {
+    /// The account's name and folder, over the title; empty in the setup.
+    pub caption: String,
+    /// "Step 3 of 3"; empty after the setup.
+    pub step: &'static str,
+    /// The title.
+    pub title: &'static str,
+    /// The sentence under it.
+    pub body: String,
+    /// How sure the tree is.
+    pub progress: Line,
+    /// What stands in place of the tree; its title is empty while there are rows.
+    pub place: InPlace,
+    /// **Select all** can be pressed.
+    pub can_select: bool,
+    /// **Clear** can be pressed.
+    pub can_clear: bool,
+    /// What of the drive is not in the tree.
+    pub foot: &'static str,
+    /// What the choice does.
+    pub summary: Line,
+    /// More about that.
+    pub more: Vec<Line>,
+    /// What stands in the way, or went differently.
+    pub note: Line,
+    /// What can be done about it.
+    pub note_button: Button,
+    /// What **Show details** opens; empty for no expander.
+    pub details: String,
+    /// The quiet button at the left.
+    pub cancel: Button,
+    /// **Back**, in the setup.
+    pub back: Button,
+    /// **Apply** or **Start syncing**.
+    pub primary: Button,
+    /// It can be pressed.
+    pub can_apply: bool,
+    /// The choice is on its way: nothing can be changed.
+    pub held: bool,
+    /// Something to read out, once: the box that was turned.
+    pub news: Once<String>,
+}
+
+impl ChooseView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let more: Vec<Record> = self.more.iter().map(Line::record).collect();
+        vec![
+            ("caption", (&self.caption).into()),
+            ("step", self.step.into()),
+            ("title", self.title.into()),
+            ("body", (&self.body).into()),
+            ("progress", self.progress.record().into()),
+            ("placeTitle", self.place.title.into()),
+            ("placeText", (&self.place.text).into()),
+            ("placeButton", self.place.button.record().into()),
+            ("placeWaits", self.place.waits.into()),
+            ("loading", self.place.loading.into()),
+            ("canSelect", self.can_select.into()),
+            ("canClear", self.can_clear.into()),
+            ("foot", self.foot.into()),
+            ("summary", self.summary.record().into()),
+            ("more", more.into()),
+            ("note", self.note.record().into()),
+            ("noteButton", self.note_button.record().into()),
+            ("details", (&self.details).into()),
+            ("cancel", self.cancel.record().into()),
+            ("back", self.back.record().into()),
+            ("primary", self.primary.record().into()),
+            ("canApply", self.can_apply.into()),
+            ("held", self.held.into()),
+            ("newsSerial", f64::from(self.news.serial).into()),
+            ("news", (&self.news.value).into()),
+        ]
+    }
+}
+
+/// The page with the long list, but for its rows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListView {
+    /// The account's name, over the title.
+    pub caption: String,
+    /// The title.
+    pub title: &'static str,
+    /// The sentence under it.
+    pub body: String,
+    /// The ways to sort it; none for one order only.
+    pub sorts: Vec<Button>,
+    /// Which of them holds.
+    pub sorted: usize,
+    /// It is being read for the first time.
+    pub loading: bool,
+    /// What stands in place of the rows: the icon, the title and the sentence, and a button.
+    pub empty_icon: &'static str,
+    /// Empty while there are rows.
+    pub empty_title: &'static str,
+    /// The sentence under it.
+    pub empty_text: String,
+    /// **Try again**.
+    pub empty_button: Button,
+    /// Something to read out, once.
+    pub news: Once<String>,
+    /// The row the page starts at, where it was opened for one.
+    pub start: Option<usize>,
+    /// What can be done about all of the list, beside its title.
+    pub all: Button,
+    /// The key of the newest row it is meant of.
+    pub newest: String,
+}
+
+impl ListView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let sorts: Vec<Record> = self.sorts.iter().map(Button::record).collect();
+        vec![
+            ("caption", (&self.caption).into()),
+            ("title", self.title.into()),
+            ("body", (&self.body).into()),
+            ("sorts", sorts.into()),
+            (
+                "sorted",
+                f64::from(u32::try_from(self.sorted).unwrap_or(0)).into(),
+            ),
+            ("loading", self.loading.into()),
+            ("emptyIcon", self.empty_icon.into()),
+            ("emptyTitle", self.empty_title.into()),
+            ("emptyText", (&self.empty_text).into()),
+            ("emptyButton", self.empty_button.record().into()),
+            ("newsSerial", f64::from(self.news.serial).into()),
+            ("news", (&self.news.value).into()),
+            (
+                "start",
+                self.start
+                    .and_then(|row| i32::try_from(row).ok())
+                    .map_or(-1.0, f64::from)
+                    .into(),
+            ),
+            ("all", self.all.record().into()),
+            ("newest", (&self.newest).into()),
+        ]
+    }
+}
+
+/// An answer to a safety stop (DESIGN §6).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StopCard {
+    /// The name QML gives back when it is chosen.
+    pub choice: &'static str,
+    /// What it does, and where.
+    pub title: String,
+    /// What that means, and when to choose it.
+    pub text: String,
+    /// Its button.
+    pub button: Button,
+    /// It is the one Asya Drive recommends.
+    pub recommended: bool,
+}
+
+/// The safety page (DESIGN §6).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StopView {
+    /// The account's name, over the title.
+    pub caption: String,
+    /// The stop on the page; empty while it is read, or could not be. An answer names it.
+    pub id: String,
+    /// It is being read.
+    pub loading: bool,
+    /// What went differently from what the user expected; empty for nothing.
+    pub note: String,
+    /// The title.
+    pub title: String,
+    /// What happened.
+    pub body: String,
+    /// The answers; none when only looking again helps.
+    pub cards: Vec<StopCard>,
+    /// An answer is under way: none can be given.
+    pub held: bool,
+    /// The background service carries the answer out: nothing is asked any more.
+    pub answered: bool,
+    /// **Check again**, or **Try again** when it could not be read.
+    pub check: Button,
+    /// What stands over the first files.
+    pub files_title: String,
+    /// The first files.
+    pub files: Vec<ListRow>,
+    /// **Review all**.
+    pub all: Button,
+    /// The limits.
+    pub foot: String,
+}
+
+impl StopView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let cards: Vec<Record> = self
+            .cards
+            .iter()
+            .map(|card| {
+                vec![
+                    ("choice", card.choice.into()),
+                    ("title", (&card.title).into()),
+                    ("text", (&card.text).into()),
+                    ("button", card.button.record().into()),
+                    ("recommended", card.recommended.into()),
+                ]
+            })
+            .collect();
+        let files: Vec<Record> = self.files.iter().map(ListRow::record).collect();
+        vec![
+            ("caption", (&self.caption).into()),
+            ("id", (&self.id).into()),
+            ("loading", self.loading.into()),
+            ("note", (&self.note).into()),
+            ("title", (&self.title).into()),
+            ("body", (&self.body).into()),
+            ("cards", cards.into()),
+            ("held", self.held.into()),
+            ("answered", self.answered.into()),
+            ("check", self.check.record().into()),
+            ("filesTitle", (&self.files_title).into()),
+            ("files", files.into()),
+            ("all", self.all.record().into()),
+            ("foot", (&self.foot).into()),
+        ]
+    }
+}
+
+/// A line under the folder field: its icon or spinner, its colour and its words.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Line {
+    /// The words; empty for no line.
+    pub text: String,
+    /// How they are drawn.
+    pub look: Look,
+}
+
+/// How a [`Line`] is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Look {
+    /// `muted` text alone.
+    #[default]
+    Plain,
+    /// A spinner before `muted` text.
+    Checking,
+    /// The success icon before `text`.
+    Good,
+    /// A warning banner.
+    Warning,
+    /// The danger icon before `danger` text.
+    Error,
+}
+
+impl Line {
+    /// The line `text`, drawn as `look`.
+    #[must_use]
+    pub fn new(look: Look, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            look,
+        }
+    }
+
+    fn record(&self) -> Record {
+        let look = match self.look {
+            Look::Plain => "plain",
+            Look::Checking => "checking",
+            Look::Good => "good",
+            Look::Warning => "warning",
+            Look::Error => "error",
+        };
+        vec![("text", (&self.text).into()), ("look", look.into())]
+    }
+}
+
+/// The Folder step (DESIGN §7.4).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderView {
+    /// "Step 2 of 3"; empty when a setup is done again.
+    pub step: &'static str,
+    /// The avatar's letter.
+    pub initial: String,
+    /// "Signed in as {email}".
+    pub who: String,
+    /// "personal account", or the service of an account that has no kinds; empty for what this
+    /// version does not know.
+    pub kind: String,
+    /// The text the field takes when its number changes; what the user types stays theirs.
+    pub path: Once<String>,
+    /// The sign-in will end, and when; empty for none.
+    pub notice: String,
+    /// What the check found.
+    pub result: Line,
+    /// Whether it fits.
+    pub space: Line,
+    /// A command that makes the folder usable; empty for none.
+    pub command: String,
+    /// **Try again** beside the result.
+    pub retry: Button,
+    /// Starting did not work.
+    pub trouble: Line,
+    /// What **Show details** opens; empty for no expander.
+    pub details: String,
+    /// What the folder is for: the sentence under the title.
+    pub about: String,
+    /// What syncing means for the files here, under it. **Start syncing** agrees to it.
+    pub note: String,
+    /// **Choose…** is under way.
+    pub choosing: bool,
+    /// The user has to wait: the setup is being finished or given up.
+    pub held: bool,
+    /// **Cancel setup**, or **Not now** when a setup is done again.
+    pub cancel: Button,
+    /// **Use another account**.
+    pub another: Button,
+    /// **Continue**, to the folders.
+    pub start: Button,
+    /// It can be pressed.
+    pub can_start: bool,
+}
+
+impl FolderView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        vec![
+            ("step", self.step.into()),
+            ("initial", (&self.initial).into()),
+            ("who", (&self.who).into()),
+            ("kind", (&self.kind).into()),
+            ("pathSerial", f64::from(self.path.serial).into()),
+            ("path", (&self.path.value).into()),
+            ("notice", (&self.notice).into()),
+            ("result", self.result.record().into()),
+            ("space", self.space.record().into()),
+            ("command", (&self.command).into()),
+            ("retry", self.retry.record().into()),
+            ("trouble", self.trouble.record().into()),
+            ("details", (&self.details).into()),
+            ("about", (&self.about).into()),
+            ("note", (&self.note).into()),
+            ("choosing", self.choosing.into()),
+            ("held", self.held.into()),
+            ("cancel", self.cancel.record().into()),
+            ("another", self.another.record().into()),
+            ("start", self.start.record().into()),
+            ("canStart", self.can_start.into()),
         ]
     }
 }
@@ -438,6 +1610,8 @@ impl SignInStage {
     reason = "each says whether one part of the page shows; they are what QML draws, not a state"
 )]
 pub struct SignInView {
+    /// "Step 1 of 3".
+    pub step: &'static str,
     /// Where it stands.
     pub stage: SignInStage,
     /// The error's icon; empty for no circle.
@@ -462,6 +1636,12 @@ pub struct SignInView {
     pub secondary: Button,
     /// The primary action.
     pub primary: Button,
+    /// **Back to waiting**, where neither of the two is it.
+    pub waits: Button,
+    /// **Back**, to the choice of the service.
+    pub back: Button,
+    /// What Google's page may say, under **What does Google's page say?**; empty for no expander.
+    pub answers: Vec<GoogleAnswer>,
     /// **Report a problem** shows.
     pub report: bool,
     /// What **Show details** opens; empty for no expander.
@@ -479,6 +1659,7 @@ impl SignInView {
     #[must_use]
     pub fn record(&self) -> Record {
         vec![
+            ("step", self.step.into()),
             ("stage", self.stage.name().into()),
             ("icon", self.icon.into()),
             ("tone", self.tone.name().into()),
@@ -491,11 +1672,221 @@ impl SignInView {
             ("cancel", self.cancel.into()),
             ("secondary", self.secondary.record().into()),
             ("primary", self.primary.record().into()),
+            ("waits", self.waits.record().into()),
+            ("back", self.back.record().into()),
+            (
+                "answers",
+                self.answers
+                    .iter()
+                    .map(GoogleAnswer::record)
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
             ("report", self.report.into()),
             ("details", (&self.details).into()),
             ("advanced", self.advanced.into()),
             ("advancedOpen", self.advanced_open.into()),
             ("clientId", (&self.client_id).into()),
+        ]
+    }
+}
+
+/// A row of **What does Google's page say?** (DESIGN §18.4).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GoogleAnswer {
+    /// What chooses it: the first code of Google's in it. Empty where `note` is all there is.
+    pub key: &'static str,
+    /// What stands on Google's page.
+    pub name: String,
+    /// What the row says in place, when it opens.
+    pub note: &'static str,
+}
+
+impl GoogleAnswer {
+    fn record(&self) -> Record {
+        vec![
+            ("key", self.key.into()),
+            ("name", (&self.name).into()),
+            ("note", self.note.into()),
+        ]
+    }
+}
+
+/// A service on the page that asks which one (DESIGN §18.2).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServiceRow {
+    /// What chooses it: the provider's name at the daemon.
+    pub key: String,
+    /// What it is called.
+    pub name: String,
+    /// The line under that.
+    pub caption: &'static str,
+    /// This window knows how to add an account of it.
+    pub known: bool,
+    /// It was chosen before: the focus starts here.
+    pub chosen: bool,
+}
+
+/// The page that asks which service (DESIGN §18.2), and what holds wherever services are named.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServicesView {
+    /// The services, in the daemon's order.
+    pub rows: Vec<ServiceRow>,
+    /// Accounts of more than one can be added, so a text about none in particular names them.
+    pub several: bool,
+    /// "OneDrive", or "OneDrive or Google Drive".
+    pub names: String,
+}
+
+impl ServicesView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let rows: Vec<Record> = self
+            .rows
+            .iter()
+            .map(|row| {
+                vec![
+                    ("key", (&row.key).into()),
+                    ("name", (&row.name).into()),
+                    ("caption", row.caption.into()),
+                    ("known", row.known.into()),
+                    ("chosen", row.chosen.into()),
+                ]
+            })
+            .collect();
+        vec![
+            ("rows", rows.into()),
+            ("several", self.several.into()),
+            ("names", (&self.names).into()),
+        ]
+    }
+}
+
+/// An account whose client can be used for another one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClientOwner {
+    /// The account's id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+}
+
+/// Where the focus starts on the page of a Google client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClientFocus {
+    /// The first task's **Open Google's page**.
+    #[default]
+    Make,
+    /// The second task.
+    Give,
+    /// **Sign in with browser**: there is a client.
+    Start,
+}
+
+impl ClientFocus {
+    /// The name QML knows it by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Make => "make",
+            Self::Give => "give",
+            Self::Start => "start",
+        }
+    }
+}
+
+/// Giving Asya Drive a Google client: the page of the add-account flow (DESIGN §18.3), and the form
+/// of the dialog that changes one (§18.7).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says how one part of the page is drawn; they are what QML reads, not a state"
+)]
+pub struct GoogleView {
+    /// **Choose file…**, or **Change** once there is a client.
+    pub choose: Button,
+    /// What was found: a client that is ready, or what is wrong with the file.
+    pub result: Line,
+    /// A caption under it; empty for none.
+    pub note: &'static str,
+    /// What **Show details** opens; empty for no expander.
+    pub details: String,
+    /// The text the ID field starts with.
+    pub client_id: String,
+    /// What is wrong with the typed ID; empty for nothing.
+    pub id_error: &'static str,
+    /// The same of the secret.
+    pub secret_error: &'static str,
+    /// Counts up when the fields are to be emptied: their client is known, or not wanted.
+    pub wiped: u32,
+    /// The page of the first task was opened.
+    pub made: bool,
+    /// The page of the third one was opened.
+    pub switched: bool,
+    /// The third task's words.
+    pub switch_on: String,
+    /// The accounts whose client can be used here too.
+    pub owners: Vec<ClientOwner>,
+    /// There is a client to go on with.
+    pub ready: bool,
+    /// Where the focus starts.
+    pub focus: ClientFocus,
+}
+
+impl GoogleView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let owners: Vec<Record> = self
+            .owners
+            .iter()
+            .map(|owner| vec![("id", (&owner.id).into()), ("name", (&owner.name).into())])
+            .collect();
+        vec![
+            ("choose", self.choose.record().into()),
+            ("result", self.result.record().into()),
+            ("note", self.note.into()),
+            ("details", (&self.details).into()),
+            ("clientId", (&self.client_id).into()),
+            ("idError", self.id_error.into()),
+            ("secretError", self.secret_error.into()),
+            ("wiped", f64::from(self.wiped).into()),
+            ("made", self.made.into()),
+            ("switched", self.switched.into()),
+            ("switchOn", (&self.switch_on).into()),
+            ("owners", owners.into()),
+            ("ready", self.ready.into()),
+            ("focus", self.focus.name().into()),
+        ]
+    }
+}
+
+/// The page "Switch on the Google Drive API" (DESIGN §18.5).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SwitchOnView {
+    /// Who is signed in, and what is missing.
+    pub body: String,
+    /// Google's page was opened: **Check again** is the primary button now.
+    pub opened: bool,
+    /// **Open Google's page**.
+    pub open: Button,
+    /// **Check again**.
+    pub check: Button,
+    /// What **Show details** opens; empty for no expander.
+    pub details: String,
+}
+
+impl SwitchOnView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        vec![
+            ("body", (&self.body).into()),
+            ("opened", self.opened.into()),
+            ("open", self.open.record().into()),
+            ("check", self.check.record().into()),
+            ("details", (&self.details).into()),
         ]
     }
 }
@@ -518,6 +1909,20 @@ pub enum DialogKind {
     Shortcuts,
     /// "Asya Drive's background service refused this".
     Refused,
+    /// A question about the sync folder, or why one cannot be used (DESIGN §5.2).
+    Folder,
+    /// "Change the Google client of {account}".
+    GoogleClient,
+    /// How to make one: the three tasks, to read.
+    GoogleHelp,
+    /// "For several accounts or an organisation".
+    LongerWay,
+    /// "Save diagnostics".
+    Diagnostics,
+    /// "Discard your folder changes?"
+    Discard,
+    /// "Move 12 documents to the trash on Google Drive?"
+    Documents,
 }
 
 impl DialogKind {
@@ -532,23 +1937,93 @@ impl DialogKind {
             Self::SignOut => "signOut",
             Self::Shortcuts => "shortcuts",
             Self::Refused => "refused",
+            Self::Folder => "folder",
+            Self::GoogleClient => "googleClient",
+            Self::GoogleHelp => "googleHelp",
+            Self::LongerWay => "longerWay",
+            Self::Diagnostics => "diagnostics",
+            Self::Discard => "discard",
+            Self::Documents => "documents",
         }
+    }
+}
+
+/// One file of the report in the dialog "Save diagnostics".
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiagnosticsRow {
+    /// Its name in the archive.
+    pub name: String,
+    /// Its size: "1.2 KB".
+    pub size: String,
+}
+
+/// The report in the dialog "Save diagnostics" (DESIGN §9.5).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiagnosticsView {
+    /// **Include file, folder and account names** is ticked.
+    pub names: bool,
+    /// It cannot be changed now: the report is being saved.
+    pub held: bool,
+    /// The daemon prepares it. The one before stays, dimmed.
+    pub preparing: bool,
+    /// "Preparing…" or "The archive holds:"; empty when there is none.
+    pub heading: String,
+    /// What a screen reader says for it: which files there are.
+    pub spoken: String,
+    /// The files.
+    pub rows: Vec<DiagnosticsRow>,
+    /// Another number for every report, so its texts are read again.
+    pub serial: u32,
+    /// The files with their texts. They stay out of the record: QML asks for the lines of a file
+    /// that is opened.
+    pub files: Arc<Vec<DiagnosticsFile>>,
+}
+
+impl DiagnosticsView {
+    fn record(&self) -> Record {
+        let rows: Vec<Record> = self
+            .rows
+            .iter()
+            .map(|row| vec![("name", (&row.name).into()), ("size", (&row.size).into())])
+            .collect();
+        vec![
+            ("names", self.names.into()),
+            ("held", self.held.into()),
+            ("preparing", self.preparing.into()),
+            ("heading", (&self.heading).into()),
+            ("spoken", (&self.spoken).into()),
+            ("rows", rows.into()),
+            ("serial", f64::from(self.serial).into()),
+        ]
     }
 }
 
 /// The open dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says how one part of the dialog is drawn; they are what QML reads, not a state"
+)]
 pub struct DialogView {
     /// Which one.
     pub kind: DialogKind,
+    /// The number of a question about a folder or documents, another one whenever what is asked
+    /// changes; 0 for the other dialogs. The answer about a folder carries it back.
+    pub question: u32,
     /// The title.
     pub title: String,
     /// The body.
     pub body: String,
     /// The line under the body or the field; empty for none.
     pub note: String,
+    /// What went wrong with saving a Google client; empty for nothing.
+    pub trouble: String,
+    /// The link to Google's page of connected apps shows.
+    pub connections: bool,
     /// The redirect address of the client ID dialogs.
     pub redirect_uri: String,
+    /// A command for the user to run; empty for none.
+    pub command: String,
     /// The account's own client ID is set, so **Use the built-in ID** shows.
     pub built_in: bool,
     /// The spinner's accessible name; empty for no spinner.
@@ -563,10 +2038,14 @@ pub struct DialogView {
     pub primary: Button,
     /// The action is destructive: a danger button that Enter does not press by itself.
     pub danger: bool,
+    /// The focus starts on **Cancel**, and Enter does not press the action by itself.
+    pub careful: bool,
     /// **Report a problem** shows.
     pub report: bool,
     /// What **Show details** opens; empty for no expander.
     pub details: String,
+    /// The report of "Save diagnostics".
+    pub diagnostics: DiagnosticsView,
 }
 
 impl DialogView {
@@ -575,10 +2054,14 @@ impl DialogView {
     pub fn record(&self) -> Record {
         vec![
             ("kind", self.kind.name().into()),
+            ("question", f64::from(self.question).into()),
             ("title", (&self.title).into()),
             ("body", (&self.body).into()),
             ("note", (&self.note).into()),
+            ("trouble", (&self.trouble).into()),
+            ("connections", self.connections.into()),
             ("redirectUri", (&self.redirect_uri).into()),
+            ("command", (&self.command).into()),
             ("builtIn", self.built_in.into()),
             ("spinner", self.spinner.into()),
             ("cancel", self.cancel.record().into()),
@@ -586,8 +2069,10 @@ impl DialogView {
             ("destructive", self.destructive.record().into()),
             ("primary", self.primary.record().into()),
             ("danger", self.danger.into()),
+            ("careful", self.careful.into()),
             ("report", self.report.into()),
             ("details", (&self.details).into()),
+            ("diagnostics", self.diagnostics.record().into()),
         ]
     }
 }
@@ -605,7 +2090,7 @@ pub struct Row {
     pub state: String,
     /// The dot's tone.
     pub dot: Tone,
-    /// "{name}, OneDrive, {state}".
+    /// "{name}, {service}, {state}".
     pub accessible: String,
     /// "{email} · personal account".
     pub identity: String,
@@ -613,6 +2098,17 @@ pub struct Row {
     pub storage: StorageView,
     /// "Built-in", or the account's own client ID.
     pub client_id: String,
+    /// **Advanced** shows, with the client ID and **Change…**: this window knows what they are at
+    /// the account's service.
+    pub changes_client: bool,
+    /// It is a client the user made at Google (DESIGN §18.7).
+    pub google_client: bool,
+    /// The path of its sync folder; empty without one.
+    pub folder: String,
+    /// "About 340 MB" of its files are in the trash; empty under 1 MB.
+    pub trashed: String,
+    /// What the trash of this computer is called for it.
+    pub trash: &'static str,
     /// Its name once everything sent and still to be sent is done; what Esc gives back.
     pub given_name: String,
     /// Why the name typed last was not taken; empty when it was.
@@ -629,6 +2125,11 @@ pub struct Toast {
     pub text: String,
     /// Another one waits for its turn.
     pub waiting: bool,
+    /// Its button.
+    pub button: Button,
+    /// It is about something that still waits: it stays until the Rust side takes it away, and says
+    /// when the user is at it.
+    pub stays: bool,
 }
 
 impl Toast {
@@ -639,6 +2140,8 @@ impl Toast {
             ("serial", f64::from(self.serial).into()),
             ("text", (&self.text).into()),
             ("waiting", self.waiting.into()),
+            ("button", self.button.record().into()),
+            ("stays", self.stays.into()),
         ]
     }
 }
@@ -660,6 +2163,120 @@ impl<T> Once<T> {
     }
 }
 
+/// A setting that is on or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    /// Start Asya Drive when you log in.
+    Login,
+    /// Show in the system tray.
+    Tray,
+    /// Pause large transfers on metered networks.
+    Metered,
+}
+
+impl Switch {
+    /// The switch QML names, if it is one.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "login" => Some(Self::Login),
+            "tray" => Some(Self::Tray),
+            "metered" => Some(Self::Metered),
+            _ => None,
+        }
+    }
+}
+
+/// A switch of Settings, and the line under its words.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SwitchView {
+    /// On or off; `None` when nobody can say.
+    pub on: Option<bool>,
+    /// It can't be changed; the line says why.
+    pub held: bool,
+    /// A change is under way.
+    pub busy: bool,
+    /// The line; empty for none.
+    pub line: &'static str,
+    /// The line is a warning.
+    pub warning: bool,
+    /// For **Show details**; empty for none.
+    pub details: String,
+    /// **Try again**.
+    pub retry: Button,
+}
+
+impl SwitchView {
+    fn record(&self) -> Record {
+        vec![
+            ("known", self.on.is_some().into()),
+            ("on", self.on.unwrap_or_default().into()),
+            ("held", self.held.into()),
+            ("busy", self.busy.into()),
+            ("line", self.line.into()),
+            ("warning", self.warning.into()),
+            ("details", (&self.details).into()),
+            ("retry", self.retry.record().into()),
+        ]
+    }
+}
+
+/// The settings that hold for the whole of Asya Drive: Settings › General and Settings › Sync.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SettingsView {
+    /// They are read, and the rows below hold.
+    pub known: bool,
+    /// Why they are not; empty while they are being read.
+    pub trouble: String,
+    /// For **Show details**.
+    pub details: String,
+    /// **Try again**.
+    pub retry: Button,
+    /// Start Asya Drive when you log in.
+    pub login: SwitchView,
+    /// Show in the system tray.
+    pub tray: SwitchView,
+    /// Pause large transfers on metered networks.
+    pub metered: SwitchView,
+    /// The chosen appearance; `None` for one this window does not know.
+    pub appearance: Option<Choice>,
+    /// **Quit**.
+    pub quit: Button,
+}
+
+impl SettingsView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let appearance = self
+            .appearance
+            .map_or(-1.0, |choice| f64::from(choice.number()));
+        vec![
+            ("known", self.known.into()),
+            ("trouble", (&self.trouble).into()),
+            ("details", (&self.details).into()),
+            ("retry", self.retry.record().into()),
+            ("login", self.login.record().into()),
+            ("tray", self.tray.record().into()),
+            ("metered", self.metered.record().into()),
+            ("appearance", appearance.into()),
+            ("quit", self.quit.record().into()),
+        ]
+    }
+}
+
+/// The tabs of Settings, in their order.
+pub mod tabs {
+    /// General.
+    pub const GENERAL: usize = 0;
+    /// Sync.
+    pub const SYNC: usize = 1;
+    /// Accounts.
+    pub const ACCOUNTS: usize = 2;
+    /// About: the last one.
+    pub const ABOUT: usize = 3;
+}
+
 /// Everything the window shows while the daemon runs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct View {
@@ -677,12 +2294,40 @@ pub struct View {
     pub account: AccountView,
     /// Its Storage card.
     pub storage: StorageView,
+    /// Its Folder card.
+    pub folder: FolderCard,
+    /// What moves right now.
+    pub transfers: TransfersView,
+    /// What was done lately.
+    pub activity: ActivityView,
+    /// What needs a look.
+    pub banners: BannersView,
+    /// The page with a long list.
+    pub list: ListView,
+    /// Its rows, as far as they are held.
+    pub list_rows: Arc<Vec<ListRow>>,
+    /// The safety page.
+    pub stop: StopView,
+    /// The services accounts can be added of.
+    pub services: ServicesView,
+    /// The form for a Google client.
+    pub google: GoogleView,
+    /// The page before the Folder step, for a Google project whose API is off.
+    pub switch_on: SwitchOnView,
+    /// The Folder step.
+    pub setup: FolderView,
+    /// The page with the folder tree; its rows are `list_rows`.
+    pub choose: ChooseView,
     /// The sign-in of the add-account flow or of the open dialog.
     pub sign_in: SignInView,
     /// The open dialog.
     pub dialog: DialogView,
-    /// The Settings tab: 0 Accounts, 1 About.
+    /// The Settings tab, one of [`tabs`].
     pub tab: usize,
+    /// Its first two tabs.
+    pub settings: SettingsView,
+    /// Light, dark or as the desktop is: for every page.
+    pub appearance: Choice,
     /// "The background service is version …" on the About tab; empty when it is the window's.
     pub service: String,
     /// The toast to show now.
@@ -704,6 +2349,27 @@ mod tests {
         }
         assert_eq!(Action::from_name(""), None);
         assert_eq!(Action::from_name("quit"), None);
+    }
+
+    #[test]
+    fn a_switch_nobody_can_say_is_not_off() {
+        let known = |on| {
+            let record = SwitchView {
+                on,
+                ..SwitchView::default()
+            }
+            .record();
+            (record[0].clone(), record[1].clone())
+        };
+        assert_eq!(known(None), (("known", false.into()), ("on", false.into())));
+        assert_eq!(
+            known(Some(false)),
+            (("known", true.into()), ("on", false.into()))
+        );
+        assert_eq!(
+            known(Some(true)),
+            (("known", true.into()), ("on", true.into()))
+        );
     }
 
     #[test]

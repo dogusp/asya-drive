@@ -30,6 +30,50 @@ use asya_drive_log::chain;
 
 use crate::connection::Bus;
 
+/// What the user chose in Settings (DESIGN §9.2). The numbers are `Theme.Choice`'s in QML, and the
+/// rows' in the combo box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Choice {
+    /// As the desktop is.
+    #[default]
+    FollowSystem,
+    /// Light.
+    Light,
+    /// Dark.
+    Dark,
+}
+
+impl Choice {
+    /// Every choice, in the order of their numbers.
+    pub const ALL: [Self; 3] = [Self::FollowSystem, Self::Light, Self::Dark];
+
+    /// Its number.
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::FollowSystem => 0,
+            Self::Light => 1,
+            Self::Dark => 2,
+        }
+    }
+
+    /// The word the window's file has for it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::FollowSystem => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// The choice with this word.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.name() == name)
+    }
+}
+
 /// The portal's appearance namespace.
 const APPEARANCE: &str = "org.freedesktop.appearance";
 /// GNOME's interface settings, as the portal relays them.

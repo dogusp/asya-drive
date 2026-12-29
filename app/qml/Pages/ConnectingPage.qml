@@ -23,7 +23,7 @@ FocusScope {
 
         Label {
             Layout.fillWidth: true
-            text: page.title
+            words: page.title
             color: Theme.muted
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
