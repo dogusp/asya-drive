@@ -494,6 +494,9 @@ impl Journal {
         connection.pragma_update(None, "journal_mode", "wal")?;
         // On the disk when a call returns: the order of the writes is what makes a crash harmless.
         connection.pragma_update(None, "synchronous", "full")?;
+        // macOS' own call for that (`F_FULLFSYNC`); elsewhere these do nothing.
+        connection.pragma_update(None, "fullfsync", true)?;
+        connection.pragma_update(None, "checkpoint_fullfsync", true)?;
         let read = |name| connection.pragma_query_value(None, name, |row| row.get::<_, i32>(0));
         match (read("application_id")?, read("user_version")?) {
             (0, 0) => {

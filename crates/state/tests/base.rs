@@ -24,7 +24,9 @@ use asya_drive_state::{
     LocalIdentity, LocalState, OpenEvent, RootKey, RootMark, Side, Store, Timestamp,
     fuzzing::{Crashed, Stop, all_items, memory_store, never_stopped, stop_after},
 };
-use common::{account, apply, drive_id, file, folder, id, last, root as root_item, store_in};
+use common::{
+    absolute, account, apply, drive_id, file, folder, id, last, root as root_item, store_in,
+};
 use proptest::prelude::*;
 
 fn who(inode: u64) -> LocalIdentity {
@@ -84,7 +86,7 @@ fn new_folder(item: &str, parent: &str) -> BaseUpdate {
 }
 
 fn bind(store: &mut Store, drive: DriveKey, remote: &str, byte: u8) -> RootKey {
-    let path = format!("/home/u/{byte}");
+    let path = absolute(&format!("/home/u/{byte}"));
     store
         .add_sync_root(drive, &id(remote), Path::new(&path), who(1), &mark(byte))
         .unwrap()

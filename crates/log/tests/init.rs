@@ -10,7 +10,6 @@
 use std::{
     ffi::OsStr,
     io::Read as _,
-    os::unix::ffi::OsStrExt as _,
     process::{Command, Stdio},
 };
 
@@ -64,11 +63,9 @@ fn child() {
 /// What is kept does not depend on what is shown, and what is shown does not on what is kept.
 #[test]
 fn lines_are_kept_whatever_is_shown() {
-    assert_eq!(run("keep", Some(OsStr::new("off")), true), "");
-    assert_eq!(
-        run("keep", Some(OsStr::new("trace")), true),
-        JOURNAL_AT_DEBUG
-    );
+    assert_eq!(run("keep", Some(OsStr::new("off")), false), "");
+    let shown = run("keep", Some(OsStr::new("trace")), false);
+    assert_eq!(without_times(&shown), TERMINAL_AT_DEBUG);
 }
 
 /// The child for `scenario`, with `ASYA_DRIVE_LOG` set to `log` (unset when `None`) and no
@@ -93,10 +90,15 @@ fn child_command(scenario: &str, log: Option<&OsStr>) -> Command {
 fn run(scenario: &str, log: Option<&OsStr>, journal: bool) -> String {
     let (mut reader, writer) = std::io::pipe().unwrap();
     let mut command = child_command(scenario, log);
+    #[cfg(target_os = "linux")]
     if journal {
         let stat = rustix::fs::fstat(&writer).unwrap();
         command.env("JOURNAL_STREAM", format!("{}:{}", stat.st_dev, stat.st_ino));
     }
+    assert!(
+        cfg!(target_os = "linux") || !journal,
+        "only Linux has a journal"
+    );
     let mut child = command.stderr(writer).spawn().unwrap();
     // The command holds the pipe's writing end until it is dropped.
     drop(command);
@@ -110,6 +112,7 @@ fn run(scenario: &str, log: Option<&OsStr>, journal: bool) -> String {
 }
 
 /// What the child logs at `trace` in the journal format.
+#[cfg(target_os = "linux")]
 const JOURNAL_AT_DEBUG: &str = "<7>DEBUG asya_drive_test: ours-debug\n\
      <6> INFO asya_drive_test: ours-info\n\
      <6> INFO zbus: zbus-info\n\
@@ -131,6 +134,31 @@ fn by_default_it_logs_info_with_timestamps_and_refuses_a_second_init() {
     }
 }
 
+/// What was logged for a terminal, without the time at the start of each line.
+fn without_times(output: &str) -> String {
+    let lines = output.lines().map(|line| {
+        let (time, rest) = line.split_once(' ').unwrap();
+        assert!(time.ends_with('Z') && time.contains('T'), "{line}");
+        format!("{rest}\n")
+    });
+    lines.collect()
+}
+
+/// The same as [`JOURNAL_AT_DEBUG`] for a terminal.
+const TERMINAL_AT_DEBUG: &str = "DEBUG asya_drive_test: ours-debug\n \
+     INFO asya_drive_test: ours-info\n \
+     INFO zbus: zbus-info\n \
+     INFO asya_drive_test: second init refused\n";
+
+#[test]
+fn without_a_journal_the_variable_and_the_options_say_what_to_log() {
+    for (scenario, log) in [("default", "trace"), ("directives", "off")] {
+        let output = run(scenario, Some(OsStr::new(log)), false);
+        assert_eq!(without_times(&output), TERMINAL_AT_DEBUG, "{scenario}");
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn the_environment_variable_says_what_to_log_and_third_parties_stay_capped() {
     assert_eq!(
@@ -141,22 +169,31 @@ fn the_environment_variable_says_what_to_log_and_third_parties_stay_capped() {
 
 #[test]
 fn an_invalid_value_logs_at_info_and_says_why_first() {
-    let output = run("default", Some(OsStr::new("asya_drive_test=loud")), true);
+    let output = without_times(&run(
+        "default",
+        Some(OsStr::new("asya_drive_test=loud")),
+        false,
+    ));
     let mut lines = output.lines();
     let first = lines.next().unwrap();
     assert!(
         first.starts_with(
-            "<4> WARN asya_drive_log: ASYA_DRIVE_LOG is invalid; logging at the default problem=\""
+            " WARN asya_drive_log: ASYA_DRIVE_LOG is invalid; logging at the default problem=\""
         ),
         "{output}"
     );
     assert!(first.ends_with("\" directives=\"info\""), "{output}");
-    assert_eq!(lines.next(), Some("<6> INFO asya_drive_test: ours-info"));
+    assert_eq!(lines.next(), Some(" INFO asya_drive_test: ours-info"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_value_that_is_not_utf8_logs_at_info_and_says_so() {
-    let output = run("default", Some(OsStr::from_bytes(b"de\xffbug")), true);
+    let output = run(
+        "default",
+        Some(std::os::unix::ffi::OsStrExt::from_bytes(b"de\xffbug")),
+        true,
+    );
     assert!(
         output.starts_with(
             "<4> WARN asya_drive_log: ASYA_DRIVE_LOG is invalid; logging at the default \
@@ -167,6 +204,7 @@ fn a_value_that_is_not_utf8_logs_at_info_and_says_so() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_journal_stream_that_is_not_standard_error_is_ignored() {
     let (_reader, other) = std::io::pipe().unwrap();
@@ -185,6 +223,7 @@ fn a_journal_stream_that_is_not_standard_error_is_ignored() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn options_override_the_environment_and_the_detection() {
     // The directives in the options win over the variable.

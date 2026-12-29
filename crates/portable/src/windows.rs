@@ -1,0 +1,397 @@
+//! What Windows has no safe way for in Rust, and more than one crate asks: which file a handle is, a
+//! folder that belongs to the user alone, and a rename that replaces nothing. Each `unsafe` block is one
+//! call, or the reading of what one call gave.
+#![allow(
+    unsafe_code,
+    reason = "Windows' own calls; the standard library has none for these"
+)]
+
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::windows::{
+        ffi::OsStrExt as _,
+        fs::{MetadataExt as _, OpenOptionsExt as _},
+        io::AsRawHandle as _,
+    },
+    path::Path,
+    ptr,
+};
+
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GENERIC_READ, HANDLE, LocalFree},
+    Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+        },
+        DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl, GetTokenInformation,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    },
+    Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ID_INFO, FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+        FileRemoteProtocolInfo, GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        WRITE_DAC,
+    },
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
+};
+
+/// `winnt.h`: an entry of an access list that allows something, and one that forbids something.
+const ALLOWED: u8 = 0;
+const DENIED: u8 = 1;
+/// Who may be in the access list of a folder of ours besides the user: Windows itself, the machine's
+/// administrators (who can take any file anyway), and whoever makes a file in it, for that file.
+const SYSTEM: &str = "S-1-5-18";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+const CREATOR: &str = "S-1-3-0";
+
+/// Which file or folder it is, whatever it is called: no two that exist have the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId {
+    /// The serial number of the volume.
+    pub volume: u64,
+    /// The number of the file on it.
+    pub file: [u8; 16],
+}
+
+/// Which file this is.
+///
+/// # Errors
+///
+/// What Windows says; a file system without such numbers is an error too.
+pub fn file_id(file: &File) -> io::Result<FileId> {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the handle is open while `file` is borrowed, and the size is that of `info`.
+    let done = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            ptr::from_mut(&mut info).cast(),
+            size::<FILE_ID_INFO>(),
+        )
+    };
+    check(done)?;
+    Ok(FileId {
+        volume: info.VolumeSerialNumber,
+        file: info.FileId.Identifier,
+    })
+}
+
+/// Whether the file is on another machine, or cannot be told from one that is.
+#[must_use]
+pub fn is_remote(file: &File) -> bool {
+    let mut info = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: as in `file_id`.
+    let done = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileRemoteProtocolInfo,
+            ptr::from_mut(&mut info).cast(),
+            size::<FILE_REMOTE_PROTOCOL_INFO>(),
+        )
+    };
+    // A file of this machine has no such protocol, and Windows says that in this way.
+    !(done == 0 && last_error_is(ERROR_INVALID_PARAMETER))
+}
+
+/// Renames without ever replacing: `false` when something has the name `to`. It returns when the disk
+/// has it.
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<bool> {
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both are texts with a zero at their end, which live until the call is over.
+    let done = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    match check(done) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        done => done.map(|()| true),
+    }
+}
+
+/// Opens a folder of ours, and makes sure that only the user can enter it: its access list is written
+/// anew when it lets in anybody else. As long as it is open neither the folder nor one above it can be
+/// renamed or removed, so its path goes on leading to it. `None` when it is no folder, or a link or
+/// another point that leads elsewhere, or not the user's.
+///
+/// # Errors
+///
+/// What Windows says; [`io::ErrorKind::NotFound`] when there is none.
+pub fn open_private_folder(path: &Path) -> io::Result<Option<File>> {
+    let folder = OpenOptions::new()
+        .access_mode(GENERIC_READ | WRITE_DAC)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let about = folder.metadata()?;
+    if !about.is_dir() || leads_elsewhere(&about) {
+        return Ok(None);
+    }
+    let user = user()?;
+    let (owner, closed) = security(&folder, &user)?;
+    // What a program with an administrator's rights makes belongs to the administrators.
+    if owner != user && owner != ADMINISTRATORS {
+        return Ok(None);
+    }
+    if !closed {
+        close(&folder, &user)?;
+    }
+    Ok(Some(folder))
+}
+
+/// Whether this is a link, a junction, a mount point or a file that a cloud's program keeps away:
+/// anything that is not simply there.
+#[must_use]
+pub fn leads_elsewhere(about: &std::fs::Metadata) -> bool {
+    about.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// The path as Windows' calls take it.
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    let mut text: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if text.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    text.push(0);
+    Ok(text)
+}
+
+fn check(done: i32) -> io::Result<()> {
+    if done == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// The same for the calls that return their error.
+fn check_code(code: u32) -> io::Result<()> {
+    match i32::try_from(code) {
+        Ok(0) => Ok(()),
+        Ok(code) => Err(io::Error::from_raw_os_error(code)),
+        Err(_) => Err(io::ErrorKind::Other.into()),
+    }
+}
+
+fn last_error_is(code: u32) -> bool {
+    io::Error::last_os_error().raw_os_error() == i32::try_from(code).ok()
+}
+
+fn size<T>() -> u32 {
+    // The structures here have a few dozen bytes.
+    u32::try_from(size_of::<T>()).unwrap_or(0)
+}
+
+/// Memory that Windows gave, and wants back through `LocalFree`.
+struct Given(*mut core::ffi::c_void);
+
+impl Drop for Given {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from a call that says so, and is given back once.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// The user this program runs as, written `S-1-5-…`.
+fn user() -> io::Result<String> {
+    /// A handle that `CloseHandle` closes.
+    struct Token(HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            // SAFETY: `OpenProcessToken` opened it, and it is closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    let mut token = Token(ptr::null_mut());
+    // SAFETY: the process' own handle is always open, and `token` takes the new one.
+    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token.0) })?;
+    // A name of the longest kind (68 bytes) and the structure before it; in numbers of 64 bits, so
+    // that the structure lies as it has to.
+    let mut buffer = [0_u64; 16];
+    let mut length = 0;
+    // SAFETY: the size is that of `buffer`; a name that is longer makes the call fail.
+    check(unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size::<[u64; 16]>(),
+            &raw mut length,
+        )
+    })?;
+    // SAFETY: the call filled the buffer with this structure, which points into the same buffer.
+    let user = unsafe { buffer.as_ptr().cast::<TOKEN_USER>().read() };
+    // SAFETY: the name lies in `buffer`, which is still there.
+    unsafe { name(user.User.Sid) }
+}
+
+/// Somebody's name as text.
+///
+/// # Safety
+///
+/// `sid` must point to a whole name.
+unsafe fn name(sid: PSID) -> io::Result<String> {
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: `sid` is whole, as the caller promises.
+    check(unsafe { ConvertSidToStringSidW(sid, &raw mut text) })?;
+    let given = Given(text.cast());
+    let mut letters = Vec::new();
+    // SAFETY: the text ends with a zero, and nothing after it is read.
+    unsafe {
+        while *text.add(letters.len()) != 0 {
+            letters.push(*text.add(letters.len()));
+        }
+    }
+    drop(given);
+    Ok(String::from_utf16_lossy(&letters))
+}
+
+/// Whose the folder is, and whether nobody but `user` can enter it.
+fn security(folder: &File, user: &str) -> io::Result<(String, bool)> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut list: *mut ACL = ptr::null_mut();
+    let mut whole: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the handle is open, and the three take what the call gives; the first two point into the
+    // third, which is freed at the end.
+    check_code(unsafe {
+        GetSecurityInfo(
+            folder.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &raw mut owner,
+            ptr::null_mut(),
+            &raw mut list,
+            ptr::null_mut(),
+            &raw mut whole,
+        )
+    })?;
+    let _given = Given(whole);
+    if owner.is_null() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // SAFETY: Windows wrote the owner's name, and it is still there.
+    let owner = unsafe { name(owner) }?;
+    // Without a list everybody may do everything.
+    if list.is_null() {
+        return Ok((owner, false));
+    }
+    // SAFETY: Windows wrote the list, and it is still there.
+    let entries = unsafe { (*list).AceCount };
+    for at in 0..u32::from(entries) {
+        let mut entry: *mut core::ffi::c_void = ptr::null_mut();
+        // SAFETY: the list has more than `at` entries.
+        check(unsafe { GetAce(list, at, &raw mut entry) })?;
+        // SAFETY: every entry begins with this.
+        let kind = unsafe { (*entry.cast::<ACE_HEADER>()).AceType };
+        if kind == DENIED {
+            continue;
+        }
+        if kind != ALLOWED {
+            return Ok((owner, false));
+        }
+        // SAFETY: an entry of this kind is this structure, whose last member is where the name
+        // begins.
+        let who =
+            unsafe { name((&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast()) }?;
+        if who != user && ![SYSTEM, ADMINISTRATORS, CREATOR].contains(&who.as_str()) {
+            return Ok((owner, false));
+        }
+    }
+    Ok((owner, true))
+}
+
+/// Lets only the user, Windows and the administrators into the folder and what is in it, and takes
+/// nothing over from the folder above.
+fn close(folder: &File, user: &str) -> io::Result<()> {
+    let text = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})");
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut whole: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the text ends with a zero; `whole` takes what the call gives.
+    check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut whole,
+            ptr::null_mut(),
+        )
+    })?;
+    let _given = Given(whole);
+    let (mut there, mut by_default) = (0, 0);
+    let mut list: *mut ACL = ptr::null_mut();
+    // SAFETY: `whole` was made by the call before; `list` points into it.
+    check(unsafe {
+        GetSecurityDescriptorDacl(whole, &raw mut there, &raw mut list, &raw mut by_default)
+    })?;
+    // SAFETY: the handle is open and may change the list (`WRITE_DAC`); the list is still there.
+    check_code(unsafe {
+        SetSecurityInfo(
+            folder.as_raw_handle(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            list,
+            ptr::null(),
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_file_keeps_its_id_under_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&a, "a").unwrap();
+        let id = file_id(&File::open(&a).unwrap()).unwrap();
+        assert!(rename_new(&a, &b).unwrap());
+        fs::write(&a, "another").unwrap();
+        assert_eq!(file_id(&File::open(&b).unwrap()).unwrap(), id);
+        assert_ne!(file_id(&File::open(&a).unwrap()).unwrap(), id);
+        // Nothing is replaced, and nothing is renamed that is not there.
+        assert!(!rename_new(&a, &b).unwrap());
+        assert_eq!(fs::read(&b).unwrap(), b"a");
+        assert!(rename_new(&dir.path().join("c"), &dir.path().join("d")).is_err());
+    }
+
+    #[test]
+    fn a_disk_of_this_machine_is_not_remote() {
+        let file = tempfile::tempfile().unwrap();
+        assert!(!is_remote(&file));
+    }
+
+    #[test]
+    fn a_folder_of_ours_lets_nobody_else_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ours");
+        let missing = open_private_folder(&path).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        fs::create_dir(&path).unwrap();
+        let folder = open_private_folder(&path).unwrap().unwrap();
+        let user = user().unwrap();
+        assert!(user.starts_with("S-1-5-"), "{user}");
+        assert!(security(&folder, &user).unwrap().1);
+        // Somebody else than the user would be somebody else.
+        assert!(!security(&folder, "S-1-5-21-1-2-3-4").unwrap().1);
+        close(&folder, &user).unwrap();
+        assert!(security(&folder, &user).unwrap().1);
+        fs::write(path.join("file"), "x").unwrap();
+        assert_eq!(fs::read(path.join("file")).unwrap(), b"x");
+        // While it is open its name leads to it.
+        assert!(fs::rename(&path, dir.path().join("moved")).is_err());
+        drop(folder);
+        fs::rename(&path, dir.path().join("moved")).unwrap();
+
+        fs::write(&path, "a file").unwrap();
+        assert!(open_private_folder(&path).unwrap().is_none());
+    }
+}

@@ -3535,13 +3535,14 @@ Everything goes through freedesktop standards, and through the portal when runni
 
 ### Windows and macOS: what takes the place of Linux's own means
 
-Decided 2026-12-29 from Microsoft's and Apple's references and Asya Mail's experience; **none of it is
-written yet** (ROADMAP W1 to W5). What a reference leaves open is marked "to be tried": it is settled by a
+Decided 2026-12-29 from Microsoft's and Apple's references and Asya Mail's experience; **most of it is
+not written yet**: ROADMAP W1 to W5 says what is. What a reference leaves open is marked "to be tried": it is settled by a
 test on the system itself before the code that needs it, never by assumption.
 
 **How the code is divided.** The rules stay where they are, once. Where a crate asks the system, it does so
 through one small module with one file for each system (`sys/{linux,windows,macos}.rs`), chosen at compile
-time; no `cfg` anywhere else. There is no crate for "the system" as a whole, since what `crates/local` asks has
+time; no `cfg` anywhere else. What several crates need of Windows, and names and reads at a position on every
+system, is in `crates/portable`. There is no crate for "the system" as a whole, since what `crates/local` asks has
 nothing to do with what `crates/desktop` asks. `unsafe` stays inside those files, each block with its reason.
 
 | | Linux | Windows | macOS |
@@ -3600,7 +3601,9 @@ concluded from an absence that is not proven.
   renamed. Both systems take upper and lower case for one name by default, and APFS takes composed and
   decomposed letters for one: two files of the drive that would be one here are reported, and neither
   overwrites the other. Paths are opened in the long form (`\\?\`). A Windows name that is no valid UTF-16 is
-  reported. In the database a name stays what it is now, bytes in UTF-8.
+  reported. In the database a name stays what it is now, bytes in UTF-8. A path below the root has `/` between
+  its names on every system, in the databases, the messages and the window; and it is only ever put together from
+  checked names, for Windows would read `x:y` as a file on another disk.
 - **Permissions**: a new file gets what its folder hands down. A replacement keeps the old one's access list,
   named streams (Windows) or extended attributes (macOS). What comes from a drive is marked as from the
   internet (`Zone.Identifier`, `com.apple.quarantine`), so that the system warns before a program is run.

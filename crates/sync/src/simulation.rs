@@ -387,9 +387,11 @@ impl Disk {
     }
 
     fn find(&self, path: &std::path::Path) -> Option<usize> {
-        path.iter().try_fold(0, |folder, name| {
-            self.child(folder, name.to_str().unwrap_or_default())
-        })
+        // As text: Windows would read a name such as `x:y` as a disk.
+        let names = path.to_str().unwrap_or_default().split('/');
+        names
+            .filter(|name| !name.is_empty())
+            .try_fold(0, |folder, name| self.child(folder, name))
     }
 
     fn tree(&self) -> BTreeMap<String, Option<Content>> {

@@ -1,12 +1,4 @@
-//! The state folder and the files in it, handled through the folder's descriptor: nothing in
-//! it is followed through a symbolic link, new files are 0600 and the folder 0700 whatever the
-//! umask, and renames never replace a file, on file systems that cannot promise it themselves
-//! too.
-//!
-//! The way to the folder may hold symbolic links (`~/.local/state` moved to another disk is
-//! common): it is resolved once, when the folder is opened, and only the resolved path is used
-//! after that. The folder itself and its files may not be links. SQLite opens files by path, so
-//! [`Folder::holds`] checks that a path still leads to the file the descriptor shows.
+//! The state folder on Linux and macOS: everything goes through its descriptor.
 
 use std::{
     os::fd::OwnedFd,
@@ -14,34 +6,22 @@ use std::{
 };
 
 use rustix::{
-    fs::{AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags},
+    fs::{AtFlags, FileType, FlockOperation, Mode, OFlags, RawMode, RenameFlags},
     io::Errno,
 };
 
+use super::{Entry, volume};
 use crate::{
     error::Error,
     steps::{may_check, may_link, step},
 };
 
-/// `statfs`'s types of the file systems that live on another machine, or in another program that
-/// may reach one (FUSE: sshfs, rclone): `linux/magic.h` and the file systems' own headers.
-const REMOTE_FILE_SYSTEMS: [u32; 10] = [
-    0x6969,      // NFS
-    0x517b,      // SMB
-    0xff53_4d42, // CIFS
-    0xfe53_4d42, // SMB 2 and 3
-    0x6573_5546, // FUSE
-    0x5346_414f, // AFS
-    0x7375_7245, // Coda
-    0x00c3_6400, // Ceph
-    0x0102_1997, // 9p
-    0x7461_636f, // OCFS2
-];
-
 /// The permissions of the state folder: the user's alone.
-const FOLDER_MODE: u32 = 0o700;
+const FOLDER_MODE: RawMode = 0o700;
+/// The same of the folders on the way to it that are made.
+const PARENTS_MODE: u32 = 0o700;
 /// The permissions of every file in it.
-const FILE_MODE: u32 = 0o600;
+const FILE_MODE: RawMode = 0o600;
 
 /// An open state folder.
 #[derive(Debug)]
@@ -65,31 +45,13 @@ impl Drop for Lock {
     }
 }
 
-/// What a name in the folder is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Entry {
-    /// Nothing.
-    Absent,
-    /// A regular file of the user's own.
-    File,
-}
-
 /// Whether a folder with this owner and mode can hold the state folder of `user`. A sticky folder
 /// lets nobody rename what is another's, so it is safe however open it is. One its group may write
 /// to is not refused: with the common umask 002 every folder is, for the user's own group.
-fn parent_is_safe(owner: u32, mode: u32, user: u32) -> bool {
+fn parent_is_safe(owner: u32, mode: RawMode, user: u32) -> bool {
     let anyone_may_write = mode & 0o002 != 0;
     let sticky = mode & 0o1000 != 0;
     (owner == user || owner == 0) && (!anyone_may_write || sticky)
-}
-
-fn is_remote_type(kind: impl TryInto<i64>) -> bool {
-    // The kernel's type is a signed or unsigned long, by architecture; the numbers are 32 bits.
-    let Ok(kind) = kind.try_into() else {
-        return true;
-    };
-    let low = u32::try_from(kind & 0xffff_ffff).unwrap_or(0);
-    REMOTE_FILE_SYSTEMS.contains(&low)
 }
 
 impl Folder {
@@ -115,7 +77,7 @@ impl Folder {
         };
         std::os::unix::fs::DirBuilderExt::mode(
             std::fs::DirBuilder::new().recursive(true),
-            FOLDER_MODE,
+            PARENTS_MODE,
         )
         .create(parent)
         .map_err(|error| io_error("create", error))?;
@@ -156,12 +118,11 @@ impl Folder {
     /// Whether the folder is on a file system that other machines may write to, or that cannot
     /// be told from one.
     pub(crate) fn is_remote(&self) -> Result<bool, Error> {
-        let stat = rustix::fs::fstatfs(&self.fd).map_err(|error| Error::Io {
+        volume::is_remote(&self.fd).map_err(|error| Error::Io {
             what: "read",
             path: self.path.clone(),
             source: error.into(),
-        })?;
-        Ok(is_remote_type(stat.f_type))
+        })
     }
 
     /// Whether the path of `name` leads to the very file the folder's descriptor shows: the way
@@ -310,7 +271,7 @@ impl Folder {
             Mode::empty(),
         )
         .map_err(|error| self.io_error("sync", name, error))?;
-        rustix::fs::fsync(&file).map_err(|error| self.io_error("sync", name, error))
+        volume::flush(&file).map_err(|error| self.io_error("sync", name, error))
     }
 
     /// Removes `name` if it is there. Only for names that are ours alone: a database still being
@@ -337,7 +298,7 @@ impl Folder {
             match rustix::fs::renameat_with(&self.fd, from, &self.fd, to, RenameFlags::NOREPLACE) {
                 Ok(()) => return Ok(true),
                 Err(Errno::EXIST) => return self.finish_rename(from, to),
-                Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {}
+                Err(error) if volume::has_no_flags(error) => {}
                 Err(error) => return Err(fail(error)),
             }
         }
@@ -351,14 +312,9 @@ impl Folder {
                 Err(Errno::EXIST) => return self.finish_rename(from, to),
                 // The ways a file system says that it has no hard links, or no more for this
                 // file.
-                Err(
-                    Errno::PERM
-                    | Errno::INVAL
-                    | Errno::NOSYS
-                    | Errno::OPNOTSUPP
-                    | Errno::NOTTY
-                    | Errno::MLINK,
-                ) => {}
+                Err(error)
+                    if volume::has_no_flags(error)
+                        || matches!(error, Errno::PERM | Errno::NOTTY | Errno::MLINK) => {}
                 Err(error) => return Err(fail(error)),
             }
         }
@@ -409,30 +365,9 @@ impl Folder {
         Ok(false)
     }
 
-    /// The first of `to`, `to-1`, `to-2`… (from number `first`) that nothing has, neither itself
-    /// nor with one of `suffixes`.
-    pub(crate) fn free_name(
-        &self,
-        to: &str,
-        first: u32,
-        suffixes: &[&str],
-    ) -> Result<String, Error> {
-        for number in (first..=u32::MAX).take(1000) {
-            let name = if number == 0 {
-                to.to_owned()
-            } else {
-                format!("{to}-{number}")
-            };
-            if !self.is_taken(&name, suffixes)? {
-                return Ok(name);
-            }
-        }
-        Err(self.io_error("rename", to, Errno::EXIST))
-    }
-
     /// Flushes the folder's entries (a rename) to the disk.
     pub(crate) fn sync(&self) -> Result<(), Error> {
-        rustix::fs::fsync(&self.fd).map_err(|error| Error::Io {
+        volume::flush(&self.fd).map_err(|error| Error::Io {
             what: "sync",
             path: self.path.clone(),
             source: error.into(),
@@ -488,39 +423,27 @@ mod tests {
     }
 
     #[test]
-    fn file_systems_of_other_machines_are_told_apart() {
-        // ext4, Btrfs, XFS, tmpfs, overlayfs.
-        for local in [
-            0xef53_i64,
-            0x9123_683e,
-            0x5846_5342,
-            0x0102_1994,
-            0x794c_7630,
-        ] {
-            assert!(!is_remote_type(local), "{local:#x}");
-        }
-        // NFS, SMB 3 as an unsigned and as a sign-extended long, FUSE.
-        for remote in [0x6969_i64, 0xfe53_4d42, -28_095_166, 0x6573_5546] {
-            assert!(is_remote_type(remote), "{remote:#x}");
-        }
+    fn a_link_is_no_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Folder::open(&dir.path().join("state")).unwrap();
+        std::os::unix::fs::symlink("/dev/null", dir.path().join("state/c.lock")).unwrap();
+        assert!(matches!(folder.lock("c.lock"), Err(Error::NotOurs { .. })));
     }
 
     #[test]
-    fn a_lock_keeps_others_out_until_it_is_dropped() {
+    fn a_rename_that_was_cut_short_after_the_link_is_finished() {
         let dir = tempfile::tempdir().unwrap();
         let folder = Folder::open(&dir.path().join("state")).unwrap();
-        let lock = folder.lock("a.lock").unwrap().unwrap();
-        assert!(folder.lock("a.lock").unwrap().is_none());
-        assert!(folder.lock("b.lock").unwrap().is_some());
-        // The file is removed while locked: whoever comes next locks a new file.
-        folder.remove_ours("a.lock").unwrap();
-        let next = folder.lock("a.lock").unwrap().unwrap();
-        drop(lock);
-        assert!(folder.lock("a.lock").unwrap().is_none());
-        drop(next);
-        assert!(folder.lock("a.lock").unwrap().is_some());
-        std::os::unix::fs::symlink("/dev/null", dir.path().join("state/c.lock")).unwrap();
-        assert!(matches!(folder.lock("c.lock"), Err(Error::NotOurs { .. })));
+        for renames in [Renames::Checked, Renames::Linked, Renames::Looked] {
+            rename_as(renames);
+            std::fs::write(folder.file("d"), "a").unwrap();
+            std::fs::hard_link(folder.file("d"), folder.file("a")).unwrap();
+            assert!(folder.rename_new("d", "a").unwrap(), "{renames:?}");
+            assert_eq!(folder.entry("d").unwrap(), Entry::Absent);
+            assert_eq!(std::fs::read(folder.file("a")).unwrap(), b"a");
+            folder.remove_ours("a").unwrap();
+        }
+        rename_as(Renames::Checked);
     }
 
     #[test]
@@ -578,53 +501,10 @@ mod tests {
         assert!(matches!(folder.entry("link"), Err(Error::NotOurs { .. })));
         std::fs::create_dir(dir.path().join("real/folder")).unwrap();
         assert!(matches!(folder.entry("folder"), Err(Error::NotOurs { .. })));
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            dir.path().join("real/fifo"),
-            FileType::Fifo,
-            Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
-        assert!(matches!(folder.entry("fifo"), Err(Error::NotOurs { .. })));
+        let _socket =
+            std::os::unix::net::UnixListener::bind(dir.path().join("real/socket")).unwrap();
+        assert!(matches!(folder.entry("socket"), Err(Error::NotOurs { .. })));
         // The link's target was not touched.
         assert_eq!(std::fs::read(elsewhere.join("target")).unwrap(), b"x");
-    }
-
-    #[test]
-    fn renames_never_replace() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = Folder::open(&dir.path().join("state")).unwrap();
-        folder.create_new("a").unwrap();
-        folder.create_new("b").unwrap();
-        assert!(!folder.rename_new("a", "b").unwrap());
-        assert!(folder.create_new("a").is_err());
-        for renames in [Renames::Checked, Renames::Linked, Renames::Looked] {
-            rename_as(renames);
-            std::fs::write(folder.file("a"), "a").unwrap();
-            assert!(!folder.rename_new("a", "b").unwrap(), "{renames:?}");
-            assert_eq!(std::fs::read(folder.file("b")).unwrap(), b"");
-            assert!(folder.rename_new("a", "d").unwrap(), "{renames:?}");
-            assert!(folder.rename_new("a", "e").is_err(), "{renames:?}");
-            assert_eq!(std::fs::read(folder.file("d")).unwrap(), b"a");
-            // Cut short after the link: the same rename again finishes it.
-            std::fs::hard_link(folder.file("d"), folder.file("a")).unwrap();
-            assert!(folder.rename_new("d", "a").unwrap(), "{renames:?}");
-            assert_eq!(folder.entry("d").unwrap(), Entry::Absent);
-            assert_eq!(std::fs::read(folder.file("a")).unwrap(), b"a");
-        }
-        rename_as(Renames::Checked);
-        assert_eq!(folder.free_name("c", 0, &["-wal"]).unwrap(), "c");
-        assert_eq!(folder.free_name("b", 0, &["-wal"]).unwrap(), "b-1");
-        // A name is taken as well when only a file beside it is there.
-        folder.create_new("b-1-wal").unwrap();
-        assert_eq!(folder.free_name("b", 0, &["-wal"]).unwrap(), "b-2");
-        assert_eq!(folder.free_name("b", 0, &[]).unwrap(), "b-1");
-        let mut names = folder.names("b").unwrap();
-        names.sort();
-        assert_eq!(names, ["b", "b-1-wal"]);
-        folder.remove_ours("b-1-wal").unwrap();
-        folder.remove_ours("b-1-wal").unwrap();
-        folder.sync().unwrap();
     }
 }

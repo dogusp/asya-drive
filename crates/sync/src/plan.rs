@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, ffi::OsStr, path::Path, path::PathBuf, sync::Arc};
 
-use asya_drive_portable::os_name;
+use asya_drive_portable::{join_below, os_name};
 
 use crate::input::{Hash, Identity, LocalFacts, LocalRef, RemoteId, RemoteRef, Side};
 
@@ -133,7 +133,7 @@ impl LocalPath {
     /// The whole path, relative to the sync folder.
     #[must_use]
     pub fn path(&self) -> PathBuf {
-        self.folder.join(&*self.name)
+        join_below(&self.folder, &self.name)
     }
 }
 

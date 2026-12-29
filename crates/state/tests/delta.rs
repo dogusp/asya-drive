@@ -2201,7 +2201,7 @@ fn a_drive_is_removed_with_all_that_was_known_of_it() {
         .add_sync_root(
             next_drive,
             &id("root"),
-            std::path::Path::new("/home/u/OneDrive"),
+            &absolute("/home/u/OneDrive"),
             identity,
             &asya_drive_state::RootMark {
                 id: [1; 16],

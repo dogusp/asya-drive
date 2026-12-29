@@ -24,11 +24,13 @@ getrandom = { version = "0.4.4", features = ["std"] }
 # `LIBSQLITE3_SYS_USE_PKG_CONFIG=1` at build time; `open` refuses a library older than the
 # oldest this crate supports. `cache`: prepared statements are reused across delta pages.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 # The state folder and the database file: created and opened without following links, set aside
 # with `renameat2(RENAME_NOREPLACE)`, the folder synced.
 rustix = { workspace = true, features = ["fs"] }
-thiserror.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 # The crate itself with its fuzz entry point, for `tests/fuzz_entry_points.rs`.

@@ -234,6 +234,9 @@ fn configure(conn: &Connection, role: Role) -> rusqlite::Result<()> {
             // A commit is on the disk when it returns: every plan step is recorded before it
             // runs (sync-safety, invariant 6), and that record must survive a power cut.
             conn.pragma_update(None, "synchronous", "FULL")?;
+            // On macOS "on the disk" takes a call of its own (`F_FULLFSYNC`); elsewhere these do nothing.
+            conn.pragma_update(None, "fullfsync", true)?;
+            conn.pragma_update(None, "checkpoint_fullfsync", true)?;
             // Deleted rows (upload addresses, later) are overwritten, not left in free pages.
             conn.pragma_update(None, "secure_delete", true)?;
             conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
@@ -1326,6 +1329,8 @@ mod tests {
         };
         assert_eq!(get("foreign_keys"), 1);
         assert_eq!(get("synchronous"), 2);
+        assert_eq!(get("fullfsync"), 1);
+        assert_eq!(get("checkpoint_fullfsync"), 1);
         assert_eq!(get("secure_delete"), 1);
         assert_eq!(get("cell_size_check"), 1);
         assert!(

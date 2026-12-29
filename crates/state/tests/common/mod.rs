@@ -169,3 +169,9 @@ pub fn cases(default: u32) -> u32 {
         .and_then(|cases| cases.parse().ok())
         .unwrap_or(default)
 }
+
+/// An absolute path of whatever system runs this: `/home/u/one`, on Windows `C:/home/u/one`.
+pub fn absolute(path: &str) -> std::path::PathBuf {
+    let drive = if cfg!(windows) { "C:" } else { "" };
+    format!("{drive}{path}").into()
+}

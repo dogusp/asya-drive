@@ -1,8 +1,17 @@
 //! What Rust's standard library does in one way on Unix and in another on Windows, and more than one
-//! crate needs: reading at a position, and names from bytes. Nothing here asks the system for more than
-//! the standard library does (ARCHITECTURE §8, "Windows and macOS").
+//! crate needs: reading at a position, and names from bytes; and the calls of Windows' own that more than
+//! one crate makes (ARCHITECTURE §8, "Windows and macOS").
 
-use std::{borrow::Cow, ffi::OsStr, fs::File, io};
+#[cfg(windows)]
+pub mod windows;
+
+use std::{
+    borrow::Cow,
+    ffi::OsStr,
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+};
 
 /// Reads from `offset` on, wherever the file's own position is: how many bytes, 0 at the end. On Windows
 /// it moves that position, so a file read this way is read in no other.
@@ -58,6 +67,19 @@ pub fn os_name(bytes: &[u8]) -> Cow<'_, OsStr> {
     }
 }
 
+/// `name` in `folder`, a path below the sync folder (empty for that itself). Such a path has `/` between
+/// its names on every system: so the databases, the messages and what is shown are the same everywhere,
+/// and Windows takes it as well when it is joined to the sync folder's own path.
+#[must_use]
+pub fn join_below(folder: &Path, name: &OsStr) -> PathBuf {
+    let mut path = folder.as_os_str().to_owned();
+    if !path.is_empty() {
+        path.push("/");
+    }
+    path.push(name);
+    path.into()
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
@@ -82,6 +104,19 @@ mod tests {
             let error = read_exact_at(&file, &mut part, offset).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "{offset}");
         }
+    }
+
+    #[test]
+    fn a_path_below_the_folder_has_the_same_form_everywhere() {
+        let folder = join_below(Path::new(""), OsStr::new("a"));
+        assert_eq!(folder.as_os_str(), "a");
+        let path = join_below(&folder, OsStr::new("b c"));
+        assert_eq!(path.as_os_str(), "a/b c");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(&folder)).unwrap();
+        std::fs::write(root.join(&path), "x").unwrap();
+        assert_eq!(std::fs::read(root.join("a").join("b c")).unwrap(), b"x");
     }
 
     #[test]

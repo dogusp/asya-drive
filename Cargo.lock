@@ -314,6 +314,7 @@ name = "asya-drive-portable"
 version = "0.1.0-dev"
 dependencies = [
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

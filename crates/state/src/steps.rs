@@ -95,6 +95,7 @@ pub fn rename_as(renames: Renames) {
 }
 
 /// Whether to try the kernel's own check; always, but in a test.
+#[cfg(unix)]
 pub(crate) fn may_check() -> bool {
     #[cfg(any(test, feature = "fuzzing"))]
     return RENAMES.get() == Renames::Checked;
@@ -103,6 +104,7 @@ pub(crate) fn may_check() -> bool {
 }
 
 /// Whether to try hard links; always, but in a test.
+#[cfg(unix)]
 pub(crate) fn may_link() -> bool {
     #[cfg(any(test, feature = "fuzzing"))]
     return RENAMES.get() != Renames::Looked;

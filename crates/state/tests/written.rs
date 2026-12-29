@@ -20,7 +20,7 @@ use asya_drive_state::{
     LocalState, OwnChange, RemoteItem, RootKey, RootMark, Store, Timestamp, Tombstone,
     fuzzing::{all_items, check_tree, memory_store, never_stopped, stop_after},
 };
-use common::{apply, file, folder, id, last, root, store_in};
+use common::{absolute, apply, file, folder, id, last, root, store_in};
 use proptest::prelude::*;
 
 fn listed() -> (Store, DriveKey) {
@@ -205,7 +205,7 @@ fn who(inode: u64) -> LocalIdentity {
     }
 }
 
-fn bind(store: &mut Store, drive: DriveKey, path: &str, remote: &str, byte: u8) -> RootKey {
+fn bind(store: &mut Store, drive: DriveKey, path: &Path, remote: &str, byte: u8) -> RootKey {
     let mark = RootMark {
         id: [byte; 16],
         disk: None,
@@ -219,24 +219,23 @@ fn bind(store: &mut Store, drive: DriveKey, path: &str, remote: &str, byte: u8) 
 #[test]
 fn a_root_that_was_moved_keeps_everything_and_a_copy_of_it_is_not_that_root() {
     let (mut store, drive) = listed();
-    let one = bind(&mut store, drive, "/home/u/one", "root", 1);
-    bind(&mut store, drive, "/home/u/two", "docs", 2);
+    let one = bind(&mut store, drive, &absolute("/home/u/one"), "root", 1);
+    bind(&mut store, drive, &absolute("/home/u/two"), "docs", 2);
     store.set_two_way(one, true).unwrap();
     store.keep_upload(one, "u", "s").unwrap();
-    let to = Path::new("/mnt/one");
+    let to = absolute("/mnt/one");
+    let to = to.as_path();
     store.move_root(one, to, &who(1)).unwrap();
     let root = |store: &Store| store.sync_roots(drive).unwrap().swap_remove(0);
     let moved = root(&store);
     assert_eq!((moved.key, moved.local_path.as_path()), (one, to));
     assert!(moved.two_way);
     assert_eq!(store.uploads(one).unwrap(), ["u"]);
-    for (path, identity) in [("/x", who(9)), ("relative", who(1))] {
-        let error = store
-            .move_root(one, Path::new(path), &identity)
-            .unwrap_err();
+    for (path, identity) in [(absolute("/x"), who(9)), ("relative".into(), who(1))] {
+        let error = store.move_root(one, &path, &identity).unwrap_err();
         assert!(matches!(error, Error::InvalidBase(_)), "{error}");
     }
-    let error = store.move_root(one, Path::new("/home/u/two"), &who(1));
+    let error = store.move_root(one, &absolute("/home/u/two"), &who(1));
     assert!(matches!(error, Err(Error::RootTaken)));
     assert_eq!(root(&store), moved);
 }
@@ -250,8 +249,8 @@ fn what_an_upload_needs_is_kept_for_its_root_and_goes_with_the_folder() {
         drive,
         &last(vec![root(), folder("docs", "root", "Docs")], "one"),
     );
-    let one = bind(&mut store, drive, "/home/u/one", "root", 1);
-    let two = bind(&mut store, drive, "/home/u/two", "docs", 2);
+    let one = bind(&mut store, drive, &absolute("/home/u/one"), "root", 1);
+    let two = bind(&mut store, drive, &absolute("/home/u/two"), "docs", 2);
     let secret = "https://upload.invalid/a-right-to-write";
     store.keep_upload(one, "first", "older").unwrap();
     store.keep_upload(one, "first", secret).unwrap();
@@ -312,7 +311,7 @@ fn a_step_of_ours_is_in_the_tree_and_the_base_or_in_neither() {
     ] {
         for at in 0.. {
             let (mut store, drive) = listed();
-            let one = bind(&mut store, drive, "/home/u/one", "root", 1);
+            let one = bind(&mut store, drive, &absolute("/home/u/one"), "root", 1);
             store.keep_upload(one, "u", "s").unwrap();
             stop_after(at, how);
             let changes = [made(file("n", "docs", "n", 1))];

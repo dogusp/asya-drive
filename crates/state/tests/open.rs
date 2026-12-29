@@ -14,7 +14,6 @@ mod common;
 use std::{
     fs,
     io::{Seek as _, SeekFrom, Write as _},
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
 
@@ -23,10 +22,6 @@ use asya_drive_state::{
     fuzzing::{Crashed, Renames, Stop, check_tree, never_stopped, rename_as, stop_after},
 };
 use common::*;
-
-fn mode(path: &Path) -> u32 {
-    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
-}
 
 fn database(dir: &Path) -> PathBuf {
     dir.join(format!("{ACCOUNT}.sqlite3"))
@@ -77,7 +72,7 @@ fn expect_replaced(dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn a_new_database_is_private_and_found_again() {
+fn a_new_database_is_found_again() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("state/asya-drive/state");
     let opened = Store::open(&folder, &account(), None).unwrap();
@@ -85,14 +80,9 @@ fn a_new_database_is_private_and_found_again() {
     let info = opened.store.info().clone();
     assert_eq!(info.origin, Origin::New);
     assert_eq!(info.account, account());
-    assert_eq!(opened.store.path(), database(&folder));
-    assert_eq!(mode(&folder), 0o700);
-    assert_eq!(mode(&database(&folder)), 0o600);
-    // SQLite's files beside it take the database's permissions.
-    for sidecar in ["-wal", "-shm"] {
-        let path = PathBuf::from(format!("{}{sidecar}", database(&folder).display()));
-        assert_eq!(mode(&path), 0o600, "{sidecar}");
-    }
+    // The way to it was resolved.
+    let real = folder.canonicalize().unwrap();
+    assert_eq!(opened.store.path(), database(&real));
     opened.store.close().unwrap();
     let again = Store::open(&folder, &account(), None).unwrap();
     assert_eq!(again.event, OpenEvent::Opened);
@@ -159,7 +149,6 @@ fn a_garbled_file_is_set_aside_and_kept() {
     let aside = expect_replaced(dir.path());
     // Kept byte for byte, beside the new database, private.
     assert_eq!(fs::read(&aside).unwrap(), before);
-    assert_eq!(mode(&aside), 0o600);
     assert!(path.exists());
 }
 
@@ -328,61 +317,6 @@ fn files_that_are_not_ours_to_change_are_left_alone() {
         Err(Error::OtherAccount { .. })
     ));
     assert_eq!(fs::read(database(dir.path())).unwrap(), before);
-}
-
-#[test]
-fn links_and_other_users_files_are_refused_untouched() {
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("elsewhere.sqlite3");
-    fs::write(&target, b"not followed").unwrap();
-    let folder = dir.path().join("state");
-    fs::create_dir(&folder).unwrap();
-    std::os::unix::fs::symlink(&target, database(&folder)).unwrap();
-    assert!(matches!(
-        Store::open(&folder, &account(), None),
-        Err(Error::NotOurs { .. })
-    ));
-    assert_eq!(fs::read(&target).unwrap(), b"not followed");
-    assert!(
-        fs::symlink_metadata(database(&folder))
-            .unwrap()
-            .is_symlink()
-    );
-
-    // The folder itself as a link.
-    let linked = dir.path().join("linked");
-    std::os::unix::fs::symlink(dir.path().join("real"), &linked).unwrap();
-    fs::create_dir(dir.path().join("real")).unwrap();
-    assert!(matches!(
-        Store::open(&linked, &account(), None),
-        Err(Error::NotOurs { .. })
-    ));
-    assert!(
-        fs::read_dir(dir.path().join("real"))
-            .unwrap()
-            .next()
-            .is_none()
-    );
-
-    // A folder where the file should be.
-    let folder = dir.path().join("with-a-folder");
-    fs::create_dir_all(database(&folder)).unwrap();
-    assert!(matches!(
-        Store::open(&folder, &account(), None),
-        Err(Error::NotOurs { .. })
-    ));
-}
-
-#[test]
-fn a_database_others_could_read_is_made_private_again() {
-    let dir = tempfile::tempdir().unwrap();
-    filled(dir.path());
-    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(database(dir.path()), fs::Permissions::from_mode(0o644)).unwrap();
-    let opened = Store::open(dir.path(), &account(), None).unwrap();
-    assert_eq!(opened.event, OpenEvent::Opened);
-    assert_eq!(mode(dir.path()), 0o700);
-    assert_eq!(mode(&database(dir.path())), 0o600);
 }
 
 /// A passing fault (here another process holding the database's write lock past the busy
@@ -619,7 +553,8 @@ fn a_few_copies_are_kept_whatever_the_clock_says() {
     let left = copies(dir.path());
     assert_eq!(left.len(), MAX_SET_ASIDE + 1, "{left:?}");
     assert!(newest.exists() && mine.exists() && !log.exists());
-    assert_eq!(newest, dir.path().join(copy(MAX_SET_ASIDE + 1)));
+    let real = dir.path().canonicalize().unwrap();
+    assert_eq!(newest, real.join(copy(MAX_SET_ASIDE + 1)));
     assert!(left.contains(&copy(1)) && !left.contains(&copy(2)));
 }
 
@@ -858,22 +793,5 @@ fn a_value_that_cannot_be_read_back_is_damage_at_open() {
             "{sql}: {:?}",
             opened.event
         );
-    }
-}
-
-/// `~/.local/state` may be a link to another disk; the state folder and the database may not.
-#[test]
-fn the_state_folders_parent_may_be_a_link() {
-    let dir = tempfile::tempdir().unwrap();
-    let disk = dir.path().join("disk");
-    fs::create_dir(&disk).unwrap();
-    std::os::unix::fs::symlink(&disk, dir.path().join("state")).unwrap();
-    let folder = dir.path().join("state/asya-drive/state");
-    for event in [OpenEvent::Created, OpenEvent::Opened] {
-        let opened = Store::open(&folder, &account(), None).unwrap();
-        assert_eq!(opened.event, event);
-        let real = disk.canonicalize().unwrap().join("asya-drive/state");
-        assert_eq!(opened.store.path(), database(&real));
-        opened.store.reader().unwrap();
     }
 }

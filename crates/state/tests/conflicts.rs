@@ -17,7 +17,7 @@ use asya_drive_state::{
     NewConflict, RootKey, RootMark, Store, Timestamp,
     fuzzing::{Stop, memory_store, never_stopped, stop_after},
 };
-use common::{id, store_in};
+use common::{absolute, id, store_in};
 
 fn who(inode: u64) -> LocalIdentity {
     LocalIdentity {
@@ -54,7 +54,7 @@ fn mark(byte: u8) -> RootMark {
 }
 
 fn bind(store: &mut Store, drive: DriveKey, byte: u8) -> RootKey {
-    let (path, remote) = (format!("/home/u/{byte}"), format!("root-{byte}"));
+    let (path, remote) = (absolute(&format!("/home/u/{byte}")), format!("root-{byte}"));
     store
         .add_sync_root(drive, &id(&remote), Path::new(&path), who(1), &mark(byte))
         .unwrap()
@@ -130,7 +130,7 @@ fn a_conflict_is_kept_as_it_was_written_also_after_a_restart() {
 fn a_path_outside_of_the_folder_is_refused() {
     let (mut store, drive) = memory_store();
     let root = bind(&mut store, drive, 1);
-    for path in ["", "/a"] {
+    for path in ["", "/a", "../a"] {
         let refused = store.record_conflict(root, &new("a", (path, 2), ("b", 3)));
         assert!(matches!(refused, Err(Error::InvalidBase(_))), "{path}");
     }

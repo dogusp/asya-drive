@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use asya_drive_portable::os_name;
+use asya_drive_portable::{join_below, os_name};
 
 use crate::{
     input::{
@@ -552,7 +552,9 @@ impl<'a> Order<'_, 'a> {
             let mut path: PathBuf = self
                 .folder_path(self.merge.local_node[at(above)])
                 .to_path_buf();
-            path.extend(names.iter().rev());
+            for name in names.iter().rev() {
+                path = join_below(&path, name);
+            }
             path.into()
         } else {
             self.folder_path(folder)
@@ -1265,7 +1267,9 @@ impl<'a> Order<'_, 'a> {
         } else {
             self.folder_path(above).to_path_buf()
         };
-        path.extend(names.iter().rev());
+        for name in names.iter().rev() {
+            path = join_below(&path, name.as_ref());
+        }
         LocalPath::new(path.into(), name.as_bytes())
     }
 

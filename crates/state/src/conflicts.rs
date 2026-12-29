@@ -5,7 +5,7 @@
 //! its place and its identity, so it is found again after it was moved, or saved anew under its name; the
 //! engine follows both, and ends the record once one of them is gone.
 
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 
 use asya_drive_portable::os_name;
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, params};
@@ -245,7 +245,9 @@ type Kept<'a> = (&'a [u8], [u8; 8], i64, Option<i64>, Option<u32>);
 
 fn kept(file: &ConflictFile) -> Result<Kept<'_>, Error> {
     let path = file.path.as_os_str().as_encoded_bytes();
-    if path.is_empty() || path.len() > MAX_PATH || file.path.is_absolute() {
+    // Only names, from the first on: no root, and on Windows no disk either.
+    let is_below = matches!(file.path.components().next(), Some(Component::Normal(_)));
+    if !is_below || path.len() > MAX_PATH {
         return Err(Error::InvalidBase(
             "a file of a conflict is in the sync folder, at a path of at most 4096 bytes"
                 .to_owned(),

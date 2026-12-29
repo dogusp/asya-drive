@@ -1357,11 +1357,21 @@ mod tests {
         }
     }
 
+    /// An absolute path of whatever system runs this.
+    fn absolute(path: &str) -> PathBuf {
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        format!("{drive}{path}").into()
+    }
+
     #[test]
     fn a_root_is_bound_once_and_read_back_whole() {
         let (mut store, drive) = store();
         // A path that is not UTF-8, and an inode above i64::MAX.
-        let path = PathBuf::from(os_name(b"/home/u/One\xffDrive").into_owned());
+        let path = if cfg!(unix) {
+            PathBuf::from(os_name(b"/home/u/One\xffDrive").into_owned())
+        } else {
+            absolute("/home/u/OneDrive")
+        };
         let local = identity(u64::MAX - 1, None);
         let marked = RootMark {
             disk: Some([7; 16]),
@@ -1381,14 +1391,14 @@ mod tests {
             store.add_sync_root(
                 drive,
                 &id("other"),
-                Path::new("/copy"),
+                &absolute("/copy"),
                 identity(5, None),
                 &mark(0xa5)
             ),
             Err(Error::RootTaken)
         ));
         assert!(matches!(
-            store.add_sync_root(drive, &id("root"), Path::new("/elsewhere"), local, &mark(1)),
+            store.add_sync_root(drive, &id("root"), &absolute("/elsewhere"), local, &mark(1)),
             Err(Error::RootTaken)
         ));
         assert!(matches!(
@@ -1400,7 +1410,7 @@ mod tests {
             Err(Error::InvalidBase(_))
         ));
         assert!(matches!(
-            store.add_sync_root(DriveKey(99), &id("x"), Path::new("/x"), local, &mark(1)),
+            store.add_sync_root(DriveKey(99), &id("x"), &absolute("/x"), local, &mark(1)),
             Err(Error::UnknownDrive)
         ));
     }
@@ -1409,7 +1419,7 @@ mod tests {
     #[test]
     fn a_round_follows_the_one_before_it() {
         let (mut store, drive) = store();
-        let path = Path::new("/home/u/OneDrive");
+        let path = &absolute("/home/u/OneDrive");
         let root = store
             .add_sync_root(drive, &id("root"), path, identity(1, None), &mark(1))
             .unwrap();
@@ -1432,7 +1442,7 @@ mod tests {
             round: u64::MAX,
             ..mark(2)
         };
-        let other = Path::new("/home/u/Other");
+        let other = &absolute("/home/u/Other");
         assert!(matches!(
             store.add_sync_root(drive, &id("other"), other, identity(2, None), &beyond),
             Err(Error::InvalidBase(_))
@@ -1446,7 +1456,7 @@ mod tests {
             .add_sync_root(
                 drive,
                 &id("root"),
-                Path::new("/home/u/OneDrive"),
+                &absolute("/home/u/OneDrive"),
                 identity(1, Some(1)),
                 &mark(1),
             )
