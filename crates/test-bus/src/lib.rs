@@ -205,6 +205,11 @@ impl Builder {
             // Services the bus starts inherit this: a program falling back to
             // `$XDG_RUNTIME_DIR/bus` finds this bus there, never the real session bus.
             .env("XDG_RUNTIME_DIR", dir.path())
+            // Nor do they find the computer's system bus: there is none for them.
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}/no-system-bus", dir.path().display()),
+            )
             // And this: what they keep between runs (the daemon's account file, the window's
             // size) goes to the bus's folder, never the user's own state folder.
             .env("XDG_STATE_HOME", &state_home)
@@ -301,14 +306,16 @@ impl TestBus {
         self.dir.path().join("state")
     }
 
-    /// A command for `program` whose session bus is this bus: `DBUS_SESSION_BUS_ADDRESS` set to
-    /// it, `XDG_RUNTIME_DIR` set to [`TestBus::runtime_dir`], `XDG_STATE_HOME` to
-    /// [`TestBus::state_home`], and the starter variables of an outer bus removed.
+    /// A command for `program` whose session bus and system bus are this bus, so nothing it does reaches
+    /// the computer's own: `DBUS_SESSION_BUS_ADDRESS` and `DBUS_SYSTEM_BUS_ADDRESS` set to it,
+    /// `XDG_RUNTIME_DIR` set to [`TestBus::runtime_dir`], `XDG_STATE_HOME` to [`TestBus::state_home`],
+    /// and the starter variables of an outer bus removed.
     #[must_use]
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
         command
             .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", &self.address)
             .env("XDG_RUNTIME_DIR", self.dir.path())
             .env("XDG_STATE_HOME", self.state_home())
             .env_remove("DBUS_STARTER_ADDRESS")

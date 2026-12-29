@@ -155,6 +155,11 @@ impl Fake {
         calls
     }
 
+    /// Waits until `member` was called `count` times or more.
+    pub async fn called_at_least(&self, member: &str, count: usize) {
+        eventually(|| self.calls(member).len() >= count).await;
+    }
+
     /// Leaves the bus, as a service that quits.
     pub async fn stop(self) {
         self.task.abort();

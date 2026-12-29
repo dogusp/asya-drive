@@ -12,6 +12,8 @@ publish.workspace = true
 [dependencies]
 getrandom = "0.4.4"
 futures-util.workspace = true
+# Whether a disk has a trash (src/trash.rs): mounts, owners and permissions.
+rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
 tracing.workspace = true
@@ -20,8 +22,6 @@ zbus.workspace = true
 [dev-dependencies]
 asya-drive-test-bus.workspace = true
 proptest.workspace = true
-# What the portal looks at in the files it is given (tests/files.rs).
-rustix = { workspace = true, features = ["fs"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
 

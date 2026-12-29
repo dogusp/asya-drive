@@ -22,7 +22,7 @@ use zbus::{
 use zeroize::Zeroizing;
 
 use crate::{
-    APPLICATION, AccountKey, Error, ItemLabel, SCHEMA,
+    APPLICATION, AccountKey, Error, ItemLabel, SCHEMA, SignInSecrets,
     crypto::{self, KeyPair, Sealed, SessionKey},
     error::{Target, classify, error_name, is_gone},
 };
@@ -79,6 +79,17 @@ pub enum Availability {
     /// manager. Asya Drive does not create another (it would be a second database next to the
     /// user's own); [`SecretStore::unlock`] returns [`Error::NoKeyring`].
     NoDefaultKeyring,
+}
+
+/// What becomes of an item of a form this version does not know ([`Error::UnknownForm`]), which a later
+/// version may have made, when a refresh token alone is stored for its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownItem {
+    /// It stays, and nothing is stored: it may hold a client secret nobody could bring back.
+    Keep,
+    /// It is replaced. For a sign-in the user just made themselves: this version can use nothing of the
+    /// item, and the account would stay signed out for ever.
+    Replace,
 }
 
 /// How [`SecretStore::unlock`] ended when it succeeded.
@@ -529,12 +540,15 @@ impl SecretStore {
         }
     }
 
-    /// Stores `token` as the sign-in of `account`, replacing the one stored before.
+    /// Stores `secrets` as the sign-in of `account`, replacing the one stored before.
     ///
     /// The item goes to the default collection with `label`, and is read back and compared
-    /// with `token` before the call returns. When the service asks for a prompt to allow the
+    /// with `secrets` before the call returns. When the service asks for a prompt to allow the
     /// change, the call waits for the user like [`SecretStore::unlock`]. Older copies for the
     /// same account (left by a crash between two stores) are removed.
+    ///
+    /// A refresh token alone never takes the place of a sign-in with a client secret, which nobody
+    /// could bring back: the item there is, if any can be read, is looked at first.
     ///
     /// # Errors
     ///
@@ -543,7 +557,8 @@ impl SecretStore {
     /// needed and the user dismissed it; [`Error::Cancelled`] when `cancel` completed first
     /// (the token may still be stored if a prompt was open: see [`Error::Cancelled`]);
     /// [`Error::EncryptionUnsupported`] when the service cannot open an encrypted session;
-    /// [`Error::Protocol`] when the item does not hold the token afterwards; [`Error::Crypto`]
+    /// [`Error::OtherClient`] and [`Error::UnknownForm`] when `secrets` are a token alone and the item
+    /// there is another form; [`Error::Protocol`] when the item does not hold them afterwards; [`Error::Crypto`]
     /// when the key exchange fails; [`Error::NoService`], [`Error::ServiceVanished`],
     /// [`Error::TimedOut`], [`Error::BusClosed`], [`Error::Refused`] or [`Error::Bus`] when the
     /// service or the bus fails.
@@ -551,11 +566,18 @@ impl SecretStore {
         &self,
         account: &AccountKey,
         label: &ItemLabel,
-        token: &SecretString,
+        secrets: &SignInSecrets,
         cancel: impl Future<Output = ()>,
     ) -> Result<(), Error> {
-        self.store_telling(account, label, token, |_| std::future::ready(()), cancel)
-            .await
+        let before_prompt = |_| std::future::ready(());
+        self.store_telling(
+            account,
+            label,
+            (secrets, UnknownItem::Keep),
+            before_prompt,
+            cancel,
+        )
+        .await
     }
 
     /// [`SecretStore::store`], telling the caller who is about to ask the user: when the service
@@ -563,16 +585,16 @@ impl SecretStore {
     /// that will show it, and only then is the prompt shown. The prompt outlives this call when it
     /// is cancelled or fails, and the service stores the token should the user accept it later, for
     /// as long as [`SecretStore::may_still_ask`] says so. `Ok` and [`Error::Dismissed`] say that
-    /// the prompt is over.
+    /// the prompt is over. With the secrets goes what becomes of an item of an unknown form.
     ///
     /// # Errors
     ///
-    /// Those of [`SecretStore::store`].
+    /// Those of [`SecretStore::store`]; never [`Error::UnknownForm`] with [`UnknownItem::Replace`].
     pub async fn store_telling<F, D>(
         &self,
         account: &AccountKey,
         label: &ItemLabel,
-        token: &SecretString,
+        secrets: (&SignInSecrets, UnknownItem),
         before_prompt: F,
         cancel: impl Future<Output = ()>,
     ) -> Result<(), Error>
@@ -580,7 +602,7 @@ impl SecretStore {
         F: FnOnce(PromptOwner) -> D,
         D: Future<Output = ()>,
     {
-        self.store_with(Some(before_prompt), account, label, token, cancel)
+        self.store_with(Some(before_prompt), account, label, secrets, cancel)
             .await
     }
 
@@ -625,11 +647,12 @@ impl SecretStore {
         &self,
         account: &AccountKey,
         label: &ItemLabel,
-        token: &SecretString,
+        secrets: &SignInSecrets,
         cancel: impl Future<Output = ()>,
     ) -> Result<(), Error> {
         let none = None::<fn(PromptOwner) -> std::future::Ready<()>>;
-        self.store_with(none, account, label, token, cancel).await
+        let secrets = (secrets, UnknownItem::Keep);
+        self.store_with(none, account, label, secrets, cancel).await
     }
 
     /// Stores with a prompt, `before_prompt` called first, or with none when it is `None`.
@@ -638,7 +661,7 @@ impl SecretStore {
         before_prompt: Option<F>,
         account: &AccountKey,
         label: &ItemLabel,
-        token: &SecretString,
+        secrets: (&SignInSecrets, UnknownItem),
         cancel: impl Future<Output = ()>,
     ) -> Result<(), Error>
     where
@@ -648,7 +671,7 @@ impl SecretStore {
         cancellable(cancel, async {
             let session = self.open_session(KeyPair::generate()?).await?;
             let result = self
-                .store_in(&session, before_prompt, account, label, token)
+                .store_in(&session, before_prompt, account, label, secrets)
                 .await;
             session.close().await;
             result
@@ -662,7 +685,7 @@ impl SecretStore {
         before_prompt: Option<F>,
         account: &AccountKey,
         label: &ItemLabel,
-        token: &SecretString,
+        (secrets, unknown): (&SignInSecrets, UnknownItem),
     ) -> Result<(), Error>
     where
         F: FnOnce(PromptOwner) -> D,
@@ -675,6 +698,19 @@ impl SecretStore {
         if self.is_locked(owner, &collection).await? {
             return Err(Error::Locked);
         }
+        if !secrets.has_client() {
+            match Box::pin(self.read_in(session, account)).await {
+                Ok(Some(there)) if there.has_client() => return Err(Error::OtherClient),
+                // Nothing there, a token alone, or content nobody can read now: there is no client
+                // secret to keep that anybody knows of.
+                Ok(_)
+                | Err(Error::Protocol(_) | Error::Crypto(_) | Error::Locked | Error::NoKeyring) => {
+                }
+                Err(Error::UnknownForm) if unknown == UnknownItem::Replace => {}
+                // An unknown form, or a trouble that passes: a client secret may well be there.
+                Err(error) => return Err(error),
+            }
+        }
         let attributes = account_attributes(account);
         let mut properties: HashMap<&str, Variant<'_>> = HashMap::new();
         properties.insert(
@@ -685,7 +721,9 @@ impl SecretStore {
             "org.freedesktop.Secret.Item.Attributes",
             Variant::from(attributes.clone()),
         );
-        let sealed = session.key.seal(token.expose_secret().as_bytes())?;
+        let sealed = session
+            .key
+            .seal(secrets.item().expose_secret().as_bytes())?;
         let secret = (
             session.path.clone(),
             sealed.iv,
@@ -731,15 +769,15 @@ impl SecretStore {
         // something else (or a key exchange the two sides did not agree on) is caught here, not
         // at the next start.
         let stored = self.secret(session, &item).await?;
-        if !constant_time_eq(&stored, token.expose_secret().as_bytes()) {
+        if !constant_time_eq(&stored, secrets.item().expose_secret().as_bytes()) {
             self.delete_quietly(owner, &item).await;
-            return Err(Error::Protocol("the stored item does not hold the token"));
+            return Err(Error::Protocol("the stored item does not hold the sign-in"));
         }
         self.remove_duplicates(owner, &attributes, &item).await;
         Ok(())
     }
 
-    /// The stored token of `account`, or `None` when there is none. Never prompts; every call
+    /// The stored sign-in of `account`, or `None` when there is none. Never prompts; every call
     /// it makes is limited to the call timeout.
     ///
     /// When several items match (older copies a crash left behind), the most recently modified
@@ -752,12 +790,13 @@ impl SecretStore {
     /// [`SecretStore::unlock`] or [`SecretStore::wait_until_unlocked`] and try again);
     /// [`Error::NoKeyring`] when nothing was found and the service has no default collection,
     /// so the keyring holding the item may just not be open;
+    /// [`Error::UnknownForm`] when it is marked as Asya Drive's and not in a form this version knows;
     /// [`Error::Protocol`] when the stored secret is not UTF-8 text; [`Error::Crypto`] when it
     /// does not decrypt or the key exchange fails; [`Error::EncryptionUnsupported`],
     /// [`Error::NoService`], [`Error::ServiceVanished`], [`Error::TimedOut`],
     /// [`Error::BusClosed`], [`Error::Refused`] or [`Error::Bus`] when the service or the bus
     /// fails.
-    pub async fn read(&self, account: &AccountKey) -> Result<Option<SecretString>, Error> {
+    pub async fn read(&self, account: &AccountKey) -> Result<Option<SignInSecrets>, Error> {
         Box::pin(async {
             let session = self.open_session(KeyPair::generate()?).await?;
             let result = self.read_in(&session, account).await;
@@ -771,7 +810,7 @@ impl SecretStore {
         &self,
         session: &Session,
         account: &AccountKey,
-    ) -> Result<Option<SecretString>, Error> {
+    ) -> Result<Option<SignInSecrets>, Error> {
         let owner = &session.owner;
         let attributes = account_attributes(account);
         let (unlocked, locked) = self.search(owner, &attributes).await?;
@@ -790,7 +829,10 @@ impl SecretStore {
         candidates.sort_by(newer_first);
         for (_, item) in candidates {
             match self.secret(session, &item).await {
-                Ok(plaintext) => return to_secret_string(plaintext).map(Some),
+                Ok(plaintext) => {
+                    let text = to_secret_string(plaintext)?;
+                    return SignInSecrets::parse(text).map(Some);
+                }
                 Err(error) if is_gone(&error) => {}
                 Err(error) => return Err(error),
             }
@@ -1739,7 +1781,7 @@ mod tests {
         fn check(store: &SecretStore) {
             let key = AccountKey::new("acc-1").unwrap();
             let label = ItemLabel::sign_in("OneDrive", "ada@example.com");
-            let token = SecretString::from("token");
+            let token = SignInSecrets::token_alone(SecretString::from("token")).unwrap();
             drop(assert_send(store.availability()));
             drop(assert_send(store.unlock(std::future::pending())));
             drop(assert_send(
@@ -1875,7 +1917,8 @@ mod tests {
         let keyring = TestKeyring::start_or_fail(&bus, KeyringState::Unlocked).await;
         let store = SecretStore::new(bus.connect().await.unwrap());
         let account = AccountKey::new("leading-zero").unwrap();
-        let token = SecretString::from("token-in-a-leading-zero-session".to_owned());
+        let text = "token-in-a-leading-zero-session";
+        let token = SignInSecrets::token_alone(SecretString::from(text)).unwrap();
         let mut tries = 0;
         let session = loop {
             tries += 1;
@@ -1924,20 +1967,17 @@ mod tests {
                 Some(|_| std::future::ready(())),
                 &account,
                 &label,
-                &token,
+                (&token, UnknownItem::Keep),
             )
             .await
             .unwrap();
         session.close().await;
         let read = store.read(&account).await.unwrap().unwrap();
-        assert_eq!(read.expose_secret(), token.expose_secret());
+        assert_eq!(read.refresh_token_alone().unwrap().expose_secret(), text);
         let (items, _) = keyring
             .search(&HashMap::from([("account", "leading-zero")]))
             .await
             .unwrap();
-        assert_eq!(
-            keyring.secret(&items[0]).await.unwrap(),
-            token.expose_secret().as_bytes()
-        );
+        assert_eq!(keyring.secret(&items[0]).await.unwrap(), text.as_bytes());
     }
 }

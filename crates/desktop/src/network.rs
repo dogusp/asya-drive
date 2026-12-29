@@ -177,7 +177,8 @@ impl Source {
             };
             tokio::select! {
                 () = changed.notified() => tokio::time::sleep(SETTLE).await,
-                () = owners.changed() => {}
+                // A service that is new has not failed yet.
+                () = owners.changed() => waits.reset(),
                 () = after(retry) => {}
                 () = self.service.connection.closed() => {
                     return publish(NetworkState::Unavailable(Unavailable::BusClosed));

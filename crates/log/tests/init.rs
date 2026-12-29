@@ -30,11 +30,15 @@ fn child() {
         "default" => Options::default(),
         "directives" => Options {
             directives: Some("info,asya_drive_test=debug".to_owned()),
-            format: None,
+            ..Options::default()
         },
         "terminal" => Options {
-            directives: None,
             format: Some(Format::Terminal),
+            ..Options::default()
+        },
+        "keep" => Options {
+            keep: true,
+            ..Options::default()
         },
         other => panic!("unknown scenario {other}"),
     };
@@ -46,6 +50,25 @@ fn child() {
     let again = init(Options::default());
     assert!(matches!(again, Err(Error::AlreadySet(_))), "{again:?}");
     tracing::info!(target: "asya_drive_test", "second init refused");
+    let kept: Vec<String> = asya_drive_log::recent()
+        .iter()
+        .map(|entry| entry.message.clone())
+        .collect();
+    if scenario == "keep" {
+        assert_eq!(kept, ["ours-info", "second init refused"]);
+    } else {
+        assert_eq!(kept, Vec::<String>::new());
+    }
+}
+
+/// What is kept does not depend on what is shown, and what is shown does not on what is kept.
+#[test]
+fn lines_are_kept_whatever_is_shown() {
+    assert_eq!(run("keep", Some(OsStr::new("off")), true), "");
+    assert_eq!(
+        run("keep", Some(OsStr::new("trace")), true),
+        JOURNAL_AT_DEBUG
+    );
 }
 
 /// The child for `scenario`, with `ASYA_DRIVE_LOG` set to `log` (unset when `None`) and no

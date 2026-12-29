@@ -1,6 +1,7 @@
-//! Asya Drive's refresh tokens in the user's Secret Service, and nowhere else (ARCHITECTURE §8).
+//! Asya Drive's refresh tokens in the user's Secret Service, and nowhere else (ARCHITECTURE §8), each
+//! with the secret of the user's own client where the provider gives one ([`SignInSecrets`]).
 //!
-//! [`SecretStore`] stores, reads and deletes one token per account through the freedesktop
+//! [`SecretStore`] stores, reads and deletes one sign-in per account through the freedesktop
 //! Secret Service D-Bus API: GNOME Keyring, KWallet, KeePassXC, oo7 and any other service that
 //! owns `org.freedesktop.secrets`. Not the Secret portal: it keeps an encrypted keyring file in
 //! the app's data folder, and tokens are never written to files.
@@ -24,6 +25,8 @@
 //! | our session bus connection closed | [`Error::BusClosed`] |
 //! | the service cannot encrypt secrets in transit | [`Error::EncryptionUnsupported`] |
 //! | no token found for the account, and no locked keyring in sight | `Ok(None)` from [`SecretStore::read`], `Ok(0)` from [`SecretStore::delete`] (a keyring the service does not show may still hold one) |
+//! | the item is another client's or provider's, or a token alone was to replace one with a client secret | [`Error::OtherClient`] |
+//! | the item is of a form this version does not know | [`Error::UnknownForm`]; only a new sign-in of the user's replaces it ([`UnknownItem`]) |
 //! | success | `Ok` |
 //!
 //! [`Error`] maps each of these to the daemon's sign-in states and `SignOut` results.
@@ -54,16 +57,20 @@
 mod account;
 mod crypto;
 mod error;
+mod sign_in;
 mod store;
 
 pub use account::{ACCOUNT_KEY_MAX, AccountKey, InvalidAccountKey, ItemLabel, LABEL_NAME_MAX};
 pub use error::{CryptoFailure, Error};
 pub use secrecy::{ExposeSecret, SecretString};
+pub use sign_in::{ClientSecrets, OwnClient, SignInSecrets};
 pub use store::{
-    Availability, CALL_TIMEOUT, PromptOwner, SecretStore, StoreChanges, StoreWatch, Unlocked,
+    Availability, CALL_TIMEOUT, PromptOwner, SecretStore, StoreChanges, StoreWatch, UnknownItem,
+    Unlocked,
 };
 
-/// The `xdg:schema` attribute of every item Asya Drive stores: a refresh token.
+/// The `xdg:schema` attribute of every item Asya Drive stores: a refresh token, and in the same
+/// item the client secret and client id that belong to it, if there are any ([`SignInSecrets`]).
 pub const SCHEMA: &str = "io.github.dogusp.AsyaDrive.RefreshToken";
 
 /// The `application` attribute of every item Asya Drive stores.

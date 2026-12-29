@@ -385,6 +385,32 @@ async fn a_watcher_that_is_not_ready_yet_is_asked_again() {
     assert_eq!(watcher.calls("RegisterStatusNotifierItem").len(), 2);
 }
 
+/// What the ones before refused is not held against a watcher that comes anew.
+#[tokio::test]
+async fn a_new_watcher_is_not_kept_waiting_for_the_refusals_of_the_last() {
+    let bus = TestBus::builder().start_or_fail();
+    let (tray, _events) = started(&bus);
+    let mut availability = tray.availability();
+    let refused =
+        |now: &Availability| matches!(now, Availability::Unavailable(Unavailable::Refused { .. }));
+    let missing = Availability::Unavailable(Unavailable::Missing { service: WATCHER });
+    for _ in 0..5 {
+        let refusing = Fake::start(&bus, WATCHER, |call| refuse(call, "org.example.No")).await;
+        until(&mut availability, refused).await;
+        refusing.stop().await;
+        until(&mut availability, |now| *now == missing).await;
+    }
+    let asked = AtomicU32::new(0);
+    let _new = Fake::start(&bus, WATCHER, move |call| {
+        match asked.fetch_add(1, Ordering::Relaxed) {
+            0 => refuse(call, "org.example.No"),
+            _ => reply(call, &()),
+        }
+    })
+    .await;
+    until(&mut availability, |now| *now == Availability::Available).await;
+}
+
 #[tokio::test]
 async fn changes_are_announced_but_not_all_of_a_burst() {
     let bus = TestBus::builder().start_or_fail();

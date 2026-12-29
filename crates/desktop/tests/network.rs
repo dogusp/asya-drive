@@ -140,6 +140,32 @@ async fn a_service_that_is_not_ready_yet_is_asked_again() {
     until(&mut monitor.state(), |now| *now == full).await;
 }
 
+/// What the one before did not do is not held against a service that starts anew.
+#[tokio::test]
+async fn a_new_service_is_not_kept_waiting_for_the_failures_of_the_last() {
+    let bus = TestBus::builder().start_or_fail();
+    let failing = Fake::start(&bus, NM, |call| refuse(call, "org.example.No")).await;
+    let monitor = monitor(&bus, Surroundings::Native).await;
+    failing.called_at_least("Get", 1).await;
+    // Each of these has it read again, and fail again: the next wait is minutes long.
+    for round in 2..=7 {
+        changed(&failing.connection, None).await;
+        failing.called_at_least("Get", round).await;
+        settle().await;
+    }
+    failing.stop().await;
+    let asked = AtomicU32::new(0);
+    let _new = Fake::start(&bus, NM, move |call| {
+        match asked.fetch_add(1, Ordering::Relaxed) {
+            0 => refuse(call, "org.freedesktop.DBus.Error.UnknownMethod"),
+            _ => reply(call, &Variant::from(4_u32)),
+        }
+    })
+    .await;
+    let full = known(Connectivity::Full, Metered::No);
+    until(&mut monitor.state(), |now| *now == full).await;
+}
+
 #[tokio::test]
 async fn a_silent_service_is_a_reason() {
     let bus = TestBus::builder().start_or_fail();

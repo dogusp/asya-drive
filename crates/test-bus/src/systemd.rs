@@ -96,6 +96,8 @@ struct State {
     answer: Answer,
     /// The process ids of the pidfds received, in order.
     asked: Vec<i32>,
+    /// The manager's `Environment`.
+    environment: Vec<String>,
 }
 
 /// The fake manager, serving until dropped.
@@ -115,6 +117,7 @@ impl FakeSystemd {
         let state = Arc::new(Mutex::new(State {
             answer,
             asked: Vec::new(),
+            environment: Vec::new(),
         }));
         let manager = Manager {
             state: Arc::clone(&state),
@@ -140,6 +143,11 @@ impl FakeSystemd {
     /// Answers `answer` from now on.
     pub fn set(&self, answer: Answer) {
         self.lock().answer = answer;
+    }
+
+    /// The manager's environment from now on, as `NAME=value` each.
+    pub fn set_environment<const N: usize>(&self, variables: [&str; N]) {
+        self.lock().environment = variables.map(str::to_owned).into();
     }
 
     /// The process ids of the pidfds `GetUnitByPIDFD` received, in order.
@@ -212,6 +220,16 @@ impl Manager {
             )))),
             Answer::Silent => std::future::pending().await,
         }
+    }
+
+    /// The environment systemd gives the units it starts.
+    #[zbus(property)]
+    fn environment(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .environment
+            .clone()
     }
 }
 

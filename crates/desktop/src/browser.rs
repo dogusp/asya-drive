@@ -26,9 +26,9 @@
 //! When nothing opened a browser, [`Browser::open`] returns [`NotOpened`], which the window
 //! shows as "Asya Drive couldn't open a browser" with the address to copy (`docs/DESIGN.md` §7.3).
 //!
-//! Only [`SignInAddress`]es are opened: Microsoft's authorize addresses on [`SIGN_IN_HOST`],
-//! checked when one is made. The address itself is never logged; it holds the sign-in's `state`
-//! and PKCE challenge.
+//! Only [`SignInAddress`]es are opened: Microsoft's authorize addresses on [`SIGN_IN_HOST`] and
+//! Google's on [`GOOGLE_SIGN_IN_HOST`], checked when one is made. The address itself is never logged; it
+//! holds the sign-in's `state` and PKCE challenge.
 
 use std::{
     ffi::OsString,
@@ -46,8 +46,11 @@ use crate::{
     portal::{Options, Portal, PortalFailure, PortalOutcome, random_hex},
 };
 
-/// The only host a sign-in address may point to: Microsoft's identity platform.
+/// The host of Microsoft's sign-in addresses: its identity platform.
 pub const SIGN_IN_HOST: &str = "login.microsoftonline.com";
+
+/// The host of Google's sign-in addresses. No others are opened.
+pub const GOOGLE_SIGN_IN_HOST: &str = "accounts.google.com";
 
 /// The longest sign-in address accepted, in bytes. Microsoft's authorize addresses are a few
 /// hundred bytes; browsers and portals handle far more, but nothing of ours needs it.
@@ -89,13 +92,14 @@ const CLD_EXITED: i32 = 1;
 const EXIT_EXEC: i32 = 203;
 
 /// A sign-in address that may be opened: Microsoft's authorize endpoint,
-/// `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize`, optionally followed by
-/// `?` and a query, at most [`SIGN_IN_ADDRESS_MAX`] bytes.
+/// `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize`, or Google's,
+/// `https://accounts.google.com/o/oauth2/v2/auth`, optionally followed by `?` and a query, at most
+/// [`SIGN_IN_ADDRESS_MAX`] bytes.
 ///
-/// - The host is a byte prefix followed by `/`, so it is exactly [`SIGN_IN_HOST`]: nothing
+/// - The host is a byte prefix followed by `/`, so it is exactly one of the two: nothing
 ///   before it can be read as a user name, nothing after it as a port or another host.
 /// - The tenant is `common`, `organizations`, `consumers` or a GUID; the rest of the path is
-///   exactly `oauth2/v2.0/authorize`.
+///   exactly `oauth2/v2.0/authorize`. Google's path is exactly `o/oauth2/v2/auth`.
 /// - Only the characters RFC 3986 allows in a path and a query are accepted: letters, digits,
 ///   `-._~`, `!&'()*+,;=`, `:@/?`, and `%` followed by two hex digits. Everything else is
 ///   refused, `$` included (systemd and shells give it a meaning), and so are `#`, `[`, `]`,
@@ -108,8 +112,9 @@ pub struct SignInAddress(String);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum AddressRefused {
-    /// It does not start with `https://login.microsoftonline.com/`.
-    #[error("the address is not an https address on {SIGN_IN_HOST}")]
+    /// It starts neither with `https://login.microsoftonline.com/` nor with
+    /// `https://accounts.google.com/`.
+    #[error("the address is not an https address on {SIGN_IN_HOST} or {GOOGLE_SIGN_IN_HOST}")]
     NotSignInHost,
     /// It is longer than [`SIGN_IN_ADDRESS_MAX`] bytes.
     #[error("the address is longer than {SIGN_IN_ADDRESS_MAX} bytes")]
@@ -119,8 +124,8 @@ pub enum AddressRefused {
     #[error("the address holds a character that is not allowed in a sign-in address")]
     BadCharacter,
     /// Its path is not `/{tenant}/oauth2/v2.0/authorize` with a tenant of `common`,
-    /// `organizations`, `consumers` or a GUID.
-    #[error("the address is not Microsoft's authorize endpoint")]
+    /// `organizations`, `consumers` or a GUID, nor at Google `/o/oauth2/v2/auth`.
+    #[error("the address is not the provider's authorize endpoint")]
     NotAuthorizeEndpoint,
 }
 
@@ -134,18 +139,24 @@ impl SignInAddress {
         if address.len() > SIGN_IN_ADDRESS_MAX {
             return Err(AddressRefused::TooLong);
         }
-        let prefix = concat!("https://", "login.microsoftonline.com", "/");
-        let Some(rest) = address.strip_prefix(prefix) else {
-            return Err(AddressRefused::NotSignInHost);
+        let on = |host: &str| {
+            let rest = address.strip_prefix("https://")?;
+            rest.strip_prefix(host)?.strip_prefix('/')
+        };
+        let (rest, is_google) = match (on(SIGN_IN_HOST), on(GOOGLE_SIGN_IN_HOST)) {
+            (Some(rest), _) => (rest, false),
+            (None, Some(rest)) => (rest, true),
+            (None, None) => return Err(AddressRefused::NotSignInHost),
         };
         if !uri_characters(rest) {
             return Err(AddressRefused::BadCharacter);
         }
         let path = rest.split_once('?').map_or(rest, |(path, _query)| path);
         match path.split('/').collect::<Vec<_>>().as_slice() {
-            [tenant, "oauth2", "v2.0", "authorize"] if is_tenant(tenant) => {
+            [tenant, "oauth2", "v2.0", "authorize"] if !is_google && is_tenant(tenant) => {
                 Ok(Self(address.to_owned()))
             }
+            ["o", "oauth2", "v2", "auth"] if is_google => Ok(Self(address.to_owned())),
             _ => Err(AddressRefused::NotAuthorizeEndpoint),
         }
     }
@@ -262,27 +273,27 @@ pub enum NotOpened {
     },
 }
 
-/// Why `xdg-open` did not open the address.
+/// Why a program (`xdg-open`, or our own window: [`crate::window`]) did not start or failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FallbackFailure {
-    /// `xdg-open` is not installed (the `xdg-utils` package).
-    #[error("`xdg-open` is not installed")]
+    /// It is not installed (`xdg-open`: the `xdg-utils` package).
+    #[error("the program is not installed")]
     NotInstalled,
-    /// It exited with this status (3: no tool to open it with, 4: the tool failed).
-    #[error("`xdg-open` exited with status {0}")]
+    /// It exited with this status (`xdg-open`'s 3: no tool to open it with, 4: the tool failed).
+    #[error("the program exited with status {0}")]
     Exited(i32),
     /// It was killed by this signal.
-    #[error("`xdg-open` was killed by signal {0}")]
+    #[error("the program was killed by signal {0}")]
     Killed(i32),
     /// systemd refused to start it, or its unit could not be followed.
-    #[error("systemd could not start `xdg-open`")]
+    #[error("systemd could not start the program")]
     Systemd(#[source] Box<zbus::Error>),
     /// systemd did not answer a call within the call timeout.
     #[error("systemd did not answer in time")]
     SystemdTimedOut,
     /// It could not be started as a child process.
-    #[error("`xdg-open` could not be started")]
+    #[error("the program could not be started")]
     Spawn(#[source] std::io::Error),
     /// The random unit name could not be made.
     #[error("the system's random number generator failed")]
@@ -317,7 +328,7 @@ pub struct Browser {
     portal_timeout: Duration,
     call_timeout: Duration,
     launch_grace: Duration,
-    environment: Vec<String>,
+    pub(crate) environment: Vec<String>,
 }
 
 impl Browser {
@@ -454,7 +465,7 @@ impl Browser {
     }
 
     /// Whether the user's systemd manager is on the session bus (without starting anything).
-    async fn systemd_present(&self) -> bool {
+    pub(crate) async fn systemd_present(&self) -> bool {
         let call = self.connection.call_method(
             Some(BUS_NAME),
             BUS_PATH,
@@ -476,27 +487,43 @@ impl Browser {
         launcher: &Launcher,
         address: &SignInAddress,
     ) -> Result<(), FallbackFailure> {
+        let mut arguments: Vec<String> = launcher
+            .arguments
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        arguments.push(address.as_str().to_owned());
+        let unit = Unit {
+            name: "app-io.github.dogusp.AsyaDrive-xdg\\x2dopen",
+            description: "Browser for Asya Drive's sign-in",
+            environment: &self.environment,
+        };
+        self.run_in_unit(unit, program, arguments).await
+    }
+
+    /// Runs `program` with `arguments` as a transient unit of the user's systemd, outside the daemon's
+    /// own, and watches it for the launch grace.
+    pub(crate) async fn run_in_unit(
+        &self,
+        unit: Unit<'_>,
+        program: &Path,
+        arguments: Vec<String>,
+    ) -> Result<(), FallbackFailure> {
         let random = random_hex().map_err(|()| FallbackFailure::Random)?;
-        let unit = format!("app-io.github.dogusp.AsyaDrive-xdg\\x2dopen@{random}.service");
+        let name = format!("{}@{random}.service", unit.name);
         let program_text = program.to_string_lossy().into_owned();
         let mut argv = vec![program_text.clone()];
-        argv.extend(
-            launcher
-                .arguments
-                .iter()
-                .map(|argument| argument.to_string_lossy().into_owned()),
-        );
-        argv.push(address.as_str().to_owned());
+        argv.extend(arguments);
         let started = match self
-            .start_unit(&unit, Exec::Literal(&program_text, &argv))
+            .start_unit(&name, unit, Exec::Literal(&program_text, &argv))
             .await
         {
             // A manager older than `ExecStartEx` or its `no-env-expand` flag (systemd 243, 2019)
-            // refuses the property. `ExecStart` is safe there too: a sign-in address holds no
-            // `$`, and systemd expands no `%` specifiers in properties set over D-Bus.
+            // refuses the property. `ExecStart` is safe there too: a sign-in address and our own
+            // programs' paths hold no `$`, and systemd expands no `%` specifiers in properties set over D-Bus.
             Err(FallbackFailure::Systemd(error)) if is_unknown_property(&error) => {
-                tracing::debug!("systemd has no ExecStartEx; starting xdg-open with ExecStart");
-                self.start_unit(&unit, Exec::Plain(&program_text, &argv))
+                tracing::debug!("systemd has no ExecStartEx; using ExecStart");
+                self.start_unit(&name, unit, Exec::Plain(&program_text, &argv))
                     .await
             }
             other => other,
@@ -504,7 +531,7 @@ impl Browser {
         started?;
         // `AddRef` keeps the unit loaded, with its exit status, until we let go of it; then
         // `CollectMode=inactive-or-failed` removes it whatever its result.
-        let path = match self.manager_call("GetUnit", &(unit.as_str(),)).await {
+        let path = match self.manager_call("GetUnit", &(name.as_str(),)).await {
             Ok(reply) => reply
                 .body()
                 .deserialize::<OwnedObjectPath>()
@@ -545,15 +572,17 @@ impl Browser {
         }
     }
 
-    async fn start_unit(&self, unit: &str, exec: Exec<'_>) -> Result<(), FallbackFailure> {
+    async fn start_unit(
+        &self,
+        name: &str,
+        unit: Unit<'_>,
+        exec: Exec<'_>,
+    ) -> Result<(), FallbackFailure> {
         let mut properties: Vec<(&str, Variant<'_>)> = vec![
-            (
-                "Description",
-                Variant::from("Browser for Asya Drive's sign-in"),
-            ),
+            ("Description", Variant::from(unit.description)),
             ("Type", Variant::from("exec")),
-            // The unit lives as long as anything in it (the browser xdg-open may start), not
-            // only as long as xdg-open itself, which returns at once.
+            // The unit lives as long as anything in it: xdg-open returns at once and leaves the
+            // browser it started.
             ("ExitType", Variant::from("cgroup")),
             ("Slice", Variant::from("app.slice")),
             // Removed once it ends and we let go, failed or not: no failed unit is left behind
@@ -561,8 +590,8 @@ impl Browser {
             ("CollectMode", Variant::from("inactive-or-failed")),
             ("AddRef", Variant::from(true)),
         ];
-        if !self.environment.is_empty() {
-            properties.push(("Environment", Variant::from(self.environment.clone())));
+        if !unit.environment.is_empty() {
+            properties.push(("Environment", Variant::from(unit.environment.to_vec())));
         }
         match exec {
             Exec::Literal(program, argv) => properties.push((
@@ -579,7 +608,7 @@ impl Browser {
             )),
         }
         let auxiliary: Vec<(&str, Vec<(&str, Variant<'_>)>)> = Vec::new();
-        self.manager_call("StartTransientUnit", &(unit, "fail", properties, auxiliary))
+        self.manager_call("StartTransientUnit", &(name, "fail", properties, auxiliary))
             .await
             .map(drop)
     }
@@ -636,14 +665,23 @@ impl Browser {
         launcher: &Launcher,
         address: &SignInAddress,
     ) -> Result<(), FallbackFailure> {
-        let mut child = tokio::process::Command::new(program)
-            .args(&launcher.arguments)
-            .arg(address.as_str())
+        let mut command = tokio::process::Command::new(program);
+        command.args(&launcher.arguments).arg(address.as_str());
+        self.run_as_child(command).await
+    }
+
+    /// Runs `command` as a child of the daemon in a process group of its own, and watches it for the
+    /// launch grace.
+    pub(crate) async fn run_as_child(
+        &self,
+        mut command: tokio::process::Command,
+    ) -> Result<(), FallbackFailure> {
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             // Its own process group: a signal to the daemon's group (Ctrl+C in a terminal)
-            // does not reach the browser.
+            // does not reach it.
             .process_group(0)
             .spawn()
             .map_err(|error| match error.kind() {
@@ -666,7 +704,7 @@ impl Browser {
             },
             Ok(Err(error)) => Err(FallbackFailure::Spawn(error)),
             Err(_) => {
-                // Still running: it is starting the browser. Reap it whenever it ends.
+                // Still running, as it should. Reap it whenever it ends.
                 tokio::spawn(async move {
                     let _ = child.wait().await;
                 });
@@ -676,7 +714,17 @@ impl Browser {
     }
 }
 
-/// The command line of the `xdg-open` unit, and how systemd gets it.
+/// A transient unit to start.
+#[derive(Clone, Copy)]
+pub(crate) struct Unit<'a> {
+    /// Its name before the `@`, as systemd escapes it.
+    pub(crate) name: &'a str,
+    pub(crate) description: &'a str,
+    /// `NAME=value`.
+    pub(crate) environment: &'a [String],
+}
+
+/// The command line of a unit, and how systemd gets it.
 enum Exec<'a> {
     /// `ExecStartEx` with `no-env-expand`: every argument as it is.
     Literal(&'a str, &'a [String]),
@@ -751,7 +799,7 @@ fn is_no_such_unit(error: &zbus::Error) -> bool {
 
 /// `program` itself when it holds a `/`, otherwise the first executable file of that name in
 /// `PATH`.
-fn resolve(program: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve(program: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let executable = |path: &Path| {
         path.metadata()
@@ -793,8 +841,37 @@ mod tests {
     }
 
     #[test]
+    fn googles_authorize_endpoint_is_accepted_and_nothing_else_there() {
+        let good = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=y";
+        assert_eq!(SignInAddress::new(good).unwrap().as_str(), good);
+        for bad in [
+            "https://accounts.google.com/o/oauth2/auth",
+            "https://accounts.google.com/o/oauth2/v2/auth/",
+            "https://accounts.google.com/x/o/oauth2/v2/auth",
+            "https://accounts.google.com/common/oauth2/v2.0/authorize",
+            "https://accounts.google.com/Logout",
+            "https://login.microsoftonline.com/o/oauth2/v2/auth",
+        ] {
+            let refused = Err(AddressRefused::NotAuthorizeEndpoint);
+            assert_eq!(SignInAddress::new(bad), refused, "{bad}");
+        }
+    }
+
+    #[test]
     fn other_hosts_and_characters_are_refused() {
         for (bad, why) in [
+            (
+                "https://accounts.google.com.evil.example/o/oauth2/v2/auth",
+                AddressRefused::NotSignInHost,
+            ),
+            (
+                "https://accounts.google.com:443/o/oauth2/v2/auth",
+                AddressRefused::NotSignInHost,
+            ),
+            (
+                "https://accounts.google.com/o/oauth2/v2/auth?a=$b",
+                AddressRefused::BadCharacter,
+            ),
             (
                 "http://login.microsoftonline.com/common",
                 AddressRefused::NotSignInHost,

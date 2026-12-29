@@ -157,6 +157,13 @@ impl Autostart {
         self.heard.clone()
     }
 
+    /// Whether [`Autostart::set`] may stay open while the desktop asks the user, for minutes. It
+    /// does so in the Flatpak; systemd answers at once.
+    #[must_use]
+    pub fn may_ask_the_user(&self) -> bool {
+        matches!(self.route, Route::Portal(_))
+    }
+
     /// Whether the daemon starts at login.
     ///
     /// # Errors

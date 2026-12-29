@@ -16,8 +16,8 @@ mod support;
 use std::{future::pending, time::Duration};
 
 use asya_drive_secrets::{
-    APPLICATION, AccountKey, Availability, Error, ExposeSecret, ItemLabel, PromptOwner, SCHEMA,
-    SecretStore, SecretString, StoreChanges, Unlocked,
+    APPLICATION, AccountKey, Availability, Error, ExposeSecret, ItemLabel, OwnClient, PromptOwner,
+    SCHEMA, SecretStore, SecretString, SignInSecrets, StoreChanges, UnknownItem, Unlocked,
 };
 use asya_drive_test_bus::TestBus;
 use support::{Behaviour, ChangeMode, FakeService, ROOT, SessionMode, UnlockMode};
@@ -28,8 +28,13 @@ fn account(key: &str) -> AccountKey {
     AccountKey::new(key).unwrap()
 }
 
-fn token(text: &str) -> SecretString {
+fn secret(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
+}
+
+/// OneDrive's sign-ins are a token alone.
+fn token(text: &str) -> SignInSecrets {
+    SignInSecrets::token_alone(secret(text)).unwrap()
 }
 
 fn label() -> ItemLabel {
@@ -49,11 +54,10 @@ async fn store_on(bus: &TestBus) -> SecretStore {
 }
 
 async fn read_text(store: &SecretStore, key: &str) -> Option<String> {
-    store
-        .read(&account(key))
-        .await
-        .unwrap()
-        .map(|token| token.expose_secret().to_owned())
+    store.read(&account(key)).await.unwrap().map(|secrets| {
+        let token = secrets.refresh_token_alone().unwrap();
+        token.expose_secret().to_owned()
+    })
 }
 
 async fn store_token(store: &SecretStore, key: &str, text: &str) -> Result<(), Error> {
@@ -839,6 +843,139 @@ async fn the_newest_copy_is_read_and_a_store_leaves_one() {
     assert_eq!(service.secrets_of("acc"), [b"stored".to_vec()]);
 }
 
+/// The text of an item with a client.
+fn with_client(id: &str, client_secret: &str, token: &str) -> String {
+    format!(
+        "asya-drive sign-in 1: provider, client ID, client secret, refresh token\n\
+         google\n{id}\n{client_secret}\n{token}"
+    )
+}
+
+/// A crash between storing the new sign-in and removing the old one leaves both. Each has its own
+/// client, so the token that is read never comes with another sign-in's.
+#[tokio::test]
+async fn copies_a_crash_left_never_mix_their_secrets() {
+    let bus = TestBus::builder().start_or_fail();
+    let service = FakeService::with_default_keyring(&bus, Behaviour::default()).await;
+    for (text, modified) in [
+        (with_client("id-1", "secret-1", "token-1"), 10),
+        (with_client("id-2", "secret-2", "token-2"), 20),
+    ] {
+        service.add_item(LOGIN, &ours("acc"), text.as_bytes(), modified);
+    }
+    let store = store_on(&bus).await;
+    let secrets = store.read(&account("acc")).await.unwrap().unwrap();
+    let client = |id| OwnClient {
+        provider: "google",
+        id,
+    };
+    let own = secrets.of_client(client("id-2")).unwrap();
+    assert_eq!(own.refresh_token.expose_secret(), "token-2");
+    assert_eq!(own.client_secret.expose_secret(), "secret-2");
+    // The account file was not written before the crash: it still names the first client.
+    let refused = secrets.of_client(client("id-1"));
+    assert!(matches!(refused, Err(Error::OtherClient)), "{refused:?}");
+    // The account goes, and both copies with everything in them.
+    assert_eq!(store.delete(&account("acc"), pending()).await.unwrap(), 2);
+    assert_eq!(service.secrets_of("acc"), [] as [Vec<u8>; 0]);
+}
+
+#[tokio::test]
+async fn a_token_alone_never_takes_the_place_of_a_client_secret() {
+    for (there, is_known) in [
+        (with_client("id", "secret", "token"), true),
+        ("asya-drive sign-in 2: of a later version".to_owned(), false),
+    ] {
+        let bus = TestBus::builder().start_or_fail();
+        let service = FakeService::with_default_keyring(&bus, Behaviour::default()).await;
+        service.add_item(LOGIN, &ours("acc"), there.as_bytes(), 10);
+        let store = store_on(&bus).await;
+        let result = store_token(&store, "acc", "rotated").await;
+        assert!(
+            match &result {
+                Err(Error::OtherClient) => is_known,
+                Err(Error::UnknownForm) => !is_known,
+                _ => false,
+            },
+            "{result:?}"
+        );
+        assert_eq!(service.count("CreateItem"), 0);
+        assert_eq!(service.secrets_of("acc"), [there.into_bytes()]);
+
+        // A new sign-in with a client replaces either.
+        let client = OwnClient {
+            provider: "google",
+            id: "id-2",
+        };
+        let new = SignInSecrets::with_client(client, secret("secret-2"), secret("token-2"));
+        store
+            .store(&account("acc"), &label(), &new.unwrap(), pending())
+            .await
+            .unwrap();
+        let text = with_client("id-2", "secret-2", "token-2");
+        assert_eq!(service.secrets_of("acc"), [text.into_bytes()]);
+    }
+}
+
+/// A sign-in the user just made replaces what a later version left, which this one can't use; a client
+/// secret it knows stays all the same.
+#[tokio::test]
+async fn a_new_sign_in_may_replace_an_unknown_form_but_no_client_secret() {
+    for (there, is_replaced) in [
+        ("asya-drive sign-in 2: of a later version".to_owned(), true),
+        (with_client("id", "secret", "token"), false),
+    ] {
+        let bus = TestBus::builder().start_or_fail();
+        let service = FakeService::with_default_keyring(&bus, Behaviour::default()).await;
+        service.add_item(LOGIN, &ours("acc"), there.as_bytes(), 10);
+        let store = store_on(&bus).await;
+        let new = token("new");
+        let secrets = (&new, UnknownItem::Replace);
+        let quietly = |_| std::future::ready(());
+        let result = store
+            .store_telling(&account("acc"), &label(), secrets, quietly, pending())
+            .await;
+        if is_replaced {
+            result.unwrap();
+            assert_eq!(read_text(&store, "acc").await.as_deref(), Some("new"));
+            assert_eq!(service.secrets_of("acc").len(), 1);
+        } else {
+            assert!(matches!(result, Err(Error::OtherClient)), "{result:?}");
+            assert_eq!(service.secrets_of("acc"), [there.into_bytes()]);
+        }
+    }
+}
+
+/// Nor when the look at what is there fails for a reason that passes.
+#[tokio::test]
+async fn a_token_alone_is_not_stored_over_what_could_not_be_looked_at() {
+    let bus = TestBus::builder().start_or_fail();
+    let service = FakeService::with_default_keyring(&bus, Behaviour::default()).await;
+    let there = with_client("id", "secret", "token");
+    service.add_item(LOGIN, &ours("acc"), there.as_bytes(), 10);
+    service.behaviour(|behaviour| {
+        behaviour.silent.insert("SearchItems");
+    });
+    let store = store_on(&bus)
+        .await
+        .with_call_timeout(Duration::from_millis(300));
+    let result = store_token(&store, "acc", "rotated").await;
+    assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
+    assert_eq!(service.count("CreateItem"), 0);
+    assert_eq!(service.secrets_of("acc"), [there.into_bytes()]);
+}
+
+/// It would send the client secret where it does not belong.
+#[tokio::test]
+async fn an_item_of_an_unknown_form_is_not_read_as_a_token() {
+    let bus = TestBus::builder().start_or_fail();
+    let service = FakeService::with_default_keyring(&bus, Behaviour::default()).await;
+    let text = with_client("id", "secret", "");
+    service.add_item(LOGIN, &ours("acc"), text.as_bytes(), 10);
+    let result = store_on(&bus).await.read(&account("acc")).await;
+    assert!(matches!(result, Err(Error::UnknownForm)), "{result:?}");
+}
+
 #[tokio::test]
 async fn copies_modified_in_the_same_second_go_by_item_number() {
     let bus = TestBus::builder().start_or_fail();
@@ -1092,7 +1229,7 @@ async fn a_prompt_left_open_is_told_and_may_store_later() {
         .store_telling(
             &account("a"),
             &label(),
-            &token("late"),
+            (&token("late"), UnknownItem::Keep),
             |owner| {
                 // Told before the user can see anything.
                 assert_eq!(service.count("Prompt"), 0);

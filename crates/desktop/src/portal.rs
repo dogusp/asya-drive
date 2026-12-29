@@ -21,6 +21,12 @@ const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
 /// beyond is dropped, not waited for.
 const EARLY_RESPONSES: usize = 64;
 
+/// How long after a portal quit a response it had sent may still be on its way to us.
+const LAST_WORDS: Duration = Duration::from_millis(250);
+
+/// How long the news that a portal is there may take after its first answer.
+const ARRIVAL: Duration = Duration::from_secs(1);
+
 /// Why the desktop portal did not do what it was asked.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -66,8 +72,9 @@ pub(crate) struct Portal {
 /// How long an answer is waited for.
 #[derive(Debug)]
 enum Patience {
-    /// For the portal's timeouts.
-    Limited,
+    /// For the portal's timeouts, and no longer than the portal that has the request is on the bus:
+    /// its successor knows nothing of it.
+    Limited(Owners),
     /// For as long as the portal that has the request is on the bus. The sender says when the
     /// portal has it.
     Endless(oneshot::Sender<()>, Owners),
@@ -89,7 +96,8 @@ impl Portal {
     where
         B: zbus::export::serde::Serialize + zbus::DynamicType,
     {
-        self.ask(interface, member, options, arguments, Patience::Limited)
+        let patience = Patience::Limited(self.owners().await?);
+        self.ask(interface, member, options, arguments, patience)
             .await
     }
 
@@ -107,6 +115,13 @@ impl Portal {
     where
         B: zbus::export::serde::Serialize + zbus::DynamicType,
     {
+        let patience = Patience::Endless(accepted, self.owners().await?);
+        self.ask(interface, member, options, arguments, patience)
+            .await
+    }
+
+    /// Who the portal is, followed from now on. It starts nothing.
+    async fn owners(&self) -> Result<Owners, PortalOutcome> {
         let service = Service {
             connection: self.connection.clone(),
             name: PORTAL_NAME,
@@ -114,14 +129,11 @@ impl Portal {
             interface: REQUEST_INTERFACE,
             timeout: self.call_timeout,
         };
-        let owners = service.owners().await.map_err(|reason| {
+        service.owners().await.map_err(|reason| {
             bus_error(zbus::Error::Failure(format!(
                 "the portal could not be followed: {reason}"
             )))
-        })?;
-        let patience = Patience::Endless(accepted, owners);
-        self.ask(interface, member, options, arguments, patience)
-            .await
+        })
     }
 
     async fn ask<'a, B>(
@@ -151,7 +163,7 @@ impl Portal {
         let mut responses = self.responses().await.map_err(bus_error)?;
         let body = arguments(options);
         let limit = match patience {
-            Patience::Limited => Some(self.call_timeout),
+            Patience::Limited(_) => Some(self.call_timeout),
             Patience::Endless(..) => None,
         };
         let call = self.connection.call_method(
@@ -180,7 +192,7 @@ impl Portal {
                         Some(owner) => (owner, expected),
                         None => return Err(PortalOutcome::TimedOut),
                     },
-                    Patience::Limited => return Err(PortalOutcome::TimedOut),
+                    Patience::Limited(_) => return Err(PortalOutcome::TimedOut),
                 }
             }
             Some(Err(error)) => return Err(PortalOutcome::Failed(call_failure(error))),
@@ -206,9 +218,13 @@ impl Portal {
                 }
             };
             let waited = match &mut patience {
-                Patience::Limited => tokio::time::timeout(self.response_timeout, response)
-                    .await
-                    .ok(),
+                Patience::Limited(owners) => tokio::select! {
+                    // What the portal said before it quit counts.
+                    biased;
+                    message = response => Some(message),
+                    () = answers_no_more(owners, &portal) => None,
+                    () = tokio::time::sleep(self.response_timeout) => None,
+                },
                 Patience::Endless(accepted, owners) => {
                     let (nobody, _) = oneshot::channel();
                     // Whoever asked may have stopped waiting.
@@ -216,7 +232,7 @@ impl Portal {
                     tokio::select! {
                         biased;
                         message = response => Some(message),
-                        () = owners.left(&portal) => None,
+                        () = answers_no_more(owners, &portal) => None,
                     }
                 }
             };
@@ -255,6 +271,15 @@ impl Portal {
             .await
             .map_err(|_| zbus::Error::Failure("the bus did not answer in time".to_owned()))?
     }
+}
+
+/// Ends a moment after `portal` left the bus: a response it sent before is read by another task than
+/// the news that it is gone.
+async fn answers_no_more(owners: &mut Owners, portal: &OwnedUniqueName) {
+    // The call may have started it, and the news of that may still be on its way.
+    owners.arrived(portal, ARRIVAL).await;
+    owners.left(portal).await;
+    tokio::time::sleep(LAST_WORDS).await;
 }
 
 /// Responses that came before the portal's reply.

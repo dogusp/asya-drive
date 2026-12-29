@@ -764,6 +764,45 @@ async fn a_portal_that_quits_holding_the_request_is_not_followed_by_a_second_bro
     assert!(!xdg_open.ran());
 }
 
+/// Its successor knows nothing of the request, so there is no answer to wait for.
+#[tokio::test]
+async fn a_portal_that_is_replaced_after_it_took_the_request_ends_the_wait() {
+    let bus = TestBus::builder().start_or_fail();
+    let (portal, log) = serve_portal(&bus, PortalAnswer::Silent).await;
+    let (_manager, units) = serve_manager(&bus).await;
+    let xdg_open = FakeXdgOpen::new("exit 0");
+    let browser = browser(&bus, Some(xdg_open.launcher()))
+        .await
+        .with_portal_timeout(Duration::from_secs(120));
+    let replace = async {
+        eventually(|| !log.lock().unwrap().calls.is_empty()).await;
+        // The reply is on its way.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        portal.close().await.unwrap();
+        serve_portal(&bus, PortalAnswer::Respond(0)).await
+    };
+    let address = address();
+    let both = async { tokio::join!(browser.open(&address), replace) };
+    let (result, (_successor, asked)) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .expect("the wait went on without the portal");
+    assert!(
+        matches!(result, Err(NotOpened::PortalTimedOut)),
+        "{result:?}"
+    );
+    // The user may have seen the first one's question: nothing opens a second browser.
+    assert_eq!(
+        asked.lock().unwrap().calls,
+        [] as [(
+            String,
+            String,
+            std::collections::HashMap<String, zbus::OwnedVariant>
+        ); 0]
+    );
+    assert!(units.lock().unwrap().units.is_empty());
+    assert!(!xdg_open.ran());
+}
+
 #[tokio::test]
 async fn a_response_from_anyone_but_the_portal_is_ignored() {
     let bus = TestBus::builder().start_or_fail();

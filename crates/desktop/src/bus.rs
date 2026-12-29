@@ -363,6 +363,12 @@ impl Owners {
         let _ = tokio::time::timeout(limit, self.left(owner)).await;
     }
 
+    /// Waits until `owner` is seen to be the owner, for at most `limit`.
+    pub(crate) async fn arrived(&mut self, owner: &OwnedUniqueName, limit: Duration) {
+        let same = |now: &Owner| now.name().as_ref() == Some(owner);
+        let _ = tokio::time::timeout(limit, self.receiver.wait_for(same)).await;
+    }
+
     /// Waits until `owner` is no longer the owner, or the bus is gone.
     pub(crate) async fn left(&mut self, owner: &OwnedUniqueName) {
         let other = |now: &Owner| now.name().as_ref() != Some(owner);

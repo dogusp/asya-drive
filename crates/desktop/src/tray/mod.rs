@@ -339,7 +339,11 @@ impl Keeper {
                 });
             }
             tokio::select! {
-                () = owners.changed() => offer = true,
+                () = owners.changed() => {
+                    offer = true;
+                    // Another watcher has not refused anything yet.
+                    offers.reset();
+                }
                 () = after(retry) => offer = true,
                 changed = self.wanted.changed() => {
                     if changed.is_err() {

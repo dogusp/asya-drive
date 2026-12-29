@@ -36,6 +36,10 @@ use crate::crypto::CryptoError;
 /// [`crate::SecretStore::store_without_prompt`] and [`crate::SecretStore::delete_without_prompt`]:
 /// [`Error::PromptNeeded`] shows the account as `keyring_locked` and waits for the user's own
 /// next dealing with the store.
+///
+/// [`Error::OtherClient`], [`Error::UnknownForm`] and [`Error::Unstorable`] are not about the store,
+/// which answered: the first two while loading or storing mean that the account has to sign in
+/// again, and a rotated token that meets one is dropped. Trying again changes none of them.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -116,6 +120,24 @@ pub enum Error {
     /// item that does not hold what was just stored in it.
     #[error("the Secret Service broke the protocol: {0}")]
     Protocol(&'static str),
+
+    /// The stored sign-in is not this account's: it names another client of the user's own, another
+    /// provider, or a client where there should be none ([`crate::SignInSecrets`]). None of it may be
+    /// sent. A store says so, and changes nothing, when a refresh token alone was to take the place
+    /// of a sign-in with a client secret.
+    #[error("the stored sign-in belongs to another client or provider")]
+    OtherClient,
+
+    /// The stored sign-in is marked as Asya Drive's, and is not whole or is of a form this version does
+    /// not know: a later version may have made it. None of it is sent.
+    #[error("the stored sign-in is not in a form this version knows")]
+    UnknownForm,
+
+    /// A refresh token, client id or client secret that could not be read back as it was: it is empty
+    /// or has a line break where that is not possible, or looks like an item of Asya Drive's. No
+    /// provider's does. Nothing was stored.
+    #[error("the sign-in's secrets are not of the form they can be stored in")]
+    Unstorable,
 
     /// The session's cryptography failed: an invalid public key from the service, a secret
     /// that does not decrypt, or the system's random number generator.

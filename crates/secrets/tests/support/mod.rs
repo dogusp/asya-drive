@@ -406,6 +406,14 @@ impl FakeService {
             .collect()
     }
 
+    /// Takes away what the items of `key` were, as a user does in their password manager.
+    #[allow(dead_code, reason = "the tests of crates/core use it")]
+    pub(crate) fn remove_items_of(&self, key: &str) {
+        let mut state = self.state();
+        let is_it = |item: &Item| item.attributes.get("account").map(String::as_str) == Some(key);
+        state.items.retain(|item| !is_it(item));
+    }
+
     /// Every call so far, as "Member path".
     pub(crate) fn calls(&self) -> Vec<String> {
         self.state().calls.clone()

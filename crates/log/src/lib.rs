@@ -1,7 +1,8 @@
 //! Logging for Asya Drive's programs (the daemon, the window and the command-line tool): where
 //! logs go, how much of them, and how each line is written.
 //!
-//! [`init`] logs to standard error. The user picks what to log with [`ENV_VAR`]; whatever is
+//! [`init`] logs to standard error, and keeps the newest lines in memory for the program that asks for it
+//! ([`recent()`]). The user picks what to log with [`ENV_VAR`]; whatever is
 //! picked, crates that are not ours log events at `info` at most and spans at `warn` at most
 //! (ARCHITECTURE §12), so zbus message bodies and HTTP headers never reach the logs and a
 //! library's routine spans do not decorate every line.
@@ -37,6 +38,7 @@
 //! priority, and has no timestamp, which journald keeps itself.
 
 mod format;
+mod recent;
 mod unicode_tables;
 
 use std::{error::Error as StdError, io};
@@ -51,6 +53,7 @@ use tracing_subscriber::{
 };
 
 pub use format::{LINE_CAP, VALUE_CAP, escape, must_escape};
+pub use recent::{Entry, KEPT_BYTES, KEPT_LINES, Recent, Value, recent};
 
 /// The environment variable that says what to log: a level (`off`, `error`, `warn`, `info`,
 /// `debug`, `trace`) or `tracing` directives such as `info,asya_drived=debug`. Directives without
@@ -102,6 +105,8 @@ pub struct Options {
     pub directives: Option<String>,
     /// How lines are written; `None` uses [`Format::detect`].
     pub format: Option<Format>,
+    /// Keep the newest lines in memory too, for [`recent()`]: the daemon does, for "Save diagnostics".
+    pub keep: bool,
 }
 
 /// Why logging could not be set up.
@@ -136,10 +141,17 @@ pub fn init(options: Options) -> Result<(), Error> {
         },
     };
     let format = options.format.unwrap_or_else(Format::detect);
-    Registry::default()
-        .with(layer(filter, io::stderr, format))
-        .try_init()
-        .map_err(Error::AlreadySet)?;
+    let registry = Registry::default().with(layer(filter, io::stderr, format));
+    if options.keep {
+        let recent = Recent::default();
+        registry
+            .with(recent.layer())
+            .try_init()
+            .map_err(Error::AlreadySet)?;
+        recent.keep();
+    } else {
+        registry.try_init().map_err(Error::AlreadySet)?;
+    }
     if let Some(problem) = problem {
         tracing::warn!(
             problem = %problem,

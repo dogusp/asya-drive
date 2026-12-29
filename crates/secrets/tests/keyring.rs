@@ -12,8 +12,8 @@
 use std::{collections::HashMap, future::pending, time::Duration};
 
 use asya_drive_secrets::{
-    APPLICATION, AccountKey, Availability, Error, ExposeSecret, ItemLabel, SCHEMA, SecretStore,
-    SecretString, Unlocked,
+    APPLICATION, AccountKey, Availability, Error, ExposeSecret, ItemLabel, OwnClient, SCHEMA,
+    SecretStore, SecretString, SignInSecrets, Unlocked,
 };
 use asya_drive_test_bus::{
     TestBus,
@@ -25,8 +25,13 @@ fn account(key: &str) -> AccountKey {
     AccountKey::new(key).unwrap()
 }
 
-fn token(text: &str) -> SecretString {
+fn secret(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
+}
+
+/// OneDrive's sign-ins are a token alone.
+fn token(text: &str) -> SignInSecrets {
+    SignInSecrets::token_alone(secret(text)).unwrap()
 }
 
 fn label(email: &str) -> ItemLabel {
@@ -46,11 +51,10 @@ async fn store_on(bus: &TestBus) -> SecretStore {
 }
 
 async fn read_text(store: &SecretStore, key: &str) -> Option<String> {
-    store
-        .read(&account(key))
-        .await
-        .unwrap()
-        .map(|token| token.expose_secret().to_owned())
+    store.read(&account(key)).await.unwrap().map(|secrets| {
+        let token = secrets.refresh_token_alone().unwrap();
+        token.expose_secret().to_owned()
+    })
 }
 
 /// Waits until `check` holds, for at most five seconds.
@@ -126,6 +130,72 @@ async fn store_read_replace_and_delete() {
     // The keyring lives in the test's own folder, never in the user's.
     assert!(keyring.keyring_folder().starts_with(keyring.home()));
     assert!(keyring.keyring_folder().join("login.keyring").is_file());
+}
+
+const CLIENT: OwnClient<'static> = OwnClient {
+    provider: "google",
+    id: "1-a.example",
+};
+
+/// A sign-in with a client of the user's own: both secrets come, change and go as one item.
+#[tokio::test]
+async fn a_client_secret_lives_and_goes_with_its_token() {
+    let bus = TestBus::builder().start_or_fail();
+    let keyring = TestKeyring::start_or_fail(&bus, KeyringState::Unlocked).await;
+    let store = store_on(&bus).await;
+    let (key, label) = (
+        account("google"),
+        ItemLabel::sign_in("Google Drive", "ada@example.com"),
+    );
+    let read = async || {
+        let secrets = store.read(&key).await.unwrap().unwrap();
+        let own = secrets.of_client(CLIENT).unwrap();
+        (
+            own.refresh_token.expose_secret().to_owned(),
+            own.client_secret.expose_secret().to_owned(),
+        )
+    };
+
+    let first = SignInSecrets::with_client(CLIENT, secret("fake-secret-1"), secret("fake-token-1"))
+        .unwrap();
+    store.store(&key, &label, &first, pending()).await.unwrap();
+    assert_eq!(
+        read().await,
+        ("fake-token-1".to_owned(), "fake-secret-1".to_owned())
+    );
+
+    // A token the provider rotated, stored without asking the user.
+    let there = store.read(&key).await.unwrap().unwrap();
+    let rotated = there
+        .with_refresh_token(CLIENT, secret("fake-token-2"))
+        .unwrap();
+    store
+        .store_without_prompt(&key, &label, &rotated, pending())
+        .await
+        .unwrap();
+    // The same one alone, as for OneDrive, would take the client secret away.
+    let alone = store
+        .store_without_prompt(&key, &label, &token("fake-token-3"), pending())
+        .await;
+    assert!(matches!(alone, Err(Error::OtherClient)), "{alone:?}");
+    let there = store.read(&key).await.unwrap().unwrap();
+    assert!(there.refresh_token_alone().is_err());
+    assert_eq!(
+        read().await,
+        ("fake-token-2".to_owned(), "fake-secret-1".to_owned())
+    );
+
+    // One item, and neither secret where everybody may look.
+    let (items, _) = keyring.search(&attributes("google")).await.unwrap();
+    assert_eq!(items.len(), 1);
+    let shown = keyring.attributes(&items[0]).await.unwrap();
+    assert!(shown.values().all(|value| !value.contains("fake")));
+    assert!(!keyring.label(&items[0]).await.unwrap().contains("fake"));
+
+    assert_eq!(store.delete(&key, pending()).await.unwrap(), 1);
+    assert!(store.read(&key).await.unwrap().is_none());
+    let (items, _) = keyring.search(&attributes("google")).await.unwrap();
+    assert_eq!(items, [] as [zbus::OwnedObjectPath; 0]);
 }
 
 #[tokio::test]
