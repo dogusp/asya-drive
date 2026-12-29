@@ -96,11 +96,13 @@ FocusScope {
             enabled: !workspace.dialogOpen && workspace.accounts.sidebar
             sequence: "Ctrl+" + (index + 1)
             onActivated: {
-                // Only for a page that comes: the wish would else wait for whichever page is next. One
-                // for a page that is on its way stays.
                 if (index >= sidebar.count)
                     return
-                if (index !== workspace.accounts.current || workspace.accounts.screen !== "account")
+                // Into the page that shows, or into the one that comes. When another one is still on its
+                // way in between, the focus is no longer in the sidebar and goes along.
+                if (index === workspace.accounts.current && workspace.accounts.screen === "account")
+                    workspace.land(Qt.OtherFocusReason)
+                else
                     workspace.landing = true
                 workspace.accounts.showAccount(index)
             }

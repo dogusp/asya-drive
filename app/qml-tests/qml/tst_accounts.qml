@@ -1815,8 +1815,11 @@ TestCase {
         verify(name !== "Letter 0.txt")
         // The row of the reader is on screen, and stays through news of the list.
         const place = () => view.currentItem.mapToItem(view, 0, 0).y
+        // All of it, once those above it have their real heights.
+        until(() => inView(view.currentItem), () => place() + " and " + view.currentItem.height + " of "
+              + view.height)
+        restingPlace(view.currentItem)
         const before = place()
-        verify(before >= 0 && before < view.height, before + " of " + view.height)
         const last = () => view.model.data(view.model.index(view.count - 1, 0), Qt.UserRole)?.kind
         verify(last() !== "group")
         const read = calls("SyncIssueItems(")
@@ -1824,7 +1827,7 @@ TestCase {
         tryVerify(() => last() === "group")
         tryVerify(() => calls("SyncIssueItems(") > read)
         compare(view.currentItem.entry.title, name)
-        verify(Math.abs(place() - before) <= 1)
+        verify(Math.abs(place() - before) <= 1, "from " + before + " to " + place())
         verify(rowWithFocus() > 0)
 
         // Its details open under it.
@@ -2940,10 +2943,14 @@ TestCase {
         open("Personal Work")
         // Whichever account a test before had open.
         keyClick(Qt.Key_1, Qt.ControlModifier)
-        focused("account0")
-        // Once more, and for one there is not: neither leads anywhere, nor takes the focus later.
+        focused("primary")
+        // Once more, now surely for the page that shows already. One for an account there is not does
+        // nothing.
         keyClick(Qt.Key_1, Qt.ControlModifier)
+        focused("primary")
         keyClick(Qt.Key_9, Qt.ControlModifier)
+        keyClick(Qt.Key_F6)
+        focused("account0")
         // A state that only a newer daemon knows offers nothing to press.
         tell("state 1 unknown")
         tryVerify(() => find("primary") === null)
