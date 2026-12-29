@@ -27,7 +27,7 @@ No tag, no GitHub release and nothing published (Flathub, .rpm, .deb) until the 
 the build on real accounts and said to release. Prepare releases; do not cut them.
 
 ## Standards
-- CI on every push and pull request, Linux only: fmt, clippy `-D warnings` and tests with the
+- CI on every push and pull request: `ports.yml` for Windows and macOS, `ci.yml` for Linux: fmt, clippy `-D warnings` and tests with the
   minimum Qt (6.8) and in a current Fedora container with its own Qt; `cargo deny`; a Flatpak
   build. CI must be green before a release. You write the workflows and packages; the main session
   builds and tries them. CI has no screen and stays hidden; package checks that open the window obey

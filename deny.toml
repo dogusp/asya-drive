@@ -3,12 +3,14 @@
 # (`.claude/skills/release/SKILL.md`). Every exception added here carries its reason.
 
 [graph]
-# Asya Drive is built for Linux only (ARCHITECTURE §1). Checking only the Linux targets keeps
-# Windows- and macOS-only crates (windows-sys and friends) out of every check. aarch64 is
-# here because Flathub builds the Flatpak for it too.
+# Every system Asya Drive is made for (ARCHITECTURE §1), so that what only Windows or macOS needs is
+# checked too. aarch64 Linux is here because Flathub builds the Flatpak for it.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
 ]
 all-features = true
 

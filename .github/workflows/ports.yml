@@ -37,7 +37,7 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "14.4"
   PORTED: >-
     -p asya-drive-auth -p asya-drive-gdrive -p asya-drive-log -p asya-drive-onedrive
-    -p asya-drive-portable -p asya-drive-state -p asya-drive-sync
+    -p asya-drive-portable -p asya-drive-state -p asya-drive-sync -p asya-drive-watch
 
 jobs:
   crates:
@@ -61,11 +61,11 @@ jobs:
           rustc --version
       - name: Clippy
         run: |
-          read -ra ported <<< "$PORTED"
-          cargo clippy "${ported[@]}" --all-targets --locked -- -D warnings
+          read -ra crates <<< "$PORTED"
+          cargo clippy "${crates[@]}" --all-targets --locked -- -D warnings
       - name: Test
         # Also when only the linter had something to say.
         if: ${{ !cancelled() }}
         run: |
-          read -ra ported <<< "$PORTED"
-          cargo test "${ported[@]}" --locked --no-fail-fast
+          read -ra crates <<< "$PORTED"
+          cargo test "${crates[@]}" --locked --no-fail-fast

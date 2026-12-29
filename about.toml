@@ -32,7 +32,8 @@ accepted = [
     "GPL-3.0-or-later",
 ]
 
-# The same targets as `deny.toml`: Linux only, and aarch64 because Flathub builds for it.
+# Linux alone: `THIRD-PARTY-LICENSES` goes into the Linux packages. The packages for Windows and macOS
+# get theirs with them (ROADMAP W5). aarch64 because Flathub builds for it.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",

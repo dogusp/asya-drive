@@ -3607,10 +3607,14 @@ concluded from an absence that is not proven.
 - **Permissions**: a new file gets what its folder hands down. A replacement keeps the old one's access list,
   named streams (Windows) or extended attributes (macOS). What comes from a drive is marked as from the
   internet (`Zone.Identifier`, `com.apple.quarantine`), so that the system warns before a program is run.
-- **Watching**: one handle on the root for the whole tree on Windows; when its buffer overflows everything in
-  it is lost, and the answer says so: a full scan. FSEvents tells folders, sometimes only "look again below
-  here". Both only say where to look, as inotify does here. Windows' handle must not keep the user from
-  renaming the root or removing the disk (to be tried).
+- **Watching** (`crates/watch/src/stream`, 2026-12-30): one handle on the root for the whole tree on Windows;
+  when its buffer overflows everything in it is lost, and the answer says so: a full scan. FSEvents tells
+  folders, sometimes only "look again below here". Both only say where to look, as inotify does here, and the
+  disk is asked what is there. Neither says when a file is closed: what was changed within the last ten
+  seconds counts as perhaps still being written. Windows says nothing when the root gets another name, so it is
+  looked at once a minute, and before every report; a name in the short form (`LONGNA~1`) makes its folder the
+  place to look at. That Windows' handle does not keep the user from renaming the root or removing the disk is
+  to be tried.
 
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
