@@ -91,6 +91,7 @@ fn answer(answer: ItemAnswer) -> Answer {
         ItemAnswer::Present(item) => Answer::Item(DeltaItem::Present(RemoteEntry {
             id: id(item.id.as_str()),
             parent: item.parent.map(|parent| id(parent.id.as_str())),
+            also_in: Vec::new(),
             name: item.name.as_str().to_owned(),
             kind: match item.kind {
                 provider::ItemKind::Folder { .. } => ItemKind::Folder,

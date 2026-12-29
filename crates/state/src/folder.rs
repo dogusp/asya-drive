@@ -53,7 +53,16 @@ pub(crate) struct Folder {
 /// An exclusive lock on a file of the folder, held until dropped (or until the process ends).
 #[derive(Debug)]
 pub(crate) struct Lock {
-    _file: OwnedFd,
+    file: OwnedFd,
+}
+
+/// Closing the file is not enough: a program that is being started has a copy of it until it runs, and the
+/// lock would last as long as that.
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Where this fails, closing the file is what is left to do.
+        let _ = rustix::fs::flock(&self.file, FlockOperation::Unlock);
+    }
 }
 
 /// What a name in the folder is.
@@ -197,7 +206,7 @@ impl Folder {
                 rustix::fs::fstat(&file).map_err(|error| self.io_error("lock", name, error))?;
             match rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(now) if (now.st_dev, now.st_ino) == (locked.st_dev, locked.st_ino) => {
-                    return Ok(Some(Lock { _file: file }));
+                    return Ok(Some(Lock { file }));
                 }
                 Ok(_) | Err(Errno::NOENT) => {}
                 Err(error) => return Err(self.io_error("lock", name, error)),
@@ -512,6 +521,18 @@ mod tests {
         assert!(folder.lock("a.lock").unwrap().is_some());
         std::os::unix::fs::symlink("/dev/null", dir.path().join("state/c.lock")).unwrap();
         assert!(matches!(folder.lock("c.lock"), Err(Error::NotOurs { .. })));
+    }
+
+    #[test]
+    fn a_copy_of_the_lock_file_does_not_keep_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Folder::open(&dir.path().join("state")).unwrap();
+        let lock = folder.lock("a.lock").unwrap().unwrap();
+        // As a program has it that is being started.
+        let copy = lock.file.try_clone().unwrap();
+        drop(lock);
+        assert!(folder.lock("a.lock").unwrap().is_some());
+        drop(copy);
     }
 
     fn mode(path: &Path) -> u32 {

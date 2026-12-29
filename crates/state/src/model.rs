@@ -8,18 +8,22 @@ use crate::ids::{DeltaLink, ItemId};
 pub enum HashKind {
     /// OneDrive's `QuickXorHash`, as Graph's `quickXorHash` (base64).
     QuickXor,
+    /// Google Drive's `md5Checksum` (32 lowercase hexadecimal digits).
+    Md5,
 }
 
 impl HashKind {
     pub(crate) fn as_sql(self) -> &'static str {
         match self {
             Self::QuickXor => "quick_xor",
+            Self::Md5 => "md5",
         }
     }
 
     pub(crate) fn from_sql(text: &str) -> Option<Self> {
         match text {
             "quick_xor" => Some(Self::QuickXor),
+            "md5" => Some(Self::Md5),
             _ => None,
         }
     }
@@ -68,6 +72,13 @@ pub enum ItemKind {
     Folder,
     /// A file.
     File,
+    /// A document only the provider's website opens (Google's own types). Here it is a page that
+    /// leads there: its name, size and hash are the page's, so it is counted and compared as a file,
+    /// and never fetched or sent as one.
+    Document,
+    /// A file only the provider's website can decrypt (Google's client-side encryption): a page, as
+    /// for a [`Document`](Self::Document).
+    Encrypted,
     /// A package (Graph's `package` facet, such as a `OneNote` notebook): shown by the provider
     /// as one item, it is neither synced as a file nor entered as a folder.
     Package,
@@ -98,14 +109,36 @@ pub enum UnusableReason {
     OwnParent,
     /// The provider says it belongs to another drive than the one asked for.
     OtherDrive,
+    /// It exists, but no longer in the user's drive, or never did (Google's items outside My Drive).
+    /// There can be thousands, of which only what was synced once matters to anybody.
+    Outside,
+    /// A folder whose contents the account may not see. The provider lists it as if it were empty,
+    /// so what is in it is not known.
+    Hidden,
+    /// A file whose owner does not let others download it.
+    NotOffered,
 }
 
 impl ItemKind {
+    /// Whether it is a page here that leads to the provider's website, and no content of its own.
+    #[must_use]
+    pub fn is_page(self) -> bool {
+        matches!(self, Self::Document | Self::Encrypted)
+    }
+
+    /// Whether it is a file on this computer: one with content, or a page.
+    #[must_use]
+    pub fn is_file(self) -> bool {
+        self == Self::File || self.is_page()
+    }
+
     pub(crate) fn as_sql(self) -> &'static str {
         match self {
             Self::Root => "root",
             Self::Folder => "folder",
             Self::File => "file",
+            Self::Document => "document",
+            Self::Encrypted => "encrypted",
             Self::Package => "package",
             Self::Shortcut => "shortcut",
             Self::Unknown => "unknown",
@@ -114,6 +147,9 @@ impl ItemKind {
             Self::Unusable(UnusableReason::InvalidParent) => "unusable_invalid_parent",
             Self::Unusable(UnusableReason::OwnParent) => "unusable_own_parent",
             Self::Unusable(UnusableReason::OtherDrive) => "unusable_other_drive",
+            Self::Unusable(UnusableReason::Outside) => "unusable_outside",
+            Self::Unusable(UnusableReason::Hidden) => "unusable_hidden",
+            Self::Unusable(UnusableReason::NotOffered) => "unusable_not_offered",
         }
     }
 
@@ -122,6 +158,8 @@ impl ItemKind {
             "root" => Some(Self::Root),
             "folder" => Some(Self::Folder),
             "file" => Some(Self::File),
+            "document" => Some(Self::Document),
+            "encrypted" => Some(Self::Encrypted),
             "package" => Some(Self::Package),
             "shortcut" => Some(Self::Shortcut),
             "unknown" => Some(Self::Unknown),
@@ -130,6 +168,9 @@ impl ItemKind {
             "unusable_invalid_parent" => Some(Self::Unusable(UnusableReason::InvalidParent)),
             "unusable_own_parent" => Some(Self::Unusable(UnusableReason::OwnParent)),
             "unusable_other_drive" => Some(Self::Unusable(UnusableReason::OtherDrive)),
+            "unusable_outside" => Some(Self::Unusable(UnusableReason::Outside)),
+            "unusable_hidden" => Some(Self::Unusable(UnusableReason::Hidden)),
+            "unusable_not_offered" => Some(Self::Unusable(UnusableReason::NotOffered)),
             _ => None,
         }
     }
@@ -176,6 +217,10 @@ pub struct RemoteEntry {
     pub id: ItemId,
     /// Its parent folder's id; `None` only for the root.
     pub parent: Option<ItemId>,
+    /// The other folders it is in at the same time, each once: Google's old items may have several.
+    /// It is one item, shown in one of them: where it was shown before as long as it is there, else
+    /// in one that has a path. [`RemoteItem::parent`] is that one.
+    pub also_in: Vec<ItemId>,
     /// Its name as the provider has it, unchanged: the local side decides what Linux can hold
     /// (ARCHITECTURE §6, "Names one side cannot hold").
     pub name: String,
@@ -191,7 +236,8 @@ pub struct RemoteEntry {
     /// Graph's `cTag`: changes with the item's content.
     pub ctag: Option<String>,
     /// The file system time the provider reports (`fileSystemInfo.lastModifiedDateTime`), in
-    /// milliseconds since 1970.
+    /// milliseconds since 1970. For a folder on OneDrive the later of it and the service's own time, as a
+    /// folder that was copied there can bring an old one.
     pub modified_ms: Option<i64>,
 }
 
@@ -239,6 +285,16 @@ pub enum DeltaItem {
     Unusable(UnusableItem),
     /// The item was deleted.
     Deleted(Tombstone),
+    /// The item is in the provider's trash: gone, as if deleted. Only a provider that says more than
+    /// that uses it; what it says is needed for a folder of ours that took something along
+    /// ([`Tree::took_along`](crate::Tree::took_along)).
+    Trashed {
+        /// The item.
+        item: Tombstone,
+        /// Whether it was put there itself, and not with a folder above it; `None` when the provider
+        /// does not say, which counts as with a folder.
+        by_itself: Option<bool>,
+    },
 }
 
 impl DeltaItem {
@@ -248,7 +304,22 @@ impl DeltaItem {
         match self {
             Self::Present(entry) => &entry.id,
             Self::Unusable(item) => &item.id,
-            Self::Deleted(tombstone) => &tombstone.id,
+            Self::Deleted(tombstone)
+            | Self::Trashed {
+                item: tombstone, ..
+            } => &tombstone.id,
+        }
+    }
+
+    /// What is left of the item, when it is gone.
+    #[must_use]
+    pub fn gone(&self) -> Option<&Tombstone> {
+        match self {
+            Self::Deleted(tombstone)
+            | Self::Trashed {
+                item: tombstone, ..
+            } => Some(tombstone),
+            Self::Present(_) | Self::Unusable(_) => None,
         }
     }
 }
@@ -381,8 +452,11 @@ pub struct Applied {
 pub struct RemoteItem {
     /// Its id.
     pub id: ItemId,
-    /// Its parent's id (for a tombstone, the last known one).
+    /// Its parent's id (for a tombstone, the last known one). Of an item in several folders, the
+    /// one it is shown in.
     pub parent: Option<ItemId>,
+    /// The other folders it is in at the same time ([`RemoteEntry::also_in`]).
+    pub also_in: Vec<ItemId>,
     /// Its name; `None` only for a tombstone whose name was never known and an unusable item
     /// without one.
     pub name: Option<String>,

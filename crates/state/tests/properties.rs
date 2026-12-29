@@ -380,6 +380,7 @@ impl Model {
         DeltaItem::Present(RemoteEntry {
             id: self.sent_id(id),
             parent: Some(self.sent_id(&node.parent)),
+            also_in: Vec::new(),
             name: node.name.clone(),
             kind: if node.folder {
                 ItemKind::Folder
@@ -591,7 +592,9 @@ fn in_any_case(mut item: DeltaItem, rng: &mut Rng) -> DeltaItem {
     let (id, parent) = match &mut item {
         DeltaItem::Present(item) => (&mut item.id, &mut item.parent),
         DeltaItem::Unusable(item) => (&mut item.id, &mut item.parent),
-        DeltaItem::Deleted(item) => (&mut item.id, &mut item.parent),
+        DeltaItem::Deleted(item) | DeltaItem::Trashed { item, .. } => {
+            (&mut item.id, &mut item.parent)
+        }
     };
     write(id);
     if let Some(parent) = parent {

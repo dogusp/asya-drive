@@ -33,7 +33,7 @@ CREATE TABLE drive (
     drive_key INTEGER PRIMARY KEY AUTOINCREMENT,
     drive_id TEXT NOT NULL UNIQUE,
     -- The hash the provider reports for file content.
-    hash_kind TEXT NOT NULL CHECK (hash_kind IN ('quick_xor')),
+    hash_kind TEXT NOT NULL CHECK (hash_kind IN ('quick_xor', 'md5')),
     -- Where the last complete change sequence ended (`@odata.deltaLink`); NULL before the
     -- first one and after a resync started.
     delta_link TEXT,
@@ -102,12 +102,16 @@ CREATE TABLE remote_item (
     -- 'shortcut': an item standing for another drive's (Graph's remoteItem facet); 'unknown':
     -- none of the facets this version knows. Both are kept so a page stays whole; neither is
     -- synced as a file or entered as a folder.
+    -- 'document', 'encrypted': what only the provider's website opens. Name, size and hash are
+    -- those of the page that stands for it here, and it is counted as a file.
     -- 'unusable_…': the item exists, but its name or parent cannot be used, for the reason the
     -- kind names. It is listed, so never 'missing', and reported; it and what is below it have
     -- no path and are never synced.
-    kind TEXT CHECK (kind IN ('root', 'folder', 'file', 'package', 'shortcut', 'unknown',
+    kind TEXT CHECK (kind IN ('root', 'folder', 'file', 'document', 'encrypted', 'package',
+                              'shortcut', 'unknown',
                               'unusable_name', 'unusable_no_parent', 'unusable_invalid_parent',
-                              'unusable_own_parent', 'unusable_other_drive')),
+                              'unusable_own_parent', 'unusable_other_drive', 'unusable_outside',
+                              'unusable_hidden', 'unusable_not_offered')),
     size INTEGER CHECK (size >= 0),
     -- The content hash in the drive's hash kind, as the provider writes it.
     content_hash TEXT,
@@ -136,7 +140,32 @@ CREATE TABLE remote_item (
     -- place, it is never asked about and never gone, since that would be the whole sync folder.
     was_root INTEGER NOT NULL DEFAULT 0 CHECK (was_root IN (0, 1)),
     seen_generation INTEGER NOT NULL CHECK (seen_generation >= 1),
+    -- The other folders of an item that is in several at once, their ids with a space between them:
+    -- `parent_id` is the one it is shown in. NULL when there is only that one.
+    also_in TEXT,
+    -- Of a deleted item that is in the provider's trash: whether it was put there itself or with a
+    -- folder above it. NULL when it is not there, or the provider has no word for it.
+    trashed TEXT CHECK (trashed IN ('by_itself', 'along')),
+    -- 1 once the provider said that this item is in its trash, until it lists the item again: also
+    -- when it is gone for good since, and no longer there. So it was deleted, and not merely hidden
+    -- from the account.
+    was_trashed INTEGER NOT NULL DEFAULT 0 CHECK (was_trashed IN (0, 1)),
+    -- 'asked' from before Asya Drive asks for this item to be put into the trash until it is known
+    -- what became of that; 'done' for a folder or a document it put there, until it is out of it.
+    own_trash TEXT CHECK (own_trash IN ('asked', 'done')),
+    -- 1 for what went to the trash with a folder and is known to belong there: it was there before
+    -- Asya Drive put that folder there, or the user was told of it.
+    known_trash INTEGER NOT NULL DEFAULT 0 CHECK (known_trash IN (0, 1)),
     PRIMARY KEY (drive_key, item_id),
+    CHECK (trashed IS NULL OR (state = 'deleted' AND was_trashed = 1)),
+    CHECK (was_trashed = 0 OR state = 'deleted'),
+    CHECK (own_trash IS NOT 'done' OR state = 'deleted'),
+    CHECK (known_trash = 0 OR state = 'deleted'),
+    CHECK (also_in IS NULL
+           OR (parent_id IS NOT NULL AND octet_length(also_in) BETWEEN 1 AND 1048576
+               AND length(also_in) = octet_length(also_in) AND also_in NOT GLOB '*[^ -~]*'
+               AND also_in NOT GLOB ' *' AND also_in NOT GLOB '* '
+               AND also_in NOT GLOB '*  *')),
     CHECK (state <> 'present' OR kind IS NOT NULL),
     CHECK (state <> 'present' OR kind GLOB 'unusable_*'
            OR (kind = 'root') = (parent_id IS NULL)),
@@ -173,6 +202,14 @@ CREATE INDEX remote_item_held ON remote_item (drive_key) WHERE held = 1;
 CREATE INDEX remote_item_turned ON remote_item (drive_key, before, state)
     WHERE before IS NOT NULL;
 
+-- What is in several folders: the end of a sequence looks whether the one it is shown in is there.
+CREATE INDEX remote_item_several ON remote_item (drive_key, item_id)
+    WHERE also_in IS NOT NULL AND state = 'present';
+
+-- What Asya Drive put into the provider's trash, or is about to.
+CREATE INDEX remote_item_own_trash ON remote_item (drive_key, own_trash, item_id)
+    WHERE own_trash IS NOT NULL;
+
 -- The tombstones by the generation that listed them: a sequence's last page finds the folders
 -- it reported deleted without reading the whole drive.
 CREATE INDEX remote_item_tombstones ON remote_item (drive_key, seen_generation)
@@ -187,6 +224,19 @@ CREATE UNIQUE INDEX remote_item_one_root ON remote_item (drive_key)
 CREATE TABLE excluded_folder (
     drive_key INTEGER NOT NULL REFERENCES drive (drive_key) ON DELETE CASCADE,
     item_id TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (drive_key, item_id),
+    CHECK (octet_length(item_id) BETWEEN 1 AND 512 AND length(item_id) = octet_length(item_id)
+           AND item_id NOT GLOB '*[^!-~]*')
+) STRICT, WITHOUT ROWID;
+
+-- Folders chosen again after they were left out, until the engine has looked at them: what went
+-- missing here while they were left out is no deletion (ARCHITECTURE §6, "Excluding a folder"). No
+-- foreign key to the tree, for the same reason as above. revision is the drive's when the folder was
+-- chosen: a look at the disk that began before says nothing of it.
+CREATE TABLE returned_folder (
+    drive_key INTEGER NOT NULL REFERENCES drive (drive_key) ON DELETE CASCADE,
+    item_id TEXT NOT NULL COLLATE NOCASE,
+    revision INTEGER NOT NULL CHECK (revision >= 0),
     PRIMARY KEY (drive_key, item_id),
     CHECK (octet_length(item_id) BETWEEN 1 AND 512 AND length(item_id) = octet_length(item_id)
            AND item_id NOT GLOB '*[^!-~]*')
@@ -214,6 +264,9 @@ CREATE TABLE sync_root (
     -- be one ahead. One behind tells an older copy of the disk, one further ahead an older database.
     round INTEGER NOT NULL CHECK (round >= 0),
     created_at INTEGER NOT NULL,
+    -- 1 once what is missing here may count as deleted by the user: the base was compared with the
+    -- folder when changes began to go to the drive as well.
+    two_way INTEGER NOT NULL DEFAULT 0 CHECK (two_way IN (0, 1)),
     UNIQUE (drive_key, remote_folder_id),
     UNIQUE (local_path),
     UNIQUE (marker_id),
@@ -247,6 +300,8 @@ CREATE TABLE base_item (
     -- (ARCHITECTURE §5). A NULL hash is not known.
     local_size INTEGER NOT NULL CHECK (local_size >= 0),
     local_hash TEXT,
+    -- 1 when the provider changed the file itself as it took it in: what is here was sent from here.
+    altered INTEGER NOT NULL DEFAULT 0 CHECK (altered IN (0, 1)),
     local_mtime_sec INTEGER NOT NULL,
     local_mtime_nsec INTEGER NOT NULL CHECK (local_mtime_nsec BETWEEN 0 AND 999999999),
     -- A name Asya Drive itself gave the item for a moment, and on which side, to let two items swap
@@ -292,3 +347,65 @@ CREATE TABLE recent_deletion (
     files INTEGER NOT NULL CHECK (files > 0),
     PRIMARY KEY (root_key, side, deleted_at)
 ) STRICT, WITHOUT ROWID;
+
+-- Uploads under way that go on after a restart, each under the name its engine gave it. What the
+-- provider's client needs for that holds an address which lets anybody who has it write the file:
+-- it is a secret, kept nowhere but here and never logged.
+CREATE TABLE upload_session (
+    root_key INTEGER NOT NULL REFERENCES sync_root (root_key) ON DELETE CASCADE,
+    upload TEXT NOT NULL,
+    session TEXT NOT NULL,
+    PRIMARY KEY (root_key, upload),
+    CHECK (octet_length(upload) BETWEEN 1 AND 512 AND length(upload) = octet_length(upload)
+           AND upload NOT GLOB '*[^!-~]*'),
+    CHECK (octet_length(session) BETWEEN 1 AND 65536)
+) STRICT, WITHOUT ROWID;
+
+-- Conflicts whose two versions were both kept, while both files are here: each by its place, as bytes
+-- relative to the root, and its identity. No foreign key to the base: it is emptied when the root is bound
+-- again, and the two files are still two versions of one item then. The key is never given twice, and a
+-- later conflict has a greater one.
+CREATE TABLE conflict_pair (
+    conflict_key INTEGER PRIMARY KEY AUTOINCREMENT,
+    root_key INTEGER NOT NULL REFERENCES sync_root (root_key) ON DELETE CASCADE,
+    -- The item both are versions of.
+    item_id TEXT NOT NULL COLLATE NOCASE,
+    -- The item this computer's version was uploaded as.
+    twin_id TEXT COLLATE NOCASE,
+    -- The file with the drive's version.
+    original_path BLOB NOT NULL CHECK (length(original_path) BETWEEN 1 AND 4096),
+    original_fs_id BLOB NOT NULL CHECK (length(original_fs_id) = 8),
+    original_inode INTEGER NOT NULL,
+    original_birth_sec INTEGER,
+    original_birth_nsec INTEGER CHECK (original_birth_nsec BETWEEN 0 AND 999999999),
+    -- The file with this computer's.
+    copy_path BLOB NOT NULL CHECK (length(copy_path) BETWEEN 1 AND 4096),
+    copy_fs_id BLOB NOT NULL CHECK (length(copy_fs_id) = 8),
+    copy_inode INTEGER NOT NULL,
+    copy_birth_sec INTEGER,
+    copy_birth_nsec INTEGER CHECK (copy_birth_nsec BETWEEN 0 AND 999999999),
+    happened_at INTEGER NOT NULL,
+    reviewed INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
+    -- What the user wants: which version stays, what both were when they said so, and how far it is.
+    -- 'begun' is written before a file here goes to the trash, 'here' when only the drive is left.
+    keep TEXT CHECK (keep IN ('drive', 'here')),
+    generation TEXT CHECK (octet_length(generation) BETWEEN 1 AND 512),
+    stage TEXT CHECK (stage IN ('asked', 'begun', 'here')),
+    -- Why what they wanted before was not done.
+    note TEXT CHECK (note IN ('changed', 'trash_refused')),
+    CHECK ((original_birth_sec IS NULL) = (original_birth_nsec IS NULL)),
+    CHECK ((copy_birth_sec IS NULL) = (copy_birth_nsec IS NULL)),
+    CHECK ((keep IS NULL) = (generation IS NULL) AND (keep IS NULL) = (stage IS NULL)),
+    CHECK (keep IS NULL OR note IS NULL),
+    CHECK (twin_id IS NULL OR twin_id <> item_id),
+    CHECK (octet_length(item_id) BETWEEN 1 AND 512 AND length(item_id) = octet_length(item_id)
+           AND item_id NOT GLOB '*[^!-~]*'),
+    CHECK (twin_id IS NULL
+           OR (octet_length(twin_id) BETWEEN 1 AND 512 AND length(twin_id) = octet_length(twin_id)
+               AND twin_id NOT GLOB '*[^!-~]*'))
+) STRICT;
+
+CREATE INDEX conflict_pair_by_root ON conflict_pair (root_key, conflict_key);
+
+-- Every recorded file is looked for here: it may be a copy that was uploaded.
+CREATE INDEX conflict_pair_by_copy ON conflict_pair (root_key, copy_fs_id, copy_inode);

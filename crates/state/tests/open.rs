@@ -843,6 +843,7 @@ fn a_value_that_cannot_be_read_back_is_damage_at_open() {
         "UPDATE drive SET drive_id = ''",
         "UPDATE store SET database_id = replace(database_id, substr(database_id, 1, 1), 'X')",
         "INSERT INTO excluded_folder SELECT drive_key, char(233) FROM drive",
+        "INSERT INTO returned_folder SELECT drive_key, char(233), 1 FROM drive",
     ] {
         let dir = tempfile::tempdir().unwrap();
         filled(dir.path());

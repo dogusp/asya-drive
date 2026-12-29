@@ -100,7 +100,7 @@ mod tests {
     /// before the first release may the fingerprint be updated with the migration.
     #[test]
     fn released_migrations_are_not_edited() {
-        let pinned: &[(i64, u64)] = &[(1, 0x5c35_a2a5_6785_df69)];
+        let pinned: &[(i64, u64)] = &[(1, 0xace1_9ee9_21f6_0265)];
         for (version, expected) in pinned {
             let migration = MIGRATIONS
                 .iter()
@@ -126,14 +126,17 @@ mod tests {
             before,
             [
                 "base_item",
+                "conflict_pair",
                 "drive",
                 "excluded_folder",
                 "recent_deletion",
                 "remote_item",
+                "returned_folder",
                 // SQLite's own, for the drive keys that are never given twice.
                 "sqlite_sequence",
                 "store",
-                "sync_root"
+                "sync_root",
+                "upload_session"
             ]
         );
         // Running again changes nothing (the version says it is done).
@@ -153,7 +156,7 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.len(), 10);
         for (name, strict) in rows {
             assert_eq!(strict, 1, "{name} is not STRICT");
         }

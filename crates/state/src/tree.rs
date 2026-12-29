@@ -33,20 +33,23 @@ pub const MAX_DEPTH: usize = 2048;
 const NAMED: &str = "\
       FROM remote_item INDEXED BY remote_item_children \
      WHERE drive_key = ?1 AND parent_id = ?2 AND state = 'present' \
-       AND kind IN ('folder', 'file', 'package', 'shortcut', 'unknown') AND name = ?3 \
+       AND kind IN ('folder', 'file', 'document', 'encrypted', 'package', 'shortcut', 'unknown') \
+       AND name = ?3 \
      ORDER BY item_id";
 
 /// The names in the folder `?2` of everything that can have a path.
 const NAMES: &str = "\
     SELECT item_id, name FROM remote_item INDEXED BY remote_item_children \
      WHERE drive_key = ?1 AND parent_id = ?2 AND state = 'present' \
-       AND kind IN ('folder', 'file', 'package', 'shortcut', 'unknown') ORDER BY item_id";
+       AND kind IN ('folder', 'file', 'document', 'encrypted', 'package', 'shortcut', 'unknown') \
+     ORDER BY item_id";
 
 /// The files directly in the folder `?2`.
 const FILES: &str = "\
     SELECT count(*), CAST(total(size) AS INTEGER) \
       FROM remote_item INDEXED BY remote_item_children \
-     WHERE drive_key = ?1 AND parent_id = ?2 AND state = 'present' AND kind = 'file'";
+     WHERE drive_key = ?1 AND parent_id = ?2 AND state = 'present' \
+       AND kind IN ('file', 'document', 'encrypted')";
 
 /// The folders directly in the folder `?2`, and whether each has folders of its own: at most `?5`,
 /// after the one named `?3` with the id `?4`, if they are given.
@@ -62,21 +65,21 @@ const SUBFOLDERS: &str = "\
      ORDER BY child.name, child.item_id LIMIT ?5";
 
 /// The columns [`item_from_row`] reads, in its order.
-const ITEM_COLUMNS: &str =
-    "item_id, parent_id, name, kind, size, content_hash, etag, ctag, modified_ms, state, held";
+pub(crate) const ITEM_COLUMNS: &str = "item_id, parent_id, name, kind, size, content_hash, etag, ctag, modified_ms, state, held, \
+     also_in";
 
 /// The questions after the id `?2`, `?3` at most: [`ITEM_COLUMNS`] and the generation. The second
 /// part is the tombstones that are out of date and hold something back.
 const QUESTIONS: &str = "\
     SELECT item_id, parent_id, name, kind, size, content_hash, etag, ctag, modified_ms, state, \
-           held, seen_generation, \
+           held, also_in, seen_generation, \
            (SELECT listed_in FROM drive WHERE drive.drive_key = ?1) \
       FROM remote_item INDEXED BY remote_item_unanswered \
      WHERE drive_key = ?1 AND state IN ('with_folder', 'missing') AND item_id > ?2 \
        AND was_root = 0 \
     UNION ALL \
     SELECT item_id, parent_id, name, kind, size, content_hash, etag, ctag, modified_ms, state, \
-           held, seen_generation, \
+           held, also_in, seen_generation, \
            (SELECT listed_in FROM drive WHERE drive.drive_key = ?1) \
       FROM remote_item INDEXED BY remote_item_held \
      WHERE drive_key = ?1 AND held = 1 AND state = 'deleted' AND item_id > ?2 \
@@ -89,7 +92,7 @@ pub(crate) fn conversion(column: usize, what: &'static str) -> rusqlite::Error {
 }
 
 /// A [`RemoteItem`] from a row of [`ITEM_COLUMNS`].
-fn item_from_row(row: &Row<'_>) -> rusqlite::Result<RemoteItem> {
+pub(crate) fn item_from_row(row: &Row<'_>) -> rusqlite::Result<RemoteItem> {
     let kind: Option<String> = row.get(3)?;
     let kind = kind
         .map(|kind| ItemKind::from_sql(&kind).ok_or_else(|| conversion(3, "an unknown kind")))
@@ -112,7 +115,16 @@ fn item_from_row(row: &Row<'_>) -> rusqlite::Result<RemoteItem> {
         modified_ms: row.get(8)?,
         state,
         held: row.get(10)?,
+        also_in: also_in(11, row.get(11)?)?,
     })
+}
+
+/// The ids in `remote_item.also_in`.
+pub(crate) fn also_in(column: usize, text: Option<String>) -> rusqlite::Result<Vec<ItemId>> {
+    text.unwrap_or_default()
+        .split_ascii_whitespace()
+        .map(|id| ItemId::new(id).map_err(|_| conversion(column, "an id that is none")))
+        .collect()
 }
 
 /// A count or a total of sizes. Sizes are added with SQLite's `total`, exact up to 2^53 bytes
@@ -380,8 +392,8 @@ impl SettledTree<'_> {
                         |row| {
                             Ok(Question {
                                 drive: self.drive,
-                                seen: row.get(11)?,
-                                listed_in: row.get(12)?,
+                                seen: row.get(12)?,
+                                listed_in: row.get(13)?,
                                 item: item_from_row(row)?,
                             })
                         },
@@ -408,7 +420,8 @@ impl Store {
     /// drive (not the root) or be excluded already, whatever has become of it since: a choice the
     /// user made is not lost, nor in the way of the next one, because a folder is gone or cannot
     /// be used for now. A list with any other is refused whole. Removing local copies is
-    /// the engine's (ARCHITECTURE §6, "Excluding a folder"): this only stores the choice.
+    /// the engine's (ARCHITECTURE §6, "Excluding a folder"): this only stores the choice, and with
+    /// it which folders came back ([`Tree::returned`]), whatever was excluded or not since.
     ///
     /// # Errors
     ///
@@ -468,7 +481,33 @@ impl Store {
                 [drive.0],
             )
             .map_err(fail)?;
+        for folder in before.difference(&wanted) {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO returned_folder (drive_key, item_id, revision) \
+                     SELECT drive_key, ?2, revision FROM drive WHERE drive_key = ?1",
+                    (drive.0, folder),
+                )
+                .map_err(fail)?;
+        }
         transaction.commit().map_err(fail)
+    }
+
+    /// The engine has seen to the folders of `drive` that came back until the tree's `revision`: what
+    /// was missing in them is forgotten ([`Tree::returned`]). One that came back later stays.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn forget_returned(&mut self, drive: DriveKey, revision: u64) -> Result<(), Error> {
+        let until = i64::try_from(revision).unwrap_or(i64::MAX);
+        self.conn
+            .execute(
+                "DELETE FROM returned_folder WHERE drive_key = ?1 AND revision <= ?2",
+                (drive.0, until),
+            )
+            .map(|_| ())
+            .map_err(|error| from_sqlite(&self.path, error))
     }
 }
 
@@ -944,6 +983,30 @@ impl Tree<'_> {
             .and_then(|mut statement| {
                 statement
                     .query_map([self.drive.0], |row| row.get(0))?
+                    .collect()
+            })
+            .map_err(|error| self.fail(error))
+    }
+
+    /// The folders that were excluded and are not any more, since the engine last saw to them
+    /// ([`Store::forget_returned`]), each with the tree's revision it came back in: what is missing in
+    /// them here may have gone while they were left out, and is no deletion.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn returned(&self) -> Result<Vec<(ItemId, u64)>, Error> {
+        self.conn
+            .prepare_cached(
+                "SELECT item_id, revision FROM returned_folder WHERE drive_key = ?1 \
+                 ORDER BY item_id",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([self.drive.0], |row| {
+                        let revision: i64 = row.get(1)?;
+                        Ok((row.get(0)?, u64::try_from(revision).unwrap_or(0)))
+                    })?
                     .collect()
             })
             .map_err(|error| self.fail(error))

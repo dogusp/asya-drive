@@ -62,6 +62,7 @@ fn facts(version: u64) -> BaseFacts {
             },
         },
         local_hash: Some(format!("here-{version}")),
+        altered: false,
     }
 }
 
@@ -411,6 +412,38 @@ fn a_loop_is_never_stored() {
     assert_eq!(below(&store, root, "root").len(), 3);
 }
 
+/// What a preview of a choice asks, without the writer: the same answers, also while it writes.
+#[test]
+fn a_reader_knows_the_roots_and_the_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, drive) = store_in(dir.path());
+    let root = bind(&mut store, drive, "root", 1);
+    let reader = store.reader().unwrap();
+    assert_eq!(reader.base_children(root, &id("root")).unwrap(), []);
+    store
+        .update_base(root, &new_folder("docs", "root"))
+        .unwrap();
+    store
+        .update_base(root, &new_item("a", "docs", "a.txt", 1))
+        .unwrap();
+    assert_eq!(
+        reader.sync_roots(drive).unwrap(),
+        store.sync_roots(drive).unwrap()
+    );
+    assert_eq!(reader.sync_roots(drive).unwrap()[0].key, root);
+    for folder in ["root", "docs", "a", "nobody"] {
+        assert_eq!(
+            reader.base_children(root, &id(folder)).unwrap(),
+            store.base_children(root, &id(folder)).unwrap()
+        );
+        assert_eq!(
+            reader.base_item(root, &id(folder)).unwrap(),
+            store.base_item(root, &id(folder)).unwrap()
+        );
+    }
+    assert!(reader.base_item(root, &id("a")).unwrap().is_some());
+}
+
 /// What several steps delete adds up, whatever the clock does in between.
 #[test]
 fn deletions_are_counted_together() {
@@ -457,10 +490,16 @@ fn deletions_are_counted_together() {
     delete(&mut store, root, Side::Local, NOW + 900 * DAY, 1);
     assert_eq!(recent(&store, Side::Local, NOW + 90), 10);
 
-    store.clear_deletions(root).unwrap();
-    for side in [Side::Local, Side::Remote] {
-        assert_eq!(recent(&store, side, i64::MIN + DAY), 0);
-    }
+    let ever = i64::MIN + DAY;
+    store.clear_deletions(root, Side::Local).unwrap();
+    assert_eq!(recent(&store, Side::Local, ever), 0);
+    assert_eq!(
+        recent(&store, Side::Remote, ever),
+        1,
+        "it has its own count"
+    );
+    store.clear_deletions(root, Side::Remote).unwrap();
+    assert_eq!(recent(&store, Side::Remote, ever), 0);
     assert_eq!(store.recent_deletions(other, Side::Local, NOW).unwrap(), 5);
 
     // Only what is old by the clock and by the number of counts after it is forgotten.
@@ -482,7 +521,7 @@ enum Op {
     Removing(Vec<ItemId>, Option<Side>),
     RootId(ItemId),
     Rebind(ItemId, u64),
-    ClearDeletions,
+    ClearDeletions(Side),
 }
 
 /// The base of one root as it should be.
@@ -536,6 +575,7 @@ fn stepped(
         modified_ms: item.modified_ms,
         local: item.local,
         local_hash: item.local_hash,
+        altered: item.altered,
     }));
     if let (Some((parent, name)), Some(new)) = (place, new) {
         if parent == *id {
@@ -555,6 +595,7 @@ fn stepped(
             local_hash: new
                 .local_hash
                 .or(old_hash.filter(|_| new.kind == BaseKind::File)),
+            altered: new.altered,
             interim,
             removing,
         };
@@ -607,7 +648,9 @@ fn after(bound: &Bound, taken: &ItemId, op: &Op) -> Option<Bound> {
                 }
             }
         }
-        Op::ClearDeletions => next.deletions = [[0; 3]; 2],
+        Op::ClearDeletions(side) => {
+            next.deletions[usize::from(*side == Side::Remote)] = [0; 3];
+        }
         Op::RootId(new) => {
             if new == taken {
                 return None;
@@ -650,7 +693,7 @@ fn perform(store: &mut Store, root: RootKey, byte: u8, op: &Op) -> Result<(), Er
         Op::Whole(item) => store.record_base(root, item),
         Op::Interim(id, interim) => store.mark_interim(root, id, interim).map(|_| ()),
         Op::Removing(ids, side) => store.mark_removing(root, ids, *side),
-        Op::ClearDeletions => store.clear_deletions(root),
+        Op::ClearDeletions(side) => store.clear_deletions(root, *side),
         Op::RootId(new) => store.replace_root_id(root, new),
         Op::Rebind(new, inode) => store.rebind_root(root, new, who(*inode), &mark(byte)),
     }
@@ -686,6 +729,7 @@ fn some_facts() -> impl Strategy<Value = BaseFacts> {
             BaseKind::File
         },
         local_hash: (hashed && !folder).then(|| format!("here-{version}")),
+        altered: hashed && version == 4,
         ..facts(version)
     })
 }
@@ -730,6 +774,7 @@ fn op() -> impl Strategy<Value = Op> {
                 modified_ms: facts.modified_ms,
                 local: facts.local,
                 local_hash: facts.local_hash,
+                altered: facts.altered,
                 interim,
                 removing: None,
             })
@@ -739,7 +784,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(ids, side)| Op::Removing(ids, side)),
         1 => some_id().prop_map(Op::RootId),
         1 => (some_id(), 0..5_u64).prop_map(|(id, inode)| Op::Rebind(id, inode)),
-        1 => Just(Op::ClearDeletions),
+        1 => prop_oneof![Just(Side::Local), Just(Side::Remote)].prop_map(Op::ClearDeletions),
     ]
 }
 

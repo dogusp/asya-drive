@@ -111,6 +111,39 @@ pub fn check_tree(tree: &Tree<'_>) {
     check_held_back(&outline, &items, &by_id, &with_path);
     check_totals(tree, &outline, &items, &by_id, &with_path);
     check_fates(tree, &items, &by_id, &with_path);
+    check_several(tree, &items, &with_path);
+    check_trash(tree, &items);
+}
+
+/// An item in several folders is shown in one that is there, if any is, and names none twice.
+#[allow(clippy::unwrap_used, reason = "a check for fuzzing and tests")]
+fn check_several(tree: &Tree<'_>, items: &[RemoteItem], with_path: &HashSet<ItemId>) {
+    let settled = tree.status().unwrap().settled();
+    for item in items.iter().filter(|item| !item.also_in.is_empty()) {
+        let folders: HashSet<&ItemId> = item.parent.iter().chain(&item.also_in).collect();
+        assert_eq!(folders.len(), item.also_in.len() + 1, "{}", item.id);
+        assert!(!folders.contains(&item.id));
+        if settled && item.state == ItemState::Present && !with_path.contains(&item.id) {
+            let in_reach = |folder: &&ItemId| with_path.contains(*folder);
+            assert!(!folders.iter().any(in_reach), "{} is not shown", item.id);
+        }
+    }
+}
+
+/// What went to the trash with a folder of ours is below one, and gone.
+#[allow(clippy::unwrap_used, reason = "a check for fuzzing and tests")]
+fn check_trash(tree: &Tree<'_>, items: &[RemoteItem]) {
+    for item in items {
+        let (is_in, was_in) = (tree.is_in_trash(&item.id), tree.was_in_trash(&item.id));
+        assert!(!is_in.unwrap() || was_in.unwrap(), "{}", item.id);
+    }
+    for along in tree.took_along().unwrap() {
+        assert_eq!(along.item.state, ItemState::Deleted);
+        assert_ne!(along.folders, [] as [crate::ids::ItemId; 0]);
+        for folder in &along.folders {
+            assert!(tree.is_own_trash(folder).unwrap());
+        }
+    }
 }
 
 /// The ids of the items with a path, after checking each path leads back to its item.
@@ -220,9 +253,9 @@ fn check_totals(
     with_path: &HashSet<ItemId>,
 ) {
     // Counted the way the listing does: through the root and folders only.
-    let counted = |kind: ItemKind| {
+    let counted = |is: fn(ItemKind) -> bool| {
         items.iter().filter(move |item| {
-            item.kind == Some(kind)
+            item.kind.is_some_and(is)
                 && with_path.contains(&item.id)
                 && above(item, by_id).iter().all(|id| {
                     matches!(
@@ -242,23 +275,28 @@ fn check_totals(
     let bytes = |sum: u64, item: &RemoteItem| sum.saturating_add(item.size.unwrap_or(0));
     let summary = outline.summary();
     assert_eq!(outline.revision(), tree.status().unwrap().revision);
-    assert_eq!(summary.files, counted(ItemKind::File).count() as u64);
-    assert_eq!(summary.folders, counted(ItemKind::Folder).count() as u64);
+    assert_eq!(summary.files, counted(ItemKind::is_file).count() as u64);
+    assert_eq!(
+        summary.folders,
+        counted(|kind| kind == ItemKind::Folder).count() as u64
+    );
     assert!(same_total(
         summary.bytes,
-        counted(ItemKind::File).fold(0, bytes)
+        counted(ItemKind::is_file).fold(0, bytes)
     ));
     assert_eq!(
         summary.kept_files,
-        counted(ItemKind::File).filter(kept).count() as u64
+        counted(ItemKind::is_file).filter(kept).count() as u64
     );
     assert_eq!(
         summary.kept_folders,
-        counted(ItemKind::Folder).filter(kept).count() as u64
+        counted(|kind| kind == ItemKind::Folder)
+            .filter(kept)
+            .count() as u64
     );
     assert!(same_total(
         summary.kept_bytes,
-        counted(ItemKind::File).filter(kept).fold(0, bytes)
+        counted(ItemKind::is_file).filter(kept).fold(0, bytes)
     ));
     if let Some(root) = tree.root().unwrap() {
         let total = check_listing(tree, outline, &root.id);
@@ -437,8 +475,8 @@ thread_local! {
 /// call that an error changed nothing and that the tree's readers keep their rules
 /// ([`check_tree`]).
 ///
-/// Six bytes make one step: an operation (an entry present or deleted, the end of a page or
-/// of a sequence, an abandoned attempt, a failure, a resync, a page with a stale cursor,
+/// Six bytes make one step: an operation (an entry present, deleted or in the trash, the end of a
+/// page or of a sequence, an abandoned attempt, a failure, a resync, a page with a stale cursor,
 /// exclusions), an id, a parent, a name, a kind and a size. The database is only read after a
 /// step that touched it: most only add an entry to the next page.
 ///
@@ -448,7 +486,8 @@ thread_local! {
 #[allow(
     clippy::unwrap_used,
     clippy::panic,
-    reason = "a check for fuzzing and tests"
+    clippy::too_many_lines,
+    reason = "a check for fuzzing and tests, one step after another"
 )]
 pub fn delta_sequence(bytes: &[u8]) {
     // Taken out, so a panic leaves none behind for the next input.
@@ -474,13 +513,21 @@ pub fn delta_sequence(bytes: &[u8]) {
                 continue;
             }
             7..=9 => {
-                items.push(DeltaItem::Deleted(Tombstone {
+                let gone = Tombstone {
                     id: id(id_index),
                     parent: (shape % 2 == 0).then(|| id(parent_index)),
                     name: (shape % 3 == 0).then(|| name.to_owned()),
                     // A facet of its own, now and then.
                     kind: (shape % 5 == 0).then_some(ItemKind::Folder),
-                }));
+                };
+                items.push(if operation % 16 == 9 {
+                    DeltaItem::Trashed {
+                        item: gone,
+                        by_itself: [None, Some(true), Some(false)][usize::from(size % 3)],
+                    }
+                } else {
+                    DeltaItem::Deleted(gone)
+                });
                 continue;
             }
             10..=12 => {
@@ -542,7 +589,14 @@ pub fn delta_sequence(bytes: &[u8]) {
                 let wanted = [id(id_index), id(parent_index)];
                 let before = store.tree(drive).exclusions().unwrap();
                 match store.set_exclusions(drive, &wanted) {
-                    Ok(()) => {}
+                    // What was given up is remembered until somebody has seen to it.
+                    Ok(()) => {
+                        let returned = store.tree(drive).returned().unwrap();
+                        let given_up = before.iter().filter(|id| !wanted.contains(id));
+                        for folder in given_up {
+                            assert!(returned.iter().any(|(id, _)| id == folder));
+                        }
+                    }
                     Err(Error::NotAFolder(refused)) => assert!(!before.contains(&refused)),
                     Err(error) => panic!("{error}"),
                 }
@@ -620,24 +674,36 @@ fn present(
     size: u8,
 ) -> DeltaItem {
     if shape % 8 == 7 {
-        let reason = match operation % 5 {
+        let reason = match size % 8 {
             0 => UnusableReason::Name,
             1 => UnusableReason::NoParent,
             2 => UnusableReason::InvalidParent,
             3 => UnusableReason::OwnParent,
+            4 => UnusableReason::Outside,
+            5 => UnusableReason::Hidden,
+            6 => UnusableReason::NotOffered,
             _ => UnusableReason::OtherDrive,
         };
+        let keeps_its_parent = matches!(
+            reason,
+            UnusableReason::Name | UnusableReason::Hidden | UnusableReason::NotOffered
+        );
         return DeltaItem::Unusable(UnusableItem {
             id: id(id_index),
             reason,
-            name: size.is_multiple_of(2).then(|| name.to_owned()),
-            parent: (reason == UnusableReason::Name).then(|| id(parent_index)),
+            name: operation.is_multiple_of(2).then(|| name.to_owned()),
+            parent: keeps_its_parent.then(|| id(parent_index)),
         });
     }
     let kind = match shape % 8 {
         0 => ItemKind::Root,
         1 | 5 => ItemKind::Folder,
-        2 | 6 => ItemKind::File,
+        2 => ItemKind::File,
+        6 => match operation % 3 {
+            0 => ItemKind::File,
+            1 => ItemKind::Document,
+            _ => ItemKind::Encrypted,
+        },
         3 => ItemKind::Package,
         4 => ItemKind::Shortcut,
         _ => ItemKind::Unknown,
@@ -650,9 +716,21 @@ fn present(
     } else {
         Some(id(parent_index))
     };
+    // Now and then in other folders too, itself and one twice among them, which the page must refuse.
+    let also_in = match size % 5 {
+        0 if parent.is_some() => vec![id(parent_index.wrapping_add(1))],
+        1 if parent.is_some() && size > 128 => {
+            vec![
+                id(parent_index.wrapping_add(3)),
+                id(name.len().to_le_bytes()[0]),
+            ]
+        }
+        _ => Vec::new(),
+    };
     DeltaItem::Present(RemoteEntry {
         id: id(id_index),
         parent,
+        also_in,
         name: name.to_owned(),
         kind,
         // The largest size kept, so totals pass 2^63.

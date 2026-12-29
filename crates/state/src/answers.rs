@@ -32,18 +32,23 @@ use tracing::{info, warn};
 
 use crate::{
     delta::{
-        DriveRow, check, drive_row, mark_held, relisting, to_sql_size, write_present,
+        DriveRow, check, drive_row, mark_held, relisting, to_sql_size, trashed, write_present,
         write_unusable,
     },
     error::{Error, from_sqlite, is_constraint},
     ids::ItemId,
     model::{DeltaItem, ItemKind, Relisting},
+    shown::show_in_reach,
     store::{DriveKey, Store},
     tree::Question,
 };
 
 /// What the provider said of an item it was asked for by id.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "nearly every answer is an item, and few are held at once"
+)]
 pub enum Answer {
     /// The provider proved that there is no such item: a `404` it has checked to be about the item
     /// and not the drive, and nothing else.
@@ -133,17 +138,32 @@ fn record(
         return Ok(Outcome::Outdated);
     };
     let (kind, parent) = match answer {
-        Answer::NotFound | Answer::Item(DeltaItem::Deleted(_)) => {
-            if matches!(answer, Answer::Item(item) if item.id() != id) {
-                return Ok(Outcome::Refused);
-            }
+        Answer::NotFound | Answer::Item(DeltaItem::Deleted(_) | DeltaItem::Trashed { .. }) => {
+            let (parent, trashed) = match answer {
+                Answer::Item(item)
+                    if item.id() != id || check(std::slice::from_ref(item)).is_err() =>
+                {
+                    return Ok(Outcome::Refused);
+                }
+                Answer::Item(item) => (
+                    item.gone().and_then(|gone| gone.parent.as_ref()),
+                    trashed(item),
+                ),
+                Answer::NotFound => (None, None),
+            };
             // As late as the last sequence, and no entry of the next one.
             transaction
                 .prepare_cached(
-                    "UPDATE remote_item SET state = 'deleted', seen_generation = ?3 \
+                    "UPDATE remote_item SET state = 'deleted', seen_generation = ?3, \
+                     parent_id = coalesce((SELECT item_id FROM remote_item \
+                                            WHERE drive_key = ?1 AND item_id = ?4), ?4, parent_id), \
+                     also_in = CASE WHEN coalesce(?4, parent_id) = parent_id THEN also_in END, \
+                     trashed = ?5, was_trashed = max(was_trashed, ?5 IS NOT NULL), \
+                     own_trash = CASE WHEN ?5 IS NOT NULL THEN own_trash \
+                                 ELSE nullif(own_trash, 'done') END \
                      WHERE drive_key = ?1 AND item_id = ?2",
                 )?
-                .execute((drive.0, id, completed))?;
+                .execute((drive.0, id, completed, parent, trashed))?;
             let questions = transaction
                 .prepare_cached(WENT_WITH)?
                 .execute((drive.0, id))?;
@@ -160,7 +180,8 @@ fn record(
             // `check` has refused a size that does not fit.
             let size = entry.size.and_then(|size| to_sql_size(size, id).ok());
             write_present(transaction, drive, completed, entry, size)?;
-            (entry.kind, entry.parent.as_ref())
+            show_in_reach(transaction, drive)?;
+            (entry.kind, shown_in(transaction, drive, id)?)
         }
         Answer::Item(DeltaItem::Unusable(item)) => {
             write_unusable(transaction, drive, completed, item)?;
@@ -177,7 +198,7 @@ fn record(
     let may_be_a_folder = matches!(kind, ItemKind::Folder | ItemKind::Unusable(_));
     // It is in a folder that nobody listed, or that is gone: then that one is there as well.
     let in_unknown_folder = match parent {
-        Some(parent) => !is_present(transaction, drive, parent)?,
+        Some(parent) => !is_present(transaction, drive, &parent)?,
         None => false,
     };
     Ok(Outcome::Present {
@@ -185,7 +206,18 @@ fn record(
     })
 }
 
-fn is_present(
+/// The folder `id` is shown in.
+fn shown_in(
+    transaction: &Transaction<'_>,
+    drive: DriveKey,
+    id: &ItemId,
+) -> rusqlite::Result<Option<ItemId>> {
+    transaction
+        .prepare_cached("SELECT parent_id FROM remote_item WHERE drive_key = ?1 AND item_id = ?2")?
+        .query_row((drive.0, id), |row| row.get(0))
+}
+
+pub(crate) fn is_present(
     transaction: &Transaction<'_>,
     drive: DriveKey,
     id: &ItemId,
@@ -196,6 +228,22 @@ fn is_present(
              WHERE drive_key = ?1 AND item_id = ?2 AND state = 'present')",
         )?
         .query_row((drive.0, id), |row| row.get(0))
+}
+
+/// Starts a full listing after `failures` in a row, and counts it as one more.
+fn list_again(
+    conn: &rusqlite::Connection,
+    drive: DriveKey,
+    failures: i64,
+) -> rusqlite::Result<Relisting> {
+    let failures = failures.saturating_add(1);
+    info!("something that was not listed is there; the drive is listed in full");
+    conn.execute(
+        "UPDATE drive SET delta_link = NULL, settled = 0, failures = ?2, \
+         generation = generation + 1 WHERE drive_key = ?1",
+        (drive.0, failures),
+    )?;
+    Ok(relisting(failures))
 }
 
 impl Store {
@@ -260,6 +308,8 @@ impl Store {
         if answered.deleted + answered.present == 0 {
             return Ok(answered);
         }
+        // What is gone now may be the folder that an item in several was shown in.
+        show_in_reach(&transaction, drive).map_err(fail)?;
         mark_held(&transaction, drive).map_err(fail)?;
         let revision = row.revision.saturating_add(1);
         transaction
@@ -269,19 +319,36 @@ impl Store {
             )
             .map_err(fail)?;
         if relist {
-            let failures = row.failures.saturating_add(1);
-            info!("something that was not listed is there; the drive is listed in full");
-            transaction
-                .execute(
-                    "UPDATE drive SET delta_link = NULL, settled = 0, failures = ?2, \
-                     generation = generation + 1 WHERE drive_key = ?1",
-                    (drive.0, failures),
-                )
-                .map_err(fail)?;
-            answered.relisting = relisting(failures);
+            answered.relisting = list_again(&transaction, drive, row.failures).map_err(fail)?;
         }
         transaction.commit().map_err(fail)?;
         answered.revision = u64::try_from(revision).unwrap_or(0);
         Ok(answered)
+    }
+
+    /// Has `drive` listed in full. For an item the provider says is there and the tree has never
+    /// had: no sequence of changes will bring it. It counts as a failure of the change feed, as
+    /// when an answer asks for the listing, so a drive that never lists it is not listed without end.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotSettled`]: a sequence of changes is being applied, or the drive is listed in
+    /// full already. [`Error::UnknownDrive`], [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn list_in_full(&mut self, drive: DriveKey) -> Result<Relisting, Error> {
+        let path = self.path.clone();
+        let fail = |error| from_sqlite(&path, error);
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(fail)?;
+        let row = drive_row(&transaction, drive)
+            .map_err(fail)?
+            .ok_or(Error::UnknownDrive)?;
+        if !row.settled {
+            return Err(Error::NotSettled);
+        }
+        let relisting = list_again(&transaction, drive, row.failures).map_err(fail)?;
+        transaction.commit().map_err(fail)?;
+        Ok(relisting)
     }
 }

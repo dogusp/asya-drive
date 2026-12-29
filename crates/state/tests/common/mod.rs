@@ -38,6 +38,7 @@ pub fn root() -> DeltaItem {
     DeltaItem::Present(RemoteEntry {
         id: id("root"),
         parent: None,
+        also_in: Vec::new(),
         name: "root".to_owned(),
         kind: ItemKind::Root,
         size: Some(0),
@@ -52,6 +53,7 @@ pub fn folder(item: &str, parent: &str, name: &str) -> DeltaItem {
     DeltaItem::Present(RemoteEntry {
         id: id(item),
         parent: Some(id(parent)),
+        also_in: Vec::new(),
         name: name.to_owned(),
         kind: ItemKind::Folder,
         size: Some(12345),
@@ -66,6 +68,7 @@ pub fn file(item: &str, parent: &str, name: &str, size: u64) -> DeltaItem {
     DeltaItem::Present(RemoteEntry {
         id: id(item),
         parent: Some(id(parent)),
+        also_in: Vec::new(),
         name: name.to_owned(),
         kind: ItemKind::File,
         size: Some(size),

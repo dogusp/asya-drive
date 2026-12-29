@@ -320,9 +320,9 @@ impl Tree<'_> {
             let bytes = count(row.get(3)?);
             let node = forest.node(parent);
             node.direct += number;
-            if kind == ItemKind::File {
-                node.files = number;
-                node.bytes = bytes;
+            if kind.is_file() {
+                node.files += number;
+                node.bytes = node.bytes.saturating_add(bytes);
             }
         }
         // What has items in it but is no folder, or not present. Few, so one by one; what is

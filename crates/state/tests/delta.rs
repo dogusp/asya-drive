@@ -24,6 +24,7 @@ fn root_with_id(item: &str) -> DeltaItem {
     DeltaItem::Present(RemoteEntry {
         id: id(item),
         parent: None,
+        also_in: Vec::new(),
         name: "root".to_owned(),
         kind: ItemKind::Root,
         size: None,
@@ -498,6 +499,7 @@ fn a_page_is_applied_whole_or_not_at_all() {
             vec![DeltaItem::Present(RemoteEntry {
                 id: id("orphan"),
                 parent: None,
+                also_in: Vec::new(),
                 name: "orphan".to_owned(),
                 kind: ItemKind::File,
                 size: None,
@@ -955,6 +957,7 @@ fn packages_shortcuts_and_unknown_items_are_items_but_not_folders() {
         DeltaItem::Present(RemoteEntry {
             id: id(item),
             parent: Some(id("root")),
+            also_in: Vec::new(),
             name: item.to_owned(),
             kind,
             size: Some(99),
@@ -1053,6 +1056,51 @@ fn exclusions_are_kept_by_id_through_renames_and_moves() {
     );
 }
 
+/// What came back is kept with the choice itself, over a restart and whatever is chosen after it,
+/// until the engine says that it has seen to it: and then only what it can have seen.
+#[test]
+fn a_folder_that_was_left_out_and_chosen_again_is_remembered_until_it_was_seen_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, drive) = store_in(dir.path());
+    for page in first_enumeration() {
+        apply(&mut store, drive, &page);
+    }
+    let names = |store: &Store| {
+        let returned = store.tree(drive).returned().unwrap();
+        returned.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let revision = |store: &Store| store.tree(drive).status().unwrap().revision;
+    store
+        .set_exclusions(drive, &[id("docs"), id("photos")])
+        .unwrap();
+    assert_eq!(names(&store), []);
+    store.set_exclusions(drive, &[id("photos")]).unwrap();
+    let first = revision(&store);
+    assert_eq!(store.tree(drive).returned().unwrap(), [(id("docs"), first)]);
+    // A choice that is refused changes nothing, and one that says the same neither.
+    assert!(store.set_exclusions(drive, &[id("notes")]).is_err());
+    store.set_exclusions(drive, &[id("photos")]).unwrap();
+    assert_eq!(store.tree(drive).returned().unwrap(), [(id("docs"), first)]);
+    drop(store);
+    let (mut store, drive) = store_in(dir.path());
+    assert_eq!(names(&store), [id("docs")]);
+    // Left out again it is one that came back all the same: nobody has looked since.
+    store.set_exclusions(drive, &[id("docs")]).unwrap();
+    assert_eq!(names(&store), [id("docs"), id("photos")]);
+    store.set_exclusions(drive, &[]).unwrap();
+    let last = revision(&store);
+    assert!(last > first);
+    assert_eq!(
+        store.tree(drive).returned().unwrap(),
+        [(id("docs"), last), (id("photos"), last - 1)]
+    );
+    // Who looked before the last choice has not seen what went until then.
+    store.forget_returned(drive, last - 1).unwrap();
+    assert_eq!(names(&store), [id("docs")]);
+    store.forget_returned(drive, last).unwrap();
+    assert_eq!(names(&store), []);
+}
+
 #[test]
 fn drives_are_found_again_and_unknown_ones_refused() {
     use asya_drive_state::{DriveId, HashKind};
@@ -1064,29 +1112,38 @@ fn drives_are_found_again_and_unknown_ones_refused() {
         drive
     );
     assert_eq!(store.drive(&drive_id()).unwrap(), Some(drive));
+    // Its hash stays the one it began with.
+    let changed = store.add_drive(&drive_id(), HashKind::Md5);
+    assert!(matches!(changed, Err(Error::HashKindChanged)));
+    let google = DriveId::new("google").unwrap();
+    let google = store.add_drive(&google, HashKind::Md5).unwrap();
+    assert_ne!(google, drive);
     assert_eq!(store.drive(&DriveId::new("absent").unwrap()).unwrap(), None);
-    // A key of another database's second drive names nothing here.
+    // A key of another database's third drive names nothing here.
     let other_dir = tempfile::tempdir().unwrap();
     let (mut other, _) = store_in(other_dir.path());
-    let second = other
-        .add_drive(&DriveId::new("second").unwrap(), HashKind::QuickXor)
-        .unwrap();
-    let start = other.cursor(second).unwrap();
-    assert!(matches!(store.cursor(second), Err(Error::UnknownDrive)));
+    for name in ["second", "third"] {
+        let id = DriveId::new(name).unwrap();
+        other.add_drive(&id, HashKind::QuickXor).unwrap();
+    }
+    let third = DriveId::new("third").unwrap();
+    let third = other.drive(&third).unwrap().unwrap();
+    let start = other.cursor(third).unwrap();
+    assert!(matches!(store.cursor(third), Err(Error::UnknownDrive)));
     assert!(matches!(
-        store.recover(second, &start, Failure::LinkRefused),
+        store.recover(third, &start, Failure::LinkRefused),
         Err(Error::UnknownDrive)
     ));
     assert!(matches!(
-        store.apply_delta_page(second, &start, &last(vec![], "x")),
+        store.apply_delta_page(third, &start, &last(vec![], "x")),
         Err(Error::UnknownDrive)
     ));
     assert!(matches!(
-        store.set_exclusions(second, &[]),
+        store.set_exclusions(third, &[]),
         Err(Error::UnknownDrive)
     ));
     assert!(matches!(
-        store.tree(second).status(),
+        store.tree(third).status(),
         Err(Error::UnknownDrive)
     ));
 }
@@ -1722,6 +1779,33 @@ fn an_absence_nobody_reported_is_a_question_until_the_drive_answers() {
     let readme = file("readme", "root", "readme.md", 1);
     answer(&mut store, drive, |_| Answer::Item(readme.clone()));
     assert!(matches!(fate(&store, drive, "readme"), Fate::Present(_)));
+    check_tree(&store.tree(drive));
+}
+
+/// What the tree has never had comes only with a full listing, which can be asked for.
+#[test]
+fn a_full_listing_is_asked_for_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, drive) = store_in(dir.path());
+    // Nothing was listed yet, so it is under way already.
+    assert!(matches!(store.list_in_full(drive), Err(Error::NotSettled)));
+    let listed = |token: &str| last(vec![root(), file("a", "root", "a", 1)], token);
+    apply(&mut store, drive, &listed("d0"));
+    for round in 1..=5 {
+        let expected = if round <= 3 {
+            Relisting::Now
+        } else {
+            Relisting::Later
+        };
+        assert_eq!(store.list_in_full(drive).unwrap(), expected, "{round}");
+        assert!(store.cursor(drive).unwrap().link().is_none());
+        assert!(!store.tree(drive).status().unwrap().settled());
+        apply(&mut store, drive, &listed(&format!("d{round}")));
+        assert!(matches!(fate(&store, drive, "a"), Fate::Present(_)));
+    }
+    // A sequence of changes that ends well begins the count anew.
+    apply(&mut store, drive, &last(vec![], "e"));
+    assert_eq!(store.list_in_full(drive).unwrap(), Relisting::Now);
     check_tree(&store.tree(drive));
 }
 

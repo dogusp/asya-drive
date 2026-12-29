@@ -5,7 +5,8 @@
 //!   kind, size, content hash, `eTag`, `cTag`, modified time, and whether it was deleted),
 //!   with the **delta link** of its change feed, applied page by page, each page in one
 //!   transaction with its link ([`Store::apply_delta_page`]);
-//! - the **selective-sync exclusions**, by folder id ([`Store::set_exclusions`]);
+//! - the **selective-sync exclusions**, by folder id ([`Store::set_exclusions`]), and the folders
+//!   that were chosen again and not looked at since ([`Tree::returned`]);
 //! - the **sync roots** and the **base**, what both sides had at the last successful sync,
 //!   with each local file's identity (file system id, inode, birth time).
 //!
@@ -25,6 +26,7 @@
 
 mod answers;
 mod base;
+mod conflicts;
 mod delta;
 mod error;
 mod folder;
@@ -32,9 +34,12 @@ mod ids;
 mod model;
 mod outline;
 mod schema;
+mod shown;
 mod steps;
 mod store;
+mod trash;
 mod tree;
+mod written;
 
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
@@ -43,6 +48,10 @@ pub use answers::{Answer, Answered};
 pub use base::{
     BaseFacts, BaseItem, BaseKind, BaseUpdate, Deleted, Interim, LocalIdentity, LocalState,
     RootKey, RootMark, Side, SyncRoot, Timestamp,
+};
+pub use conflicts::{
+    ConflictCount, ConflictFile, ConflictKey, ConflictNote, ConflictOrder, ConflictRecord,
+    ConflictStage, Decided, Keep, NewConflict,
 };
 pub use delta::{MAX_FAILURES, MAX_IDLE_PAGES};
 pub use error::Error;
@@ -56,7 +65,9 @@ pub use model::{
 };
 pub use outline::{Contents, HeldBack, HeldReason, Outline, TreeSummary};
 pub use store::{DriveKey, MAX_SET_ASIDE, OpenEvent, Opened, Origin, Reader, Store, StoreInfo};
+pub use trash::TookAlong;
 pub use tree::{
     Fate, FolderListing, HeldBackItem, Lookup, MAX_DEPTH, Question, SettledTree, Subfolder, Tree,
     TreePhase, TreeStatus,
 };
+pub use written::{OwnChange, Taken};

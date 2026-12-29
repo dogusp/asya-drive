@@ -82,6 +82,8 @@
 //! [`MAX_FAILURES`] failures without a completed sequence of changes it gives up. One count for
 //! all, since one fault can show as any of them in turn.
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior};
 use tracing::{info, warn};
 
@@ -92,6 +94,7 @@ use crate::{
         Applied, Cursor, DeltaItem, DeltaPage, Failure, ItemKind, PageLink, Position, Recovery,
         Relisting, RemoteEntry, ResyncKind, Tombstone, UnusableItem,
     },
+    shown::{show_in_reach, stored, where_it_was},
     store::{DriveKey, Store},
 };
 
@@ -288,6 +291,8 @@ pub(crate) fn check(items: &[DeltaItem]) -> Result<(), Error> {
                     (
                         ItemKind::Folder
                         | ItemKind::File
+                        | ItemKind::Document
+                        | ItemKind::Encrypted
                         | ItemKind::Package
                         | ItemKind::Shortcut
                         | ItemKind::Unknown,
@@ -303,6 +308,7 @@ pub(crate) fn check(items: &[DeltaItem]) -> Result<(), Error> {
                         entry.id
                     )));
                 }
+                check_folders(entry)?;
                 if let Some(size) = entry.size {
                     to_sql_size(size, &entry.id)?;
                 }
@@ -312,7 +318,10 @@ pub(crate) fn check(items: &[DeltaItem]) -> Result<(), Error> {
                     return Err(Error::InvalidPage(format!("{} is its own parent", item.id)));
                 }
             }
-            DeltaItem::Deleted(tombstone) => {
+            DeltaItem::Deleted(tombstone)
+            | DeltaItem::Trashed {
+                item: tombstone, ..
+            } => {
                 if tombstone.parent.as_ref() == Some(&tombstone.id) {
                     return Err(Error::InvalidPage(format!(
                         "{} is its own parent",
@@ -325,8 +334,35 @@ pub(crate) fn check(items: &[DeltaItem]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The most folders one item may be in: far beyond any real one, and what one row can hold.
+const MAX_FOLDERS: usize = 1000;
+
+/// Checks the other folders of an item that is in several.
+fn check_folders(entry: &RemoteEntry) -> Result<(), Error> {
+    let refuse = |what: &str| Err(Error::InvalidPage(format!("{} {what}", entry.id)));
+    if entry.also_in.is_empty() {
+        return Ok(());
+    }
+    if entry.parent.is_none() {
+        return refuse("is in several folders and names none");
+    }
+    if entry.also_in.len() >= MAX_FOLDERS {
+        return refuse("is in too many folders");
+    }
+    let mut met: HashSet<&ItemId> = entry.parent.iter().collect();
+    if entry
+        .also_in
+        .iter()
+        .any(|folder| *folder == entry.id || !met.insert(folder))
+    {
+        return refuse("names a folder twice, or itself");
+    }
+    Ok(())
+}
+
 /// Writes an item listed as existing. `before` keeps what it was when the sequence first changed
-/// that, through every later entry and attempt.
+/// that, through every later entry and attempt. A folder whose contents nobody could see until now
+/// counts as one that comes back: what is in it was never listed.
 pub(crate) fn write_present(
     transaction: &Transaction<'_>,
     drive: DriveKey,
@@ -334,29 +370,42 @@ pub(crate) fn write_present(
     entry: &RemoteEntry,
     size: Option<i64>,
 ) -> rusqlite::Result<()> {
+    let (parent, also_in) = where_it_was(
+        transaction,
+        drive,
+        &entry.id,
+        entry.parent.as_ref(),
+        &entry.also_in,
+    )?;
     transaction
         .prepare_cached(
             "INSERT INTO remote_item (drive_key, item_id, parent_id, name, kind, size, \
-             content_hash, etag, ctag, modified_ms, state, seen_generation, was_root, before) \
+             content_hash, etag, ctag, modified_ms, state, seen_generation, was_root, before, \
+             also_in) \
              VALUES (?1, ?2, \
                      coalesce((SELECT item_id FROM remote_item \
                                 WHERE drive_key = ?1 AND item_id = ?3), ?3), ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'present', ?11, ?5 = 'root', \
                      CASE WHEN ?5 = 'folder' AND EXISTS (SELECT 1 FROM drive \
-                       WHERE drive_key = ?1 AND delta_link IS NOT NULL) THEN 'unknown' END) \
+                       WHERE drive_key = ?1 AND delta_link IS NOT NULL) THEN 'unknown' END, \
+                     ?12) \
              ON CONFLICT (drive_key, item_id) DO UPDATE SET parent_id = excluded.parent_id, \
+             also_in = excluded.also_in, trashed = NULL, was_trashed = 0, known_trash = 0, \
+             own_trash = nullif(own_trash, 'done'), \
              name = excluded.name, kind = excluded.kind, size = excluded.size, \
              content_hash = excluded.content_hash, etag = excluded.etag, ctag = excluded.ctag, \
              modified_ms = excluded.modified_ms, state = 'present', held = 0, vouched = 0, \
              was_root = max(was_root, excluded.was_root), \
-             before = CASE WHEN state = 'present' THEN before \
-                      ELSE coalesce(before, 'gone') END, \
+             before = CASE WHEN state = 'present' \
+                            AND NOT (excluded.kind = 'folder' \
+                                     AND kind IN ('unusable_hidden', 'unusable_outside')) \
+                      THEN before ELSE coalesce(before, 'gone') END, \
              seen_generation = excluded.seen_generation",
         )
         .and_then(|mut statement| {
             statement.execute((
                 drive.0,
                 &entry.id,
-                entry.parent.as_ref(),
+                parent,
                 &entry.name,
                 entry.kind.as_sql(),
                 size,
@@ -365,6 +414,7 @@ pub(crate) fn write_present(
                 entry.ctag.as_deref(),
                 entry.modified_ms,
                 generation,
+                stored(&also_in),
             ))
         })
         .map(drop)
@@ -390,7 +440,8 @@ pub(crate) fn write_unusable(
              ON CONFLICT (drive_key, item_id) DO UPDATE SET parent_id = excluded.parent_id, \
              name = excluded.name, kind = excluded.kind, size = NULL, content_hash = NULL, \
              etag = NULL, ctag = NULL, modified_ms = NULL, state = 'present', held = 0, \
-             vouched = 0, \
+             also_in = NULL, trashed = NULL, was_trashed = 0, known_trash = 0, \
+             own_trash = nullif(own_trash, 'done'), vouched = 0, \
              before = CASE WHEN state = 'present' THEN before \
                       ELSE coalesce(before, 'gone') END, \
              seen_generation = excluded.seen_generation",
@@ -408,29 +459,50 @@ pub(crate) fn write_unusable(
         .map(drop)
 }
 
-fn write_deleted(
+/// How an item is gone, for `remote_item.trashed`: `None` when it is not known to be in the trash.
+pub(crate) fn trashed(item: &DeltaItem) -> Option<&'static str> {
+    match item {
+        DeltaItem::Trashed { by_itself, .. } => Some(if *by_itself == Some(true) {
+            "by_itself"
+        } else {
+            "along"
+        }),
+        _ => None,
+    }
+}
+
+/// Writes that an item is gone; `trashed` when it is in the provider's trash. One that is not even
+/// there any more can take nothing along.
+pub(crate) fn write_deleted(
     transaction: &Transaction<'_>,
     drive: DriveKey,
     generation: i64,
     tombstone: &Tombstone,
+    trashed: Option<&str>,
 ) -> rusqlite::Result<()> {
     // What the provider leaves out keeps its last known value: a tombstone can still say what
     // was deleted, and where. What was the root stays one, whatever facets come with it.
     transaction
         .prepare_cached(
             "INSERT INTO remote_item (drive_key, item_id, parent_id, name, kind, state, \
-             seen_generation, was_root) VALUES (?1, ?2, \
+             seen_generation, was_root, trashed, was_trashed) VALUES (?1, ?2, \
                      coalesce((SELECT item_id FROM remote_item \
                                 WHERE drive_key = ?1 AND item_id = ?3), ?3), \
-                     ?4, ?5, 'deleted', ?6, ?5 IS 'root') \
+                     ?4, ?5, 'deleted', ?6, ?5 IS 'root', ?7, ?7 IS NOT NULL) \
              ON CONFLICT (drive_key, item_id) DO UPDATE SET \
              parent_id = coalesce(excluded.parent_id, parent_id), \
+             also_in = CASE WHEN coalesce(excluded.parent_id, parent_id) = parent_id \
+                       THEN also_in END, \
              name = coalesce(excluded.name, name), \
              kind = CASE WHEN kind = 'root' THEN kind \
                     ELSE coalesce(excluded.kind, kind) END, \
              was_root = max(was_root, excluded.was_root), \
              before = CASE WHEN state = 'present' THEN coalesce(before, 'present') \
                       ELSE before END, \
+             trashed = excluded.trashed, \
+             was_trashed = max(was_trashed, excluded.was_trashed), \
+             own_trash = CASE WHEN excluded.trashed IS NOT NULL THEN own_trash \
+                         ELSE nullif(own_trash, 'done') END, \
              state = 'deleted', seen_generation = excluded.seen_generation",
         )
         .and_then(|mut statement| {
@@ -441,6 +513,7 @@ fn write_deleted(
                 tombstone.name.as_deref(),
                 tombstone.kind.map(ItemKind::as_sql),
                 generation,
+                trashed,
             ))
         })
         .map(drop)
@@ -466,7 +539,7 @@ fn is_listed(
 
 /// Gives what arrived before its folder `id` the folder's own spelling of the id, which is the one
 /// kept from here on: an id is written one way everywhere in the database.
-fn respell_children(
+pub(crate) fn respell_children(
     transaction: &Transaction<'_>,
     drive: DriveKey,
     id: &ItemId,
@@ -551,8 +624,11 @@ fn write_item(
                 .map_err(|error| item_error(path, error))?;
             applied.unusable += 1;
         }
-        DeltaItem::Deleted(tombstone) => {
-            write_deleted(transaction, drive, row.generation, tombstone)
+        DeltaItem::Deleted(tombstone)
+        | DeltaItem::Trashed {
+            item: tombstone, ..
+        } => {
+            write_deleted(transaction, drive, row.generation, tombstone, trashed(item))
                 .map_err(|error| item_error(path, error))?;
             applied.deleted += 1;
         }
@@ -613,9 +689,12 @@ fn conclude(
     let changes = row.delta_link.is_some();
     let relist = changes && transaction.query_row(FOLDER_CAME_BACK, [drive.0], |row| row.get(0))?;
     let doubted = !changes || transaction.query_row(FOLDER_IS_NEW, [drive.0], |row| row.get(0))?;
+    // First, so that an item that is in another folder too does not go with the one it was shown in.
+    show_in_reach(transaction, drive)?;
     applied.went_with_folder = run(GO_WITH_FOLDER)?;
     if !changes {
         applied.missing = run(MISS)?;
+        show_in_reach(transaction, drive)?;
     }
     transaction.execute(FORGET_BEFORE, [drive.0])?;
     mark_held(transaction, drive)?;
@@ -1001,6 +1080,10 @@ mod tests {
                 &["INDEX remote_item_turned (drive_key=? AND before=? AND state=?)"],
             ),
             (
+                crate::written::HOLDS_UNANSWERED,
+                &["INDEX remote_item_gone_children (drive_key=? AND parent_id=?"],
+            ),
+            (
                 HOLD_ABOVE_PRESENT,
                 &["COVERING INDEX remote_item_children (drive_key=?", by_id],
             ),
@@ -1017,6 +1100,22 @@ mod tests {
             (
                 PRESENT_ROOT,
                 &["USING INDEX remote_item_one_root (drive_key=?)"],
+            ),
+            (
+                crate::shown::SEVERAL,
+                &["USING INDEX remote_item_several (drive_key=?)"],
+            ),
+            (
+                crate::trash::OWN,
+                &["USING INDEX remote_item_own_trash (drive_key=? AND own_trash=?)"],
+            ),
+            (
+                crate::trash::TOOK_ALONG,
+                &[
+                    "SEARCH top USING INDEX remote_item_own_trash (drive_key=? AND own_trash=?)",
+                    "SEARCH child USING COVERING INDEX remote_item_gone_children (drive_key=? AND parent_id=?",
+                    by_id,
+                ],
             ),
         ] {
             let plan = plan_of(sql);

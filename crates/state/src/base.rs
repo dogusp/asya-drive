@@ -12,14 +12,15 @@ use std::{
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, TransactionBehavior};
 
 use crate::{
+    conflicts,
     error::{Error, from_sqlite, is_constraint},
     ids::ItemId,
     steps::step,
-    store::{DriveKey, Store, now_secs},
+    store::{DriveKey, Reader, Store, now_secs},
 };
 
 /// The longest sync root path kept, in bytes: Linux's `PATH_MAX`.
-const MAX_PATH: usize = 4096;
+pub(crate) const MAX_PATH: usize = 4096;
 
 /// A point in time as the file system gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -43,7 +44,7 @@ pub struct LocalIdentity {
 
 /// A sync root in a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RootKey(i64);
+pub struct RootKey(pub(crate) i64);
 
 /// What a sync root is known by besides its folder's identity (ARCHITECTURE §6, "The root is known
 /// by its identity and a marker").
@@ -75,6 +76,8 @@ pub struct SyncRoot {
     pub mark: RootMark,
     /// When it was bound, seconds since 1970.
     pub created_at: i64,
+    /// Whether what is missing here may count as deleted by the user ([`Store::set_two_way`]).
+    pub two_way: bool,
 }
 
 /// One of the two sides.
@@ -167,6 +170,10 @@ pub struct BaseItem {
     /// from [`hash`](Self::hash) and [`size`](Self::size). The local file is only ever compared
     /// with these two, the remote file only with the others.
     pub local_hash: Option<String>,
+    /// The provider changed the file itself when it took it in (`SharePoint` writes into Office files):
+    /// what is here was sent from here and is the older form of what the provider has, not something
+    /// it serves otherwise. An edit of it is a newer version of that.
+    pub altered: bool,
     /// A name given for a moment, when a plan was cut short in the middle of a swap.
     pub interim: Option<Interim>,
     /// The side Asya Drive itself began to delete it on, written down before it does: after a crash
@@ -194,6 +201,8 @@ pub struct BaseFacts {
     pub local: LocalState,
     /// The hash of the content here. `None` keeps the one recorded before.
     pub local_hash: Option<String>,
+    /// [`BaseItem::altered`].
+    pub altered: bool,
 }
 
 /// What a step of a plan changes in the base ([`Store::update_base`]).
@@ -227,19 +236,19 @@ pub struct Deleted {
     pub at: i64,
 }
 
-fn bits(value: u64) -> i64 {
+pub(crate) fn bits(value: u64) -> i64 {
     i64::from_ne_bytes(value.to_ne_bytes())
 }
 
-fn unbits(value: i64) -> u64 {
+pub(crate) fn unbits(value: i64) -> u64 {
     u64::from_ne_bytes(value.to_ne_bytes())
 }
 
-fn bad(column: usize, what: &'static str) -> rusqlite::Error {
+pub(crate) fn bad(column: usize, what: &'static str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Integer, what.into())
 }
 
-fn fs_id_from(column: usize, bytes: &[u8]) -> rusqlite::Result<u64> {
+pub(crate) fn fs_id_from(column: usize, bytes: &[u8]) -> rusqlite::Result<u64> {
     <[u8; 8]>::try_from(bytes)
         .map(u64::from_be_bytes)
         .map_err(|_| bad(column, "a file system id that is not 8 bytes"))
@@ -253,7 +262,7 @@ fn timestamp(column: usize, sec: i64, nsec: i64) -> rusqlite::Result<Timestamp> 
     Ok(Timestamp { sec, nsec })
 }
 
-fn birth(
+pub(crate) fn birth(
     column: usize,
     sec: Option<i64>,
     nsec: Option<i64>,
@@ -265,7 +274,7 @@ fn birth(
     }
 }
 
-fn check_timestamp(timestamp: Timestamp) -> Result<(), Error> {
+pub(crate) fn check_timestamp(timestamp: Timestamp) -> Result<(), Error> {
     if timestamp.nsec < 1_000_000_000 {
         Ok(())
     } else {
@@ -277,7 +286,7 @@ fn sql_round(round: u64) -> Result<i64, Error> {
     i64::try_from(round).map_err(|_| Error::InvalidBase("a round out of range".to_owned()))
 }
 
-const ROOT_COLUMNS: &str = "root_key, drive_key, remote_folder_id, local_path, fs_id, inode, birth_sec, birth_nsec, created_at, marker_id, disk_uuid, round";
+const ROOT_COLUMNS: &str = "root_key, drive_key, remote_folder_id, local_path, fs_id, inode, birth_sec, birth_nsec, created_at, marker_id, disk_uuid, round, two_way";
 
 fn root_from_row(row: &Row<'_>) -> rusqlite::Result<SyncRoot> {
     let path: Vec<u8> = row.get(3)?;
@@ -299,13 +308,14 @@ fn root_from_row(row: &Row<'_>) -> rusqlite::Result<SyncRoot> {
             round: u64::try_from(row.get::<_, i64>(11)?)
                 .map_err(|_| bad(11, "a negative round"))?,
         },
+        two_way: row.get(12)?,
     })
 }
 
 const BASE_COLUMNS: &str = "item_id, parent_id, name, kind, size, content_hash, etag, ctag, \
      modified_ms, local_fs_id, local_inode, local_birth_sec, local_birth_nsec, local_size, \
      local_mtime_sec, local_mtime_nsec, local_hash, interim_side, interim_name, removing, \
-     interim_fs_id, interim_inode, interim_birth_sec, interim_birth_nsec";
+     interim_fs_id, interim_inode, interim_birth_sec, interim_birth_nsec, altered";
 
 fn base_from_row(row: &Row<'_>) -> rusqlite::Result<BaseItem> {
     let kind: String = row.get(3)?;
@@ -358,6 +368,7 @@ fn base_from_row(row: &Row<'_>) -> rusqlite::Result<BaseItem> {
             _ => return Err(bad(17, "half a name given for a moment")),
         },
         removing: Side::from_sql(19, row.get(19)?)?,
+        altered: row.get(24)?,
     })
 }
 
@@ -367,6 +378,9 @@ const KEPT_SECONDS: i64 = 30 * 24 * 60 * 60;
 
 /// How many counts of deletions are kept at least for a root and a side, however old they look.
 const KEPT_COUNTS: i64 = 1_000;
+
+/// The most bytes of an upload's session that are kept.
+const MAX_SESSION: usize = 64 * 1024;
 
 /// Whether `?2` is in itself, however far up. `UNION` ends the walk.
 pub(crate) const IN_ITSELF: &str = "\
@@ -396,10 +410,10 @@ const INSERT: &str = "\
            content_hash, etag, ctag, modified_ms, local_fs_id, local_inode, local_birth_sec, \
            local_birth_nsec, local_size, local_mtime_sec, local_mtime_nsec, local_hash, \
            interim_side, interim_name, removing, interim_fs_id, interim_inode, \
-           interim_birth_sec, interim_birth_nsec) \
+           interim_birth_sec, interim_birth_nsec, altered) \
     VALUES (?1, coalesce((SELECT item_id FROM known WHERE item_id = ?2), ?2), \
            coalesce((SELECT item_id FROM known WHERE item_id = ?3), ?3), ?4, ?5, ?6, ?7, ?8, ?9, \
-           ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)";
+           ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)";
 
 /// A write to `sync_root` that broke one of its rules met another root.
 fn taken(path: &Path, error: rusqlite::Error) -> Error {
@@ -426,6 +440,13 @@ fn delete(conn: &Connection, root: RootKey, id: &ItemId) -> rusqlite::Result<boo
     conn.prepare_cached("DELETE FROM base_item WHERE root_key = ?1 AND item_id = ?2")?
         .execute((root.0, id))
         .map(|removed| removed > 0)
+}
+
+/// [`Store::forget_upload`] on `conn`.
+pub(crate) fn end_upload(conn: &Connection, root: RootKey, upload: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached("DELETE FROM upload_session WHERE root_key = ?1 AND upload = ?2")?
+        .execute((root.0, upload))
+        .map(|_| ())
 }
 
 /// Removes `id`; whether it was a file.
@@ -460,6 +481,27 @@ fn count(conn: &Connection, root: RootKey, deleted: Deleted, files: i64) -> rusq
     Ok(())
 }
 
+pub(crate) fn roots_of(conn: &Connection, drive: DriveKey) -> rusqlite::Result<Vec<SyncRoot>> {
+    conn.prepare_cached(&format!(
+        "SELECT {ROOT_COLUMNS} FROM sync_root WHERE drive_key = ?1 ORDER BY root_key"
+    ))?
+    .query_map([drive.0], root_from_row)?
+    .collect()
+}
+
+fn children_of(
+    conn: &Connection,
+    root: RootKey,
+    parent: &ItemId,
+) -> rusqlite::Result<Vec<BaseItem>> {
+    conn.prepare_cached(&format!(
+        "SELECT {BASE_COLUMNS} FROM base_item WHERE root_key = ?1 AND parent_id = ?2 \
+         ORDER BY name, item_id"
+    ))?
+    .query_map((root.0, parent), base_from_row)?
+    .collect()
+}
+
 fn select(conn: &Connection, root: RootKey, id: &ItemId) -> rusqlite::Result<Option<BaseItem>> {
     conn.prepare_cached(&format!(
         "SELECT {BASE_COLUMNS} FROM base_item WHERE root_key = ?1 AND item_id = ?2"
@@ -485,6 +527,7 @@ fn updated(id: &ItemId, before: Option<BaseItem>, update: &BaseUpdate) -> Option
             modified_ms: None,
             local: facts.local,
             local_hash: None,
+            altered: false,
             interim: None,
             removing: None,
         },
@@ -507,9 +550,70 @@ fn updated(id: &ItemId, before: Option<BaseItem>, update: &BaseUpdate) -> Option
         if facts.local_hash.is_some() || facts.kind == BaseKind::Folder {
             item.local_hash.clone_from(&facts.local_hash);
         }
+        item.altered = facts.altered;
         item.removing = None;
     }
     Some(item)
+}
+
+/// [`Store::update_base`] in a transaction.
+pub(crate) fn change_base(
+    transaction: &Transaction<'_>,
+    path: &Path,
+    root: RootKey,
+    update: &BaseUpdate,
+) -> Result<(), Error> {
+    let fail = |error| from_sqlite(path, error);
+    if let Some(forget) = &update.forget {
+        delete(transaction, root, forget).map_err(fail)?;
+    }
+    let mut files = 0;
+    for id in &update.remove {
+        files += i64::from(remove(transaction, root, id).map_err(fail)?);
+    }
+    step("record a step: what is gone")?;
+    if let Some(deleted) = update.deleted
+        && files > 0
+    {
+        count(transaction, root, deleted, files).map_err(fail)?;
+        step("record a step: how much was deleted")?;
+    }
+    if update.replaces.is_none() && update.place.is_none() && update.facts.is_none() {
+        return Ok(());
+    }
+    let Some(id) = &update.id else {
+        return Err(Error::InvalidBase(
+            "a step without its item's id".to_owned(),
+        ));
+    };
+    let mut before = None;
+    for known in update.replaces.iter().chain([id]) {
+        if before.is_none() {
+            before = select(transaction, root, known).map_err(fail)?;
+        }
+    }
+    if let Some(old) = &update.replaces {
+        for known in [old, id] {
+            delete(transaction, root, known).map_err(fail)?;
+        }
+        transaction
+            .prepare_cached(MOVE_CHILDREN)
+            .and_then(|mut statement| statement.execute((root.0, old, id)))
+            .map_err(fail)?;
+        conflicts::renamed(transaction, root, old, id).map_err(fail)?;
+    }
+    step("record a step: the other id")?;
+    if let Some(item) = updated(id, before, update) {
+        insert(transaction, path, root, &item)?;
+    }
+    if let Some(facts) = update
+        .facts
+        .as_ref()
+        .filter(|facts| facts.kind == BaseKind::File)
+    {
+        conflicts::uploaded(transaction, root, id, facts).map_err(fail)?;
+    }
+    step("record a step: the item")
 }
 
 fn insert(conn: &Connection, path: &Path, root: RootKey, item: &BaseItem) -> Result<(), Error> {
@@ -569,6 +673,7 @@ fn insert(conn: &Connection, path: &Path, root: RootKey, item: &BaseItem) -> Res
                 given.map(|identity| bits(identity.inode)),
                 given_birth.map(|birth| birth.sec),
                 given_birth.map(|birth| birth.nsec),
+                item.altered,
             ])
         })
         .map_err(|error| from_sqlite(path, error))?;
@@ -698,12 +803,7 @@ impl Store {
     ///
     /// [`Error::Unavailable`], [`Error::Corrupt`].
     pub fn sync_roots(&self, drive: DriveKey) -> Result<Vec<SyncRoot>, Error> {
-        self.conn
-            .prepare(&format!(
-                "SELECT {ROOT_COLUMNS} FROM sync_root WHERE drive_key = ?1 ORDER BY root_key"
-            ))
-            .and_then(|mut statement| statement.query_map([drive.0], root_from_row)?.collect())
-            .map_err(|error| from_sqlite(&self.path, error))
+        roots_of(&self.conn, drive).map_err(|error| from_sqlite(&self.path, error))
     }
 
     /// Records `item` whole as synced under `root`, replacing what was recorded for its id. A step
@@ -734,49 +834,7 @@ impl Store {
     /// for something to record without the item's id; [`Error::Unavailable`], [`Error::Corrupt`].
     pub fn update_base(&mut self, root: RootKey, update: &BaseUpdate) -> Result<(), Error> {
         self.with_root(root, |transaction, path| {
-            let fail = |error| from_sqlite(path, error);
-            if let Some(forget) = &update.forget {
-                delete(transaction, root, forget).map_err(fail)?;
-            }
-            let mut files = 0;
-            for id in &update.remove {
-                files += i64::from(remove(transaction, root, id).map_err(fail)?);
-            }
-            step("record a step: what is gone")?;
-            if let Some(deleted) = update.deleted
-                && files > 0
-            {
-                count(transaction, root, deleted, files).map_err(fail)?;
-                step("record a step: how much was deleted")?;
-            }
-            if update.replaces.is_none() && update.place.is_none() && update.facts.is_none() {
-                return Ok(());
-            }
-            let Some(id) = &update.id else {
-                return Err(Error::InvalidBase(
-                    "a step without its item's id".to_owned(),
-                ));
-            };
-            let mut before = None;
-            for known in update.replaces.iter().chain([id]) {
-                if before.is_none() {
-                    before = select(transaction, root, known).map_err(fail)?;
-                }
-            }
-            if let Some(old) = &update.replaces {
-                for known in [old, id] {
-                    delete(transaction, root, known).map_err(fail)?;
-                }
-                transaction
-                    .prepare_cached(MOVE_CHILDREN)
-                    .and_then(|mut statement| statement.execute((root.0, old, id)))
-                    .map_err(fail)?;
-            }
-            step("record a step: the other id")?;
-            if let Some(item) = updated(id, before, update) {
-                insert(transaction, path, root, &item)?;
-            }
-            step("record a step: the item")
+            change_base(transaction, path, root, update)
         })
     }
 
@@ -887,7 +945,7 @@ impl Store {
     /// Binds `root` again, to the drive folder `remote_folder` and to another folder at its path,
     /// which is `identity` and marked `mark`, and empties its base: nothing that was synced before
     /// says anything about that folder, so nothing in it can look deleted. What other roots have,
-    /// and what is known of the drive, stays.
+    /// and what is known of the drive, stays; so do the conflicts, but not what was to be done to them.
     ///
     /// # Errors
     ///
@@ -909,6 +967,11 @@ impl Store {
             transaction
                 .execute("DELETE FROM base_item WHERE root_key = ?1", [root.0])
                 .map_err(|error| from_sqlite(path, error))?;
+            // What was being uploaded was the other folder's.
+            transaction
+                .execute("DELETE FROM upload_session WHERE root_key = ?1", [root.0])
+                .map_err(|error| from_sqlite(path, error))?;
+            conflicts::rebound(transaction, root).map_err(|error| from_sqlite(path, error))?;
             step("bind a root again")?;
             transaction
                 .execute(
@@ -935,6 +998,135 @@ impl Store {
         })
     }
 
+    /// Whether what is missing in `root`'s folder counts as deleted by the user from here on. While
+    /// only downloads run it does not: a file the user removed then was to come again, so the
+    /// caller has the base forget what is missing before it says `true`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRoot`], [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn set_two_way(&mut self, root: RootKey, two_way: bool) -> Result<(), Error> {
+        self.with_root(root, |transaction, path| {
+            transaction
+                .execute(
+                    "UPDATE sync_root SET two_way = ?2 WHERE root_key = ?1",
+                    (root.0, two_way),
+                )
+                .map(|_| ())
+                .map_err(|error| from_sqlite(path, error))
+        })
+    }
+
+    /// The user moved `root`'s folder to `local_path`: the binding takes the path, and the base
+    /// stays. The caller has opened the folder there and found the marker and the identity to be the
+    /// recorded ones; a copy of the folder, or one moved to another disk, has another identity and
+    /// is bound again instead ([`rebind_root`](Self::rebind_root)).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidBase`] for a path that is not absolute or too long, and when `identity` is
+    /// not the recorded one; [`Error::RootTaken`] when the path is another root's;
+    /// [`Error::UnknownRoot`], [`Error::Unavailable`], [`Error::Corrupt`]. Nothing is changed then.
+    pub fn move_root(
+        &mut self,
+        root: RootKey,
+        local_path: &Path,
+        identity: &LocalIdentity,
+    ) -> Result<(), Error> {
+        let bytes = local_path.as_os_str().as_bytes();
+        if !local_path.is_absolute() || bytes.len() > MAX_PATH {
+            return Err(Error::InvalidBase(
+                "a sync root's path must be absolute and at most 4096 bytes".to_owned(),
+            ));
+        }
+        self.with_root(root, |transaction, path| {
+            let known = transaction
+                .query_row(
+                    &format!("SELECT {ROOT_COLUMNS} FROM sync_root WHERE root_key = ?1"),
+                    [root.0],
+                    root_from_row,
+                )
+                .map_err(|error| from_sqlite(path, error))?;
+            if known.identity != *identity {
+                return Err(Error::InvalidBase(
+                    "the folder is not the one that was bound".to_owned(),
+                ));
+            }
+            transaction
+                .execute(
+                    "UPDATE sync_root SET local_path = ?2 WHERE root_key = ?1",
+                    (root.0, bytes),
+                )
+                .map(|_| ())
+                .map_err(|error| taken(path, error))
+        })
+    }
+
+    /// Keeps `session`, what is needed after a restart to go on with an upload, or to find out what became
+    /// of it or of a folder that was asked for, as `upload`, in place of what was kept so before. It can
+    /// hold a secret (an address that anybody can write the file with), so it is in no log and no error.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidBase`] for a name that is not 1 to 512 bytes of visible ASCII, or a session of
+    /// more than 64 KiB or none; [`Error::UnknownRoot`], [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn keep_upload(&mut self, root: RootKey, upload: &str, session: &str) -> Result<(), Error> {
+        let is_name =
+            (1..=512).contains(&upload.len()) && upload.bytes().all(|byte| byte.is_ascii_graphic());
+        if !is_name || !(1..=MAX_SESSION).contains(&session.len()) || session.contains('\0') {
+            return Err(Error::InvalidBase(
+                "an upload that cannot be kept".to_owned(),
+            ));
+        }
+        self.with_root(root, |transaction, path| {
+            transaction
+                .prepare_cached(
+                    "INSERT INTO upload_session (root_key, upload, session) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (root_key, upload) DO UPDATE SET session = excluded.session",
+                )
+                .and_then(|mut statement| statement.execute((root.0, upload, session)))
+                .map(|_| ())
+                .map_err(|error| from_sqlite(path, error))
+        })
+    }
+
+    /// What [`keep_upload`](Self::keep_upload) kept as `upload`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn upload(&self, root: RootKey, upload: &str) -> Result<Option<String>, Error> {
+        self.conn
+            .query_row(
+                "SELECT session FROM upload_session WHERE root_key = ?1 AND upload = ?2",
+                (root.0, upload),
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| from_sqlite(&self.path, error))
+    }
+
+    /// The names of the uploads kept for `root`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn uploads(&self, root: RootKey) -> Result<Vec<String>, Error> {
+        self.conn
+            .prepare_cached("SELECT upload FROM upload_session WHERE root_key = ?1 ORDER BY upload")
+            .and_then(|mut statement| statement.query_map([root.0], |row| row.get(0))?.collect())
+            .map_err(|error| from_sqlite(&self.path, error))
+    }
+
+    /// Forgets the upload kept as `upload`, when there is one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn forget_upload(&mut self, root: RootKey, upload: &str) -> Result<(), Error> {
+        end_upload(&self.conn, root, upload).map_err(|error| from_sqlite(&self.path, error))
+    }
+
     /// How many files Asya Drive deleted on `side` since `since` (seconds since 1970), without those
     /// before the last [`clear_deletions`](Self::clear_deletions). What a clock that was put back
     /// since then leaves in the future counts too; one that was put forward looks like time that
@@ -957,21 +1149,24 @@ impl Store {
             .map_err(|error| from_sqlite(&self.path, error))
     }
 
-    /// Begins to count the deletions of `root` anew, on both sides: the user was asked, and has
-    /// answered.
+    /// Begins to count the deletions of `root` on `side` anew: the user was asked about them, has
+    /// answered, and that was carried out.
     ///
     /// # Errors
     ///
     /// [`Error::Unavailable`], [`Error::Corrupt`].
-    pub fn clear_deletions(&mut self, root: RootKey) -> Result<(), Error> {
+    pub fn clear_deletions(&mut self, root: RootKey, side: Side) -> Result<(), Error> {
         self.conn
-            .execute("DELETE FROM recent_deletion WHERE root_key = ?1", [root.0])
+            .execute(
+                "DELETE FROM recent_deletion WHERE root_key = ?1 AND side = ?2",
+                (root.0, side.as_sql()),
+            )
             .map(|_| ())
             .map_err(|error| from_sqlite(&self.path, error))
     }
 
     /// Runs `write` in one transaction, for a root that is there.
-    fn with_root<T>(
+    pub(crate) fn with_root<T>(
         &mut self,
         root: RootKey,
         write: impl FnOnce(&Transaction<'_>, &Path) -> Result<T, Error>,
@@ -1019,16 +1214,21 @@ impl Store {
     ///
     /// [`Error::Unavailable`], [`Error::Corrupt`].
     pub fn base_children(&self, root: RootKey, parent: &ItemId) -> Result<Vec<BaseItem>, Error> {
+        children_of(&self.conn, root, parent).map_err(|error| from_sqlite(&self.path, error))
+    }
+
+    /// Everything the base has under `root`, by id: also what is in a folder that neither the base
+    /// nor the drive's tree knows any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn base_items(&self, root: RootKey) -> Result<Vec<BaseItem>, Error> {
         self.conn
             .prepare_cached(&format!(
-                "SELECT {BASE_COLUMNS} FROM base_item WHERE root_key = ?1 AND parent_id = ?2 \
-                 ORDER BY name, item_id"
+                "SELECT {BASE_COLUMNS} FROM base_item WHERE root_key = ?1 ORDER BY item_id"
             ))
-            .and_then(|mut statement| {
-                statement
-                    .query_map((root.0, parent), base_from_row)?
-                    .collect()
-            })
+            .and_then(|mut statement| statement.query_map([root.0], base_from_row)?.collect())
             .map_err(|error| from_sqlite(&self.path, error))
     }
 
@@ -1063,6 +1263,35 @@ impl Store {
             .into_iter()
             .filter(|item| item.local.identity.birth == identity.birth)
             .collect())
+    }
+}
+
+impl Reader {
+    /// As [`Store::sync_roots`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn sync_roots(&self, drive: DriveKey) -> Result<Vec<SyncRoot>, Error> {
+        roots_of(&self.conn, drive).map_err(|error| from_sqlite(&self.path, error))
+    }
+
+    /// As [`Store::base_item`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn base_item(&self, root: RootKey, id: &ItemId) -> Result<Option<BaseItem>, Error> {
+        select(&self.conn, root, id).map_err(|error| from_sqlite(&self.path, error))
+    }
+
+    /// As [`Store::base_children`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn base_children(&self, root: RootKey, parent: &ItemId) -> Result<Vec<BaseItem>, Error> {
+        children_of(&self.conn, root, parent).map_err(|error| from_sqlite(&self.path, error))
     }
 }
 
@@ -1124,6 +1353,7 @@ mod tests {
                 },
             },
             local_hash: Some("hash".to_owned()),
+            altered: false,
             interim: None,
             removing: None,
         }
@@ -1248,12 +1478,25 @@ mod tests {
             store
                 .base_by_identity(root, &identity(10, Some(200)))
                 .unwrap(),
-            [c]
+            std::slice::from_ref(&c)
         );
         assert_eq!(
             store.base_by_identity(root, &identity(10, None)).unwrap(),
             Vec::<BaseItem>::new()
         );
+        // One in a folder nobody knows any more is one of them all.
+        let mut lost = item("lost", 11, None);
+        lost.parent = id("nobody");
+        store.record_base(root, &lost).unwrap();
+        assert_eq!(
+            store.base_items(root).unwrap(),
+            [a.clone(), b.clone(), c.clone(), lost]
+        );
+        assert_eq!(
+            store.base_items(RootKey(99)).unwrap(),
+            [] as [crate::base::BaseItem; 0]
+        );
+        assert!(store.forget_base(root, &id("lost")).unwrap());
         // Recorded again: replaced, not doubled.
         let mut renamed = a.clone();
         renamed.name = "a2".to_owned();
@@ -1275,6 +1518,12 @@ mod tests {
         let mut otherwise = a.clone();
         otherwise.size = Some(20);
         otherwise.local_hash = Some("served".to_owned());
+        store.record_base(root, &otherwise).unwrap();
+        assert_eq!(
+            store.base_item(root, &id("a")).unwrap(),
+            Some(otherwise.clone())
+        );
+        otherwise.altered = true;
         store.record_base(root, &otherwise).unwrap();
         assert_eq!(store.base_item(root, &id("a")).unwrap(), Some(otherwise));
         // In the middle of a swap, and of a deletion.
