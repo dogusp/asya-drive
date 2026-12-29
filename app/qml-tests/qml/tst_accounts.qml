@@ -42,7 +42,7 @@ TestCase {
         const name = focusItem ? focusItem.objectName || String(focusItem).split("(")[0] : "nothing"
         const at = app?.contentItem.children.length && work() ? work().place + (work().dialogOpen ? " dialog" : "")
                                                                 : ""
-        trail = trail.concat([name + " (" + at + (app?.active ? "" : ", not active") + ")"]).slice(-10)
+        trail = trail.concat([name + " (" + at + (app?.active ? "" : ", not active") + ")"]).slice(-20)
     }
 
     function init() {

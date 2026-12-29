@@ -24,6 +24,30 @@ T.Dialog {
     // Enter, where the control with the focus does nothing with it.
     signal accepting()
 
+    // The control that had the focus as it opened, and gets it back. Qt does the same, but before 6.12 only
+    // within the control's own page, which has lost the focus as a whole: the keyboard was nowhere then.
+    property Item returnTo: null
+
+    onAboutToShow: {
+        // Opened again while it still fades out, it knows it already.
+        if (!returnTo)
+            returnTo = parent.Window.activeFocusItem
+    }
+    onClosed: {
+        const to = returnTo
+        returnTo = null
+        if (!to?.visible || !to.enabled)
+            return
+        // Whoever has it by now keeps it, unless that only holds the control, as the window does.
+        const now = to.Window.activeFocusItem
+        for (let item = to.parent; item; item = item.parent) {
+            if (!now || item === now) {
+                to.forceActiveFocus(Qt.OtherFocusReason)
+                return
+            }
+        }
+    }
+
     // Scrolls to `item` of the body, which has just appeared.
     function bringIntoView(item) {
         scroller.reveal(item, item)
