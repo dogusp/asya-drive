@@ -11,10 +11,13 @@ use asya_drive_state::{
 };
 use asya_drive_sync::{
     Base, BaseItem, Binding, Existence, Kind, Lately, NameRules, RemoteId, RemoteItem, RemoteKind,
-    RemoteTree,
+    RemoteRef, RemoteTree, Step,
 };
 
-use crate::{convert, issues::Group};
+use crate::{
+    convert,
+    issues::{Group, NameReason},
+};
 
 /// How many rows are read at a time.
 const PAGE: usize = 1000;
@@ -37,8 +40,91 @@ pub(crate) struct There {
     pub(crate) root: ItemId,
     pub(crate) resync: Option<ResyncKind>,
     pub(crate) odd: Vec<Odd>,
+    /// The folders the user chose not to sync.
+    pub(crate) excluded: Vec<ItemId>,
+    /// Those that were and are chosen again, each with the tree's revision of that, until what was
+    /// missing in them is seen to (`Worker::spare_left_out`).
+    pub(crate) returned: Vec<(ItemId, u64)>,
     /// The folder and the name of each of the drive's folders.
-    pub(crate) folders: HashMap<RemoteId, (Option<RemoteId>, String)>,
+    pub(crate) folders: Folders,
+    /// How many items have each name of a folder, where several can.
+    twins: HashMap<(RemoteId, String), Twins>,
+    /// The files the drive lists without a hash, each with its folder.
+    hashless: Vec<(RemoteId, RemoteId)>,
+}
+
+/// The folder and the name of each of the drive's folders but the top one.
+type Folders = HashMap<RemoteId, (Option<RemoteId>, String)>;
+
+/// Those of one name in one folder.
+#[derive(Debug, Default, Clone, Copy)]
+struct Twins {
+    documents: usize,
+    others: usize,
+}
+
+impl There {
+    /// Whether the drive has the folder `id` in one the user chose not to sync, or as one.
+    pub(crate) fn is_left_out(&self, id: &RemoteId) -> bool {
+        let mut at = id;
+        // Were the folders a loop, this ends all the same.
+        for _ in 0..=self.folders.len() {
+            if self.excluded.iter().any(|out| out.as_str() == at.as_str()) {
+                return true;
+            }
+            match self.folders.get(at) {
+                Some((Some(above), _)) => at = above,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The files that are to leave this computer with their folder and have no hash there yet.
+    pub(crate) fn lacking_hashes(&self) -> impl Iterator<Item = &RemoteId> {
+        self.hashless
+            .iter()
+            .filter(|(id, folder)| self.is_left_out(folder) && self.based(id).is_some())
+            .map(|(id, _)| id)
+    }
+
+    /// The item of the base with this id.
+    pub(crate) fn based(&self, id: &RemoteId) -> Option<&BaseItem> {
+        let items = self.base.items();
+        let found = items.binary_search_by(|item| item.id.cmp(id));
+        found.ok().map(|found| &items[found])
+    }
+
+    /// The folder that leaves this computer when the base loses what `step` takes from it, because the
+    /// user no longer syncs it, or somebody moved it into such a folder on the drive: the outermost.
+    pub(crate) fn leaves_with(&self, step: &Step) -> Option<&BaseItem> {
+        let ids = step.base.forget.iter().chain(&step.base.remove);
+        ids.filter_map(|id| self.based(id)).find(|item| {
+            item.kind == Kind::Folder
+                && self.is_left_out(&item.id)
+                && !self.is_left_out(&item.parent)
+        })
+    }
+
+    /// What is wrong with the name of `item`, which the planner says is another's too (`is_shared`), or
+    /// none that is possible here.
+    pub(crate) fn name_reason(&self, item: RemoteRef, is_shared: bool) -> Option<NameReason> {
+        let item = self.tree.get(item);
+        if is_shared {
+            let twins = self
+                .twins
+                .get(&(item.parent.clone()?, item.name.clone()))
+                .copied()?;
+            let count = twins.documents + twins.others;
+            return (count > 1).then_some(NameReason::SameName {
+                count,
+                with_document: twins.documents > 0 && twins.others > 0,
+            });
+        }
+        // Of a document its own name may be the matter, which the page's has with a suffix.
+        let own = item.name.rsplit_once('.').filter(|_| item.link);
+        NameReason::of(&item.name).or_else(|| NameReason::of(own?.0))
+    }
 }
 
 /// Why there is nothing to plan with.
@@ -46,6 +132,8 @@ pub(crate) struct There {
 pub(crate) enum NotNow {
     /// The change feed has to go on first.
     Feed,
+    /// The drive with this name says of no folder that it is the top one.
+    NoTop(&'static str),
     Database(String),
 }
 
@@ -61,17 +149,38 @@ impl From<Error> for NotNow {
 /// How far back the safety limits count, in seconds (`asya_drive_sync::Lately`).
 const LATELY: i64 = 24 * 60 * 60;
 
-/// Reads them, `now`. `asked` is what the drive said of items its tree has never had.
+/// What the drive is like, as far as it matters here.
+#[derive(Clone, Copy)]
+pub(crate) struct Ways<'a> {
+    /// What the user knows it as.
+    pub(crate) service: &'static str,
+    /// Its rules for names.
+    pub(crate) rules: &'a dyn NameRules,
+    /// [`Drive::hides_lost_access`](crate::Drive::hides_lost_access).
+    pub(crate) hides_lost_access: bool,
+}
+
+/// Reads them, `now`, from a drive with these `ways`. `asked` is what the drive said of items its tree
+/// has never had.
 pub(crate) fn read(
     store: &Store,
     root: &SyncRoot,
-    rules: &dyn NameRules,
+    ways: Ways<'_>,
     asked: &HashMap<String, Existence>,
     now: i64,
 ) -> Result<There, NotNow> {
+    let Ways {
+        service,
+        rules,
+        hides_lost_access,
+    } = ways;
     let mut missing_root = false;
     let there = store.tree(root.drive).settled(|tree| {
         let status = tree.settled_status();
+        // A root is always the drive's top folder, so its id is all that can have changed: the drive
+        // says which folder that is now. Once a folder below the top can be bound this has to refuse
+        // instead: with the top in the place of a folder that is gone, everything here would be
+        // compared with the whole drive (ROADMAP, "Before a folder of the drive can be a root").
         let bound = tree.item(&root.remote_folder)?;
         let top = match bound {
             Some(item)
@@ -85,8 +194,12 @@ pub(crate) fn read(
             missing_root = true;
             return Err(Error::NotSettled);
         };
-        let (items, known) = remote_items(tree, &top.id)?;
-        let base = base_items(store, root, &known)?;
+        let excluded = tree.exclusions()?;
+        let returned = tree.returned()?;
+        let items = remote_items(tree, &top.id, &excluded, hides_lost_access)?;
+        // Also what is in a folder that neither side knows any more.
+        let base = store.base_items(root.key)?;
+        let base: Vec<BaseItem> = base.iter().map(convert::base_item).collect();
         let deleted = |side| {
             let files = store.recent_deletions(root.key, side, now.saturating_sub(LATELY));
             files.map(|files| usize::try_from(files).unwrap_or(usize::MAX))
@@ -95,12 +208,12 @@ pub(crate) fn read(
             local: deleted(Side::Local)?,
             remote: deleted(Side::Remote)?,
         };
-        Ok((status, top.id, items, base, lately))
+        Ok((status, (top.id, excluded, returned), items, base, lately))
     });
     if missing_root {
-        tracing::warn!("the drive has no top folder");
+        return Err(NotNow::NoTop(service));
     }
-    let (status, top, (items, mut odd), base, lately) = there?;
+    let (status, (top, excluded, returned), (items, special), base, lately) = there?;
     let input = |error: asya_drive_sync::InputError| NotNow::Database(error.to_string());
     let base = Base::new(
         Binding {
@@ -112,11 +225,36 @@ pub(crate) fn read(
     .map_err(input)?
     .deleted_lately(lately);
     let items = complete(items, &base, asked);
-    odd.extend(served_otherwise(&base));
-    let folders = items
+    let folders: Folders = items
         .iter()
         .filter(|item| item.kind == RemoteKind::Folder)
         .map(|item| (item.id.clone(), (item.parent.clone(), item.name.clone())))
+        .collect();
+    let above = Above {
+        top: convert::remote_id(&top),
+        folders: &folders,
+        excluded: excluded.iter().map(convert::remote_id).collect(),
+    };
+    let mut odd: Vec<Odd> = special
+        .iter()
+        .filter_map(|item| odd_one(item, &above, &base, service))
+        .collect();
+    odd.extend(served_otherwise(&base));
+    odd.extend(left_out(&items, &base, asked, service));
+    let twins = if rules.names_repeat() {
+        count_twins(&items)
+    } else {
+        HashMap::new()
+    };
+    let hashless = items
+        .iter()
+        .filter(|item| {
+            item.kind == RemoteKind::File
+                && item.hash.is_none()
+                && item.existence == Existence::Present
+                && !item.link
+        })
+        .filter_map(|item| Some((item.id.clone(), item.parent.clone()?)))
         .collect();
     let tree = RemoteTree::new(&convert::remote_id(&top), items, rules).map_err(input)?;
     Ok(There {
@@ -125,46 +263,75 @@ pub(crate) fn read(
         root: top,
         resync: status.resync,
         odd,
+        excluded,
+        returned,
         folders,
+        twins,
+        hashless,
     })
 }
 
-type Items = (Vec<RemoteItem>, Vec<Odd>);
+fn count_twins(items: &[RemoteItem]) -> HashMap<(RemoteId, String), Twins> {
+    let mut all: HashMap<(RemoteId, String), Twins> = HashMap::new();
+    for item in items {
+        if item.existence != Existence::Present {
+            continue;
+        }
+        if let Some(parent) = &item.parent {
+            let twins = all.entry((parent.clone(), item.name.clone())).or_default();
+            if item.link {
+                twins.documents += 1;
+            } else {
+                twins.others += 1;
+            }
+        }
+    }
+    all
+}
 
-/// The drive's items, and every id that can be a folder's.
-fn remote_items(tree: &SettledTree<'_>, top: &ItemId) -> Result<(Items, Vec<ItemId>), Error> {
-    let excluded: HashSet<ItemId> = tree.exclusions()?.into_iter().collect();
-    let (mut items, mut odd, mut folders) = (Vec::new(), Vec::new(), vec![top.clone()]);
+/// The items, and those of them the user may have to know something of.
+type Items = (Vec<RemoteItem>, Vec<asya_drive_state::RemoteItem>);
+
+/// The drive's items.
+fn remote_items(
+    tree: &SettledTree<'_>,
+    top: &ItemId,
+    excluded: &[ItemId],
+    hides_lost_access: bool,
+) -> Result<Items, Error> {
+    // A document's page is worth nothing without the document, whatever became of that.
+    let may_be_lost = |item: &asya_drive_state::RemoteItem| {
+        hides_lost_access && !item.kind.is_some_and(ItemKind::is_page)
+    };
+    let excluded: HashSet<&ItemId> = excluded.iter().collect();
+    let (mut items, mut special) = (Vec::new(), Vec::new());
     let mut after: Option<ItemId> = None;
     loop {
         let page = tree.items(after.as_ref(), PAGE)?;
         let is_last = page.len() < PAGE;
         after = page.last().map(|item| item.id.clone());
         for item in page {
-            if item.kind != Some(ItemKind::File) {
-                folders.push(item.id.clone());
-            }
             if item.id == *top || item.kind == Some(ItemKind::Root) {
                 continue;
             }
             let existence = match (item.state, item.kind) {
-                (ItemState::Present, Some(ItemKind::Unusable(reason))) => {
-                    odd.push(unusable(&item, reason));
+                (ItemState::Present, Some(ItemKind::Unusable(_))) => {
+                    special.push(item.clone());
                     Existence::Waiting
                 }
                 (ItemState::Present, kind) => {
-                    if !matches!(kind, Some(ItemKind::Folder | ItemKind::File)) {
-                        odd.push(Odd {
-                            id: item.id.as_str().to_owned(),
-                            path: item.name.clone().unwrap_or_default().into(),
-                            group: Group::NotSupported,
-                            detail: None,
-                        });
+                    if !matches!(kind, Some(ItemKind::Folder | ItemKind::File))
+                        || !item.also_in.is_empty()
+                    {
+                        special.push(item.clone());
                     }
                     Existence::Present
                 }
                 // What is gone is asked for one by one.
                 _ => match tree.fate(&item.id)? {
+                    Fate::Gone(_) if may_be_lost(&item) && !tree.was_in_trash(&item.id)? => {
+                        Existence::Lost
+                    }
                     Fate::Gone(_) => Existence::Deleted,
                     Fate::Ask(_) => Existence::Unlisted,
                     Fate::Present(_) | Fate::Wait(_) | Fate::Unknown => Existence::Waiting,
@@ -174,50 +341,108 @@ fn remote_items(tree: &SettledTree<'_>, top: &ItemId) -> Result<(Items, Vec<Item
             items.push(convert::remote_item(&item, existence, is_excluded));
         }
         if is_last {
-            return Ok(((items, odd), folders));
+            return Ok((items, special));
         }
     }
 }
 
-fn unusable(item: &asya_drive_state::RemoteItem, reason: UnusableReason) -> Odd {
-    let (group, detail) = match reason {
-        UnusableReason::Name => (
-            Group::RenameThere,
-            "This name cannot be used on this computer.",
-        ),
-        UnusableReason::OtherDrive => (Group::NoPlace, "Its folder is on another drive."),
-        _ => (
-            Group::NoPlace,
-            "OneDrive does not say which folder it is in.",
-        ),
-    };
-    Odd {
-        id: item.id.as_str().to_owned(),
-        path: item.name.clone().unwrap_or_default().into(),
-        group,
-        detail: Some(detail.to_owned()),
-    }
+/// The folders above an item.
+struct Above<'a> {
+    top: RemoteId,
+    folders: &'a Folders,
+    excluded: HashSet<RemoteId>,
 }
 
-/// Everything the base has. There is no list of it all, so it is read folder by folder: from every
-/// id a folder of the drive ever had, for a base item may be in one that is not in the base itself.
-fn base_items(store: &Store, root: &SyncRoot, folders: &[ItemId]) -> Result<Vec<BaseItem>, Error> {
-    let mut items = Vec::new();
-    let mut seen: HashSet<ItemId> = HashSet::new();
-    let mut todo: Vec<ItemId> = folders.to_vec();
-    todo.push(root.remote_folder.clone());
-    while let Some(folder) = todo.pop() {
-        if !seen.insert(folder.clone()) {
-            continue;
+/// Where an item of the drive is.
+enum At {
+    /// There, below the top folder.
+    Synced(PathBuf),
+    /// In a folder the user chose not to sync, or one itself.
+    Excluded,
+    /// Nobody knows; its name alone.
+    Unknown(PathBuf),
+}
+
+impl Above<'_> {
+    fn at(&self, item: &asya_drive_state::RemoteItem) -> At {
+        let name = item.name.as_deref().unwrap_or_default();
+        if self.excluded.contains(&convert::remote_id(&item.id)) {
+            return At::Excluded;
         }
-        for item in store.base_children(root.key, &folder)? {
-            if item.kind == asya_drive_state::BaseKind::Folder {
-                todo.push(item.id.clone());
+        let mut names = vec![name];
+        let mut at = item.parent.as_ref().map(convert::remote_id);
+        // Were the folders a loop, there would be more names than folders.
+        while let Some(id) = at.take()
+            && names.len() <= self.folders.len() + 1
+        {
+            if id == self.top {
+                return At::Synced(names.iter().rev().collect());
             }
-            items.push(convert::base_item(&item));
+            if self.excluded.contains(&id) {
+                return At::Excluded;
+            }
+            let Some((above, name)) = self.folders.get(&id) else {
+                break;
+            };
+            names.push(name);
+            at.clone_from(above);
         }
+        At::Unknown(name.into())
     }
-    Ok(items)
+}
+
+/// What the user has to know of `item`, one that is not a plain file or folder in one folder.
+fn odd_one(
+    item: &asya_drive_state::RemoteItem,
+    above: &Above<'_>,
+    base: &Base,
+    service: &str,
+) -> Option<Odd> {
+    let id = convert::remote_id(&item.id);
+    let (group, detail) = match item.kind {
+        Some(ItemKind::Unusable(UnusableReason::Outside)) => {
+            // Everything others share with the account is outside too, and nobody missed it here.
+            let was_here = base.items().binary_search_by(|one| one.id.cmp(&id)).is_ok();
+            return was_here.then(|| Odd {
+                id: item.id.as_str().to_owned(),
+                path: base_path(base, &id),
+                group: Group::LeftDrive,
+                detail: None,
+            });
+        }
+        Some(ItemKind::Unusable(UnusableReason::Hidden)) => (Group::HiddenContents, None),
+        Some(ItemKind::Unusable(UnusableReason::NotOffered)) => (Group::NotOffered, None),
+        Some(ItemKind::Unusable(UnusableReason::Name)) => (
+            Group::RenameThere,
+            Some("This name cannot be used on this computer.".to_owned()),
+        ),
+        Some(ItemKind::Unusable(UnusableReason::OtherDrive)) => (
+            Group::NoPlace,
+            Some("Its folder is on another drive.".to_owned()),
+        ),
+        Some(ItemKind::Unusable(_)) => (
+            Group::NoPlace,
+            Some(format!("{service} does not say which folder it is in.")),
+        ),
+        Some(ItemKind::Folder | ItemKind::File) if !item.also_in.is_empty() => {
+            (Group::SeveralFolders, None)
+        }
+        Some(kind) if kind.is_page() && !item.also_in.is_empty() => (Group::SeveralFolders, None),
+        Some(ItemKind::Document) => (Group::Documents, None),
+        Some(ItemKind::Encrypted) => (Group::Encrypted, None),
+        _ => (Group::NotSupported, None),
+    };
+    let path = match above.at(item) {
+        At::Synced(path) => path,
+        At::Unknown(name) if !group.is_synced() => name,
+        At::Excluded | At::Unknown(_) => return None,
+    };
+    Some(Odd {
+        id: item.id.as_str().to_owned(),
+        path,
+        group,
+        detail,
+    })
 }
 
 /// Adds what the drive said of items that are in the base and that its tree has never had.
@@ -250,6 +475,8 @@ fn complete(
                 existence: *asked.get(item.id.as_str())?,
                 excluded: false,
                 skipped: false,
+                link: false,
+                pinned: false,
             })
         })
         .collect();
@@ -257,13 +484,51 @@ fn complete(
     items
 }
 
+/// What was synced and is on the drive, which says so when it is asked, but which is missing in its
+/// list even after everything was listed again for that. Nothing is done with it, since nobody says
+/// where it is or whether it changed. `items` has what [`complete`] added.
+fn left_out(
+    items: &[RemoteItem],
+    base: &Base,
+    asked: &HashMap<String, Existence>,
+    service: &str,
+) -> Vec<Odd> {
+    if !asked.values().any(|said| *said == Existence::Waiting) {
+        return Vec::new();
+    }
+    let waiting: HashSet<&RemoteId> = items
+        .iter()
+        .filter(|item| {
+            // One the tree has got meanwhile has its own state there.
+            item.existence == Existence::Waiting
+                && asked.get(item.id.as_str()) == Some(&Existence::Waiting)
+        })
+        .map(|item| &item.id)
+        .collect();
+    let synced = base.items().iter().map(|item| &item.id);
+    synced
+        .filter(|id| waiting.contains(id))
+        .map(|id| Odd {
+            id: id.as_str().to_owned(),
+            path: base_path(base, id),
+            group: Group::NoPlace,
+            detail: Some(format!(
+                "{service} has this item but leaves it out of its list, so it is not synced."
+            )),
+        })
+        .collect()
+}
+
 /// The files whose content here is not what the drive describes, because it sends another.
 fn served_otherwise(base: &Base) -> Vec<Odd> {
     base.items()
         .iter()
+        // What the drive altered as it took it in was sent from here: nothing to tell.
+        .filter(|item| !item.altered)
         .filter(|item| match (&item.hash, &item.local_hash) {
             (Some(there), Some(here)) => there != here,
-            _ => false,
+            // Without both hashes the size tells, as it does for the planner.
+            _ => item.kind == Kind::File && item.size.is_some_and(|size| size != item.local.size),
         })
         .map(|item| {
             let is_photo = item

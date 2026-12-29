@@ -44,6 +44,14 @@ impl Database {
         }
     }
 
+    /// The turn, when nobody has it and nobody works with the store.
+    #[cfg(test)]
+    pub(crate) fn idle_turn(&self) -> Option<FeedTurn<'_>> {
+        let is_free = self.store.try_lock().is_ok();
+        let turn = self.turn.try_lock().ok().filter(|_| is_free)?;
+        Some(FeedTurn { _turn: turn })
+    }
+
     /// The store again, once nobody else has this.
     #[must_use]
     pub fn into_store(self) -> Store {

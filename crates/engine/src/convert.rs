@@ -4,9 +4,10 @@
 use std::{os::unix::ffi::OsStrExt as _, path::Path};
 
 use asya_drive_local as local;
-use asya_drive_onedrive as provider;
 use asya_drive_state as state;
 use asya_drive_sync as sync;
+
+use crate::drive::{Drive, Known};
 
 /// A local identity for the planner.
 pub(crate) fn identity(identity: local::Identity) -> sync::Identity {
@@ -15,6 +16,18 @@ pub(crate) fn identity(identity: local::Identity) -> sync::Identity {
         inode: identity.inode,
         birth: identity.birth.map(time),
     }
+}
+
+/// The planner's identity as the disk has it; `None` for a time no disk has.
+pub(crate) fn disk_identity(identity: &sync::Identity) -> Option<local::Identity> {
+    Some(local::Identity {
+        fs_id: identity.fs_id,
+        inode: identity.inode,
+        birth: match identity.birth {
+            Some(birth) => Some(local::Timestamp::new(birth.sec, birth.nsec)?),
+            None => None,
+        },
+    })
 }
 
 fn time(time: local::Timestamp) -> sync::Timestamp {
@@ -140,6 +153,7 @@ pub(crate) fn base_item(item: &state::BaseItem) -> sync::BaseItem {
             mtime: planned_time(item.local.mtime),
         },
         local_hash: hash(item.local_hash.as_ref()),
+        altered: item.altered,
         interim: item.interim.as_ref().map(|interim| sync::Interim {
             side: side(interim.side),
             name: interim.name.clone(),
@@ -155,14 +169,14 @@ pub(crate) fn remote_item(
     existence: sync::Existence,
     excluded: bool,
 ) -> sync::RemoteItem {
-    let is_file = item.kind == Some(state::ItemKind::File);
+    let is_file = item.kind.is_some_and(state::ItemKind::is_file);
     sync::RemoteItem {
         id: remote_id(&item.id),
         parent: item.parent.as_ref().map(remote_id),
         name: item.name.clone().unwrap_or_default(),
         kind: match item.kind {
             Some(state::ItemKind::Folder | state::ItemKind::Root) => sync::RemoteKind::Folder,
-            Some(state::ItemKind::File) => sync::RemoteKind::File,
+            Some(kind) if kind.is_file() => sync::RemoteKind::File,
             _ => sync::RemoteKind::Other,
         },
         size: item.size.filter(|_| is_file),
@@ -172,20 +186,65 @@ pub(crate) fn remote_item(
         existence,
         excluded,
         skipped: false,
+        // Also of what is gone: the page that is left of it is worth nothing.
+        link: item.kind.is_some_and(state::ItemKind::is_page),
+        pinned: !item.also_in.is_empty(),
     }
 }
 
-/// What the drive says of a file's content, as a download asks for it.
-pub(crate) fn version(item: &state::RemoteItem) -> provider::FileVersion {
-    provider::FileVersion {
-        size: item.size,
-        hash: match item.hash.as_deref().map(provider::QuickXorHash::parse) {
-            Some(Ok(hash)) => provider::FileHash::Known(hash),
-            Some(Err(_)) => provider::FileHash::Malformed,
-            None => provider::FileHash::Missing,
-        },
+/// `item` as a request to the drive names it.
+pub(crate) fn known(item: &state::RemoteItem) -> Known {
+    let is_file = item.kind.is_some_and(state::ItemKind::is_file);
+    Known {
+        id: item.id.clone(),
+        kind: item.kind,
+        parent: item.parent.clone(),
+        also_in: item.also_in.clone(),
+        name: item.name.clone(),
         etag: item.etag.clone(),
         ctag: item.ctag.clone(),
+        size: item.size.filter(|_| is_file),
+        hash: item.hash.clone().filter(|_| is_file),
+        modified_ms: item.modified_ms,
+    }
+}
+
+/// An item as the drive answered with it, as its tree has it from then on.
+pub(crate) fn listed(entry: &state::RemoteEntry) -> state::RemoteItem {
+    state::RemoteItem {
+        id: entry.id.clone(),
+        parent: entry.parent.clone(),
+        name: Some(entry.name.clone()),
+        kind: Some(entry.kind),
+        size: entry.size,
+        hash: entry.hash.clone(),
+        etag: entry.etag.clone(),
+        ctag: entry.ctag.clone(),
+        modified_ms: entry.modified_ms,
+        state: state::ItemState::Present,
+        held: false,
+        also_in: entry.also_in.clone(),
+    }
+}
+
+/// When a file was changed here, for the drive.
+pub(crate) fn modified_ms(file: &local::FileState) -> Option<i64> {
+    file.mtime
+        .sec()
+        .checked_mul(1000)?
+        .checked_add(i64::from(file.mtime.nsec() / 1_000_000))
+}
+
+/// Whether the drive's content of `item` is certainly another than the one `base` was synced with.
+/// An `eTag` says nothing of that: it changes with the name too.
+pub(crate) fn is_other_content(base: &state::BaseItem, item: &state::RemoteItem) -> bool {
+    let differ = |a: Option<u64>, b: Option<u64>| matches!((a, b), (Some(a), Some(b)) if a != b);
+    if differ(base.size, item.size) {
+        return true;
+    }
+    match (&base.hash, &item.hash) {
+        (Some(then), Some(now)) => then != now,
+        _ => matches!((&base.ctag, &item.ctag), (Some(then), Some(now)) if then != now),
     }
 }
 
@@ -235,25 +294,15 @@ pub(crate) fn root_record(root: &state::SyncRoot) -> local::RootRecord {
 }
 
 /// The names both sides can hold.
-pub(crate) struct Rules<'a> {
+pub(crate) struct Rules<'a, D> {
     /// The open root: how long its names may be, and what the system keeps at the top of a disk.
     pub(crate) root: &'a local::SyncRoot,
-    /// Whether the drive is a `SharePoint` library, which forbids one more name at its top.
-    pub(crate) is_library: bool,
+    pub(crate) drive: &'a D,
 }
 
-impl sync::NameRules for Rules<'_> {
+impl<D: Drive> sync::NameRules for Rules<'_, D> {
     fn fits_there(&self, name: &[u8], folder: bool, at_top: bool) -> bool {
-        let what = if folder {
-            provider::NameFor::Folder
-        } else {
-            provider::NameFor::File
-        };
-        if at_top && self.is_library {
-            provider::check_name_at_library_root(name, what).is_ok()
-        } else {
-            provider::check_name(name, what).is_ok()
-        }
+        self.drive.takes_name(name, folder, at_top)
     }
 
     fn fits_here(&self, name: &str, at_top: bool) -> bool {
@@ -267,10 +316,15 @@ impl sync::NameRules for Rules<'_> {
     }
 
     fn clash_key(&self, name: &str) -> String {
-        local::Name::from_disk(name)
-            .ok()
-            .and_then(|name| name.clash_key())
-            .unwrap_or_else(|| name.to_owned())
+        self.drive.name_key(name)
+    }
+
+    fn names_repeat(&self) -> bool {
+        self.drive.names_repeat()
+    }
+
+    fn fits_link(&self, name: &[u8]) -> bool {
+        self.drive.fits_page(name)
     }
 }
 
@@ -302,6 +356,58 @@ mod tests {
         assert_eq!(numbered(".bashrc", 3), ".bashrc (3)");
         let long = numbered(&format!("{}.txt", "字".repeat(83)), 12);
         assert!(long.len() <= local::NAME_MAX && long.ends_with(" (12).txt"));
+    }
+
+    #[test]
+    fn content_is_another_only_when_something_both_have_says_so() {
+        let base = |size, hash: Option<&str>, ctag: Option<&str>| state::BaseItem {
+            id: state::ItemId::new("i").unwrap(),
+            parent: state::ItemId::new("p").unwrap(),
+            name: "a".to_owned(),
+            kind: state::BaseKind::File,
+            size,
+            hash: hash.map(str::to_owned),
+            etag: Some("e1".to_owned()),
+            ctag: ctag.map(str::to_owned),
+            modified_ms: None,
+            local: kept_folder(local::Identity {
+                fs_id: 1,
+                inode: 1,
+                birth: None,
+            }),
+            local_hash: None,
+            altered: false,
+            interim: None,
+            removing: None,
+        };
+        let item = |size, hash: Option<&str>, ctag: Option<&str>| state::RemoteItem {
+            id: state::ItemId::new("i").unwrap(),
+            parent: None,
+            name: None,
+            kind: Some(state::ItemKind::File),
+            size,
+            hash: hash.map(str::to_owned),
+            etag: Some("e2".to_owned()),
+            ctag: ctag.map(str::to_owned),
+            modified_ms: None,
+            state: state::ItemState::Present,
+            held: false,
+            also_in: Vec::new(),
+        };
+        let (h1, h2, c1, c2) = (Some("h1"), Some("h2"), Some("c1"), Some("c2"));
+        for (then, now, is_other) in [
+            ((Some(1), h1, c1), (Some(2), h1, c1), true),
+            ((Some(1), h1, c1), (Some(1), h2, c1), true),
+            ((Some(1), h1, c1), (Some(1), h1, c2), false),
+            // The drive gives the hash later, or not any more: the same version all the same.
+            ((Some(1), h1, c1), (Some(1), None, c1), false),
+            ((Some(1), None, c1), (Some(1), h1, c1), false),
+            ((Some(1), None, c1), (Some(1), h1, c2), true),
+            ((None, None, None), (Some(1), h1, c1), false),
+        ] {
+            let (base, item) = (base(then.0, then.1, then.2), item(now.0, now.1, now.2));
+            assert_eq!(is_other_content(&base, &item), is_other, "{then:?} {now:?}");
+        }
     }
 
     #[test]

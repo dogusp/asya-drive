@@ -14,8 +14,10 @@ use asya_drive_local::{
     Scanned, SkipReason, SyncRoot, TempName,
 };
 use asya_drive_sync::{
-    Hash, InputError, LocalFacts, LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, Timestamp,
+    Hash, InputError, LocalFacts, LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, RemoteId,
+    Timestamp,
 };
+use asya_drive_watch::{Depth, Place as Watched};
 
 use crate::convert;
 
@@ -56,13 +58,19 @@ pub(crate) struct OpenFiles {
 /// The hash of each file that was read, as it was then.
 pub(crate) type Hashes = HashMap<Identity, (FileState, String)>;
 
+/// The document each file is the page of ([`crate::Drive::page_in`]), as the file was then; `None` for a
+/// file that is none. Made for what was found before the planner's tree is made of it.
+pub(crate) type Pages = HashMap<Identity, (FileState, Option<RemoteId>)>;
+
 /// What a scan found.
 #[derive(Debug)]
 pub(crate) struct Found {
     folders: BTreeMap<RelPath, Folder>,
     /// Folders not certain to be complete.
     pub(crate) unsettled: HashSet<RelPath>,
-    pub(crate) scanned: Scanned,
+    /// The scan, which alone proves that something is gone; `None` once single places were looked at
+    /// again.
+    pub(crate) scanned: Option<Scanned>,
 }
 
 /// An entry of the planner's tree, as it is on the disk.
@@ -101,7 +109,7 @@ pub(crate) fn scan(root: &SyncRoot, stopped: &dyn Fn() -> bool) -> Result<Found,
     Ok(Found {
         folders,
         unsettled,
-        scanned,
+        scanned: Some(scanned),
     })
 }
 
@@ -171,7 +179,101 @@ fn take(folders: &mut BTreeMap<RelPath, Folder>, event: ScanEvent<'_>) {
 impl Found {
     /// Whether what it does not tell is not there.
     pub(crate) fn is_whole(&self) -> bool {
-        self.scanned.is_settled() && self.scanned.summary().is_complete()
+        self.scanned
+            .as_ref()
+            .is_some_and(|scanned| scanned.is_settled() && scanned.summary().is_complete())
+    }
+
+    /// Whether everything `base` has is there, each file and folder as the one it knows.
+    pub(crate) fn has_all(&self, base: &asya_drive_sync::Base) -> bool {
+        let there = self.identities();
+        // What was looked at again was whole before.
+        (self.scanned.is_none() || self.is_whole())
+            && base
+                .items()
+                .iter()
+                .all(|item| there.contains(&item.local.identity))
+    }
+
+    /// Looks again at `places`; whether that was enough. It is for a file that was changed in its
+    /// place, and for what is new. Anything else, as something that is gone or moved, needs a scan of
+    /// everything, and this is worth nothing then.
+    pub(crate) fn refresh(
+        &mut self,
+        root: &SyncRoot,
+        places: &[Watched],
+        stopped: &dyn Fn() -> bool,
+    ) -> bool {
+        self.scanned = None;
+        if places.is_empty() {
+            return true;
+        }
+        let mut known = self.identities();
+        places
+            .iter()
+            .all(|place| self.look_again(root, place, &mut known, stopped).is_some())
+    }
+
+    /// `None` when it was not enough.
+    fn look_again(
+        &mut self,
+        root: &SyncRoot,
+        place: &Watched,
+        known: &mut HashSet<asya_drive_sync::Identity>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Option<()> {
+        let path = convert::rel_path(&place.path)?;
+        let (above, name) = path.split()?;
+        if name.is_ours() {
+            return Some(());
+        }
+        let item = root.look(&path).ok()?;
+        if let Some(folder) = self.folders.get_mut(&path) {
+            let Some(Item::Folder(state)) = item else {
+                return None;
+            };
+            let is_same = state.identity == folder.state.identity && place.depth == Depth::Entry;
+            folder.state = state;
+            return is_same.then_some(());
+        }
+        let entries = &mut self.folders.get_mut(&above)?.entries;
+        let before = entries.iter_mut().find(|(other, _)| *other == name);
+        match (item, before) {
+            (None, None) => Some(()),
+            (Some(Item::File(now)), Some((_, Entry::File(then))))
+                if now.identity == then.identity =>
+            {
+                *then = now;
+                Some(())
+            }
+            (Some(Item::File(now)), None) => {
+                entries.push((name, Entry::File(now)));
+                known.insert(convert::identity(now.identity)).then_some(())
+            }
+            (Some(Item::Folder(_)), None) => {
+                let mut new = BTreeMap::new();
+                let mut sink = |event: ScanEvent<'_>| {
+                    if stopped() {
+                        return ControlFlow::Break(());
+                    }
+                    take(&mut new, event);
+                    ControlFlow::Continue(())
+                };
+                let scanned = root.scan(&path, ScanOptions::default(), &mut sink).ok()?;
+                if !scanned.is_settled() || !scanned.summary().is_complete() {
+                    return None;
+                }
+                let new = Self {
+                    folders: new,
+                    unsettled: HashSet::new(),
+                    scanned: None,
+                };
+                let is_new = new.everyone().all(|one| known.insert(one));
+                self.folders.extend(new.folders);
+                is_new.then_some(())
+            }
+            _ => None,
+        }
     }
 
     /// Our temporary files, and the folder each is in.
@@ -188,8 +290,35 @@ impl Found {
             .collect()
     }
 
+    /// Every file, with its path.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (RelPath, FileState)> {
+        self.folders.iter().flat_map(|(path, folder)| {
+            folder
+                .entries
+                .iter()
+                .filter_map(|(name, entry)| match entry {
+                    Entry::File(state) => Some((path.join(name), *state)),
+                    _ => None,
+                })
+        })
+    }
+
+    /// Whether the file `who` is there, wherever it is.
+    pub(crate) fn has_file(&self, who: &asya_drive_state::LocalIdentity) -> bool {
+        self.folders.values().any(|folder| {
+            folder.entries.iter().any(|(_, entry)| {
+                matches!(entry, Entry::File(state) if convert::kept_identity(state.identity) == *who)
+            })
+        })
+    }
+
     /// Everyone who is there.
     pub(crate) fn identities(&self) -> HashSet<asya_drive_sync::Identity> {
+        self.everyone().collect()
+    }
+
+    /// The same, one by one: of a file with several names, each time.
+    fn everyone(&self) -> impl Iterator<Item = asya_drive_sync::Identity> {
         let folders = self.folders.values().map(|folder| folder.state.identity);
         let files = self.folders.values().flat_map(|folder| {
             folder.entries.iter().filter_map(|(_, entry)| match entry {
@@ -197,16 +326,20 @@ impl Found {
                 _ => None,
             })
         });
-        folders.chain(files).map(convert::identity).collect()
+        folders.chain(files).map(convert::identity)
     }
 
-    /// The planner's tree of it. `now` is what a file changed a moment ago is compared with.
+    /// The planner's tree of it, with what is known of the files' content: their `hashes`, and which are
+    /// `pages`. `now` is what a file changed a moment ago is compared with.
+    /// `unfinished` when the last cycle here did not finish: then nothing missing is a deletion.
+    /// The temporary files `ours` are left out: they keep no folder that is to go.
     pub(crate) fn tree(
         &self,
-        hashes: &Hashes,
+        (hashes, pages): (&Hashes, &Pages),
         unreadable: &HashSet<Identity>,
         open: &OpenFiles,
-        now: i64,
+        ours: &HashSet<RelPath>,
+        (now, unfinished): (i64, bool),
     ) -> Result<Here, InputError> {
         let root = self
             .folders
@@ -233,6 +366,7 @@ impl Found {
                             },
                             hash: LocalHash::Unknown,
                             skipped: false,
+                            page: None,
                         },
                     )?;
                     let item = Some(Item::Folder(folder.state));
@@ -252,6 +386,11 @@ impl Found {
                 scan.incomplete(place);
             }
             for (name, entry) in &folder.entries {
+                if matches!(entry, Entry::Skipped(SkipReason::Temporary))
+                    && ours.contains(&path.join(name))
+                {
+                    continue;
+                }
                 let is_open = |state: &FileState| {
                     if open.paths.contains(path.join(name).as_path()) {
                         return true;
@@ -263,14 +402,24 @@ impl Found {
                     look_again |= recent;
                     recent
                 };
-                let item = local_item(name, entry, hashes, unreadable, is_open);
+                let page = match entry {
+                    Entry::File(state) => pages.get(&state.identity),
+                    _ => None,
+                };
+                let item = LocalItem {
+                    page: page.and_then(|(_, page)| page.clone()),
+                    ..local_item(name, entry, hashes, unreadable, is_open)
+                };
+                let added = scan.add(place, item)?;
                 if matches!(
                     entry,
                     Entry::Unreadable | Entry::Skipped(SkipReason::PathTooLong)
                 ) {
-                    scan.incomplete(place);
+                    // Of the folder it is in every name is known. What is in this one can be anything that
+                    // is missing elsewhere.
+                    scan.prove_nothing();
+                    scan.incomplete(added);
                 }
-                let added = scan.add(place, item)?;
                 places.insert(
                     added,
                     Place {
@@ -283,6 +432,9 @@ impl Found {
                     },
                 );
             }
+        }
+        if unfinished || !self.is_whole() {
+            scan.prove_nothing();
         }
         Ok(Here {
             tree: scan.finish()?,
@@ -326,10 +478,25 @@ fn local_item(
         facts,
         hash,
         skipped,
+        page: None,
     }
 }
 
+/// Which version of a file an attempt to send it is about.
+pub(crate) fn version_of(file: &FileState) -> String {
+    format!("{} {:?}", file.size, file.mtime)
+}
+
 impl Here {
+    /// The version of `entry` an issue names when the drive did not take it; a folder has none.
+    pub(crate) fn version(&self, entry: LocalRef) -> String {
+        let item = self.places.get(&entry).and_then(|place| place.item);
+        match item {
+            Some(Item::File(file)) => version_of(&file),
+            _ => String::new(),
+        }
+    }
+
     /// The path of `entry` relative to the sync folder, as it was scanned.
     pub(crate) fn path(&self, entry: LocalRef) -> PathBuf {
         let mut names = Vec::new();

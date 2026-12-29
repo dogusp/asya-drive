@@ -2,6 +2,7 @@
 //! it is told.
 
 use std::{
+    collections::HashSet,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, RecvTimeoutError},
@@ -10,9 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use asya_drive_state::{DriveKey, RootKey};
+use asya_drive_state::{DriveKey, ItemId, RootKey};
 use asya_drive_sync::{Choice, Decision, RemoteId, Side};
-use asya_drive_watch::{Kind, Options, Update, Watcher};
+use asya_drive_watch::{Kind, Mode, Options, Scan, Update, Watcher};
 use tokio::{runtime::Handle, sync::watch};
 
 use crate::{
@@ -20,9 +21,10 @@ use crate::{
     database::Database,
     drive::{Drive, DriveError},
     execute::Brought,
-    journal::{Journal, JournalError},
-    view::{Answered, State, Stop, StopFile, StopReason, Verdict, View},
-    worker::{Halt, Next, Parts, Worker, halted},
+    issues::Group,
+    journal::{Asked, Journal, JournalError},
+    view::{Answered, LinkAnswer, State, Stop, StopFile, StopReason, Verdict, View, Whose},
+    worker::{Halt, LookAt, Next, Parts, Worker},
 };
 
 /// The first pause after something was in the way, and the longest.
@@ -36,6 +38,8 @@ const TROUBLE: Duration = Duration::from_secs(60);
 const FOLDER: Duration = Duration::from_secs(10);
 /// How long it takes to look again whatever the watcher says: some changes reach nobody.
 const REST: Duration = Duration::from_secs(60 * 60);
+/// With more places than this to look at, a scan of everything is as quick.
+const PLACES: usize = 1000;
 /// A watcher that ended is not started again before this.
 const WATCH_AGAIN: Duration = Duration::from_secs(60);
 
@@ -48,6 +52,10 @@ pub(crate) enum Message {
     TreeChanged,
     /// Try again what failed.
     Retry,
+    /// [`Settings::large_files_wait`] is this from now on.
+    LargeFilesWait(Option<u64>),
+    /// The user has read what the issues of the group say that began until then.
+    Dismiss(Group, i64),
     /// The watcher, by its number.
     Watch(u64, Update),
     /// What the step with this index waited for.
@@ -60,28 +68,69 @@ pub(crate) enum Message {
 pub(crate) struct Desk {
     next: u64,
     pub(crate) stop: Option<Stop>,
+    /// Everything the user was asked about, in this stop or in others, that is not done with: none of it is
+    /// deleted without an answer, whatever the limits say by now.
+    pub(crate) asked: Asked,
     pub(crate) decisions: Vec<Decision>,
-    /// The user answered, and the database does not know yet.
-    pub(crate) answered: bool,
+    /// The documents that were answered for since the last plan was made: it knows nothing of that.
+    pub(crate) unplanned: Vec<RemoteId>,
+    /// The documents the user wants out of the drive's trash.
+    pub(crate) wanted: HashSet<ItemId>,
+    /// Where the files are deleted that the user answered for. The limits count anew there when the question
+    /// is over.
+    pub(crate) answered: HashSet<Side>,
+    /// An answer came since the last plan was made. Whatever that plan says is out of date.
+    pub(crate) is_newer: bool,
+    /// Changes go to the drive too.
+    pub(crate) both_ways: bool,
 }
 
 impl Desk {
-    /// What is shown of `stop`. While every file of the one shown before would still be deleted,
-    /// that one stays as it is.
+    /// Whether a stop waits for the user's answer.
+    pub(crate) fn waits(&self) -> bool {
+        self.stop.as_ref().is_some_and(|stop| !stop.answered)
+    }
+
+    /// Whether changes go to the drive too from now on. While they only come from it nothing is deleted
+    /// there, so nobody is asked about that.
+    pub(crate) fn goes(&mut self, both_ways: bool) {
+        self.both_ways = both_ways;
+        if !both_ways {
+            self.stop.take_if(|stop| stop.deletes == Whose::There);
+            // None of it can be deleted there now. When changes go there again, what is missing here by then
+            // comes back.
+            if self.asked.iter().any(|(side, _)| *side == Side::Remote) {
+                let here = self.asked.iter().filter(|(side, _)| *side == Side::Local);
+                let here: Vec<_> = here.cloned().collect();
+                self.only_asks(&here);
+            }
+            self.answered.remove(&Side::Remote);
+        }
+    }
+
+    /// `files` are on both sides again: what the user decided about them is over. They were asked about all
+    /// the same, so they are asked about anew if they go once more before the question ends.
+    pub(crate) fn came_back(&mut self, files: &[(Side, RemoteId)]) {
+        self.decisions
+            .retain(|decided| !files.contains(&(decided.side, decided.id.clone())));
+    }
+
+    /// What is shown of `stop`. While every file of the one shown before would still be deleted, and nobody
+    /// answered it, that one stays as it is.
     pub(crate) fn stop_for(
         &mut self,
-        stop: Option<&asya_drive_sync::Stop>,
+        stop: &asya_drive_sync::Stop,
         files: impl FnOnce(&[RemoteId]) -> Vec<StopFile>,
-    ) -> Option<Stop> {
-        let Some(stop) = stop else {
-            self.stop = None;
-            return None;
-        };
+    ) {
         let reason = StopReason::from(stop.reason);
+        let deletes = match stop.side {
+            Side::Local => Whose::Here,
+            Side::Remote => Whose::There,
+        };
         let stays = self.stop.as_ref().is_some_and(|shown| {
-            let now: std::collections::HashSet<&str> =
-                stop.files.iter().map(RemoteId::as_str).collect();
-            shown.reason == reason
+            let now: HashSet<&str> = stop.files.iter().map(RemoteId::as_str).collect();
+            !shown.answered
+                && (shown.deletes, shown.reason) == (deletes, reason)
                 && shown
                     .files
                     .iter()
@@ -90,34 +139,101 @@ impl Desk {
         if !stays {
             self.stop = Some(Stop {
                 id: self.next,
+                deletes,
                 reason,
                 files: Arc::new(files(&stop.files)),
                 synced: stop.synced,
+                answered: false,
             });
             self.next += 1;
         }
-        self.stop.clone()
     }
 
+    /// Of what the user was asked about only `still` is left to do. With the rest its answer is over: who
+    /// deletes it later does something new, which nobody answered for.
+    pub(crate) fn only_asks(&mut self, still: &[(Side, RemoteId)]) {
+        let still = still.iter().filter(|one| self.asked.contains(*one));
+        let still: Asked = still.cloned().collect();
+        let asked = std::mem::replace(&mut self.asked, still);
+        self.decisions.retain(|decided| {
+            let one = (decided.side, decided.id.clone());
+            !asked.contains(&one) || self.asked.contains(&one)
+        });
+    }
+
+    /// Nothing of what the user was asked about is left to do, however that came.
+    pub(crate) fn questions_are_over(&mut self) {
+        self.only_asks(&[]);
+        self.answered.clear();
+        self.stop = None;
+    }
+
+    /// The stop that was shown when the program ended is shown again, under its number.
+    pub(crate) fn shows_again(&mut self, stop: Stop) {
+        // The clock may have been put back since.
+        self.next = self.next.max(stop.id.saturating_add(1));
+        self.stop = Some(stop);
+    }
+
+    /// The last answer for a document counts.
+    pub(crate) fn answer_links(&mut self, ids: &[RemoteId], answer: LinkAnswer) {
+        self.is_newer = true;
+        let is_new = |decided: &Decision| decided.side == Side::Remote && ids.contains(&decided.id);
+        self.decisions.retain(|decided| !is_new(decided));
+        self.unplanned.extend_from_slice(ids);
+        self.decisions.extend(ids.iter().map(|id| Decision {
+            side: Side::Remote,
+            id: id.clone(),
+            choice: match answer {
+                LinkAnswer::BringBack => Choice::BringBack,
+                LinkAnswer::Trash => Choice::Delete,
+            },
+        }));
+    }
+
+    /// The user wants the documents `ids` out of the drive's trash; how many that holds for. None while
+    /// nothing here may change the drive.
+    pub(crate) fn want(&mut self, ids: Vec<ItemId>) -> usize {
+        if !self.both_ways {
+            return 0;
+        }
+        let count = ids.len();
+        self.wanted.extend(ids);
+        count
+    }
+
+    /// The first answer to a stop holds: a late click makes of files that are to be kept none that are
+    /// deleted, nor the other way round of what is being deleted already.
     pub(crate) fn answer(&mut self, id: u64, verdict: Verdict) -> Answered {
-        let Some(stop) = self.stop.as_ref().filter(|stop| stop.id == id) else {
+        let shown = self.stop.as_mut();
+        let Some(stop) = shown.filter(|stop| stop.id == id && !stop.answered) else {
             return Answered::Changed;
         };
-        if stop.reason == StopReason::LooksEmpty {
+        let restores = verdict == Verdict::Restore && self.both_ways;
+        if stop.reason == StopReason::LooksEmpty && !restores {
             return Answered::NotOffered;
         }
         let choice = match verdict {
             Verdict::Delete => Choice::Delete,
-            Verdict::KeepHere => Choice::BringBack,
+            Verdict::Restore => Choice::BringBack,
         };
+        let side = match stop.deletes {
+            Whose::Here => Side::Local,
+            Whose::There => Side::Remote,
+        };
+        stop.answered = true;
         let files = Arc::clone(&stop.files);
+        // The last answer for a file counts, also in the next plan.
+        let ids: HashSet<&str> = files.iter().map(|file| file.id.as_str()).collect();
+        self.decisions
+            .retain(|decided| decided.side != side || !ids.contains(decided.id.as_str()));
         self.decisions.extend(files.iter().map(|file| Decision {
-            side: Side::Local,
+            side,
             id: RemoteId::new(file.id.as_str()),
             choice,
         }));
-        self.stop = None;
-        self.answered = true;
+        self.answered.insert(side);
+        self.is_newer = true;
         Answered::Accepted
     }
 }
@@ -127,6 +243,8 @@ impl Desk {
 pub(crate) struct Shared {
     desk: Mutex<Desk>,
     view: watch::Sender<Arc<View>>,
+    /// Counts how often what is shown of the conflicts became another.
+    conflicts: watch::Sender<u64>,
 }
 
 impl Shared {
@@ -137,17 +255,32 @@ impl Shared {
             next: crate::now_nanos(),
             stop: None,
             decisions: Vec::new(),
-            answered: false,
+            unplanned: Vec::new(),
+            wanted: HashSet::new(),
+            asked: Asked::new(),
+            answered: HashSet::new(),
+            is_newer: false,
+            both_ways: false,
         };
         let shared = Self {
             desk: Mutex::new(desk),
             view,
+            conflicts: watch::Sender::new(0),
         };
         (shared, seen)
     }
 
     pub(crate) fn desk(&self) -> MutexGuard<'_, Desk> {
         self.desk.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn conflicts_changed(&self) {
+        self.conflicts.send_modify(|count| *count += 1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conflicts_seen(&self) -> u64 {
+        *self.conflicts.borrow()
     }
 
     #[cfg(test)]
@@ -192,7 +325,8 @@ pub struct Engine {
 impl Engine {
     /// Starts syncing `root`, a root of `drive_key` in `database`, with `drive`. Requests run on
     /// `runtime`, which has to outlive the engine and needs its I/O and time drivers. Nothing else
-    /// may write to the root's base, nor open its journal.
+    /// may write to the root's base, nor open its journal. What the journal knows is in the first
+    /// [`view`](Self::view) already. **This blocks**, on the disk.
     ///
     /// # Errors
     ///
@@ -209,7 +343,7 @@ impl Engine {
         let shared = Arc::new(shared);
         let (sender, receiver) = mpsc::channel();
         let (stopping, stop) = watch::channel(false);
-        let worker = Worker::new(Parts {
+        let mut worker = Worker::new(Parts {
             database,
             drive: Arc::new(drive),
             runtime,
@@ -221,6 +355,8 @@ impl Engine {
             receiver,
             stopping: stop,
         });
+        // Before anybody sees the first view.
+        worker.remember();
         let thread = std::thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || Running::new(worker).run())
@@ -238,6 +374,13 @@ impl Engine {
     #[must_use]
     pub fn view(&self) -> watch::Receiver<Arc<View>> {
         self.view.clone()
+    }
+
+    /// Changes its number whenever anything of what [`conflicts`](crate::conflicts) gives became another
+    /// by the engine's doing or by what it saw, a generation included.
+    #[must_use]
+    pub fn conflicts_changed(&self) -> watch::Receiver<u64> {
+        self.shared.conflicts.subscribe()
     }
 
     fn tell(&self, message: Message) {
@@ -261,8 +404,87 @@ impl Engine {
         self.tell(Message::Retry);
     }
 
+    /// Changes [`Settings::large_files_wait`]: the network became a metered one, or is one no more, or
+    /// the user lets large files go on all the same. A transfer under way that has to wait now stops at
+    /// once and goes on from there later.
+    pub fn large_files_wait(&self, from: Option<u64>) {
+        self.tell(Message::LargeFilesWait(from));
+    }
+
+    /// The user has read what the issues of
+    /// [`Group::ChangedInTrash`](crate::Group::ChangedInTrash) say that began `until` then, in seconds
+    /// since 1970: they are told no more. Every other issue stays until its cause is gone.
+    pub fn dismiss(&self, until: i64) {
+        self.dismiss_group(Group::ChangedInTrash, until);
+    }
+
+    /// The same for the issues of `group`: those of a group that [is a notice](Group::is_notice) are over,
+    /// and those of [`Group::LeftDrive`] are told no more while nothing changes. Of another group nobody
+    /// can say that it is over but its cause. Nothing that begins later is read by that, however late
+    /// `until` is.
+    pub fn dismiss_group(&self, group: Group, until: i64) {
+        self.tell(Message::Dismiss(group, until));
+    }
+
+    /// The user's answer for the documents `ids`, whose pages were deleted here. It holds for those that
+    /// [`Group::LinkDeleted`] shows at this moment, and no others; how many these are.
+    ///
+    /// It is not kept over a restart: what was not carried out until then is asked again.
+    pub fn answer_links(&self, ids: &[ItemId], answer: LinkAnswer) -> usize {
+        let accepted: Vec<RemoteId> = {
+            let view = self.view.borrow();
+            let shown: HashSet<&str> = view
+                .issues
+                .iter()
+                .filter(|issue| issue.group == Group::LinkDeleted)
+                .filter_map(|issue| issue.id.as_deref())
+                .collect();
+            let wanted: HashSet<&str> = ids.iter().map(ItemId::as_str).collect();
+            wanted
+                .intersection(&shown)
+                .map(|id| RemoteId::new(id))
+                .collect()
+        };
+        if !accepted.is_empty() {
+            self.shared.desk().answer_links(&accepted, answer);
+            self.tell(Message::Look);
+        }
+        accepted.len()
+    }
+
+    /// Takes the documents `ids` out of the drive's trash, with the folders above them that are in it. It
+    /// holds for those that [`Group::LinkInTrash`] shows at this moment, and no others; how many these are.
+    /// One that cannot be taken out goes on being told. While the root only downloads it holds for none.
+    ///
+    /// It is not kept over a restart, nor once no page of the document is here; what the user is told is.
+    #[must_use]
+    pub fn restore_documents(&self, ids: &[ItemId]) -> usize {
+        let accepted: Vec<ItemId> = {
+            let view = self.view.borrow();
+            let shown = view.issues.iter();
+            let shown: HashSet<&str> = shown
+                .filter(|issue| issue.group == Group::LinkInTrash)
+                .filter_map(|issue| issue.id.as_deref())
+                .collect();
+            let ids: HashSet<&ItemId> = ids.iter().collect();
+            ids.into_iter()
+                .filter(|id| shown.contains(id.as_str()))
+                .cloned()
+                .collect()
+        };
+        let count = self.shared.desk().want(accepted);
+        if count > 0 {
+            self.tell(Message::Look);
+        }
+        count
+    }
+
     /// The user's answer to the safety stop `id`. It holds for the files that stop shows, and no
-    /// others.
+    /// others. The first answer holds: to a second one the stop has [`Changed`](Answered::Changed), as
+    /// [`Stop::answered`] says from the next view on.
+    ///
+    /// It is not kept over a restart: about what was not carried out until then the user is asked again, and
+    /// nothing of it is deleted before.
     #[must_use]
     pub fn answer(&self, id: u64, verdict: Verdict) -> Answered {
         let answered = self.shared.desk().answer(id, verdict);
@@ -343,6 +565,7 @@ impl<D: Drive> Running<D> {
     }
 
     fn run(mut self) {
+        self.worker.look_how_much_is_trashed();
         while !self.worker.is_stopping() {
             self.watch();
             let result = self.worker.cycle();
@@ -363,7 +586,10 @@ impl<D: Drive> Running<D> {
 
     fn after(&mut self, next: Next) -> Duration {
         self.retry = Pause::default();
-        if self.worker.view.stop.is_some() {
+        // One from before the start says nothing of a cycle that ended before it had a plan, and an answered
+        // one nothing at all.
+        let stop = self.worker.view.stop.as_ref();
+        if stop.is_some_and(|stop| !stop.answered) && next == Next::Rest {
             // Whether the drive is still empty is asked by its change feed.
             return REST;
         }
@@ -373,19 +599,19 @@ impl<D: Drive> Running<D> {
                 return Duration::ZERO;
             }
             Next::Soon => self.soon.next(SOON, LONGEST_SOON),
-            Next::Rest => {
+            Next::Waits | Next::Rest => {
                 self.soon = Pause::default();
-                self.worker.view.state = State::UpToDate;
-                self.worker.view.last_sync = Some(self.worker.now());
                 REST
             }
         };
+        self.worker.rest(next);
         let mut pause = pause;
         if self.worker.look_again {
             pause = pause.min(self.worker.settings.open_quiet + Duration::from_secs(1));
         }
-        let retry = self.worker.issues.next_retry();
-        if let Some(at) = retry.into_iter().chain(self.worker.stale_until()).min() {
+        let retry = self.worker.issues.next_retry(self.worker.now());
+        let times = retry.into_iter().chain(self.worker.stale_until());
+        if let Some(at) = times.chain(self.worker.written_until()).min() {
             let left = u64::try_from(at.saturating_sub(self.worker.now())).unwrap_or(0);
             pause = pause.min(Duration::from_secs(left.max(1)));
         }
@@ -406,7 +632,7 @@ impl<D: Drive> Running<D> {
             Halt::Feed | Halt::Stop => REST,
         };
         tracing::info!(?halt, ?pause, "syncing waits");
-        self.worker.view.state = halted(halt, pause);
+        self.worker.halt(halt, pause);
         if matches!(halt, Halt::Drive(DriveError::SignInAgain)) {
             return REST;
         }
@@ -430,7 +656,13 @@ impl<D: Drive> Running<D> {
                     self.worker.note(message);
                     look |= std::mem::take(&mut self.worker.again);
                 }
-                Err(RecvTimeoutError::Timeout) => return true,
+                Err(RecvTimeoutError::Timeout) => {
+                    if !look && !pause.is_zero() {
+                        // Its time has come without news: some changes reach nobody.
+                        self.worker.look_at_everything();
+                    }
+                    return true;
+                }
             }
         }
     }
@@ -440,6 +672,10 @@ impl<D: Drive> Running<D> {
         if self.worker.watch_ended {
             self.worker.watch_ended = false;
             self.watcher = None;
+        }
+        if self.watcher.is_none() {
+            self.worker.is_watched = false;
+            self.worker.look_at_everything();
         }
         if self.watcher.is_some()
             || !self.worker.settings.watch
@@ -484,9 +720,26 @@ impl<D: Drive> Worker<D> {
     /// Takes in what a message says, for the next cycle.
     pub(crate) fn note(&mut self, message: Message) {
         match message {
-            Message::Look | Message::TreeChanged | Message::Stop => self.again = true,
+            Message::TreeChanged | Message::Stop => self.again = true,
+            Message::Look => {
+                self.look_at_everything();
+                self.again = true;
+            }
             Message::Retry => {
+                self.look_at_everything();
                 self.issues.retry_now();
+                self.again = true;
+            }
+            Message::LargeFilesWait(from) => {
+                self.settings.large_files_wait = from;
+                self.again = true;
+            }
+            Message::Dismiss(group, until) => {
+                // What came since the user was shown the last list is not read, whatever time they say.
+                let shown = self.view.issues.iter().map(|issue| issue.since).max();
+                let until = shown.map_or(until, |shown| shown.min(until));
+                let read = self.dismissed.entry(group).or_insert(until);
+                *read = until.max(*read);
                 self.again = true;
             }
             Message::Watch(number, update) => {
@@ -495,6 +748,7 @@ impl<D: Drive> Worker<D> {
                 }
                 match update {
                     Update::Look(report) => {
+                        self.look_at_more(report.scan);
                         self.open.paths = report
                             .open
                             .into_iter()
@@ -505,10 +759,17 @@ impl<D: Drive> Worker<D> {
                         self.issues.maybe_closed();
                         self.again = true;
                     }
-                    Update::Mode(mode) => tracing::info!(?mode, "watching the sync folder"),
+                    Update::Mode(mode) => {
+                        tracing::info!(?mode, "watching the sync folder");
+                        self.is_watched = matches!(mode, Mode::Watching { .. });
+                        // What came before that was not reported.
+                        self.look_at_everything();
+                    }
                     Update::Stopped(reason) => {
                         tracing::info!(%reason, "the sync folder is not watched any more");
                         self.watch_ended = true;
+                        self.is_watched = false;
+                        self.look_at_everything();
                         self.open.recent = Some(self.settings.open_quiet);
                         self.again = true;
                     }
@@ -516,6 +777,19 @@ impl<D: Drive> Worker<D> {
             }
             // A step's answer that comes after its plan: the plan waits for all of them.
             Message::Brought(..) => tracing::error!("an answer nobody waits for"),
+        }
+    }
+
+    fn look_at_more(&mut self, scan: Scan) {
+        let Scan::Places(more) = scan else {
+            self.look_at_everything();
+            return;
+        };
+        if let LookAt::Places(places) = &mut self.look_at {
+            places.extend(more);
+            if places.len() > PLACES {
+                self.look_at_everything();
+            }
         }
     }
 
@@ -552,43 +826,191 @@ mod tests {
             .collect()
     }
 
+    fn shown(desk: &mut Desk, stop: &asya_drive_sync::Stop) -> Stop {
+        desk.stop_for(stop, files);
+        desk.stop.clone().unwrap()
+    }
+
     #[test]
     fn a_stop_keeps_its_number_and_an_answer_is_for_the_files_it_shows() {
         let (shared, _) = Shared::new();
         let mut desk = shared.desk();
-        let first = desk
-            .stop_for(Some(&stop(&["a", "b"], Why::TooMany)), files)
-            .unwrap();
-        let more = desk
-            .stop_for(Some(&stop(&["a", "b", "c"], Why::TooMany)), files)
-            .unwrap();
+        let first = shown(&mut desk, &stop(&["a", "b"], Why::TooMany));
+        let more = shown(&mut desk, &stop(&["a", "b", "c"], Why::TooMany));
         assert_eq!(first, more, "what came later is not in it");
+        assert!(desk.waits());
         assert_eq!(desk.answer(first.id, Verdict::Delete), Answered::Accepted);
         let decided: Vec<&str> = desk.decisions.iter().map(|one| one.id.as_str()).collect();
         assert_eq!(decided, ["a", "b"]);
-        assert_eq!(desk.answer(first.id, Verdict::Delete), Answered::Changed);
 
-        let next = desk
-            .stop_for(Some(&stop(&["b"], Why::TooMany)), files)
-            .unwrap();
-        let other = desk
-            .stop_for(Some(&stop(&["c"], Why::TooMany)), files)
-            .unwrap();
-        assert_ne!(next.id, other.id);
-        assert_eq!(desk.answer(next.id, Verdict::KeepHere), Answered::Changed);
-        assert!(desk.stop_for(None, files).is_none());
-        assert_eq!(desk.answer(other.id, Verdict::KeepHere), Answered::Changed);
+        // One of them is asked about again, for whatever reason: not with the number that was answered.
+        let next = shown(&mut desk, &stop(&["a", "b", "c"], Why::TooMany));
+        assert!(desk.waits() && !next.answered);
+        let other = shown(&mut desk, &stop(&["c"], Why::TooMany));
+        assert!(first.id < next.id && next.id < other.id);
+        assert_eq!(desk.answer(next.id, Verdict::Restore), Answered::Changed);
+        desk.questions_are_over();
+        assert!(desk.stop.is_none());
+        assert_eq!(desk.answer(other.id, Verdict::Restore), Answered::Changed);
+    }
+
+    #[test]
+    fn the_first_answer_holds_until_the_question_is_over() {
+        for (first, late) in [
+            (Verdict::Restore, Verdict::Delete),
+            (Verdict::Delete, Verdict::Restore),
+        ] {
+            let (shared, _) = Shared::new();
+            let mut desk = shared.desk();
+            desk.goes(true);
+            desk.asked.insert((Side::Local, RemoteId::new("a")));
+            let stop = shown(&mut desk, &stop(&["a"], Why::TooMany));
+            assert_eq!(desk.answer(stop.id, first), Answered::Accepted);
+            let decisions = desk.decisions.clone();
+            for verdict in [late, first] {
+                assert_eq!(desk.answer(stop.id, verdict), Answered::Changed);
+            }
+            assert_eq!(desk.decisions, decisions);
+            assert!(!desk.waits() && desk.is_newer);
+            let answered = Stop {
+                answered: true,
+                ..stop
+            };
+            assert_eq!(desk.stop, Some(answered));
+            desk.questions_are_over();
+            assert!(desk.stop.is_none() && desk.asked.is_empty());
+            assert!(desk.decisions.is_empty() && desk.answered.is_empty());
+        }
+    }
+
+    /// Two were asked about, and one of them came back while the other waits for the drive.
+    #[test]
+    fn an_answer_is_over_for_each_file_by_itself() {
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        let one = |id: &str| (Side::Local, RemoteId::new(id));
+        desk.asked.extend([one("a"), one("b")]);
+        let stop = shown(&mut desk, &stop(&["a", "b"], Why::TooMany));
+        assert_eq!(desk.answer(stop.id, Verdict::Delete), Answered::Accepted);
+        desk.only_asks(&[one("b")]);
+        assert_eq!(desk.asked, Asked::from([one("b")]));
+        let left: Vec<&str> = desk.decisions.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(left, ["b"]);
+        assert!(desk.stop.is_some() && desk.answered.contains(&Side::Local));
+    }
+
+    #[test]
+    fn what_is_only_downloaded_has_no_question_about_the_drive() {
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        desk.goes(true);
+        let one = |side| (side, RemoteId::new("a"));
+        desk.asked.extend([one(Side::Local), one(Side::Remote)]);
+        desk.answered.extend([Side::Local, Side::Remote]);
+        for side in [Side::Local, Side::Remote] {
+            desk.decisions.push(Decision {
+                side,
+                id: RemoteId::new("a"),
+                choice: Choice::Delete,
+            });
+        }
+        // The answer for a document has nothing to do with it.
+        desk.answer_links(&[RemoteId::new("page")], LinkAnswer::BringBack);
+        desk.goes(false);
+        assert_eq!(desk.asked, Asked::from([one(Side::Local)]));
+        assert_eq!(desk.answered, HashSet::from([Side::Local]));
+        let left = desk.decisions.iter().map(|one| (one.side, one.id.as_str()));
+        let left: Vec<_> = left.collect();
+        assert_eq!(left, [(Side::Local, "a"), (Side::Remote, "page")]);
+    }
+
+    #[test]
+    fn what_came_back_is_asked_about_and_not_decided() {
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        let one = |id: &str| (Side::Local, RemoteId::new(id));
+        desk.asked.extend([one("a"), one("b")]);
+        let stop = shown(&mut desk, &stop(&["a", "b"], Why::TooMany));
+        assert_eq!(desk.answer(stop.id, Verdict::Delete), Answered::Accepted);
+        desk.came_back(&[one("a")]);
+        let left: Vec<&str> = desk.decisions.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(left, ["b"]);
+        assert_eq!(desk.asked.len(), 2);
+    }
+
+    /// The answer for a document is no part of any stop.
+    #[test]
+    fn a_question_that_is_over_takes_no_other_answer_with_it() {
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        desk.asked.insert((Side::Local, RemoteId::new("a")));
+        let stop = shown(&mut desk, &stop(&["a"], Why::TooMany));
+        assert_eq!(desk.answer(stop.id, Verdict::Delete), Answered::Accepted);
+        desk.answer_links(&[RemoteId::new("a")], LinkAnswer::BringBack);
+        desk.questions_are_over();
+        let left: Vec<_> = desk.decisions.iter().map(|one| one.side).collect();
+        assert_eq!(left, [Side::Remote]);
+    }
+
+    #[test]
+    fn a_stop_from_before_a_restart_keeps_its_number_and_no_other_gets_it() {
+        let (before, _) = Shared::new();
+        let mut last = shown(&mut before.desk(), &stop(&["a"], Why::TooMany));
+        // The clock was put back since.
+        last.id += 1_000_000_000_000_000;
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        desk.shows_again(last.clone());
+        let still = shown(&mut desk, &stop(&["a", "b"], Why::TooMany));
+        assert_eq!(still, last);
+        let other = shown(&mut desk, &stop(&["b"], Why::TooMany));
+        assert!(other.id > last.id);
+        assert_eq!(desk.answer(last.id, Verdict::Delete), Answered::Changed);
     }
 
     #[test]
     fn an_empty_drive_offers_no_deleting() {
         let (shared, _) = Shared::new();
         let mut desk = shared.desk();
-        let shown = desk
-            .stop_for(Some(&stop(&["a"], Why::LooksEmpty)), files)
-            .unwrap();
+        let shown = shown(&mut desk, &stop(&["a"], Why::LooksEmpty));
         assert_eq!(desk.answer(shown.id, Verdict::Delete), Answered::NotOffered);
+        assert_eq!(
+            desk.answer(shown.id, Verdict::Restore),
+            Answered::NotOffered
+        );
         assert_eq!(desk.decisions, Vec::new());
+        assert!(desk.waits() && !desk.is_newer);
+        // What is here can only be uploaded again when anything is.
+        desk.goes(true);
+        assert_eq!(desk.answer(shown.id, Verdict::Delete), Answered::NotOffered);
+        assert_eq!(desk.answer(shown.id, Verdict::Restore), Answered::Accepted);
+        assert_eq!(desk.decisions.len(), 1);
+    }
+
+    #[test]
+    fn an_answer_is_for_the_side_the_stop_is_about() {
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        let here = stop(&["a"], Why::TooMany);
+        let there = asya_drive_sync::Stop {
+            side: Side::Remote,
+            ..here.clone()
+        };
+        let first = shown(&mut desk, &here);
+        let second = shown(&mut desk, &there);
+        assert_eq!((first.deletes, second.deletes), (Whose::Here, Whose::There));
+        assert_eq!(desk.answer(first.id, Verdict::Delete), Answered::Changed);
+        assert_eq!(desk.answer(second.id, Verdict::Delete), Answered::Accepted);
+        assert_eq!(desk.decisions[0].side, Side::Remote);
+        assert_eq!(desk.answered, HashSet::from([Side::Remote]));
+        // While only downloading nothing is deleted there.
+        let third = shown(&mut desk, &there);
+        assert_ne!(third.id, second.id);
+        desk.goes(false);
+        assert!(desk.stop.is_none());
+        let here = shown(&mut desk, &here);
+        desk.goes(false);
+        assert_eq!(desk.stop, Some(here));
     }
 
     #[test]

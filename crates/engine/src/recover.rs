@@ -2,16 +2,21 @@
 //! name, what was there put away, the base told, the journal's line closed. A crash anywhere in
 //! that is taken up here in the next cycle, by the same code.
 
-use std::path::PathBuf;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use asya_drive_local::{
-    AsExpected, Displaced, Error as DiskError, Name, Recovered, SyncRoot, Synced, Unexpected,
+    AsExpected, Displaced, Error as DiskError, Identity, Name, Recovered, RelPath, SyncRoot,
+    Synced, TempName, Trashed, Unexpected,
 };
 use asya_drive_state::{BaseFacts, BaseKind, BaseUpdate, ItemId};
 
 use crate::{
     convert,
     drive::Drive,
+    issues::{Group, Left, Retry, key},
     journal::{Coming, Entry, Purpose},
     scan::Found,
     view::Done,
@@ -56,6 +61,7 @@ pub(crate) fn update_of(coming: &Coming, here: &Synced) -> Result<BaseUpdate, Ha
             modified_ms: coming.modified_ms,
             local: convert::kept_file(here.state()),
             local_hash: Some(coming.local_hash.clone()),
+            altered: false,
         }),
         remove: Vec::new(),
         // The item is not gone: it has a newer version.
@@ -70,6 +76,8 @@ impl<D: Drive> Worker<D> {
         if entries.is_empty() {
             return Ok(());
         }
+        // It changes the sync folder, so what was found there before says nothing any more.
+        self.look_at_everything();
         self.begin(root)?;
         for entry in entries {
             self.recover_one(root, entry)?;
@@ -135,7 +143,12 @@ impl<D: Drive> Worker<D> {
                 Away::Trashed => {}
                 Away::Kept(path) => copy = Some(path),
                 // The line stays, and with it the way to the user's file.
-                Away::Unknown => return Ok(Stands::Lost),
+                Away::Elsewhere => return Ok(Stands::Lost),
+                Away::Unnamed => {
+                    let place = previous.folder.join(previous.name.as_name());
+                    self.tell_unnamed(&place, entry);
+                    return Ok(Stands::Lost);
+                }
             }
         }
         if let (Some(synced), Some(coming)) = (new, &entry.coming) {
@@ -159,6 +172,94 @@ impl<D: Drive> Worker<D> {
         Ok(Stands::Done)
     }
 
+    /// A file of the user's has a temporary name still, though it could not be helped: they are told
+    /// where it is, and every cycle tries again.
+    fn tell_unnamed(&mut self, place: &RelPath, entry: &Entry) {
+        let name = entry.target();
+        let name = name.as_ref().map(|name| name.as_os_str().to_string_lossy());
+        let name = name.as_deref().unwrap_or("a file");
+        let detail = match &entry.purpose {
+            Purpose::KeepBoth { .. } => format!(
+                "This is your version of \u{201c}{name}\u{201d}. It could not be given a name of its own yet."
+            ),
+            _ => format!(
+                "This is the older version of \u{201c}{name}\u{201d}. It could not be moved to the trash yet."
+            ),
+        };
+        self.tell_temporary(place, detail);
+    }
+
+    fn tell_temporary(&mut self, place: &RelPath, detail: String) {
+        let (path, now) = (place.as_path(), self.now());
+        self.issues.meet(
+            key(None, path),
+            Group::StillHere,
+            path,
+            Some(detail),
+            None,
+            Retry::Seen,
+            now,
+        );
+    }
+
+    /// Tells of every file with a temporary name that no line of the journal knows, as after the
+    /// journal was lost. It is not removed: it can be a version of the user's that a download was
+    /// about to replace.
+    pub(crate) fn tell_unknown(&mut self, root: &SyncRoot, found: &Found) -> Result<(), Halt> {
+        let there = found.temporaries();
+        if there.is_empty() {
+            return Ok(());
+        }
+        let entries = self.journal.temp_files(root.record().id)?;
+        let known: HashSet<TempName> = entries.iter().filter_map(Entry::temp_name).collect();
+        for (name, folder) in there {
+            let place = folder.join(name.as_name());
+            // It may be gone since the scan, by the engine's own doing.
+            if !known.contains(&name) && !matches!(root.look(&place), Ok(None)) {
+                let detail = "An interrupted download left this file. It may hold an older \
+                              version of one of your files, so it was not removed.";
+                self.tell_temporary(&place, detail.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes down that the item `identity` is about to go to the trash from `from`; `path` is where
+    /// the user knows it. [`left`](Self::left) follows, whatever comes of it.
+    pub(crate) fn leaves(
+        &mut self,
+        root: &SyncRoot,
+        path: &Path,
+        from: &RelPath,
+        identity: Identity,
+    ) -> Result<String, Halt> {
+        crate::step("write down what goes to the trash").map_err(Halt::Database)?;
+        let now = self.now();
+        let journal = (&mut self.journal, root.record().id);
+        let from = from.as_path();
+        Ok(self.issues.leaves(journal, path, from, identity, now)?)
+    }
+
+    pub(crate) fn left(&mut self, root: &SyncRoot, notice: &str, end: Left) -> Result<(), Halt> {
+        if end != Left::Well {
+            tracing::warn!(
+                ?end,
+                "what went to the trash may hold a change nobody has seen"
+            );
+        }
+        crate::step("write down what is in the trash").map_err(Halt::Database)?;
+        let journal = (&mut self.journal, root.record().id);
+        Ok(self.issues.left(journal, notice, end)?)
+    }
+
+    /// Counts what went to the trash.
+    pub(crate) fn note_trashed(&mut self, trashed: &Trashed) -> Result<(), Halt> {
+        self.journal
+            .note_trashed(&place_in_trash(trashed), trashed.bytes)?;
+        self.view.trashed_bytes = self.view.trashed_bytes.saturating_add(trashed.bytes);
+        Ok(())
+    }
+
     /// The file that had the name: to the trash, or beside the new one.
     fn put_away(
         &mut self,
@@ -167,34 +268,22 @@ impl<D: Drive> Worker<D> {
         previous: &Displaced,
     ) -> Result<Away, Halt> {
         let Some(target) = entry.target() else {
-            return Ok(Away::Unknown);
+            return Ok(Away::Unnamed);
         };
         let copy = match &entry.purpose {
             // Nothing had the name when the file was placed, so nothing was exchanged.
-            Purpose::New => return Ok(Away::Unknown),
+            Purpose::New => return Ok(Away::Unnamed),
             Purpose::KeepBoth { copy, .. } => copy,
             Purpose::Replace { copy, .. } => {
-                if previous.as_expected == AsExpected::Yes {
-                    match root.trash_displaced(&self.settings.trash, previous, &target) {
-                        Ok(_) => return Ok(Away::Trashed),
-                        Err(DiskError::Changed(Unexpected::Gone)) => {
-                            return Ok(Away::Unknown);
-                        }
-                        Err(error @ DiskError::Io { .. }) => {
-                            tracing::warn!(%error, "a replaced file may not be in the trash");
-                            let temp = previous.folder.join(previous.name.as_name());
-                            if matches!(root.look(&temp), Ok(None)) {
-                                return Ok(Away::Trashed);
-                            }
-                        }
-                        Err(error) => {
-                            tracing::info!(%error, "a replaced file is kept beside the new one");
-                        }
-                    }
+                if previous.as_expected == AsExpected::Yes
+                    && let Some(away) = self.trash_previous(root, previous, &target)?
+                {
+                    return Ok(away);
                 }
                 copy
             }
         };
+        let new = entry.record().map(|record| record.identity);
         for number in 1..=COPIES {
             let name = if number == 1 {
                 copy.clone()
@@ -202,21 +291,63 @@ impl<D: Drive> Worker<D> {
                 convert::numbered(copy, number)
             };
             let Ok(name) = Name::from_disk(&name) else {
-                return Ok(Away::Unknown);
+                return Ok(Away::Unnamed);
             };
+            let place = previous.folder.join(&target);
+            let copy = previous.folder.join(&name);
+            let versions = (entry.item.as_str(), new);
+            self.note_conflict(root, versions, (&place, &copy), &previous.item)?;
             match root.keep_displaced(previous, &name) {
                 Ok(_) => {
-                    return Ok(Away::Kept(previous.folder.join(&name).as_path().to_owned()));
+                    return Ok(Away::Kept(copy.as_path().to_owned()));
                 }
                 Err(DiskError::Occupied) => {}
                 Err(DiskError::NoSpace) => return Err(Halt::DiskFull),
+                Err(DiskError::Changed(Unexpected::Gone)) => return Ok(Away::Elsewhere),
                 Err(error) => {
                     tracing::warn!(%error, "a replaced file still has its temporary name");
-                    return Ok(Away::Unknown);
+                    return Ok(Away::Unnamed);
                 }
             }
         }
-        Ok(Away::Unknown)
+        Ok(Away::Unnamed)
+    }
+
+    /// The older version to the trash; `None` when it is not there and is to be kept beside the new
+    /// one.
+    fn trash_previous(
+        &mut self,
+        root: &SyncRoot,
+        previous: &Displaced,
+        target: &Name,
+    ) -> Result<Option<Away>, Halt> {
+        let temp = previous.folder.join(previous.name.as_name());
+        let path = previous.folder.join(target);
+        let identity = previous.item.identity();
+        let notice = self.leaves(root, path.as_path(), &temp, identity)?;
+        let trash = self.settings.trash.clone();
+        let (end, away) = match root.trash_displaced(&trash, previous, target) {
+            Ok(trashed) => {
+                self.note_trashed(&trashed)?;
+                (left_as(&trashed), Some(Away::Trashed))
+            }
+            Err(DiskError::Changed(Unexpected::Gone)) => (Left::Well, Some(Away::Elsewhere)),
+            Err(error @ DiskError::Io { .. }) => {
+                tracing::warn!(%error, "a replaced file may not be in the trash");
+                match root.look(&temp) {
+                    Ok(None) => (Left::Unseen, Some(Away::Trashed)),
+                    Ok(Some(_)) => (Left::Well, None),
+                    // Nobody knows where it is now: the next cycle looks again.
+                    Err(_) => (Left::Unseen, Some(Away::Elsewhere)),
+                }
+            }
+            Err(error) => {
+                tracing::info!(%error, "a replaced file is kept beside the new one");
+                (Left::Well, None)
+            }
+        };
+        self.left(root, &notice, end)?;
+        Ok(away)
     }
 
     /// What a scan tells of the downloads that were lost; whether something was moved, so that the
@@ -255,7 +386,12 @@ impl<D: Drive> Worker<D> {
                     self.journal.write(root.record().id, &entry)?;
                     moved |= self.recover_one(root, entry)? == Stands::Done;
                 }
-                (None, Some(record)) if found.scanned.closes(&record) => {
+                (None, Some(record))
+                    if found
+                        .scanned
+                        .as_ref()
+                        .is_some_and(|scanned| scanned.closes(&record)) =>
+                {
                     self.journal.close(&entry)?;
                 }
                 (None, None) if found.is_whole() => self.journal.close(&entry)?,
@@ -280,10 +416,25 @@ impl<D: Drive> Worker<D> {
     }
 }
 
+/// What is to be told of something that is in the trash.
+pub(crate) fn left_as(trashed: &Trashed) -> Left {
+    if trashed.as_expected {
+        Left::Well
+    } else {
+        Left::Changed(place_in_trash(trashed))
+    }
+}
+
+fn place_in_trash(trashed: &Trashed) -> PathBuf {
+    trashed.trash.join("files").join(&trashed.name)
+}
+
 /// Where what had the name went.
 enum Away {
     Trashed,
     Kept(PathBuf),
-    /// It still has the temporary name, wherever that is now.
-    Unknown,
+    /// It has the temporary name still.
+    Unnamed,
+    /// It is not where it was: a scan has to look for it.
+    Elsewhere,
 }

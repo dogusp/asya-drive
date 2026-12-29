@@ -1,6 +1,20 @@
 //! One situation each (ARCHITECTURE §6, "The engine").
 
+use std::cell::Cell;
+
+use asya_drive_local::{RelPath, TempName};
+
+mod both_ways;
+mod googles;
+mod pairs;
+mod questions;
+
 use super::*;
+use crate::{
+    execute::Off,
+    fetch::{self, Fetch, Trouble},
+    issues::Issue,
+};
 
 #[test]
 fn a_drive_comes_whole_and_then_nothing_is_left_to_do() {
@@ -210,61 +224,238 @@ fn every_step_can_be_refused() {
     });
 }
 
+#[test]
+fn every_step_can_be_the_last_before_a_clean_end() {
+    every_step(Event::Stop);
+}
+
+/// What happens in the middle of a cycle.
+#[derive(Debug, Clone, Copy)]
+enum Hit {
+    At(Event),
+    /// In the state database: before one of its writes, or in the middle of it.
+    Database(StateStop),
+}
+
+/// A cycle that is about to do something, and what has come of it in the end whatever happens.
+struct Scene {
+    world: World,
+    /// What is at a path then.
+    there: Vec<(&'static str, usize)>,
+    /// Where nothing is then.
+    gone: Vec<&'static str>,
+    /// What is somewhere in the sync folder then.
+    here: Vec<usize>,
+    /// What is on the disk all the time, if only in the trash.
+    kept: Vec<usize>,
+    /// How many names there are then, when that is the same whatever happens.
+    names: Option<usize>,
+    /// What is on neither side then, unless the cycle did not come to its end: what was deleted here
+    /// before that comes again.
+    gone_if_ended: Vec<&'static str>,
+}
+
 /// `event` at every single step of a cycle that does one thing of each kind.
 fn every_step(event: Event) {
+    every_step_of(one_of_each, Hit::At(event), 60);
+}
+
+fn one_of_each() -> Scene {
+    let mut world = World::new(9);
+    let (replaced, old) = world.put(ROOT, "replaced");
+    let (both, _) = world.put(ROOT, "both");
+    let (gone, waste) = world.put(ROOT, "gone");
+    let (moved, stays) = world.put(ROOT, "moved");
+    world.sync();
+    let mine = world.write("both");
+    let new = world.edit_there(&replaced);
+    let theirs = world.edit_there(&both);
+    world.fake.cloud().remove(&gone);
+    let folder = world.fake.cloud().add(ROOT, "folder", None);
+    world.fake.cloud().relocate(&moved, &folder, "here");
+    let (_, fresh) = world.put(&folder, "fresh");
+    Scene {
+        world,
+        there: vec![
+            ("replaced", new),
+            ("both", theirs),
+            ("folder/here", stays),
+            ("folder/fresh", fresh),
+        ],
+        gone: vec!["gone"],
+        here: vec![mine],
+        kept: vec![old, waste, mine],
+        names: None,
+        gone_if_ended: Vec::new(),
+    }
+}
+
+fn swapped_names() -> Scene {
+    let mut world = World::new(39);
+    let (a, first) = world.put(ROOT, "a");
+    let (b, second) = world.put(ROOT, "b");
+    world.sync();
+    world.fake.cloud().relocate(&a, ROOT, "x");
+    world.fake.cloud().relocate(&b, ROOT, "a");
+    world.fake.cloud().relocate(&a, ROOT, "b");
+    Scene {
+        world,
+        there: vec![("a", second), ("b", first)],
+        gone: Vec::new(),
+        here: Vec::new(),
+        kept: vec![first, second],
+        names: Some(2),
+        gone_if_ended: Vec::new(),
+    }
+}
+
+fn folder_deleted_there() -> Scene {
+    let mut world = World::new(40);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let inner = world.fake.cloud().add(&folder, "e", None);
+    let (_, one) = world.put(&folder, "one");
+    let (_, two) = world.put(&inner, "two");
+    let (_, keep) = world.put(ROOT, "keep");
+    world.sync();
+    world.fake.cloud().remove(&folder);
+    Scene {
+        world,
+        there: vec![("keep", keep)],
+        gone: vec!["d"],
+        here: Vec::new(),
+        kept: vec![one, two, keep],
+        names: Some(1),
+        gone_if_ended: Vec::new(),
+    }
+}
+
+fn folder_not_chosen() -> Scene {
+    let mut world = World::new(41);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let inner = world.fake.cloud().add(&folder, "e", None);
+    let (_, one) = world.put(&folder, "one");
+    let (_, two) = world.put(&inner, "two");
+    let (_, keep) = world.put(ROOT, "keep");
+    world.sync();
+    exclude(&world, &folder);
+    Scene {
+        world,
+        there: vec![("keep", keep)],
+        gone: vec!["d"],
+        here: Vec::new(),
+        kept: vec![one, two, keep],
+        names: Some(1),
+        gone_if_ended: Vec::new(),
+    }
+}
+
+/// The user chose not to sync `folder`.
+fn exclude(world: &World, folder: &str) {
+    world
+        .database
+        .store()
+        .set_exclusions(world.drive, &[item_id(folder)])
+        .unwrap();
+}
+
+/// `hit` at every single step of the cycle that `scene` is about to do, of which there are at least
+/// `least`.
+fn every_step_of(scene: fn() -> Scene, hit: Hit, least: usize) {
     quiet_crashes();
     for after in 1.. {
-        let mut world = World::new(9);
-        let (replaced, old) = world.put(ROOT, "replaced");
-        let (both, _) = world.put(ROOT, "both");
-        let (gone, waste) = world.put(ROOT, "gone");
-        let (moved, stays) = world.put(ROOT, "moved");
-        world.sync();
-        let mine = world.write("both");
-        let new = world.edit_there(&replaced);
-        let theirs = world.edit_there(&both);
-        world.fake.cloud().remove(&gone);
-        let folder = world.fake.cloud().add(ROOT, "folder", None);
-        world.fake.cloud().relocate(&moved, &folder, "here");
-        let (_, fresh) = world.put(&folder, "fresh");
+        let mut scene = scene();
+        let world = &mut scene.world;
         world.feed();
         let mut worker = world.worker();
-        world.hook(after, event);
+        match hit {
+            Hit::At(event) => world.hook(after, event),
+            Hit::Database(how) => stop_after(after as u32 - 1, how),
+        }
         let result = catch_unwind(AssertUnwindSafe(|| worker.cycle()));
+        let was_hit = match hit {
+            Hit::Database(_) => !never_stopped(),
+            Hit::At(_) => {
+                let user = world.user.borrow();
+                user.log.iter().any(|line| line.contains(" at "))
+            }
+        };
         unhook();
+        let at = format!("{hit:?} after {after} steps");
         world.check().unwrap();
-        let mut anywhere = World::numbers_in(world.dir.path());
-        assert!(anywhere.remove(&old) && anywhere.remove(&waste), "{after}");
+        let anywhere = World::numbers_in(world.dir.path());
+        for kept in &scene.kept {
+            assert!(anywhere.contains(kept), "{kept} is lost: {at}");
+        }
         drop(worker);
-        if result.is_err() {
+        if let Err(crash) = &result {
+            crash_name(&**crash).unwrap();
             world.restart();
         }
         *world.now.lock().unwrap() += 25 * 3600;
         world.sync();
-        let at = format!("{event:?} after {after} steps");
-        assert_eq!(world.read("replaced"), Some(new), "{at}");
-        assert_eq!(world.read("both"), Some(theirs), "{at}");
-        assert_eq!(world.read("folder/here"), Some(stays), "{at}");
-        assert_eq!(world.read("folder/fresh"), Some(fresh), "{at}");
-        assert!(world.read("gone").is_none(), "{at}");
+        for (path, number) in &scene.there {
+            assert_eq!(world.read(path), Some(*number), "{path}: {at}");
+        }
+        for path in &scene.gone {
+            assert!(!world.path(path).exists(), "{path}: {at}");
+        }
         let here = World::numbers_in(&world.path(""));
-        assert!(here.contains(&mine), "{at}");
+        for number in &scene.here {
+            assert!(here.contains(number), "{number} is not here: {at}");
+        }
+        if let Some(names) = scene.names {
+            assert_eq!(world.names().len(), names, "{:?}: {at}", world.names());
+        }
+        if world.two_way {
+            world
+                .agree()
+                .unwrap_or_else(|problem| panic!("{problem}: {at}"));
+            world.check().unwrap();
+            for path in &scene.gone_if_ended {
+                assert!(was_hit || !world.path(path).exists(), "{path}: {at}");
+            }
+            let kept = world.database.store().uploads(world.root).unwrap();
+            assert!(kept.is_empty(), "{kept:?}: {at}");
+        }
         let mut paths = Vec::new();
         below(&world.path(""), &mut paths);
         // The marker, and the one it replaced when its writing was cut short, may be there.
         paths.retain(|path| is_ours(path) && !is_marker(path));
         assert!(paths.is_empty(), "left behind: {at}: {paths:?}");
-        let hit = world
-            .user
-            .borrow()
-            .log
-            .iter()
-            .any(|line| line.contains(" at "));
-        if !hit {
-            assert!(after > 60, "only {after} steps were met");
+        if !was_hit {
+            assert!(after > least, "only {after} steps were met");
             break;
         }
     }
+}
+
+const SCENES: [fn() -> Scene; 4] = [
+    one_of_each,
+    swapped_names,
+    folder_deleted_there,
+    folder_not_chosen,
+];
+
+#[test]
+fn every_write_of_the_state_database_can_fail_or_be_the_last() {
+    std::thread::scope(|scope| {
+        for scene in SCENES {
+            for how in [StateStop::Crash, StateStop::DiskFull] {
+                scope.spawn(move || every_step_of(scene, Hit::Database(how), 3));
+            }
+        }
+    });
+}
+
+#[test]
+fn renames_and_whole_folders_come_to_their_end_after_any_step() {
+    std::thread::scope(|scope| {
+        for scene in SCENES.into_iter().skip(1) {
+            for event in [Event::Crash, Event::Fails, Event::Refuses(13), Event::Stop] {
+                scope.spawn(move || every_step_of(scene, Hit::At(event), 15));
+            }
+        }
+    });
 }
 
 #[test]
@@ -298,6 +489,129 @@ fn being_offline_is_waiting_and_no_issue() {
     assert!(worker.view.issues.is_empty());
     world.sync_with(&mut worker);
     assert!(world.read("a").is_some());
+}
+
+/// The first cycle cannot end: the folder is away, then the drive cannot be reached. What the last run knew is
+/// shown all the same, also what was mended since, until a cycle has looked again.
+#[test]
+fn what_did_not_sync_is_known_from_the_start() {
+    let mut world = World::new(165);
+    let (id, _) = world.put(ROOT, "a");
+    world.put(ROOT, "b");
+    std::os::unix::fs::symlink("/nowhere", world.path("b")).unwrap();
+    let mut worker = world.sync();
+    world.edit_there(&id);
+    world.sync_with(&mut worker);
+    let before = Arc::clone(&worker.view.issues);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].group, Group::NameTakenHere);
+    let trashed = worker.view.trashed_bytes;
+    assert!(trashed > 0);
+    drop(worker);
+
+    fs::remove_file(world.path("b")).unwrap();
+    world.put(ROOT, "c");
+    world.feed();
+    world.restart();
+    assert!(!world.shared.shown().issues_known);
+    let mut worker = world.worker();
+    let shown = world.shared.shown();
+    assert!(shown.issues_known);
+    assert_eq!(shown.issues, before);
+    let listing = crate::State::GettingReady(crate::Phase::Listing);
+    assert_eq!((&shown.state, shown.last_sync), (&listing, None));
+    worker.look_how_much_is_trashed();
+    assert_eq!(world.shared.shown().trashed_bytes, trashed);
+
+    let root = world.user.borrow().root.clone();
+    let away = root.with_extension("away");
+    fs::rename(&root, &away).unwrap();
+    assert!(matches!(worker.cycle(), Err(Halt::Folder(_))));
+    assert_eq!(worker.view.issues, before);
+    fs::rename(&away, &root).unwrap();
+    world.fake.cloud().moods = vec![Mood::Offline];
+    assert_eq!(worker.cycle(), Err(Halt::Drive(DriveError::Offline)));
+    assert_eq!(worker.view.issues, before);
+
+    world.sync_with(&mut worker);
+    assert!(worker.view.issues.is_empty() && worker.view.issues_known);
+    assert!(world.read("b").is_some() && world.read("c").is_some());
+}
+
+#[test]
+fn what_cannot_be_read_from_the_journal_is_not_known() {
+    let mut world = World::new(166);
+    world.put(ROOT, "b");
+    std::os::unix::fs::symlink("/nowhere", world.path("b")).unwrap();
+    world.sync();
+    let mut worker = world.worker();
+    let journal = rusqlite::Connection::open(world.settings().journal).unwrap();
+    journal
+        .execute_batch("ALTER TABLE issue RENAME TO away")
+        .unwrap();
+    // As another root, so that they are read again.
+    let another = asya_drive_local::RootId::from_bytes([9; 16]);
+    assert!(worker.load_issues(another).is_err());
+    for _ in 0..2 {
+        assert!(!worker.view.issues_known && worker.view.issues.is_empty());
+        assert!(matches!(worker.cycle(), Err(Halt::Database(_))));
+    }
+    assert!(!worker.view.issues_known);
+    journal
+        .execute_batch("ALTER TABLE away RENAME TO issue")
+        .unwrap();
+    worker.cycle().unwrap();
+    assert!(worker.view.issues_known);
+    assert_eq!(worker.view.issues[0].group, Group::NameTakenHere);
+}
+
+/// The user comes back to the question they were asked, also while the drive cannot be reached.
+#[test]
+fn a_safety_stop_is_shown_again_from_the_start() {
+    for verdict in [Verdict::Delete, Verdict::Restore] {
+        let mut world = World::new(167);
+        world.limits = Limits::new(30, 500).unwrap();
+        let ids: Vec<String> = (0..12)
+            .map(|n| world.put(ROOT, &format!("f{n}")).0)
+            .collect();
+        let folder = world.fake.cloud().add(ROOT, "d", None);
+        world.put(&folder, "inside");
+        let mut worker = world.sync();
+        for id in &ids[..4] {
+            world.fake.cloud().remove(id);
+        }
+        world.feed();
+        worker.cycle().unwrap();
+        let stop = worker.view.stop.clone().unwrap();
+        assert_eq!(stop.files.len(), 4);
+        drop(worker);
+
+        // Of what was in it the drive has to be asked before there is a plan.
+        world.fake.cloud().remove(&folder);
+        world.feed();
+        world.restart();
+        let mut worker = world.worker();
+        let shown = world.shared.shown();
+        assert_eq!(shown.state, crate::State::SafetyStop);
+        assert_eq!(shown.stop.as_ref(), Some(&stop));
+        world.fake.cloud().moods = vec![Mood::Offline];
+        let halt = worker.cycle().unwrap_err();
+        assert_eq!(halt, Halt::Drive(DriveError::Offline));
+        worker.halt(&halt, Duration::ZERO);
+        assert!(matches!(worker.view.state, crate::State::Waiting { .. }));
+        assert_eq!(worker.view.stop.as_ref(), Some(&stop));
+        assert_eq!(world.names().len(), 14);
+
+        let answered = world.shared.desk().answer(stop.id, verdict);
+        assert_eq!(answered, Answered::Accepted);
+        world.sync_with(&mut worker);
+        assert!(worker.view.stop.is_none());
+        let left = if verdict == Verdict::Delete { 8 } else { 12 };
+        assert_eq!(world.names().len(), left);
+        drop(worker);
+        world.restart();
+        assert!(world.worker().view.stop.is_none(), "it is over");
+    }
 }
 
 #[test]
@@ -352,7 +666,7 @@ fn many_deletions_ask_first_and_the_answer_is_for_those_shown() {
     assert_eq!((stop.files.len(), stop.synced), (4, 6));
     assert_eq!(world.names().len(), 6);
     assert_eq!(
-        world.shared.desk().answer(stop.id, Verdict::KeepHere),
+        world.shared.desk().answer(stop.id, Verdict::Restore),
         Answered::Accepted
     );
     world.sync_with(&mut worker);
@@ -761,11 +1075,11 @@ fn a_step_is_not_done_when_the_drive_changed_since_it_was_planned() {
     let mut worker = world.worker();
     // While the first file is fetched the feed tells of the other.
     let (fake, database) = (world.fake.clone(), Arc::clone(&world.database));
-    let (drive, known) = (world.drive, world.known);
+    let (drive, pages) = (world.drive, Rc::clone(&world.pages));
     crate::STEPS.set(Some(Box::new(move |what| {
         if what == "record a download" && fake.cloud().nodes[&id].name == "b" {
             fake.cloud().relocate(&id, ROOT, "c");
-            feed(&database, drive, &fake, known);
+            pages.borrow_mut().feed(&database, drive, &fake, true);
         }
         Ok(())
     })));
@@ -798,7 +1112,17 @@ fn both_versions_stay_also_when_the_journal_is_lost_in_a_crash() {
         for name in ["journal.db", "journal.db-wal", "journal.db-shm"] {
             let _ = fs::remove_file(world.dir.path().join(name));
         }
-        world.sync();
+        let worker = world.sync();
+        // Whatever an exchange left under a temporary name stays, and the user knows where.
+        let mut left = Vec::new();
+        below(&world.path(""), &mut left);
+        left.retain(|path| is_ours(path) && !is_marker(path));
+        for left in left {
+            let told = worker.view.issues.iter().any(|issue| {
+                issue.group == Group::StillHere && world.path("").join(&issue.path) == left
+            });
+            assert!(told, "{left:?} after {after} steps");
+        }
         let here = World::numbers_in(&world.path(""));
         assert_eq!(world.read("a"), Some(theirs), "after {after} steps");
         assert!(here.contains(&mine), "after {after} steps");
@@ -844,20 +1168,28 @@ fn a_file_the_feed_does_not_know_is_gone_is_not_asked_for_again_and_again() {
     world.fake.cloud().nodes.remove(&id);
     let mut worker = world.worker();
     worker.cycle().unwrap();
-    // The feed is asked, and until it tells something the file waits, without an issue.
+    // The feed is asked, and until it tells something the file waits, without an issue. Nobody says
+    // that everything is done.
     assert_eq!(
         (worker.view.feed_wanted, world.fake.cloud().fetches),
         (1, 2)
     );
-    assert_eq!(worker.cycle(), Ok(Next::Rest));
+    assert_eq!(worker.cycle(), Ok(Next::Waits));
     assert!(worker.view.issues.is_empty() && worker.stale_until().is_some());
     assert_eq!(world.fake.cloud().fetches, 2);
-    // It tells nothing of it: the file is asked for once more, and then has its time.
+    // It tells of something else: the file is asked for once more, and the feed still has its time.
+    let until = worker.stale_until();
     world.put(ROOT, "c");
-    world.feed();
+    *world.now.lock().unwrap() += 100;
     world.sync_with(&mut worker);
-    assert_eq!(worker.view.issues[0].group, Group::TryLater);
+    assert!(worker.view.issues.is_empty() && world.fake.cloud().fetches > 2);
+    assert_eq!(worker.stale_until(), until);
+    // In vain: the drive is listed in full, which leaves the file out, and it is asked for by its id.
+    *world.now.lock().unwrap() += 200;
+    world.sync_with(&mut worker);
+    assert!(worker.view.issues.is_empty(), "{:?}", worker.view.issues);
     let fetches = world.fake.cloud().fetches;
+    *world.now.lock().unwrap() += 1000;
     world.sync_with(&mut worker);
     assert_eq!(world.fake.cloud().fetches, fetches);
     assert_eq!(world.names(), ["b", "c"]);
@@ -940,6 +1272,23 @@ fn what_was_in_a_folder_that_is_gone_is_asked_about_until_nothing_is_left() {
     assert_eq!(world.trashed().len(), 3);
 }
 
+/// The open root, and the file `path` in it.
+fn look(
+    world: &World,
+    path: &str,
+) -> (
+    asya_drive_local::SyncRoot,
+    asya_drive_local::RelPath,
+    asya_drive_local::FileState,
+) {
+    let bound = world.database.store().sync_roots(world.drive).unwrap();
+    let record = convert::root_record(&bound[0]);
+    let root = asya_drive_local::SyncRoot::open(&bound[0].local_path, record).unwrap();
+    let path = convert::rel_path(Path::new(path)).unwrap();
+    let state = *root.look(&path).unwrap().unwrap().as_file().unwrap();
+    (root, path, state)
+}
+
 /// "a" was moved to "b" and copied back, which is known, and then changed there. Its id, the old
 /// content and the new one.
 fn moved_and_copied_back() -> (World, Worker<Fake>, String, usize, usize) {
@@ -949,11 +1298,7 @@ fn moved_and_copied_back() -> (World, Worker<Fake>, String, usize, usize) {
     fs::rename(world.path("a"), world.path("b")).unwrap();
     fs::copy(world.path("b"), world.path("a")).unwrap();
     let mut worker = world.worker();
-    let bound = world.database.store().sync_roots(world.drive).unwrap();
-    let record = convert::root_record(&bound[0]);
-    let root = asya_drive_local::SyncRoot::open(&bound[0].local_path, record).unwrap();
-    let path = convert::rel_path(Path::new("a")).unwrap();
-    let state = *root.look(&path).unwrap().unwrap().as_file().unwrap();
+    let (root, path, state) = look(&world, "a");
     assert!(worker.hash(&root, &path, &state).unwrap().is_some());
     let new = world.edit_there(&id);
     world.feed();
@@ -991,7 +1336,7 @@ fn the_base_knows_which_file_is_the_item_before_it_is_replaced() {
 #[test]
 fn a_copy_under_the_old_name_is_replaced_and_the_moved_file_stays() {
     quiet_crashes();
-    for event in [Event::Crash, Event::Refuses(13)] {
+    for event in [Event::Crash, Event::Fails, Event::Refuses(13), Event::Stop] {
         for after in 1.. {
             let (mut world, mut worker, _, old, new) = moved_and_copied_back();
             world.hook(after, event);
@@ -1038,4 +1383,1105 @@ fn many_small_deletions_reach_the_limit_too_but_not_over_days() {
         assert_eq!(worker.view.stop.is_some(), stops);
         assert_eq!(world.names().len(), if stops { 7 } else { 6 });
     }
+}
+
+fn known(world: &World, id: &str) -> Option<asya_drive_state::BaseItem> {
+    let store = world.database.store();
+    store.base_item(world.root, &item_id(id)).unwrap()
+}
+
+/// Refuses each step of `whats` until [`unhook`].
+fn refuse(whats: &'static [&'static str]) {
+    asya_drive_local::on_step(move |what| {
+        if whats.contains(&what) {
+            Err(std::io::Error::from_raw_os_error(13))
+        } else {
+            Ok(())
+        }
+    });
+}
+
+#[test]
+fn one_version_is_started_again_three_times_at_most_also_over_restarts() {
+    for is_moved in [false, true] {
+        let mut world = World::new(42);
+        world.user.borrow_mut().contents = 13;
+        let (id, _) = world.put(ROOT, "long");
+        world.feed();
+        let mut worker = world.worker();
+        world.fake.cloud().moods = vec![Mood::Breaks, Mood::StartAgain, Mood::StartAgain];
+        worker.cycle().unwrap();
+        assert_eq!(worker.view.issues[0].group, Group::TryLater);
+        drop(worker);
+        world.restart();
+        *world.now.lock().unwrap() += 61;
+        if is_moved {
+            // What was fetched is of no use in another folder; the count is.
+            let folder = world.fake.cloud().add(ROOT, "d", None);
+            world.fake.cloud().relocate(&id, &folder, "long");
+        }
+        world.fake.cloud().moods = vec![Mood::StartAgain, Mood::StartAgain];
+        let mut worker = world.sync();
+        assert_eq!(world.fake.cloud().moods, [] as [crate::simulation::Mood; 0]);
+        assert_eq!(worker.view.issues[0].group, Group::NotAsListed);
+        let fetches = world.fake.cloud().fetches;
+        *world.now.lock().unwrap() += 1_000_000;
+        world.sync_with(&mut worker);
+        assert_eq!(world.fake.cloud().fetches, fetches, "not asked for again");
+        // Another version counts anew.
+        let new = world.edit_there(&id);
+        world.fake.cloud().moods = vec![Mood::StartAgain; 3];
+        world.sync_with(&mut worker);
+        let path = if is_moved { "d/long" } else { "long" };
+        assert_eq!(world.read(path), Some(new));
+        assert!(worker.view.issues.is_empty());
+    }
+}
+
+#[test]
+fn a_file_served_otherwise_is_told_also_when_the_drive_gives_no_hash() {
+    let mut world = World::new(43);
+    let (id, number) = world.put(ROOT, "page.one");
+    {
+        let mut cloud = world.fake.cloud();
+        let node = cloud.nodes.get_mut(&id).unwrap();
+        (node.altered, node.hashed) = (true, false);
+    }
+    let mut worker = world.sync();
+    assert_eq!(world.read("page.one"), Some(number));
+    assert_eq!(worker.view.issues[0].group, Group::AsServed);
+    let fetches = world.fake.cloud().fetches;
+    world.sync_with(&mut worker);
+    assert_eq!(world.fake.cloud().fetches, fetches, "not fetched again");
+}
+
+#[test]
+fn a_replaced_file_that_cannot_be_put_away_is_told_and_put_away_later() {
+    for is_edited in [false, true] {
+        let mut world = World::new(44);
+        let (id, old) = world.put(ROOT, "a");
+        world.sync();
+        let before = if is_edited { world.write("a") } else { old };
+        let new = world.edit_there(&id);
+        world.feed();
+        let mut worker = world.worker();
+        refuse(&["move to the trash", "keep a replaced file"]);
+        for _ in 0..3 {
+            worker.cycle().unwrap();
+            assert_eq!(world.read("a"), Some(new));
+            assert!(World::numbers_in(&world.path("")).contains(&before));
+            let issues = &worker.view.issues;
+            let told = issues.iter().find(|issue| issue.group == Group::StillHere);
+            let told = told.unwrap();
+            assert!(is_ours(&told.path) && world.path("").join(&told.path).exists());
+            let detail = told.detail.as_deref().unwrap();
+            let whose = if is_edited { "your version" } else { "older" };
+            assert!(
+                detail.contains(whose) && detail.contains("\u{201c}a\u{201d}"),
+                "{detail}"
+            );
+        }
+        unhook();
+        world.sync_with(&mut worker);
+        assert!(worker.view.issues.is_empty());
+        assert_eq!(world.read("a"), Some(new));
+        if is_edited {
+            assert!(World::numbers_in(&world.path("")).contains(&before));
+            assert_eq!(world.names().len(), 2);
+        } else {
+            assert_eq!(world.trashed(), [before].into());
+        }
+    }
+}
+
+#[test]
+fn a_mark_is_taken_back_only_when_it_is_certain_that_nothing_was_deleted() {
+    let mut world = World::new(45);
+    let (id, number) = world.put(ROOT, "a");
+    world.put(ROOT, "keep");
+    world.sync();
+    world.fake.cloud().remove(&id);
+    world.feed();
+    let mut worker = world.worker();
+    refuse(&["move to the trash"]);
+    worker.cycle().unwrap();
+    unhook();
+    assert_eq!(world.read("a"), Some(number));
+    assert_eq!(known(&world, &id).unwrap().removing, None);
+    assert_eq!(worker.view.issues[0].group, Group::StillHere);
+
+    // It is moved, and before anybody can look at it the user has a new file there.
+    *world.now.lock().unwrap() += 25 * 3600;
+    let mine = world.user.borrow_mut().new_content();
+    let path = world.path("a");
+    asya_drive_local::on_step(move |what| {
+        if what == "look at the trashed item" {
+            fs::write(&path, content(mine)).unwrap();
+            return Err(std::io::Error::from_raw_os_error(EIO));
+        }
+        Ok(())
+    });
+    worker.cycle().unwrap();
+    unhook();
+    assert_eq!(world.read("a"), Some(mine));
+    let removing = known(&world, &id).unwrap().removing;
+    assert_eq!(removing, Some(asya_drive_state::Side::Local));
+    *world.now.lock().unwrap() += 25 * 3600;
+    world.sync_with(&mut worker);
+    assert_eq!(
+        world.read("a"),
+        Some(mine),
+        "never mistaken for the old one"
+    );
+    assert!(known(&world, &id).is_none());
+}
+
+/// Writes down that `path` here was synced once as the item `id`, which the drive had with the content
+/// `there` and in the version `ctag`, and no page of changes tells of.
+fn was_synced(world: &World, path: &str, id: &str, there: &[u8], ctag: String) {
+    let (_, _, state) = look(world, path);
+    let hash = QuickXorHash::of(there).to_string();
+    let item = asya_drive_state::BaseItem {
+        id: item_id(id),
+        parent: item_id(ROOT),
+        name: path.to_owned(),
+        kind: asya_drive_state::BaseKind::File,
+        size: Some(state.size),
+        hash: Some(hash.clone()),
+        etag: Some("e0".to_owned()),
+        ctag: Some(ctag),
+        modified_ms: None,
+        local: convert::kept_file(&state),
+        local_hash: Some(hash),
+        altered: false,
+        interim: None,
+        removing: None,
+    };
+    let mut store = world.database.store();
+    store.record_base(world.root, &item).unwrap();
+}
+
+/// The new file `path` here was synced once as "i77", which the drive has as `name` and no page of
+/// changes tells of. Its content.
+fn synced_and_never_listed(world: &World, path: &str, name: &str) -> usize {
+    let number = world.write(path);
+    was_synced(world, path, "i77", &content(number), format!("c{number}"));
+    let node = Node {
+        parent: ROOT.to_owned(),
+        name: name.to_owned(),
+        content: Some(number),
+        history: vec![number],
+        altered: false,
+        hashed: true,
+        changed: 0,
+        is_document: false,
+        also_in: Vec::new(),
+        edited: 0,
+    };
+    world.fake.cloud().nodes.insert("i77".to_owned(), node);
+    number
+}
+
+#[test]
+fn an_item_the_drive_never_listed_has_everything_listed_once() {
+    let mut world = World::new(46);
+    world.put(ROOT, "keep");
+    world.sync();
+    let number = synced_and_never_listed(&world, "old name", "new name");
+    world.feed();
+    let mut worker = world.worker();
+    assert_eq!(worker.cycle(), Err(Halt::Feed));
+    assert_eq!(worker.view.feed_wanted, 1);
+    assert_eq!(world.names(), ["keep", "old name"]);
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["keep", "new name"]);
+    assert_eq!(world.read("new name"), Some(number));
+    assert_eq!(worker.view.feed_wanted, 1, "once");
+}
+
+#[test]
+fn what_is_left_in_a_folder_nobody_knows_is_looked_at_and_stays() {
+    let mut world = World::new(47);
+    let (id, number) = world.put(ROOT, "a");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    // Its folder left the base and the drive, and it is gone from the drive as well.
+    let mut item = known(&world, &id).unwrap();
+    item.parent = item_id("i99");
+    world
+        .database
+        .store()
+        .record_base(world.root, &item)
+        .unwrap();
+    world.fake.cloud().remove(&id);
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a"), Some(number), "moved here, so it stays");
+    assert!(world.trashed().is_empty());
+    // It goes up once changes go both ways, and the base is rid of the old item.
+    world.two_way = true;
+    world.sync();
+    assert!(known(&world, &id).is_none());
+    assert_eq!(world.read("a"), Some(number));
+    world.check().unwrap();
+    world.agree().unwrap();
+}
+
+#[test]
+fn a_drive_folder_with_another_id_keeps_all_that_is_in_it() {
+    let mut world = World::new(48);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (_, number) = world.put(&folder, "a");
+    world.sync();
+    // As if it had been bound while the drive called it otherwise.
+    let bound = |world: &World| {
+        let store = world.database.store();
+        store.sync_roots(world.drive).unwrap()[0]
+            .remote_folder
+            .clone()
+    };
+    let before = item_id("before");
+    world
+        .database
+        .store()
+        .replace_root_id(world.root, &before)
+        .unwrap();
+    assert_eq!(known(&world, &folder).unwrap().parent, before);
+    let fetches = world.fake.cloud().fetches;
+    world.sync();
+    assert_eq!(bound(&world), item_id(ROOT));
+    assert_eq!(known(&world, &folder).unwrap().parent, item_id(ROOT));
+    assert_eq!(world.fake.cloud().fetches, fetches);
+    assert_eq!(world.read("d/a"), Some(number));
+    assert!(world.trashed().is_empty());
+}
+
+#[test]
+fn a_folder_no_longer_chosen_goes_but_nothing_the_drive_does_not_have() {
+    let mut world = World::new(49);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (_, first) = world.put(&folder, "a");
+    let (_, second) = world.put(&folder, "b");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    // Edited in a way neither its size nor its time shows.
+    let path = world.path("d/a");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    // Another content of the same length.
+    let mine = first + 5;
+    assert_eq!(content(mine).len(), content(first).len());
+    fs::write(&path, content(mine)).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+    world.user.borrow_mut().own.insert(mine);
+    exclude(&world, &folder);
+    let drive = world.fake.cloud().nodes.clone();
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("d/a"), Some(mine));
+    assert!(!world.trashed().contains(&mine));
+    assert!(world.trashed().iter().all(|number| *number == second));
+    assert_eq!(world.fake.cloud().nodes, drive);
+}
+
+/// The folder leaves the base with the first plan; a later one must not take what was moved out of it
+/// for a part of it.
+#[test]
+fn what_was_moved_out_of_a_folder_no_longer_chosen_stays_for_good() {
+    quiet_crashes();
+    for event in [Event::User, Event::Crash, Event::Refuses(13)] {
+        for after in 1.. {
+            let mut world = World::new(50);
+            let folder = world.fake.cloud().add(ROOT, "d", None);
+            let (_, out) = world.put(&folder, "a");
+            let (_, inside) = world.put(&folder, "b");
+            world.sync();
+            fs::rename(world.path("d/a"), world.path("a")).unwrap();
+            exclude(&world, &folder);
+            world.feed();
+            let mut worker = world.worker();
+            // The first round is without a disturbance.
+            let is_quiet = matches!(event, Event::User);
+            if !is_quiet {
+                world.hook(after, event);
+            }
+            let crashed = catch_unwind(AssertUnwindSafe(|| worker.cycle())).is_err();
+            unhook();
+            drop(worker);
+            if crashed {
+                world.restart();
+            }
+            *world.now.lock().unwrap() += 25 * 3600;
+            let mut worker = world.sync();
+            // And once more, with what the first plans left in the base.
+            world.sync_with(&mut worker);
+            let at = format!("{event:?} after {after} steps");
+            assert_eq!(world.read("a"), Some(out), "{at}");
+            assert!(!world.path("d").exists(), "{at}");
+            assert_eq!(world.trashed(), [inside].into(), "{at}");
+            let user = world.user.borrow();
+            let was_hit = user.log.iter().any(|line| line.contains(" at "));
+            if is_quiet || !was_hit {
+                break;
+            }
+        }
+    }
+}
+
+/// Where the trash has what was moved to it.
+fn trash_files(world: &World) -> PathBuf {
+    world.dir.path().join("home/.local/share/Trash/files")
+}
+
+/// What the trash has, when that is one item.
+fn only_one_in(folder: &Path) -> PathBuf {
+    let mut entries = fs::read_dir(folder).unwrap();
+    let entry = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
+    entry
+}
+
+/// The notices of something that may be only in the trash.
+fn notices(worker: &Worker<Fake>) -> Vec<Issue> {
+    let issues = worker.view.issues.iter();
+    issues
+        .filter(|issue| issue.group == Group::ChangedInTrash)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_change_that_ended_in_the_trash_is_told_until_it_has_left_it() {
+    for is_folder in [false, true] {
+        let mut world = World::new(51);
+        let folder = world.fake.cloud().add(ROOT, "d", None);
+        world.put(&folder, "one");
+        let (file, _) = world.put(ROOT, "a");
+        world.put(ROOT, "keep");
+        world.sync();
+        let (gone, name) = if is_folder {
+            (folder, "d")
+        } else {
+            (file, "a")
+        };
+        world.fake.cloud().remove(&gone);
+        world.feed();
+        let mut worker = world.worker();
+        let mine = world.user.borrow_mut().new_content();
+        let newer = world.user.borrow_mut().new_content();
+        let (path, trash) = (world.path(name), trash_files(&world));
+        let saving = world.dir.path().join("saving");
+        // It is changed on its way, and its name is taken again before it can be put back.
+        asya_drive_local::on_step(move |what| {
+            if what == "look at the trashed item" {
+                let moved = only_one_in(&trash);
+                if is_folder {
+                    fs::write(moved.join("one"), content(mine)).unwrap();
+                    fs::create_dir(&path).unwrap();
+                } else {
+                    fs::write(&saving, content(mine)).unwrap();
+                    fs::rename(&saving, &moved).unwrap();
+                    fs::write(&path, content(newer)).unwrap();
+                }
+            }
+            Ok(())
+        });
+        worker.cycle().unwrap();
+        unhook();
+        let told = notices(&worker);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].path, Path::new(name));
+        let trashed = told[0].trashed.clone().unwrap();
+        assert_eq!(trashed, only_one_in(&trash_files(&world)));
+        let detail = told[0].detail.as_deref().unwrap();
+        let in_trash = trashed.file_name().unwrap().to_str().unwrap();
+        assert!(
+            detail.contains(&format!("\u{201c}{in_trash}\u{201d}")),
+            "{detail}"
+        );
+        assert!(world.trashed().contains(&mine));
+        assert!(world.path(name).exists(), "what came after it stays");
+
+        // For good: over whole cycles, a request to try again and a restart.
+        worker.issues.retry_now();
+        world.sync_with(&mut worker);
+        assert_eq!(notices(&worker), told);
+        drop(worker);
+        world.restart();
+        let mut worker = world.sync();
+        assert_eq!(notices(&worker), told);
+        fs::rename(&trashed, world.dir.path().join("restored")).unwrap();
+        world.sync_with(&mut worker);
+        assert!(worker.view.issues.is_empty());
+    }
+}
+
+#[test]
+fn what_nobody_could_look_at_in_the_trash_is_told_until_it_is_back_or_read() {
+    for is_put_back in [false, true] {
+        let mut world = World::new(52);
+        let (id, number) = world.put(ROOT, "a");
+        world.put(ROOT, "keep");
+        world.sync();
+        world.fake.cloud().remove(&id);
+        world.feed();
+        let mut worker = world.worker();
+        refuse(&["look at the trashed item"]);
+        worker.cycle().unwrap();
+        unhook();
+        assert!(!world.path("a").exists() && known(&world, &id).is_none());
+        assert_eq!(world.trashed(), [number].into());
+        let told = notices(&worker);
+        assert_eq!(told.len(), 1);
+        assert_eq!(
+            (told[0].path.as_path(), &told[0].trashed),
+            (Path::new("a"), &None)
+        );
+        assert!(told[0].detail.is_some());
+        drop(worker);
+        world.restart();
+        let mut worker = world.sync();
+        assert_eq!(notices(&worker), told);
+        if is_put_back {
+            let trashed = only_one_in(&trash_files(&world));
+            fs::rename(trashed, world.path("a")).unwrap();
+        } else {
+            // One that began later than what the user has read stays.
+            worker.note(Message::Dismiss(Group::ChangedInTrash, told[0].since - 1));
+            world.sync_with(&mut worker);
+            assert_eq!(notices(&worker), told);
+            worker.note(Message::Dismiss(Group::ChangedInTrash, told[0].since));
+        }
+        world.sync_with(&mut worker);
+        assert!(worker.view.issues.is_empty());
+        assert_eq!(world.path("a").exists(), is_put_back);
+        drop(worker);
+        world.restart();
+        assert!(world.sync().view.issues.is_empty(), "also after a restart");
+    }
+}
+
+#[test]
+fn a_change_of_a_replaced_file_that_ended_in_the_trash_is_told() {
+    for is_seen in [true, false] {
+        let mut world = World::new(53);
+        let (id, _) = world.put(ROOT, "a");
+        world.sync();
+        let new = world.edit_there(&id);
+        world.feed();
+        let mut worker = world.worker();
+        let mine = world.user.borrow_mut().new_content();
+        let (path, trash) = (world.path(""), trash_files(&world));
+        let saving = world.dir.path().join("saving");
+        let hidden = Rc::new(RefCell::new(None));
+        let found = Rc::clone(&hidden);
+        asya_drive_local::on_step(move |what| {
+            if what == "move to the trash" {
+                let mut paths = Vec::new();
+                below(&path, &mut paths);
+                *found.borrow_mut() = paths
+                    .into_iter()
+                    .find(|path| is_ours(path) && !is_marker(path));
+            }
+            if what == "look at the trashed item" {
+                if !is_seen {
+                    return Err(std::io::Error::from_raw_os_error(EIO));
+                }
+                fs::write(&saving, content(mine)).unwrap();
+                fs::rename(&saving, only_one_in(&trash)).unwrap();
+                fs::write(found.borrow().as_ref().unwrap(), "").unwrap();
+            }
+            Ok(())
+        });
+        worker.cycle().unwrap();
+        unhook();
+        assert_eq!(world.read("a"), Some(new));
+        let told = notices(&worker);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].path, Path::new("a"));
+        let trashed = is_seen.then(|| only_one_in(&trash_files(&world)));
+        assert_eq!(told[0].trashed, trashed);
+        assert_eq!(world.trashed().contains(&mine), is_seen);
+        if is_seen {
+            fs::remove_file(hidden.borrow().as_ref().unwrap()).unwrap();
+        }
+        world.sync_with(&mut worker);
+        assert_eq!(*worker.view.issues, told);
+        assert_eq!(world.names(), ["a"]);
+    }
+}
+
+#[test]
+fn a_crash_while_something_goes_to_the_trash_is_told_only_when_it_went() {
+    quiet_crashes();
+    for (at, is_told) in [
+        ("move to the trash", false),
+        ("look at the trashed item", true),
+    ] {
+        for is_replaced in [false, true] {
+            let mut world = World::new(54);
+            let (id, old) = world.put(ROOT, "a");
+            world.put(ROOT, "keep");
+            world.sync();
+            if is_replaced {
+                world.edit_there(&id);
+            } else {
+                world.fake.cloud().remove(&id);
+            }
+            world.feed();
+            let mut worker = world.worker();
+            asya_drive_local::on_step(move |what| {
+                if what == at {
+                    resume_unwind(Box::new(Crashed(what)));
+                }
+                Ok(())
+            });
+            assert!(catch_unwind(AssertUnwindSafe(|| worker.cycle())).is_err());
+            unhook();
+            drop(worker);
+            world.restart();
+            let worker = world.sync();
+            let told = notices(&worker);
+            assert_eq!(told.len(), usize::from(is_told), "{at}, {is_replaced}");
+            assert!(told.iter().all(|one| one.path == Path::new("a")));
+            assert_eq!(world.trashed(), [old].into());
+        }
+    }
+}
+
+fn is_resync_open(world: &World) -> bool {
+    let store = world.database.store();
+    let status = store.tree(world.drive).status().unwrap();
+    status.resync.is_some()
+}
+
+#[test]
+fn a_resync_ends_although_one_file_never_comes() {
+    for kind in [ResyncKind::UploadDifferences, ResyncKind::ApplyDifferences] {
+        let mut world = World::new(55);
+        let (a, first) = world.put(ROOT, "a");
+        let (b, before) = world.put(ROOT, "b");
+        world.sync();
+        world.resync(kind);
+        world.edit_there(&b);
+        world.fake.cloud().moods = vec![Mood::Differs];
+        let mut worker = world.sync();
+        assert!(!is_resync_open(&world));
+        assert_eq!(worker.view.issues[0].group, Group::NotAsListed);
+        assert_eq!(world.read("b"), Some(before));
+
+        // From here on a newer version replaces the older one, as ever.
+        let second = world.edit_there(&a);
+        world.sync_with(&mut worker);
+        assert_eq!(world.names(), ["a", "b"]);
+        assert_eq!(world.read("a"), Some(second));
+        assert_eq!(world.trashed(), [first].into());
+
+        // Where the drive may have been behind, both versions of the file that waited stay.
+        let after = world.edit_there(&b);
+        world.sync_with(&mut worker);
+        assert_eq!(world.read("b"), Some(after));
+        let is_careful = kind == ResyncKind::UploadDifferences;
+        assert_eq!(world.names().len(), if is_careful { 3 } else { 2 });
+        let here = World::numbers_in(&world.path(""));
+        assert_eq!(here.contains(&before), is_careful);
+        assert_eq!(world.trashed().contains(&before), !is_careful);
+        assert!(worker.view.issues.is_empty());
+    }
+}
+
+#[test]
+fn after_a_resync_that_may_be_behind_both_versions_stay() {
+    let mut world = World::new(56);
+    let (id, old) = world.put(ROOT, "a");
+    let (_, other) = world.put(ROOT, "b");
+    world.sync();
+    world.resync(ResyncKind::UploadDifferences);
+    let new = world.edit_there(&id);
+    let fetches = world.fake.cloud().fetches;
+    world.sync();
+    assert!(!is_resync_open(&world));
+    assert_eq!((world.read("a"), world.read("b")), (Some(new), Some(other)));
+    assert_eq!(world.names().len(), 3);
+    assert!(World::numbers_in(&world.path("")).contains(&old));
+    assert!(world.trashed().is_empty());
+    assert_eq!(world.fake.cloud().fetches, fetches + 1);
+}
+
+#[test]
+fn an_answer_holds_until_its_files_are_gone_and_no_longer() {
+    let mut world = World::new(57);
+    world.limits = Limits::new(30, 500).unwrap();
+    let ids: Vec<String> = (0..6)
+        .map(|n| world.put(ROOT, &format!("f{n}")).0)
+        .collect();
+    let mut worker = world.sync();
+    for id in &ids[..4] {
+        world.fake.cloud().remove(id);
+    }
+    world.feed();
+    worker.cycle().unwrap();
+    let stop = worker.view.stop.clone().unwrap();
+    let answered = world.shared.desk().answer(stop.id, Verdict::Delete);
+    assert_eq!(answered, Answered::Accepted);
+    // One of them cannot be moved.
+    let is_first = Cell::new(true);
+    asya_drive_local::on_step(move |what| {
+        if what == "move to the trash" && is_first.replace(false) {
+            return Err(std::io::Error::from_raw_os_error(13));
+        }
+        Ok(())
+    });
+    world.sync_with(&mut worker);
+    unhook();
+    assert_eq!(world.names().len(), 3);
+    let stop = worker.view.stop.as_ref().unwrap();
+    assert!(stop.answered, "not asked again for it");
+    let decided = world.shared.desk().decisions.clone();
+    assert_eq!(decided.len(), 1);
+    let left = ids[..4].iter().position(|id| known(&world, id).is_some());
+    let left = left.unwrap();
+    assert_eq!(decided[0].id.as_str(), ids[left]);
+    *world.now.lock().unwrap() += 25 * 3600;
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["f4", "f5"]);
+    assert_eq!(
+        world.shared.desk().decisions,
+        [] as [asya_drive_sync::Decision; 0]
+    );
+    assert!(worker.view.stop.is_none());
+}
+
+#[test]
+fn a_part_of_a_download_does_not_keep_the_folder_it_is_in() {
+    for is_moved_away in [false, true] {
+        let mut world = World::new(58);
+        let folder = world.fake.cloud().add(ROOT, "d", None);
+        let (_, one) = world.put(&folder, "one");
+        world.put(ROOT, "keep");
+        world.sync();
+        world.user.borrow_mut().contents = 13;
+        let (id, long) = world.put(&folder, "long");
+        world.fake.cloud().moods = vec![Mood::Breaks];
+        world.feed();
+        let mut worker = world.worker();
+        worker.cycle().unwrap();
+        assert_eq!(worker.view.issues[0].group, Group::TryLater);
+        assert_eq!(
+            worker.journal.temp_files(world.bound_id()).unwrap().len(),
+            1
+        );
+        if is_moved_away {
+            world.fake.cloud().relocate(&id, ROOT, "long");
+        }
+        world.fake.cloud().remove(&folder);
+        *world.now.lock().unwrap() += 61;
+        world.sync_with(&mut worker);
+        assert!(!world.path("d").exists());
+        assert_eq!(world.read("long"), is_moved_away.then_some(long));
+        assert_eq!(world.trashed(), [one].into());
+        assert!(worker.view.issues.is_empty());
+        let left = worker.journal.temp_files(world.bound_id()).unwrap();
+        assert_eq!(left, [] as [crate::journal::Entry; 0]);
+    }
+}
+
+#[test]
+fn a_part_of_a_download_stays_while_the_drive_does_not_answer() {
+    let mut world = World::new(59);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (id, _) = world.put(&folder, "long");
+    world.put(ROOT, "keep");
+    world.sync();
+    world.user.borrow_mut().contents = 13;
+    world.edit_there(&id);
+    world.fake.cloud().moods = vec![Mood::Breaks];
+    world.feed();
+    let mut worker = world.worker();
+    worker.cycle().unwrap();
+    let parts = |world: &World, worker: &Worker<Fake>| {
+        let entries = worker.journal.temp_files(world.bound_id());
+        entries.unwrap()
+    };
+    let before = parts(&world, &worker);
+    assert_eq!(before.len(), 1);
+    // The folder is gone, and nobody says what became of the file.
+    world.fake.cloud().remove(&folder);
+    world.fake.cloud().moods = vec![Mood::Fails; 20];
+    world.feed();
+    assert_eq!(worker.cycle(), Ok(Next::Soon));
+    assert_eq!(parts(&world, &worker), before);
+    world.fake.cloud().moods.clear();
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["keep"]);
+    assert_eq!(parts(&world, &worker), [] as [crate::journal::Entry; 0]);
+}
+
+#[test]
+fn only_what_the_engine_deleted_counts_as_deleted_by_it_after_a_crash() {
+    quiet_crashes();
+    let mut world = World::new(60);
+    let (id, _) = world.put(ROOT, "a");
+    let (_, number) = world.put(ROOT, "b");
+    world.put(ROOT, "keep");
+    world.sync();
+    world.fake.cloud().remove(&id);
+    world.feed();
+    let mut worker = world.worker();
+    crate::STEPS.set(Some(Box::new(|what| {
+        if what == "record a step" {
+            resume_unwind(Box::new(Crashed(what)));
+        }
+        Ok(())
+    })));
+    assert!(catch_unwind(AssertUnwindSafe(|| worker.cycle())).is_err());
+    unhook();
+    drop(worker);
+    world.restart();
+    assert!(!world.path("a").exists());
+    fs::remove_file(world.path("b")).unwrap();
+    world.sync();
+    let store = world.database.store();
+    let counted = store
+        .recent_deletions(world.root, asya_drive_state::Side::Local, 0)
+        .unwrap();
+    assert_eq!(counted, 1);
+    drop(store);
+    assert_eq!(world.names(), ["b", "keep"]);
+    assert_eq!(world.read("b"), Some(number), "it comes again");
+}
+
+#[test]
+fn a_folder_chosen_again_at_the_last_moment_stays() {
+    let mut world = World::new(61);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (_, one) = world.put(&folder, "one");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    exclude(&world, &folder);
+    world.feed();
+    let (database, drive) = (Arc::clone(&world.database), world.drive);
+    let chosen = Rc::new(Cell::new(false));
+    let was_chosen = Rc::clone(&chosen);
+    // The plan is made by then, and none of its steps has begun.
+    crate::STEPS.set(Some(Box::new(move |what| {
+        if what == "begin a round" {
+            database.store().set_exclusions(drive, &[]).unwrap();
+            was_chosen.set(true);
+        }
+        Ok(())
+    })));
+    worker.cycle().unwrap();
+    unhook();
+    assert!(chosen.get());
+    assert_eq!(world.read("d/one"), Some(one));
+    assert!(world.trashed().is_empty());
+    let fetches = world.fake.cloud().fetches;
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["d", "d/one", "keep"]);
+    assert_eq!(world.fake.cloud().fetches, fetches);
+}
+
+#[test]
+fn an_edit_between_the_plan_and_its_record_is_an_edit() {
+    let mut world = World::new(62);
+    let (id, number) = world.put(ROOT, "a");
+    // The same is here already, so nothing but the base is written.
+    fs::write(world.path("a"), content(number)).unwrap();
+    world.feed();
+    let mut worker = world.worker();
+    let mine = world.user.borrow_mut().new_content();
+    world.user.borrow_mut().own.insert(mine);
+    let path = world.path("a");
+    crate::STEPS.set(Some(Box::new(move |what| {
+        if what == "record a step" {
+            fs::write(&path, content(mine)).unwrap();
+        }
+        Ok(())
+    })));
+    worker.cycle().unwrap();
+    unhook();
+    assert!(known(&world, &id).is_some());
+    assert_eq!(world.read("a"), Some(mine));
+    let theirs = world.edit_there(&id);
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a"), Some(theirs));
+    assert_eq!(world.names().len(), 2);
+    world.check().unwrap();
+    assert!(!world.trashed().contains(&mine));
+}
+
+/// A cycle after the disk's number changed, as some file systems' does with a restart: the base is of
+/// another folder then, and nothing in it says anything about this one.
+fn cycle_elsewhere(world: &World, worker: &mut Worker<Fake>) -> Result<Next, Halt> {
+    let bound = world.database.store().sync_roots(world.drive).unwrap();
+    let mut bound = bound.into_iter().next().unwrap();
+    let record = convert::root_record(&bound);
+    let root = asya_drive_local::SyncRoot::open(&bound.local_path, record)
+        .map_err(|problem| Halt::Folder(problem.into()))?;
+    bound.identity.fs_id ^= 1;
+    worker.cycle_in(&bound, root)
+}
+
+#[test]
+fn a_base_of_another_folder_is_emptied_and_both_versions_stay() {
+    std::thread::scope(|scope| {
+        for hit in [
+            Hit::At(Event::Crash),
+            Hit::At(Event::Fails),
+            Hit::At(Event::Stop),
+            Hit::Database(StateStop::Crash),
+            Hit::Database(StateStop::DiskFull),
+        ] {
+            scope.spawn(move || every_step_in_another_folder(hit));
+        }
+    });
+}
+
+fn every_step_in_another_folder(hit: Hit) {
+    quiet_crashes();
+    for after in 1.. {
+        let mut world = World::new(63);
+        let (a, there) = world.put(ROOT, "a");
+        let (same, equal) = world.put(ROOT, "same");
+        let (away, missing) = world.put(ROOT, "away");
+        world.sync();
+        let ids = [a, same, away];
+        let before = ids.each_ref().map(|id| known(&world, id).unwrap().local);
+        // Kept elsewhere, so that no new file gets the number of an old one.
+        let old = world.dir.path().join("old");
+        fs::create_dir(&old).unwrap();
+        for name in ["a", "same", "away"] {
+            fs::rename(world.path(name), old.join(name)).unwrap();
+        }
+        let mine = world.write("a");
+        let only = world.write("only here");
+        fs::write(world.path("same"), content(equal)).unwrap();
+        world.feed();
+
+        let mut worker = world.worker();
+        match hit {
+            Hit::At(event) => world.hook(after, event),
+            Hit::Database(how) => stop_after(after as u32 - 1, how),
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| cycle_elsewhere(&world, &mut worker)));
+        let was_hit = match hit {
+            Hit::Database(_) => !never_stopped(),
+            Hit::At(_) => {
+                let user = world.user.borrow();
+                user.log.iter().any(|line| line.contains(" at "))
+            }
+        };
+        unhook();
+        drop(worker);
+        let at = format!("{hit:?} after {after} steps");
+        world.check().unwrap();
+        if let Err(crash) = &result {
+            crash_name(&**crash).unwrap();
+            world.restart();
+        }
+        *world.now.lock().unwrap() += 25 * 3600;
+        // Until the base is bound to this folder it is of the other one.
+        let is_of_the_other = |world: &World| {
+            ids.iter().zip(&before).any(|(id, before)| {
+                known(world, id).is_some_and(|item| item.local.identity == before.identity)
+            })
+        };
+        let mut worker = world.worker();
+        for _ in 0..5 {
+            if is_of_the_other(&world) {
+                cycle_elsewhere(&world, &mut worker).unwrap();
+            }
+        }
+        assert!(!is_of_the_other(&world), "{at}");
+        world.sync_with(&mut worker);
+        world.check().unwrap();
+        assert_eq!(world.read("a"), Some(there), "{at}");
+        assert_eq!(world.read("same"), Some(equal), "{at}");
+        assert_eq!(world.read("away"), Some(missing), "{at}");
+        assert_eq!(world.read("only here"), Some(only), "{at}");
+        let here = World::numbers_in(&world.path(""));
+        assert!(here.contains(&mine), "{at}");
+        assert_eq!(world.names().len(), 5, "{:?}: {at}", world.names());
+        assert!(world.trashed().is_empty(), "{at}");
+        if !was_hit {
+            assert!(after > 3, "only {after} steps were met");
+            break;
+        }
+    }
+}
+
+#[test]
+fn an_item_the_drive_leaves_out_of_its_list_is_told_and_stays() {
+    let mut world = World::new(64);
+    world.put(ROOT, "keep");
+    world.sync();
+    let number = synced_and_never_listed(&world, "a", "a");
+    // Not even when all of it is listed.
+    world.fake.cloud().unlisted.insert("i77".to_owned());
+    let mut worker = world.sync();
+    assert_eq!(worker.view.feed_wanted, 1);
+    assert_eq!(worker.view.issues.len(), 1);
+    let issue = &worker.view.issues[0];
+    assert_eq!(
+        (issue.group, issue.path.as_path()),
+        (Group::NoPlace, Path::new("a"))
+    );
+    assert_eq!(world.read("a"), Some(number));
+    // A later change lists it: it is an item as any other.
+    world.fake.cloud().unlisted.clear();
+    world.fake.cloud().relocate("i77", ROOT, "b");
+    world.sync_with(&mut worker);
+    assert!(worker.view.issues.is_empty());
+    assert_eq!(world.names(), ["b", "keep"]);
+    assert_eq!(world.read("b"), Some(number));
+}
+
+#[test]
+fn a_drive_without_a_top_folder_is_told() {
+    let halt = Halt::from(crate::there::NotNow::NoTop("OneDrive"));
+    let shown = crate::worker::halted(&halt, Duration::from_secs(5));
+    let crate::State::Waiting {
+        reason: crate::Waiting::Failed(what),
+        ..
+    } = shown
+    else {
+        panic!("{shown:?}");
+    };
+    assert!(what.contains("top folder"), "{what}");
+}
+
+#[test]
+fn hashes_are_kept_only_of_files_that_are_there() {
+    let mut world = World::new(65);
+    world.put(ROOT, "a");
+    world.put(ROOT, "b");
+    let mut worker = world.sync();
+    assert_eq!(worker.hashes.len(), 2);
+    fs::remove_file(world.path("a")).unwrap();
+    world.sync_with(&mut worker);
+    assert_eq!(worker.hashes.len(), 1);
+    let (_, _, state) = look(&world, "b");
+    assert!(worker.hashes.contains_key(&state.identity));
+}
+
+#[test]
+fn what_was_moved_out_is_forgotten_before_its_folder_goes() {
+    for fails in [false, true] {
+        let mut world = World::new(66);
+        let folder = world.fake.cloud().add(ROOT, "d", None);
+        let (out, moved) = world.put(&folder, "a");
+        let (_, inside) = world.put(&folder, "b");
+        world.put(ROOT, "keep");
+        let mut worker = world.sync();
+        fs::rename(world.path("d/a"), world.path("a")).unwrap();
+        exclude(&world, &folder);
+        world.feed();
+        let (database, root) = (Arc::clone(&world.database), world.root);
+        let id = item_id(&out);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let saw = Rc::clone(&seen);
+        asya_drive_local::on_step(move |what| {
+            if what == "move to the trash" {
+                let item = database.store().base_item(root, &id).unwrap();
+                saw.borrow_mut().push(item.is_some());
+            }
+            Ok(())
+        });
+        if fails {
+            // The first thing the plan records is that it forgets the file.
+            crate::STEPS.set(Some(Box::new(|what| match what {
+                "record a step" => Err("no space".to_owned()),
+                _ => Ok(()),
+            })));
+            assert!(matches!(worker.cycle(), Err(Halt::Database(_))));
+            assert!(seen.borrow().is_empty(), "nothing went before that");
+            assert!(world.trashed().is_empty());
+            unhook();
+            drop(worker);
+            world.restart();
+            worker = world.worker();
+        }
+        world.sync_with(&mut worker);
+        unhook();
+        if !fails {
+            assert_eq!(*seen.borrow(), [false]);
+        }
+        assert_eq!(world.read("a"), Some(moved));
+        assert!(!world.path("d").exists() && known(&world, &out).is_none());
+        assert_eq!(world.trashed(), [inside].into());
+        // It is a new file from here on, also when the old item changes there.
+        world.edit_there(&out);
+        world.sync_with(&mut worker);
+        assert_eq!(world.read("a"), Some(moved));
+        assert_eq!(world.names(), ["a", "keep"]);
+    }
+}
+
+#[test]
+fn a_download_that_is_called_off_while_it_is_checked_is_kept() {
+    let mut world = World::new(67);
+    world.put(ROOT, "a");
+    world.sync();
+    let (root, ..) = look(&world, "a");
+    world.user.borrow_mut().contents = 13;
+    let (id, number) = world.put(ROOT, "long");
+    world.feed();
+    let item = {
+        let store = world.database.store();
+        store
+            .tree(world.drive)
+            .item(&item_id(&id))
+            .unwrap()
+            .unwrap()
+    };
+    let job = |temp, written| Fetch {
+        temp,
+        written,
+        wanted: Wanted {
+            file: convert::known(&item),
+            held: None,
+        },
+        modified: None,
+        progress: Arc::default(),
+        restarts: 1,
+    };
+    let is_called_off = |failed: &fetch::Failed| {
+        matches!(failed.trouble, Trouble::Drive(FetchError::Cancelled))
+            && failed.keep
+            && failed.restarts == Some(1)
+    };
+    let name = TempName::new().unwrap();
+    let temp = root.create_temp(&RelPath::root(), name, item.size).unwrap();
+    let record = temp.record().clone();
+    let path = record.folder.join(record.name.as_name());
+    let (off, seen) = watch::channel(Off::default());
+    let calls = off.clone();
+    asya_drive_local::on_step(move |what| {
+        if what == "read a piece of a file" {
+            calls.send_modify(|off| off.all = true);
+        }
+        Ok(())
+    });
+    let handle = world.runtime.handle();
+    let failed = fetch::run(&world.fake, handle, job(temp, None), seen.clone()).unwrap_err();
+    asya_drive_local::no_hook();
+    assert!(is_called_off(&failed), "{failed:?}");
+    // Neither does one that is called off while its part is read end the engine.
+    let again = || {
+        let temp = root.resume_temp(&record).unwrap();
+        job(temp, Some(root.open_file(&path, None).unwrap()))
+    };
+    let failed = fetch::run(&world.fake, handle, again(), seen.clone()).unwrap_err();
+    assert!(is_called_off(&failed), "{failed:?}");
+    off.send_replace(Off::default());
+    let (ready, _) = fetch::run(&world.fake, handle, again(), seen).unwrap();
+    assert_eq!(
+        ready.record().sealed.unwrap().size,
+        content(number).len() as u64
+    );
+    assert_eq!(
+        world.fake.cloud().began_at.last(),
+        Some(&(content(number).len() as u64)),
+        "nothing was fetched twice"
+    );
 }

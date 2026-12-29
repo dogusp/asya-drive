@@ -12,11 +12,15 @@ use std::{
 };
 
 use asya_drive_local::{ContentCheck, Error, LocalFile, ReadyFile, TempFile, Timestamp};
-use asya_drive_onedrive::{MAX_RESTARTS, Partial, QuickXorHash, QuickXorHasher};
 use tokio::{io::AsyncWrite, runtime::Handle, sync::watch};
 
-use crate::drive::{Drive, FetchError, Fetched, Wanted};
+use crate::{
+    drive::{ContentHash, Drive, FetchError, Fetched, PartialDownload, Wanted},
+    execute::Off,
+};
 
+/// How often one version of a file is started again from nothing before it is reported.
+const MAX_RESTARTS: u32 = 3;
 /// How much of a partial file is read at a time.
 const CHUNK: usize = 128 * 1024;
 
@@ -29,6 +33,8 @@ pub(crate) struct Fetch {
     pub(crate) wanted: Wanted,
     pub(crate) modified: Option<Timestamp>,
     pub(crate) progress: Arc<AtomicU64>,
+    /// How often this version was started again from nothing already, also by earlier runs.
+    pub(crate) restarts: u32,
 }
 
 /// Why there is no file.
@@ -44,21 +50,29 @@ pub(crate) struct Failed {
     pub(crate) trouble: Trouble,
     /// What is written is worth going on with.
     pub(crate) keep: bool,
+    /// How often this version was started again by now; `None` when nobody can tell.
+    pub(crate) restarts: Option<u32>,
 }
 
-/// Compares what is on the disk with what was fetched.
-struct SameHash {
-    hasher: QuickXorHasher,
-    expected: QuickXorHash,
+/// Compares what is on the disk with what was fetched, until it is called off.
+struct SameHash<'a, H> {
+    hasher: H,
+    expected: String,
+    off: &'a watch::Receiver<Off>,
 }
 
-impl ContentCheck for SameHash {
+impl<H: ContentHash> ContentCheck for SameHash<'_, H> {
     fn update(&mut self, piece: &[u8]) {
         self.hasher.update(piece);
     }
 
     fn matches(self) -> bool {
         self.hasher.finish() == self.expected
+    }
+
+    fn goes_on(&self) -> bool {
+        // Nothing is fetched any more: a large file need not wait.
+        !self.off.borrow().all
     }
 }
 
@@ -104,27 +118,27 @@ pub(crate) fn run<D: Drive>(
     drive: &D,
     runtime: &Handle,
     fetch: Fetch,
-    mut off: watch::Receiver<bool>,
+    mut off: watch::Receiver<Off>,
 ) -> Result<(ReadyFile, Fetched), Failed> {
-    let disk = |error, keep| Failed {
-        trouble: Trouble::Disk(error),
-        keep,
-    };
     let Fetch {
         temp,
         written,
         wanted,
         modified,
         progress,
+        mut restarts,
     } = fetch;
+    let size = wanted.file.size.unwrap_or(0);
     let mut partial = match written {
         Some(file) => {
-            let hasher = read_back(&file, &off).map_err(|error| disk(error, true))?;
-            Partial::from_written(hasher)
+            let hasher = read_back(&file, &off, size).map_err(|error| match error {
+                Error::Stopped => called_off(restarts),
+                error => disk(error, true, restarts),
+            })?;
+            D::Partial::from_written(hasher)
         }
-        None => Partial::new(),
+        None => D::Partial::default(),
     };
-    let mut restarts = 0;
     loop {
         let mut writer = Writer {
             temp: &temp,
@@ -138,34 +152,39 @@ pub(crate) fn run<D: Drive>(
             |received| progress.store(received, Ordering::Relaxed),
             async {
                 // An error means that nobody can call it off any more.
-                if off.wait_for(|off| *off).await.is_err() {
+                if off.wait_for(|off| off.stops(size)).await.is_err() {
                     std::future::pending::<()>().await;
                 }
             },
         ));
         if let Some(error) = writer.error.take() {
-            return Err(disk(error, true));
+            return Err(disk(error, true, restarts));
         }
         let error = match done {
             Ok(done) => {
                 let check = SameHash {
-                    hasher: QuickXorHasher::new(),
-                    expected: done.hash,
+                    hasher: D::Hash::default(),
+                    expected: done.hash.clone(),
+                    off: &off,
                 };
                 return temp
                     .finish(done.size, check, modified)
                     .map(|ready| (ready, done))
-                    // The disk does not hold what was written to it: not a file to go on with.
                     .map_err(|error| {
+                        // Called off in the middle, it says nothing about the file.
+                        if matches!(error, Error::Stopped) {
+                            return called_off(restarts);
+                        }
+                        // The disk does not hold what was written to it: not a file to go on with.
                         let keep = matches!(error, Error::NoSpace);
-                        disk(error, keep)
+                        disk(error, keep, restarts)
                     });
             }
             Err(FetchError::StartAgain) if restarts < MAX_RESTARTS => {
                 restarts += 1;
-                temp.cut(0).map_err(|error| disk(error, false))?;
+                temp.cut(0).map_err(|error| disk(error, false, restarts))?;
                 progress.store(0, Ordering::Relaxed);
-                partial = Partial::new();
+                partial = D::Partial::default();
                 continue;
             }
             Err(error) => error,
@@ -181,16 +200,39 @@ pub(crate) fn run<D: Drive>(
         return Err(Failed {
             trouble: Trouble::Drive(error),
             keep,
+            restarts: Some(restarts),
         });
     }
 }
 
-fn read_back(file: &LocalFile, off: &watch::Receiver<bool>) -> Result<QuickXorHasher, Error> {
-    let mut hasher = QuickXorHasher::new();
+/// Not [`Error::Stopped`], which would end the engine: a plan also calls its downloads off when, say,
+/// the drive cannot be reached any more.
+fn called_off(restarts: u32) -> Failed {
+    Failed {
+        trouble: Trouble::Drive(FetchError::Cancelled),
+        keep: true,
+        restarts: Some(restarts),
+    }
+}
+
+fn disk(error: Error, keep: bool, restarts: u32) -> Failed {
+    Failed {
+        trouble: Trouble::Disk(error),
+        keep,
+        restarts: Some(restarts),
+    }
+}
+
+fn read_back<H: ContentHash>(
+    file: &LocalFile,
+    off: &watch::Receiver<Off>,
+    size: u64,
+) -> Result<H, Error> {
+    let mut hasher = H::default();
     let mut buffer = vec![0; CHUNK];
     let mut at = 0;
     loop {
-        if *off.borrow() {
+        if off.borrow().stops(size) {
             return Err(Error::Stopped);
         }
         let read = file.read_at(&mut buffer, at)?;

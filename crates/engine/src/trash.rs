@@ -1,0 +1,665 @@
+//! What goes to the trash of a drive that takes along what is in a folder, and says nothing of it
+//! ([`Drive::trashes_each`]), and what comes out of it again.
+//!
+//! What the user deleted goes there item by item, the deepest first, and each answer is recorded at
+//! once: so a folder is empty when its turn comes, and whatever is in it then is somebody's who does not
+//! know that it goes. The state database is told of each before the request ([`Store::begin_trash`]), and
+//! remembers the folders and documents put there. After a lost answer the engine only looks what became of
+//! it: nothing goes there again without a new plan. When the drive tells of something that went along all the same, the folders
+//! above it are taken out again; and when they cannot be, the user is told.
+//!
+//! A document has no content of its own, only a page here. When such a page comes back from the
+//! desktop's trash, the document that Asya Drive put into the drive's comes back too, with the folders above
+//! it. For as long as it does not, the user is told that the page opens a document in the trash
+//! ([`Group::LinkInTrash`]).
+//!
+//! [`Store::begin_trash`]: asya_drive_state::Store::begin_trash
+
+use std::{collections::HashSet, future::Future, path::PathBuf, sync::Arc, time::Duration};
+
+use asya_drive_local::{FileState, RelPath, SyncRoot};
+use asya_drive_state::{
+    Answer, BaseKind, BaseUpdate, DeltaItem, DriveKey, ItemId, ItemKind, ItemState, OwnChange,
+    RemoteEntry, RemoteItem, Tombstone, TookAlong,
+};
+
+use crate::{
+    convert,
+    database::Database,
+    drive::{Drive, DriveError, Recycled, Restored},
+    issues::{Group, Retry, key},
+    scan::Found,
+    send::{NotSent, facts_of},
+    there::NotNow,
+    view::Done,
+    worker::{Halt, Worker},
+};
+
+/// How long the change feed may take to let what went to the trash be recorded.
+const FEED_WITHIN: Duration = Duration::from_secs(10);
+
+/// What came of a deletion on the drive.
+#[derive(Debug)]
+pub(crate) struct Went {
+    /// What became of the item itself.
+    pub(crate) end: Result<Recycled, NotSent>,
+    /// The revisions of the drive's tree before and after each record that was made on the way.
+    pub(crate) revisions: Vec<(u64, u64)>,
+    /// What was in it and is in the trash, and recorded so.
+    pub(crate) inside: Vec<ItemId>,
+    /// What went along though nobody meant it to, and cannot come back, as the drive describes it.
+    pub(crate) along: Vec<DeltaItem>,
+    /// Only a part of what is in the item was asked for so far, and all of that went.
+    pub(crate) goes_on: bool,
+}
+
+impl From<Result<Recycled, DriveError>> for Went {
+    fn from(end: Result<Recycled, DriveError>) -> Self {
+        Self {
+            end: end.map_err(NotSent::Drive),
+            revisions: Vec::new(),
+            inside: Vec::new(),
+            along: Vec::new(),
+            goes_on: false,
+        }
+    }
+}
+
+fn no_database(error: impl std::fmt::Display) -> NotSent {
+    NotSent::Database(error.to_string())
+}
+
+/// What the drive's tree has from now on of `item`, which went as `end` says.
+pub(crate) fn gone_as(item: &RemoteItem, end: &Recycled) -> OwnChange {
+    let gone = Tombstone {
+        id: item.id.clone(),
+        parent: item.parent.clone(),
+        name: item.name.clone(),
+        kind: item.kind,
+    };
+    OwnChange {
+        item: match end {
+            Recycled::WasGone => DeltaItem::Deleted(gone),
+            // By whom and with what nobody knows, so it belongs there.
+            Recycled::WasThere => DeltaItem::Trashed {
+                item: gone,
+                by_itself: None,
+            },
+            _ => DeltaItem::Trashed {
+                item: gone,
+                by_itself: Some(true),
+            },
+        },
+        seen: Some(item.clone()),
+    }
+}
+
+/// Puts `contents`, the deepest first, and then the `item` they are in, into the trash one by one; without
+/// an `item` its turn comes later. All but `item` itself is recorded.
+pub(crate) async fn put<D: Drive>(
+    drive: &D,
+    (database, key): (&Database, DriveKey),
+    contents: &[RemoteItem],
+    item: Option<&RemoteItem>,
+) -> Went {
+    let mut went = Went::from(Ok(Recycled::Done));
+    for one in contents {
+        match put_one(drive, (database, key), one, &mut went.along).await {
+            Ok(end @ (Recycled::HoldsMore | Recycled::Refused(_))) => {
+                went.end = Ok(end);
+                return went;
+            }
+            Ok(end) => match record(database, key, gone_as(one, &end)).await {
+                Ok(revisions) => {
+                    went.revisions.push(revisions);
+                    went.inside.push(one.id.clone());
+                }
+                Err(error) => {
+                    went.end = Err(error);
+                    return went;
+                }
+            },
+            Err(error) => {
+                went.end = Err(error);
+                return went;
+            }
+        }
+    }
+    match item {
+        Some(item) => went.end = put_one(drive, (database, key), item, &mut went.along).await,
+        None => went.goes_on = true,
+    }
+    went
+}
+
+async fn put_one<D: Drive>(
+    drive: &D,
+    (database, key): (&Database, DriveKey),
+    item: &RemoteItem,
+    along: &mut Vec<DeltaItem>,
+) -> Result<Recycled, NotSent> {
+    crate::step("write down what goes to the trash there").map_err(NotSent::Database)?;
+    let in_trash = database.store().begin_trash(key, &item.id);
+    let in_trash = in_trash.map_err(no_database)?;
+    crate::step("put something into the trash there").map_err(NotSent::Database)?;
+    let end = drive
+        .recycle(&convert::known(item), &[], &in_trash)
+        .await
+        .map_err(NotSent::Drive)?;
+    see(drive, (database, key), item, &end, along).await?;
+    Ok(end)
+}
+
+/// Whether nothing of an item is in the trash after `end`: then nobody has to look for it there.
+fn is_not_there(end: &Recycled) -> bool {
+    matches!(
+        end,
+        Recycled::HoldsMore | Recycled::Refused(_) | Recycled::WasGone
+    )
+}
+
+/// What follows from the `end` of a request for the trash whether it was heard at once or is asked for
+/// later: what of `item` stays written down, and what went `along`.
+async fn see<D: Drive>(
+    drive: &D,
+    (database, key): (&Database, DriveKey),
+    item: &RemoteItem,
+    end: &Recycled,
+    along: &mut Vec<DeltaItem>,
+) -> Result<(), NotSent> {
+    if is_not_there(end) {
+        let ended = database.store().end_trash(key, &item.id);
+        ended.map_err(no_database)?;
+    }
+    if let Recycled::TookAlong(ids) = end {
+        for id in ids {
+            // Until all of them are known nothing is recorded, and the same is looked for again.
+            if let Answer::Item(item) = drive.ask(id).await.map_err(NotSent::Drive)? {
+                along.push(item);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What became of `item`, which was about to go to the trash when the program last knew of it; `None` when
+/// it is not there, and then only a new plan puts it there.
+async fn look<D: Drive>(
+    drive: &D,
+    (database, key): (&Database, DriveKey),
+    item: &RemoteItem,
+    along: &mut Vec<DeltaItem>,
+) -> Result<Option<Recycled>, NotSent> {
+    let in_trash = database.store().begin_trash(key, &item.id);
+    let in_trash = in_trash.map_err(no_database)?;
+    let end = drive
+        .look_in_trash(&convert::known(item), &in_trash)
+        .await
+        .map_err(NotSent::Drive)?;
+    let Some(end) = end else {
+        let ended = database.store().end_trash(key, &item.id);
+        ended.map_err(no_database)?;
+        return Ok(None);
+    };
+    see(drive, (database, key), item, &end, along).await?;
+    Ok(Some(end))
+}
+
+async fn record(
+    database: &Database,
+    key: DriveKey,
+    change: OwnChange,
+) -> Result<(u64, u64), NotSent> {
+    crate::step("record what went to the trash there").map_err(NotSent::Database)?;
+    // No page that was asked for before is applied after it.
+    let _turn = tokio::time::timeout(FEED_WITHIN, database.feed_turn())
+        .await
+        .ok();
+    let taken = database.store().record_written(key, &[change]);
+    let taken = taken.map_err(no_database)?;
+    Ok((taken.before, taken.revision))
+}
+
+/// What became of the pages that came back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CameBack {
+    /// Nothing that a plan does not know.
+    Nothing,
+    /// Something is out of the trash, so both sides are looked at again.
+    Something,
+    /// The drive did not say, and is asked again before there is a plan.
+    Waits,
+}
+
+/// How many cycles in a row wait for a page that came back. One item that never gets an answer must not
+/// keep all others from syncing.
+const PATIENCE: u32 = 3;
+
+impl<D: Drive> Worker<D> {
+    /// Waits for `work` of the drive; `None` when it failed at this alone.
+    pub(crate) fn wait_for<T>(
+        &self,
+        work: impl Future<Output = Result<T, DriveError>>,
+    ) -> Result<Option<T>, Halt> {
+        let mut stopping = self.stopping.clone();
+        let done = self.runtime.block_on(async {
+            tokio::select! {
+                done = work => Some(done),
+                _ = stopping.wait_for(|stop| *stop) => None,
+            }
+        });
+        match done {
+            None => Err(Halt::Stop),
+            Some(Ok(done)) => Ok(Some(done)),
+            Some(Err(DriveError::Failed(what))) => {
+                tracing::warn!(what, "the drive did not do or say something");
+                Ok(None)
+            }
+            Some(Err(error)) => Err(Halt::Drive(error)),
+        }
+    }
+
+    /// Where the drive's tree has what is called `name` in `folder`.
+    pub(crate) fn path_in_tree(
+        &self,
+        folder: Option<&ItemId>,
+        name: Option<&str>,
+    ) -> Result<PathBuf, Halt> {
+        let store = self.database.store();
+        let tree = store.tree(self.key.0);
+        let mut names = vec![name.unwrap_or_default().to_owned()];
+        let mut met = HashSet::new();
+        let mut at = folder.cloned();
+        while let Some(id) = at.take()
+            && let Some(folder) = tree.item(&id)?
+            && folder.kind != Some(ItemKind::Root)
+            && met.insert(id)
+        {
+            names.extend(folder.name);
+            at = folder.parent;
+        }
+        Ok(names.iter().rev().collect())
+    }
+
+    /// Tells the user of what went to the trash with a folder and cannot come back, and takes it as
+    /// belonging there.
+    pub(crate) fn went_along(
+        &mut self,
+        root: &SyncRoot,
+        along: Vec<DeltaItem>,
+    ) -> Result<(), Halt> {
+        let now = self.now();
+        let mut changes = Vec::new();
+        for item in along {
+            // One that is there again needs no word.
+            let DeltaItem::Trashed { item: gone, .. } = &item else {
+                continue;
+            };
+            let path = self.path_in_tree(gone.parent.as_ref(), gone.name.as_deref())?;
+            let journal = (&mut self.journal, root.record().id);
+            let id = gone.id.as_str();
+            self.issues
+                .happened(journal, Group::TookAlong, id, &path, now)?;
+            let seen = self.database.store().tree(self.key.0).item(&gone.id)?;
+            changes.push(OwnChange { item, seen });
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.record_there(&changes, &BaseUpdate::default(), None)
+    }
+
+    /// Ends what the last cycles left open at the drive's trash: what was put there and nobody heard the
+    /// answer of, or the feed told of first, and folders that took something along. Whether the drive
+    /// answered everything.
+    pub(crate) fn look_into_the_trash(&mut self, root: &SyncRoot) -> Result<bool, Halt> {
+        if !self.drive.trashes_each() {
+            return Ok(true);
+        }
+        let mut is_answered = true;
+        let asked = self.database.store().tree(self.key.0).asked_trash()?;
+        for item in asked {
+            let (drive, database) = (Arc::clone(&self.drive), Arc::clone(&self.database));
+            let key = self.key.0;
+            let mut along = Vec::new();
+            let end = self.wait_for(async {
+                match look(&*drive, (&database, key), &item, &mut along).await {
+                    Err(NotSent::Drive(error)) => Err(error),
+                    said => Ok(said),
+                }
+            })?;
+            let end = match end {
+                // The next cycle asks again.
+                None | Some(Err(NotSent::Drive(_) | NotSent::CalledOff)) => {
+                    is_answered = false;
+                    continue;
+                }
+                Some(Err(NotSent::Database(what))) => return Err(Halt::Database(what)),
+                Some(Ok(end)) => end,
+            };
+            let end = match end {
+                // It is where it was, and the plan says whether it still has to go.
+                None | Some(Recycled::HoldsMore) => continue,
+                // It was in the trash and came out again. The feed may have told of the way in already, and
+                // only its next news has the item as it is now.
+                Some(Recycled::Refused(_)) => {
+                    self.ask_for_news();
+                    is_answered = false;
+                    continue;
+                }
+                Some(end) => end,
+            };
+            self.went_along(root, along)?;
+            self.record_there(&[gone_as(&item, &end)], &BaseUpdate::default(), None)?;
+        }
+        let along = self.database.store().tree(self.key.0).took_along()?;
+        if !along.is_empty() {
+            is_answered &= self.take_out(root, along)?;
+        }
+        Ok(is_answered)
+    }
+
+    /// Takes `folder` out of the trash, the first of this cycle or not; whether that was possible, or
+    /// `None` when the drive did not say.
+    fn take_folder_out(&mut self, folder: &ItemId, is_first: bool) -> Result<Option<bool>, Halt> {
+        crate::step("take a folder out of the trash there").map_err(Halt::Database)?;
+        let drive = Arc::clone(&self.drive);
+        let entry = match self.wait_for(drive.restore(folder))? {
+            None => return Ok(None),
+            Some(Restored::Not) => return Ok(Some(false)),
+            Some(Restored::Done(entry)) => *entry,
+        };
+        if is_first {
+            // The drive tells of the folder, and not of all that came out with it. Nor while it is telling
+            // something else: then this is done again.
+            let listing = self.database.store().list_in_full(self.key.0);
+            listing.map_err(NotNow::from)?;
+            self.view.feed_wanted += 1;
+        }
+        let seen = self.database.store().tree(self.key.0).item(folder)?;
+        let change = OwnChange {
+            item: DeltaItem::Present(entry),
+            seen,
+        };
+        self.record_there(&[change], &BaseUpdate::default(), None)?;
+        Ok(Some(true))
+    }
+
+    /// Takes the folders that took something `along` out of the trash. Whether the drive answered.
+    fn take_out(&mut self, root: &SyncRoot, along: Vec<TookAlong>) -> Result<bool, Halt> {
+        let mut out: HashSet<ItemId> = HashSet::new();
+        let mut is_answered = true;
+        'items: for TookAlong { item, folders } in along {
+            let path = self.path_in_tree(item.parent.as_ref(), item.name.as_deref())?;
+            let mut is_out = !folders.is_empty();
+            for folder in folders {
+                if out.contains(&folder) {
+                    continue;
+                }
+                match self.take_folder_out(&folder, out.is_empty())? {
+                    // The next cycle tries again.
+                    None => {
+                        is_answered = false;
+                        continue 'items;
+                    }
+                    Some(false) => {
+                        is_out = false;
+                        break;
+                    }
+                    Some(true) => out.insert(folder),
+                };
+            }
+            if is_out {
+                self.did(Done::Kept, path);
+                continue;
+            }
+            let (now, id) = (self.now(), item.id.as_str());
+            let journal = (&mut self.journal, root.record().id);
+            self.issues
+                .happened(journal, Group::TookAlong, id, &path, now)?;
+            crate::step("leave something in the trash there").map_err(Halt::Database)?;
+            self.database.store().accept_trash(self.key.0, &[item.id])?;
+        }
+        Ok(is_answered)
+    }
+
+    /// The pages here whose document is in the drive's trash. One that came back here after Asya Drive had
+    /// put its document there brings it back, and so does the user's word (`Engine::restore_documents`):
+    /// it is what it was. Of every other, and while the drive does not give the document back, the user is
+    /// told.
+    ///
+    /// Before the plan, which would make a new folder on the drive for one that came back here. So there is
+    /// none either while a page that came back has no answer, for some cycles ([`PATIENCE`]).
+    pub(crate) fn bring_documents_back(
+        &mut self,
+        root: &mut SyncRoot,
+        found: &Found,
+        two_way: bool,
+    ) -> Result<CameBack, Halt> {
+        let mut out: HashSet<ItemId> = HashSet::new();
+        let (mut is_any, mut waits) = (false, false);
+        let pages = self.loose_pages(found)?;
+        self.review_wanted(&pages, found.is_whole(), two_way);
+        for (path, state, id) in pages {
+            let gone = {
+                let store = self.database.store();
+                let tree = store.tree(self.key.0);
+                if tree.is_in_trash(&id)? {
+                    Some((tree.is_own_trash(&id)?, tree.item(&id)?))
+                } else {
+                    None
+                }
+            };
+            let Some((is_own, seen)) = gone else {
+                // It is there, perhaps since another page of it came back a moment ago, or gone for good.
+                self.shared.desk().wanted.remove(&id);
+                continue;
+            };
+            let name = key(None, path.as_path());
+            let is_wanted = self.shared.desk().wanted.contains(&id);
+            // A copy that was here before the document went says nothing.
+            let came_back = is_own && !self.issues.is_copy(&name, id.as_str());
+            if !(is_wanted || came_back) || !two_way {
+                self.tell_in_trash(&path, &id, (None, None), Retry::Seen);
+                continue;
+            }
+            if !found.is_whole() {
+                // Whether it is a page of its own the next look tells.
+                waits |= came_back;
+                self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
+                continue;
+            }
+            if !is_wanted && self.issues.defers(&name, id.as_str(), self.now()) {
+                continue;
+            }
+            let before = out.len();
+            let is_answered = self.open_the_way(&id, is_wanted, &mut out)?;
+            is_any |= out.len() > before;
+            if !is_answered {
+                waits |= came_back;
+                self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
+                continue;
+            }
+            let Some(hash) = self.hash(root, &path, &state)? else {
+                self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
+                continue;
+            };
+            crate::step("take a document out of the trash there").map_err(Halt::Database)?;
+            let drive = Arc::clone(&self.drive);
+            let entry = match self.wait_for(drive.restore(&id))? {
+                None => {
+                    waits |= came_back;
+                    self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
+                    continue;
+                }
+                Some(Restored::Not) => {
+                    self.shared.desk().wanted.remove(&id);
+                    let again = if came_back { Retry::Later } else { Retry::Seen };
+                    let version = Some(id.as_str().to_owned());
+                    let service = self.drive.service();
+                    let detail = format!("{service} did not restore this document.");
+                    self.tell_in_trash(&path, &id, (Some(detail), version), again);
+                    continue;
+                }
+                Some(Restored::Done(entry)) => *entry,
+            };
+            self.shared.desk().wanted.remove(&id);
+            self.is_back(root, (entry, seen), (&state, hash), came_back)?;
+            is_any = true;
+        }
+        self.waited = if waits && !is_any {
+            self.waited.saturating_add(1)
+        } else {
+            0
+        };
+        Ok(match self.waited {
+            _ if is_any => CameBack::Something,
+            1..=PATIENCE => CameBack::Waits,
+            _ => CameBack::Nothing,
+        })
+    }
+
+    /// The user's word for a document holds while one of the `pages` that no item stands for opens it, and
+    /// only where the drive may be changed: later it would come as a surprise.
+    fn review_wanted(&self, pages: &[(RelPath, FileState, ItemId)], is_whole: bool, two_way: bool) {
+        let mut desk = self.shared.desk();
+        if !two_way {
+            desk.wanted.clear();
+        } else if is_whole && !desk.wanted.is_empty() {
+            let here: HashSet<&ItemId> = pages.iter().map(|(_, _, id)| id).collect();
+            desk.wanted.retain(|id| here.contains(id));
+        }
+    }
+
+    /// Records the document `entry`, which came out of the trash; the tree had `seen` of it. Its page is the
+    /// file `state` here with this hash, when that `came_back` and is no copy: a copy may have any name, and
+    /// the document does not get it.
+    fn is_back(
+        &mut self,
+        root: &mut SyncRoot,
+        (entry, seen): (RemoteEntry, Option<RemoteItem>),
+        (state, hash): (&FileState, String),
+        came_back: bool,
+    ) -> Result<(), Halt> {
+        // In a folder the base does not have the two are strangers, and the plan brings them together when
+        // it has done so with the folders.
+        let is_known = match &entry.parent {
+            Some(folder) if came_back => {
+                let store = self.database.store();
+                store
+                    .tree(self.key.0)
+                    .root()?
+                    .is_some_and(|top| top.id == *folder)
+                    || store.base_item(self.root, folder)?.is_some()
+            }
+            _ => false,
+        };
+        let update = if is_known {
+            let mut facts = facts_of(
+                &convert::listed(&entry),
+                BaseKind::File,
+                convert::kept_file(state),
+                Some(hash.clone()),
+            );
+            // The page is as it was made; should the document be called otherwise by now, it is
+            // made again.
+            (facts.size, facts.hash) = (Some(state.size), Some(hash));
+            BaseUpdate {
+                id: Some(entry.id.clone()),
+                place: entry
+                    .parent
+                    .clone()
+                    .map(|folder| (folder, entry.name.clone())),
+                facts: Some(facts),
+                ..BaseUpdate::default()
+            }
+        } else {
+            // What the base has of it is of the time before it went.
+            BaseUpdate {
+                forget: Some(entry.id.clone()),
+                ..BaseUpdate::default()
+            }
+        };
+        let change = OwnChange {
+            item: DeltaItem::Present(entry),
+            seen,
+        };
+        self.begin(root)?;
+        self.record_there(&[change], &update, None)
+    }
+
+    /// Tells that the page `path` opens the document `id`, which is in the drive's trash; with a detail
+    /// when the drive did not take it out of there when it was asked, which stays true until it does.
+    fn tell_in_trash(
+        &mut self,
+        path: &RelPath,
+        id: &ItemId,
+        (detail, version): (Option<String>, Option<String>),
+        again: Retry,
+    ) {
+        let (name, now) = (key(None, path.as_path()), self.now());
+        let group = Group::LinkInTrash;
+        let detail = detail.or_else(|| self.issues.not_restored(&name, id.as_str()));
+        self.issues.meet(
+            name.clone(),
+            group,
+            path.as_path(),
+            detail,
+            version,
+            again,
+            now,
+        );
+        self.issues.is_about(&name, id.as_str());
+    }
+
+    /// Takes the folders above the document `id` out of the trash, the topmost first, since nothing comes
+    /// out of a folder that is in it; those that Asya Drive put there, and when the user asked for the
+    /// document (`is_wanted`) the others as well. `out` are those of this cycle. Where one stays, what comes
+    /// of the document the drive says itself. Whether the drive answered.
+    fn open_the_way(
+        &mut self,
+        id: &ItemId,
+        is_wanted: bool,
+        out: &mut HashSet<ItemId>,
+    ) -> Result<bool, Halt> {
+        let mut folders = Vec::new();
+        {
+            let store = self.database.store();
+            let tree = store.tree(self.key.0);
+            let mut met = HashSet::new();
+            let mut at = tree.item(id)?.and_then(|item| item.parent);
+            while let Some(one) = at.take()
+                && met.insert(one.clone())
+                && let Some(folder) = tree.item(&one)?
+            {
+                if folder.state != ItemState::Present {
+                    if !tree.is_in_trash(&one)? || !is_wanted && !tree.is_own_trash(&one)? {
+                        return Ok(true);
+                    }
+                    folders.push(one);
+                }
+                at = folder.parent;
+            }
+        }
+        for folder in folders.into_iter().rev() {
+            if out.contains(&folder) {
+                continue;
+            }
+            match self.take_folder_out(&folder, out.is_empty())? {
+                Some(true) => out.insert(folder),
+                Some(false) => return Ok(true),
+                None => return Ok(false),
+            };
+        }
+        Ok(true)
+    }
+
+    /// What is deleted there is not to be, for now: an answer of the user's to whether a document goes
+    /// was about what it was then.
+    pub(crate) fn ask_again(&mut self, ids: &[ItemId]) {
+        self.shared.desk().decisions.retain(|decided| {
+            decided.side != asya_drive_sync::Side::Remote
+                || !ids.iter().any(|id| id.as_str() == decided.id.as_str())
+        });
+    }
+}

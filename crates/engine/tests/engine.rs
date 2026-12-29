@@ -24,10 +24,11 @@ use std::{
 };
 
 use asya_drive_engine::{
-    Database, Done, Engine, Group, OneDrive, Settings, State, Trash, View, Waiting,
+    Answered, Database, Done, Engine, Group, Limits, OneDrive, Settings, State, Trash, Verdict,
+    View, Waiting,
 };
 use asya_drive_local::Places;
-use asya_drive_onedrive::{FileHash, FileVersion};
+use asya_drive_onedrive::{FileHash, FileVersion, QuickXorHash};
 use asya_drive_state::{
     AccountKey, DeltaItem, DeltaLink, DeltaPage, DriveId, DriveKey, HashKind, ItemId, ItemKind,
     PageLink, RemoteEntry, RootKey, Store, Tombstone,
@@ -108,7 +109,7 @@ impl Machine {
     fn settings(&self) -> Settings {
         let mut settings = Settings::new(
             self.dir.path().join("journal.db"),
-            Trash::new(&self.dir.path().join("home/.local/share")),
+            Trash::new(&self.dir.path().join("home/.local/share")).home_only(),
             "laptop".to_owned(),
         );
         settings.open_quiet = Duration::ZERO;
@@ -136,6 +137,7 @@ fn entry(id: &str, name: &str, version: Option<&FileVersion>) -> RemoteEntry {
     RemoteEntry {
         id: ItemId::new(id).unwrap(),
         parent: version.map(|_| ItemId::new(ROOT).unwrap()),
+        also_in: Vec::new(),
         name: name.to_owned(),
         kind: if version.is_some() {
             ItemKind::File
@@ -260,6 +262,69 @@ async fn a_file_arrives_and_goes_as_the_drive_says() {
     assert!(view.stop.is_some());
     assert!(machine.file().exists());
     stop(engine).await;
+
+    // Nor does it look like anything else after a restart, from the first view on.
+    let engine = machine.start(&setup, machine.settings());
+    let first = engine.view().borrow().clone();
+    assert_eq!(first.stop, view.stop);
+    stop(engine).await;
+    assert!(machine.file().exists());
+
+    // With changes both ways the first cycle only begins that, and the stop from before is no reason to rest
+    // for an hour: the next one offers to upload everything again.
+    let mut settings = machine.settings();
+    (settings.two_way, settings.watch) = (true, false);
+    let engine = machine.start(&setup, settings);
+    let view = until(&engine, |view| {
+        let stop = view.stop.as_ref();
+        stop.is_some_and(|stop| engine.answer(stop.id, Verdict::Restore) == Answered::Accepted)
+    })
+    .await;
+    let id = view.stop.as_ref().unwrap().id;
+    // The first answer holds, and the view says so as long as it is not carried out.
+    assert_eq!(engine.answer(id, Verdict::Delete), Answered::Changed);
+    until(&engine, |view| {
+        let stop = view.stop.as_ref().filter(|stop| stop.id == id);
+        stop.is_none_or(|stop| stop.answered)
+    })
+    .await;
+    stop(engine).await;
+    assert!(machine.file().exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_view_after_a_start_has_what_did_not_sync() {
+    let setup = Setup::new(&bytes(10)).await;
+    let mut machine = Machine::new();
+    std::os::unix::fs::symlink("/nowhere", machine.file()).unwrap();
+    machine.feed(vec![listed(&setup)]);
+    let engine = machine.start(&setup, machine.settings());
+    let first = engine.view().borrow().clone();
+    assert!(first.issues_known, "that there are none");
+    let before = until(&engine, is_up_to_date).await;
+    assert_eq!(before.issues[0].group, Group::NameTakenHere);
+    stop(engine).await;
+
+    // No cycle can look at anything.
+    let away = machine.dir.path().join("home/away");
+    fs::rename(&machine.root_path, &away).unwrap();
+    let engine = machine.start(&setup, machine.settings());
+    let first = engine.view().borrow().clone();
+    assert!(first.issues_known);
+    assert_eq!(first.issues, before.issues);
+    let view = until(&engine, |view| {
+        view.state == State::Folder(asya_drive_engine::FolderProblem::Missing)
+    })
+    .await;
+    assert_eq!(view.issues, before.issues);
+
+    fs::remove_file(away.join("x.bin")).unwrap();
+    fs::rename(&away, &machine.root_path).unwrap();
+    engine.look();
+    let view = until(&engine, is_up_to_date).await;
+    assert!(view.issues.is_empty() && view.issues_known);
+    assert_eq!(fs::read(machine.file()).unwrap(), bytes(10));
+    stop(engine).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -377,4 +442,144 @@ async fn an_engine_that_is_dropped_ends() {
     });
     ended.await.unwrap();
     assert_eq!(view.borrow().state, State::Stopped);
+}
+
+/// The files at the top of the sync folder, without ours.
+fn files(machine: &Machine) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(&machine.root_path)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            !name.starts_with(".asya-drive")
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_served_otherwise_is_told_and_both_versions_stay_when_it_was_edited() {
+    let setup = Setup::new(&bytes(3000)).await;
+    setup.world().described = Some((5000, QuickXorHash::of(b"what Graph says")));
+    let mut machine = Machine::new();
+    machine.feed(vec![listed(&setup)]);
+    let engine = machine.start(&setup, machine.settings());
+    let view = until(&engine, is_up_to_date).await;
+    assert_eq!(fs::read(machine.file()).unwrap(), bytes(3000));
+    assert_eq!(view.issues.len(), 1);
+    assert_eq!(view.issues[0].group, Group::AsServed);
+    let fetched = setup.counts().0;
+    stop(engine).await;
+
+    // It is what was synced, though not what is described: nothing to fetch, nothing edited.
+    let engine = machine.start(&setup, machine.settings());
+    let view = until(&engine, is_up_to_date).await;
+    assert_eq!(setup.counts().0, fetched);
+    assert_eq!(view.issues[0].group, Group::AsServed);
+
+    // Edited here, and there a new version comes, which is served as described.
+    fs::write(machine.file(), "mine").unwrap();
+    {
+        let mut world = setup.world();
+        world.content = bytes(2000);
+        world.described = None;
+        world.version = 2;
+    }
+    machine.feed(vec![listed(&setup)]);
+    engine.tree_changed();
+    let view = until(&engine, |view| {
+        let last = view.activity.last();
+        is_up_to_date(view) && last.is_some_and(|last| matches!(last.what, Done::KeptBoth(_)))
+    })
+    .await;
+    assert!(view.issues.is_empty());
+    assert_eq!(fs::read(machine.file()).unwrap(), bytes(2000));
+    let files = files(&machine);
+    assert_eq!(files.len(), 2);
+    let copy = files.iter().find(|path| **path != machine.file()).unwrap();
+    assert_eq!(fs::read(copy).unwrap(), b"mine");
+    assert_eq!(left_behind(&machine.root_path), 0);
+    stop(engine).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_refused_is_told_and_asked_for_only_when_it_changes() {
+    let setup = Setup::new(&bytes(3000)).await;
+    let refusal = common::fixture("graph-error-403-malware.json");
+    setup.world().answers.push_back(canned(403, &refusal));
+    let mut machine = Machine::new();
+    machine.feed(vec![listed(&setup)]);
+    let engine = machine.start(&setup, machine.settings());
+    let view = until(&engine, is_up_to_date).await;
+    assert_eq!(view.issues.len(), 1);
+    assert_eq!(view.issues[0].group, Group::NotAsListed);
+    assert_eq!(view.issues[0].retry_at, None);
+    assert_eq!(files(&machine), [] as [std::path::PathBuf; 0]);
+    assert_eq!(left_behind(&machine.root_path), 0);
+    let asked = setup.counts().0;
+    stop(engine).await;
+
+    // Also after a restart; the host would give it by now.
+    let engine = machine.start(&setup, machine.settings());
+    until(&engine, is_up_to_date).await;
+    assert_eq!(setup.counts().0, asked);
+    assert_eq!(files(&machine), [] as [std::path::PathBuf; 0]);
+
+    setup.world().version = 2;
+    setup.world().content = bytes(2000);
+    machine.feed(vec![listed(&setup)]);
+    engine.tree_changed();
+    until(&engine, |view| {
+        is_up_to_date(view) && view.issues.is_empty()
+    })
+    .await;
+    assert_eq!(fs::read(machine.file()).unwrap(), bytes(2000));
+    stop(engine).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_drive_confirms_gone_goes_to_the_trash() {
+    let setup = Setup::new(&bytes(3000)).await;
+    let mut machine = Machine::new();
+    // The other one is here already, as the drive has it.
+    let keep = machine.root_path.join("keep.bin");
+    fs::write(&keep, bytes(10)).unwrap();
+    let version = FileVersion {
+        size: Some(10),
+        hash: FileHash::Known(QuickXorHash::of(&bytes(10))),
+        etag: Some("e".to_owned()),
+        ctag: Some("c".to_owned()),
+    };
+    let other = entry("A1B2C3D4E5F6A7B!102", "keep.bin", Some(&version));
+    machine.feed(vec![listed(&setup), DeltaItem::Present(other)]);
+    let mut settings = machine.settings();
+    settings.limits = Limits::new(90, 500).unwrap();
+    let engine = machine.start(&setup, settings);
+    until(&engine, is_up_to_date).await;
+    assert_eq!(files(&machine), [keep.clone(), machine.file()]);
+
+    setup.world().item = Some(canned(404, &common::fixture("graph-error-404-item.json")));
+    let gone = Tombstone {
+        id: ItemId::new(ITEM).unwrap(),
+        parent: None,
+        name: None,
+        kind: None,
+    };
+    machine.feed(vec![DeltaItem::Deleted(gone)]);
+    engine.tree_changed();
+    let view = until(&engine, |view| {
+        let last = view.activity.last();
+        is_up_to_date(view) && last.is_some_and(|last| last.what == Done::Trashed)
+    })
+    .await;
+    assert!(view.stop.is_none() && view.issues.is_empty());
+    assert_eq!(files(&machine), [keep]);
+    let trash = machine.dir.path().join("home/.local/share/Trash/files");
+    let trashed: Vec<_> = fs::read_dir(trash)
+        .unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(trashed, [bytes(3000)]);
+    stop(engine).await;
 }

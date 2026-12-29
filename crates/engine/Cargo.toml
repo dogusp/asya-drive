@@ -10,6 +10,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+asya-drive-gdrive.workspace = true
 asya-drive-local = { path = "../local" }
 asya-drive-onedrive.workspace = true
 asya-drive-state.workspace = true
@@ -23,6 +24,8 @@ jiff = { version = "1.1", default-features = false, features = ["std", "tz-syste
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 serde.workspace = true
 serde_json.workspace = true
+# What a conflict's two versions are, as one word (`src/conflicts.rs`).
+sha2 = "0.11.3"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
 tracing.workspace = true
@@ -31,15 +34,19 @@ tracing.workspace = true
 # Their steps, for tests that stop or fail at every one of them.
 asya-drive-local = { path = "../local", features = ["testing"] }
 asya-drive-state = { workspace = true, features = ["fuzzing"] }
-# The fake Microsoft server of its tests.
+# The fake Google server of its tests, and the fake Microsoft server of the other's.
+asya-drive-gdrive = { workspace = true, features = ["test-endpoints"] }
 asya-drive-onedrive = { workspace = true, features = ["test-endpoints"] }
 proptest.workspace = true
+# The live tests ask Google themselves for what the app never does (`tests/live/google.rs`): the same client
+# and the same version as `crates/gdrive`.
+asya-drive-auth.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
 # What that server is made of (`crates/onedrive/tests/common` and `content_host`).
 base64 = "0.23.1"
 form_urlencoded = "1.2.3"
-sha2 = "0.11.3"
 url = "2.5.9"
 wiremock = "0.6.5"
 

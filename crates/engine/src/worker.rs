@@ -3,34 +3,37 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
 use asya_drive_local::{Error as DiskError, Identity, RelPath, RootId, SyncRoot};
-use asya_drive_onedrive::QuickXorHasher;
 use asya_drive_state::{
     Answer, DeltaItem, DriveKey, Fate, ItemId, Question as Asked, Relisting, RootKey,
 };
 use asya_drive_sync::{
-    Existence, Mode, NameRules, Options, Plan, Question, Reason, RemoteRef, Resync, Side,
-    StopReason as Why,
+    Action, Choice, Decision, Existence, LocalHash, LocalRef, Mode, NameRules, Options, Plan,
+    Question, Reason, RemoteId, RemoteRef, Resync, Side, StopReason as Why,
 };
 use futures_util::{StreamExt as _, stream};
 use tokio::{runtime::Handle, sync::watch};
 
 use crate::{
     Settings,
+    conflicts::Conflict,
     convert::{self, Rules},
     database::Database,
-    drive::{Drive, DriveError, QUESTIONS_AT_A_TIME},
+    drive::{ContentHash, Drive, DriveError, QUESTIONS_AT_A_TIME},
     engine::{Message, Shared},
-    issues::{Group, Issues, Retry, key},
+    issues::{Group, Issues, Read, Retry, key},
     journal::{Entry, Journal, JournalError},
-    scan::{self, Found, Hashes, Here, OpenFiles},
+    scan::{self, Found, Hashes, Here, OpenFiles, Pages},
+    send::content_key,
     there::{self, NotNow, There},
-    view::{Activity, Done, FolderProblem, Phase, State, StopReason, View, Waiting},
+    trash::CameBack,
+    view::{Activity, Done, FolderProblem, Phase, State, Stop, StopReason, View, Waiting, Whose},
+    wait::{NEWS_EVERY, Wait},
 };
 
 /// How often one cycle plans again after its questions were answered.
@@ -69,6 +72,10 @@ impl From<NotNow> for Halt {
     fn from(error: NotNow) -> Self {
         match error {
             NotNow::Feed => Self::Feed,
+            // Only the drive can end this, so it is asked again, and the user can see why.
+            NotNow::NoTop(service) => Self::Drive(DriveError::Failed(format!(
+                "{service} does not say which folder is its top folder."
+            ))),
             NotNow::Database(what) => Self::Database(what),
         }
     }
@@ -81,12 +88,28 @@ pub(crate) enum Next {
     Now,
     /// Something was in the way that is likely to pass.
     Soon,
-    /// Nothing is left to do.
+    /// Something is left to do that waits for news: from the drive, that a file is not written to any
+    /// more, or that large files go on. The user is not told that everything is done.
+    Waits,
+    /// Nothing is left to do, but for what there is an issue of.
     Rest,
 }
 
+/// What of the sync folder the next cycle has to look at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LookAt {
+    Everything,
+    /// These places alone, if they are simple changes; else everything.
+    Places(Vec<asya_drive_watch::Place>),
+}
+
+/// How long a program may write to a file before the user is told that it waits, in seconds.
+const WRITTEN: i64 = 5 * 60;
 /// How long the change feed has to tell what became of a file, in seconds.
 const TOLD_WITHIN: i64 = 5 * 60;
+/// How often the drive is listed in full, in seconds, for what its change feed never told of: a week. Hundreds
+/// of requests on a large drive, so not more often; nothing is lost meanwhile.
+pub(crate) const LISTED_EVERY: i64 = 7 * 24 * 3600;
 
 /// A listed version the drive no longer had when it was asked for.
 #[derive(Debug)]
@@ -95,7 +118,21 @@ pub(crate) struct Stale {
     pub(crate) version: String,
     /// The tree it was listed in.
     revision: u64,
+    /// When the drive said so first.
+    since: i64,
+    /// It is not asked for again before, unless the feed tells something.
     until: i64,
+    /// The drive was to be listed in full for it.
+    listed: bool,
+}
+
+/// What the drive could not say whether it was made.
+#[derive(Debug)]
+pub(crate) struct Unanswered {
+    /// What its record is called.
+    pub(crate) record: String,
+    /// What the drive said instead; `None` when its changes only came too fast.
+    pub(crate) what: Option<String>,
 }
 
 /// One root's engine, without its thread.
@@ -123,14 +160,51 @@ pub(crate) struct Worker<D> {
     issues_of: Option<RootId>,
     pub(crate) hashes: Hashes,
     unreadable: HashSet<Identity>,
+    /// Which files are pages of the drive's documents.
+    pages: Pages,
+    /// Since when each file waits that is still being written.
+    writing: HashMap<asya_drive_sync::Identity, i64>,
+    /// What the last look at the sync folder found, while only what is reported can differ from it.
+    last: Option<Found>,
+    /// What has to be looked at.
+    pub(crate) look_at: LookAt,
+    /// Every folder is watched, so what differs is reported.
+    pub(crate) is_watched: bool,
     /// What the drive said of base items its tree has never had.
     asked: HashMap<String, Existence>,
     /// Files whose listed version the drive no longer has, by id.
     pub(crate) stale: HashMap<String, Stale>,
+    /// The feed had its time and did not tell what became of one of them: the drive is to be listed in
+    /// full.
+    wants_listing: bool,
+    /// What is here and may be on the drive already, under the name it had then.
+    pub(crate) unanswered: HashMap<Identity, Unanswered>,
+    /// The user has read what the issues of a group say that began until then.
+    pub(crate) dismissed: Read,
     pub(crate) revision: u64,
     pub(crate) open: OpenFiles,
     /// Temporary files that hold a part of a download, or all of it, by the remote file.
     pub(crate) partials: HashMap<String, Entry>,
+    /// The conflicts of which one version was kept here, while the other's uploaded copy has still to go
+    /// from the drive.
+    pub(crate) kept_here: Vec<asya_drive_state::ConflictRecord>,
+    /// What there was to show of each conflict after the last cycle.
+    pub(crate) conflicts: Option<Vec<(asya_drive_state::ConflictKey, Option<Conflict>)>>,
+    /// How long what the user wants of a conflict has waited, while that is all it does. Not begun, while it
+    /// waits for what became of an upload.
+    pub(crate) orders: HashMap<asya_drive_state::ConflictKey, Wait>,
+    /// The revision of the drive's tree that was looked at last, but for cycles that did not reach the drive.
+    looked_at: u64,
+    /// The drive was asked for its changes since the last cycle that counted, or said something else: only
+    /// then a cycle counts for what waits for it, so that being offline ends no wait.
+    pub(crate) has_heard: bool,
+    /// The files that are to leave and have no hash on the drive, and how long they have waited since the
+    /// last of them joined: the files of a second folder are waited for as long as those of the first.
+    hashless: (HashSet<RemoteId>, Option<Wait>),
+    /// When the change feed was asked for the last time because something waits for news.
+    news_asked: Option<i64>,
+    /// How many cycles in a row made no plan, for want of an answer about a page that came back.
+    pub(crate) waited: u32,
     pub(crate) began: bool,
     pub(crate) cycle: u64,
     /// Something came while a plan ran that the next cycle has to look at.
@@ -187,14 +261,30 @@ impl<D: Drive> Worker<D> {
             issues_of: None,
             hashes: Hashes::new(),
             unreadable: HashSet::new(),
+            pages: Pages::new(),
+            writing: HashMap::new(),
+            last: None,
+            look_at: LookAt::Everything,
+            is_watched: false,
             asked: HashMap::new(),
             stale: HashMap::new(),
+            wants_listing: false,
+            unanswered: HashMap::new(),
+            dismissed: Read::new(),
             revision: 0,
             open: OpenFiles {
                 paths: HashSet::new(),
                 recent,
             },
             partials: HashMap::new(),
+            kept_here: Vec::new(),
+            conflicts: None,
+            orders: HashMap::new(),
+            looked_at: 0,
+            has_heard: false,
+            hashless: (HashSet::new(), None),
+            news_asked: None,
+            waited: 0,
             began: false,
             cycle: 0,
             again: false,
@@ -202,6 +292,104 @@ impl<D: Drive> Worker<D> {
             watching: 0,
             watch_ended: false,
             one_by_one: false,
+        }
+    }
+
+    /// Shows what the program knew when it ended: the first cycle that could say it anew may take long, or
+    /// wait for the drive. What cannot be read is not known, and the first cycle tells what is wrong.
+    pub(crate) fn remember(&mut self) {
+        let bound = match self.bound() {
+            Ok(bound) => bound,
+            Err(halt) => {
+                tracing::warn!(?halt, "what was known of the sync folder cannot be read");
+                return;
+            }
+        };
+        let id = convert::root_record(&bound).id;
+        let both_ways = bound.two_way && self.settings.two_way;
+        self.shared.desk().goes(both_ways);
+        if let Err(halt) = self.load_issues(id) {
+            tracing::warn!(?halt, "what was told and asked before is not known");
+        }
+        if self.view.stop.is_some() {
+            self.view.state = State::SafetyStop;
+        }
+        self.show();
+    }
+
+    /// Reads what the journal knows of the root `id`, when that is not known yet: the issues, the safety stop
+    /// that was shown and what the user was asked about. Without the last of these no plan may be made: it
+    /// could delete what nobody answered for.
+    pub(crate) fn load_issues(&mut self, id: RootId) -> Result<(), Halt> {
+        if self.issues_of == Some(id) {
+            return Ok(());
+        }
+        if self.issues_of.take().is_some() {
+            // Those were questions about another folder.
+            self.shared.desk().questions_are_over();
+        }
+        self.issues = Issues::default();
+        (self.view.issues, self.view.issues_known) = (Arc::default(), false);
+        self.issues = Issues::load(&self.journal, id)?;
+        (self.view.issues, self.view.issues_known) = (Arc::new(self.issues.list()), true);
+        self.load_questions(id)?;
+        self.issues_of = Some(id);
+        Ok(())
+    }
+
+    /// Reads the safety stop of the root `id` that was shown, without the files that are done with, and
+    /// everything the user was asked about. No answer to it is known. When the journal does not know that, it is
+    /// every file there is: a deletion of one is a question then, until a plan has shown what is left.
+    fn load_questions(&mut self, id: RootId) -> Result<(), Halt> {
+        let mut asked = self.journal.asked(id)?;
+        if !self.journal.are_questions_known()? {
+            let mut items = self.database.store().base_items(self.root)?;
+            items.retain(|item| item.kind == asya_drive_state::BaseKind::File);
+            if items.is_empty() {
+                self.journal.has_no_questions()?;
+            }
+            for item in &items {
+                let id = convert::remote_id(&item.id);
+                asked.extend([(Side::Local, id.clone()), (Side::Remote, id)]);
+            }
+        }
+        let mut stop = self.journal.stop(id)?;
+        if let Some(stop) = &mut stop {
+            let side = side_of(stop.deletes);
+            let files = stop.files.iter();
+            asked.extend(files.map(|file| (side, convert::remote_id(&file.id))));
+            let mut left = Vec::new();
+            let store = self.database.store();
+            for file in stop.files.iter() {
+                if store.base_item(self.root, &file.id)?.is_some() {
+                    left.push(file.clone());
+                }
+            }
+            stop.files = Arc::new(left);
+        }
+        let mut desk = self.shared.desk();
+        // While changes only come from the drive nothing is deleted there.
+        asked.retain(|(side, _)| desk.both_ways || *side == Side::Local);
+        desk.asked.extend(asked);
+        let is_shown =
+            |stop: &Stop| !stop.files.is_empty() && (desk.both_ways || stop.deletes == Whose::Here);
+        if let Some(stop) = stop.filter(is_shown)
+            && desk.stop.is_none()
+        {
+            desk.shows_again(stop);
+        }
+        self.view.stop.clone_from(&desk.stop);
+        Ok(())
+    }
+
+    /// Shows how much of the trash is the engine's: before the first cycle, which may never get so far.
+    pub(crate) fn look_how_much_is_trashed(&mut self) {
+        match self.journal.trashed() {
+            Ok(bytes) => {
+                self.view.trashed_bytes = bytes;
+                self.show();
+            }
+            Err(error) => tracing::warn!(%error, "how much is in the trash is not known"),
         }
     }
 
@@ -216,6 +404,12 @@ impl<D: Drive> Worker<D> {
     /// Shows what is in [`view`](Self::view).
     pub(crate) fn show(&mut self) {
         self.shown = Instant::now();
+        if let Some(shown) = &mut self.view.stop {
+            // The user may have answered since the cycle began.
+            let desk = self.shared.desk();
+            let stop = desk.stop.as_ref().filter(|stop| stop.id == shown.id);
+            shown.answered = stop.map_or(shown.answered, |stop| stop.answered);
+        }
         self.shared.show(&self.view);
     }
 
@@ -240,12 +434,51 @@ impl<D: Drive> Worker<D> {
         self.view.activity = Arc::new(activity);
     }
 
+    /// Shows how a cycle left things that goes on with `next`.
+    pub(crate) fn rest(&mut self, next: Next) {
+        match next {
+            Next::Now | Next::Soon => {}
+            Next::Waits => self.view.state = State::Syncing,
+            Next::Rest => {
+                self.view.state = State::UpToDate;
+                self.view.last_sync = Some(self.now());
+                self.view.last_sync_revision = Some(self.revision);
+            }
+        }
+    }
+
+    /// Shows that a cycle ended for `halt`, which lasts for `pause` by itself.
+    pub(crate) fn halt(&mut self, halt: &Halt, pause: Duration) {
+        self.view.state = halted(halt, pause);
+        // Large files wait for this now, and nobody knows what is left of them.
+        (self.view.large_files, self.view.large_bytes) = (0, 0);
+    }
+
     fn bound(&self) -> Result<asya_drive_state::SyncRoot, Halt> {
         let roots = self.database.store().sync_roots(self.key.0)?;
         roots
             .into_iter()
             .find(|root| root.key == self.root)
             .ok_or_else(|| Halt::Database("the sync folder is not in the database".to_owned()))
+    }
+
+    /// The drive's tree went from the revision `before` to `revision` by a change of ours, which tells
+    /// nothing of what the change feed is waited for.
+    pub(crate) fn tree_moved_on(&mut self, before: u64, revision: u64) {
+        if self.revision != before {
+            return;
+        }
+        for stale in self.stale.values_mut() {
+            if stale.revision == before {
+                stale.revision = revision;
+            }
+        }
+        self.revision = revision;
+    }
+
+    /// The next cycle looks at the whole sync folder.
+    pub(crate) fn look_at_everything(&mut self) {
+        self.look_at = LookAt::Everything;
     }
 
     /// Whether the change feed still has to tell what became of `id`.
@@ -256,18 +489,36 @@ impl<D: Drive> Worker<D> {
         })
     }
 
-    /// The drive no longer has `version` of `id`. Whether it said so before: then the feed had its
-    /// time and did not tell.
+    /// The drive no longer has `version` of `id`. Whether the feed had its time since the drive said so
+    /// first, and did not tell: what it told of other items meanwhile says nothing of this one.
     pub(crate) fn became_stale(&mut self, id: &str, version: &str) -> bool {
         self.view.feed_wanted += 1;
+        let now = self.now();
+        let before = self.stale.get(id).filter(|stale| stale.version == version);
+        // A clock that was put back begins anew.
+        let since = before
+            .map(|stale| stale.since)
+            .filter(|since| *since <= now);
+        let since = since.unwrap_or(now);
+        let had_its_time = now - since >= TOLD_WITHIN;
+        let listed = before.is_some_and(|stale| stale.listed);
+        self.wants_listing |= had_its_time && !listed;
         let stale = Stale {
             version: version.to_owned(),
             revision: self.revision,
-            until: self.now() + TOLD_WITHIN,
+            since,
+            until: TOLD_WITHIN + if had_its_time { now } else { since },
+            listed: listed || had_its_time,
         };
-        self.stale
-            .insert(id.to_owned(), stale)
-            .is_some_and(|before| before.version == version)
+        self.stale.insert(id.to_owned(), stale);
+        had_its_time
+    }
+
+    /// When the user is to be told of a file that is still being written.
+    pub(crate) fn written_until(&self) -> Option<i64> {
+        let now = self.now();
+        let until = self.writing.values().map(|since| since + WRITTEN);
+        until.filter(|until| *until > now).min()
     }
 
     /// When the first of them may be asked for again without news.
@@ -284,19 +535,21 @@ impl<D: Drive> Worker<D> {
         self.unreadable.clear();
         self.partials.clear();
         self.view.confirming = 0;
-        let bound = self.bound()?;
-        let answered = {
+        let mut bound = self.bound()?;
+        if bound.two_way && !self.settings.two_way {
+            // When it is turned on again, both sides are merged again.
+            self.database.store().set_two_way(self.root, false)?;
+            bound.two_way = false;
+        }
+        let waits = {
             let mut desk = self.shared.desk();
+            desk.goes(bound.two_way);
             self.view.stop.clone_from(&desk.stop);
-            std::mem::take(&mut desk.answered)
+            desk.waits()
         };
-        if answered {
-            // The user knows of what was deleted so far: the limits count anew.
-            let cleared = self.database.store().clear_deletions(self.root);
-            if let Err(error) = cleared {
-                self.shared.desk().answered = true;
-                return Err(error.into());
-            }
+        if self.view.state == State::SafetyStop && !waits {
+            // It waits for the user no more.
+            self.show_state(State::GettingReady(Phase::Scanning));
         }
         let settled = {
             let store = self.database.store();
@@ -307,35 +560,103 @@ impl<D: Drive> Worker<D> {
             status.settled()
         };
         let record = convert::root_record(&bound);
-        let mut root = SyncRoot::open(&bound.local_path, record)
+        let root = SyncRoot::open(&bound.local_path, record)
             .map_err(|problem| Halt::Folder(problem.into()))?;
         if !settled {
             return Err(Halt::Feed);
         }
+        self.cycle_in(&bound, root)
+    }
+
+    /// The cycle in the open `root`, which the database knows as `bound`.
+    pub(crate) fn cycle_in(
+        &mut self,
+        bound: &asya_drive_state::SyncRoot,
+        mut root: SyncRoot,
+    ) -> Result<Next, Halt> {
         // The marker may be one ahead: the program stopped between the two.
-        if root.record().round != record.round {
+        if root.record().round != bound.mark.round {
             self.database
                 .store()
                 .record_round(self.root, root.record().round)?;
         }
         self.began = false;
         let id = root.record().id;
-        if self.issues_of != Some(id) {
-            self.issues = Issues::load(&self.journal, id)?;
-            self.issues_of = Some(id);
-        }
+        self.load_issues(id)?;
         self.issues.begin();
-        let result = self.run(&bound, &mut root);
+        self.issues
+            .review(&mut self.journal, &root, &self.dismissed)?;
+        self.dismissed.clear();
+        self.view.trashed_bytes = self.journal.trashed()?;
+        let counts = (self.looked_at, self.orders.clone(), self.hashless.clone());
+        let revision = self.database.store().tree(bound.drive).status()?.revision;
+        self.has_heard = self.looked_at != revision;
+        self.looked_at = revision;
+        let result = self.run(bound, &mut root);
+        if matches!(result, Err(Halt::Drive(_))) {
+            let still = std::mem::take(&mut self.orders);
+            (self.looked_at, self.orders, self.hashless) = counts;
+            // What ended in this cycle does not begin with an old count when it is asked for again.
+            self.orders.retain(|pair, _| still.contains_key(pair));
+        }
         // What was done is in the base, also when the cycle was cut short; but with a database that
         // cannot be written nobody knows.
         let result = match result {
             Err(Halt::Database(what)) => Err(Halt::Database(what)),
             result => self.close(&mut root, result),
         };
-        let whole = result.is_ok() && self.view.stop.is_none();
+        let result = match (self.tell_conflicts(&root), result) {
+            (Err(halt), Ok(_)) => Err(halt),
+            (_, result) => result,
+        };
+        if matches!(result, Ok((Next::Rest, _))) {
+            self.wants_listing |= self.was_listed_long_ago(id)?;
+        }
+        let result = match (self.list_untold(id), result) {
+            (Err(halt), Ok(_)) => Err(halt),
+            // What the listing says is waited for.
+            (Ok(true), Ok((Next::Rest, whole))) => Ok((Next::Waits, whole)),
+            (_, result) => result,
+        };
+        let waits = self.view.stop.as_ref().is_some_and(|stop| !stop.answered);
+        let whole = result.is_ok() && !waits;
         self.issues.end(whole, &mut self.journal, id)?;
         self.view.issues = Arc::new(self.issues.list());
         result.map(|(next, _)| next)
+    }
+
+    /// Has the drive listed in full for what the feed never told of, once for each version. A personal
+    /// drive tells of a folder that was deleted and not of what was in it: when a file was moved into the
+    /// folder just before, nothing else ever says that it is gone. What the listing leaves out becomes a
+    /// question, never a deletion. Whether the drive is listed now.
+    fn list_untold(&mut self, root: RootId) -> Result<bool, Halt> {
+        if !self.wants_listing {
+            return Ok(false);
+        }
+        crate::step("list the drive in full").map_err(Halt::Database)?;
+        match self.database.store().list_in_full(self.key.0) {
+            // It is telling something, or listed in full already.
+            Err(asya_drive_state::Error::NotSettled) => return Ok(false),
+            listing => listing.map_err(NotNow::from)?,
+        };
+        self.wants_listing = false;
+        self.journal.set_listed_at(root, self.now())?;
+        self.view.feed_wanted += 1;
+        Ok(true)
+    }
+
+    /// Whether the last full listing that was asked for here is [`LISTED_EVERY`] ago. The first one, which
+    /// has just ended, counts from the first cycle that has nothing left to do.
+    fn was_listed_long_ago(&mut self, root: RootId) -> Result<bool, Halt> {
+        let now = self.now();
+        match self.journal.listed_at(root)? {
+            // A clock that was put back begins anew.
+            Some(at) if at <= now => Ok(now - at >= LISTED_EVERY),
+            _ => {
+                self.journal.set_listed_at(root, now)?;
+                Ok(false)
+            }
+        }
     }
 
     /// Counts the round to its end, when it was begun and may end.
@@ -383,6 +704,7 @@ impl<D: Drive> Worker<D> {
         root: &mut SyncRoot,
     ) -> Result<(Next, bool), Halt> {
         self.recover(root)?;
+        self.resolve(root, bound)?;
         // An answer that a folder is gone makes questions of what was in it.
         loop {
             let open = self.open_questions(bound)?;
@@ -397,9 +719,24 @@ impl<D: Drive> Worker<D> {
         if self.view.state != State::UpToDate {
             self.show_state(State::GettingReady(Phase::Scanning));
         }
-        let mut found = self.scan(root)?;
+        let returned = self.chosen_again()?;
+        let mut found = self.look(root)?;
         if self.recover_found(root, &found)? {
             found = self.scan(root)?;
+        }
+        self.learn(root, &found)?;
+        self.tell_unknown(root, &found)?;
+        if self.follow_conflicts(root, &found)? {
+            self.issues.all_go_on();
+            return Ok((Next::Now, false));
+        }
+        self.ask_who_was_overtaken(root)?;
+        let is_trash_known = self.look_into_the_trash(root)?;
+        self.find_pages(root, &found)?;
+        if found.is_whole() && !self.hashes.is_empty() {
+            let present = found.identities();
+            self.hashes
+                .retain(|file, _| present.contains(&convert::identity(*file)));
         }
         let mut looked = false;
         if root.is_unfinished() && found.is_whole() {
@@ -409,13 +746,267 @@ impl<D: Drive> Worker<D> {
             self.begin(root)?;
             looked = true;
         }
-        let (there, here, plan, unanswered) = self.settle(bound, root, &found)?;
-        self.look_again |= here.look_again;
-        self.report(&there, &here, &plan);
-        if self.stopped_for_safety(&there, &plan) {
-            return Ok((Next::Rest, looked));
+        if self.settings.two_way && !bound.two_way && found.is_whole() {
+            self.begin_both_ways(bound, root, &found)?;
+            self.issues.all_go_on();
+            return Ok((Next::Now, looked));
         }
-        let mut next = if unanswered { Next::Soon } else { Next::Rest };
+        let next = match self.bring_documents_back(root, &found, bound.two_way)? {
+            CameBack::Nothing => None,
+            CameBack::Something => Some(Next::Now),
+            CameBack::Waits => Some(Next::Soon),
+        };
+        if let Some(next) = next {
+            self.issues.all_go_on();
+            return Ok((next, looked));
+        }
+        let Some((there, here, plan, unanswered)) = self.settle(bound, root, &found, returned)?
+        else {
+            self.issues.all_go_on();
+            return Ok((Next::Now, looked));
+        };
+        if root.is_unfinished() || !found.is_whole() {
+            // This plan does not say what is missing here, so what the user is asked about stays asked.
+            self.keep_questions();
+        }
+        self.look_again |= here.look_again;
+        self.report(bound, (&there, &here), &plan);
+        // What left the base cannot be deleted here any more.
+        self.shared.desk().decisions.retain(|decided| {
+            let items = there.base.items();
+            items
+                .binary_search_by(|item| item.id.cmp(&decided.id))
+                .is_ok()
+        });
+        if let Some(next) =
+            self.stopped_for_safety(root, &found, (&there, &plan), (unanswered, looked))?
+        {
+            return Ok((next, looked));
+        }
+        let is_written = bound.two_way && self.still_written(&there, &here);
+        let next = if unanswered {
+            Next::Soon
+        } else if looked {
+            // Nothing counted as deleted here so far: now it may.
+            Next::Now
+        } else if is_written {
+            Next::Waits
+        } else {
+            Next::Rest
+        };
+        let next = if next == Next::Rest && (self.awaits_hashes() || !self.orders.is_empty()) {
+            // An order waits for the drive's news, unless it waits for what became of an upload.
+            if self.orders.values().any(|wait| wait.has_begun()) {
+                self.ask_for_news();
+            }
+            Next::Soon
+        } else {
+            next
+        };
+        let next = self.carry_out(root, found, (&there, &here, &plan), unanswered, next)?;
+        // Nothing else brings another look: the feed may have told of all of it.
+        let is_asked_again = next == Next::Rest && !is_trash_known;
+        Ok((if is_asked_again { Next::Soon } else { next }, looked))
+    }
+
+    /// The questions about documents whose page was deleted here go on.
+    fn keep_questions(&mut self) {
+        let asked: Vec<String> = self.issues.deleted_links().map(str::to_owned).collect();
+        for id in asked {
+            self.issues.goes_on(&key(Some(&id), Path::new("")));
+        }
+    }
+
+    /// Finds out which of the files are pages of the drive's documents. Every small file is read for that
+    /// once, but for those the base knows as they are.
+    fn find_pages(&mut self, root: &SyncRoot, found: &Found) -> Result<(), Halt> {
+        let Some(limit) = self.drive.page_limit() else {
+            return Ok(());
+        };
+        let known = self.known_files()?;
+        let mut before = std::mem::take(&mut self.pages);
+        for (path, state) in found.files() {
+            if self.is_stopping() {
+                return Err(Halt::Stop);
+            }
+            let page = if let Some((_, page)) = before
+                .remove(&state.identity)
+                .filter(|(then, _)| state.is_untouched(then))
+            {
+                page
+            } else if let Some(page) = known.get(&convert::kept_file(&state)) {
+                page.clone()
+            } else if state.size > limit as u64 {
+                None
+            } else {
+                match self.read_page(root, &path, &state) {
+                    Some(page) => page,
+                    // A file as any other for now, and read again before it goes anywhere.
+                    None => continue,
+                }
+            };
+            self.pages.insert(state.identity, (state, page));
+        }
+        Ok(())
+    }
+
+    /// Whether the file `path`, which is about to be uploaded, is known to be no page of a document: it may
+    /// have come, or could not be read, when all of them were looked at.
+    pub(crate) fn is_no_page(
+        &mut self,
+        root: &SyncRoot,
+        path: &RelPath,
+        state: &asya_drive_local::FileState,
+    ) -> bool {
+        let Some(limit) = self.drive.page_limit() else {
+            return true;
+        };
+        if state.size > limit as u64 {
+            return true;
+        }
+        if let Some((then, page)) = self.pages.get(&state.identity)
+            && state.is_untouched(then)
+        {
+            return page.is_none();
+        }
+        let Some(page) = self.read_page(root, path, state) else {
+            return false;
+        };
+        let is_none = page.is_none();
+        self.pages.insert(state.identity, (*state, page));
+        is_none
+    }
+
+    /// The files the base has as they were synced, each with its document if it is a page.
+    fn known_files(&self) -> Result<HashMap<asya_drive_state::LocalState, Option<RemoteId>>, Halt> {
+        let store = self.database.store();
+        let tree = store.tree(self.key.0);
+        let mut known = HashMap::new();
+        for item in store.base_items(self.root)? {
+            if item.kind != asya_drive_state::BaseKind::File {
+                continue;
+            }
+            let listed = tree.item(&item.id)?;
+            let kind = listed.and_then(|listed| listed.kind);
+            // Of what the tree does not have the file itself tells.
+            if let Some(kind) = kind {
+                let page = kind.is_page().then(|| convert::remote_id(&item.id));
+                known.insert(item.local, page);
+            }
+        }
+        Ok(known)
+    }
+
+    /// The document that the small file `path` is the page of, and `Some(None)` for a file that is none.
+    /// `None` when it cannot be read now. The hash of a page is known then.
+    #[expect(
+        clippy::option_option,
+        reason = "not read, no page, and the page of a document"
+    )]
+    fn read_page(
+        &mut self,
+        root: &SyncRoot,
+        path: &RelPath,
+        state: &asya_drive_local::FileState,
+    ) -> Option<Option<RemoteId>> {
+        let read = || {
+            let file = root.open_file(path, Some(state)).ok()?;
+            // One byte more, to see that it ends there.
+            let mut content = vec![0; usize::try_from(state.size).ok()?.saturating_add(1)];
+            let read = file.read_at(&mut content, 0).ok()?;
+            content.truncate(read);
+            (read as u64 == state.size).then_some(content)
+        };
+        let content = read()?;
+        let Some(page) = self.drive.page_in(&content) else {
+            return Some(None);
+        };
+        let mut hasher = D::Hash::default();
+        hasher.update(&content);
+        self.hashes
+            .insert(state.identity, (*state, hasher.finish()));
+        Some(Some(convert::remote_id(&page)))
+    }
+
+    /// The pages here of documents that no item of the base is, or that went to the drive's trash by a
+    /// request of ours while the base still has them.
+    pub(crate) fn loose_pages(
+        &self,
+        found: &Found,
+    ) -> Result<Vec<(RelPath, asya_drive_local::FileState, ItemId)>, Halt> {
+        if self.drive.page_limit().is_none() {
+            return Ok(Vec::new());
+        }
+        let store = self.database.store();
+        let mut loose = Vec::new();
+        for (path, state) in found.files() {
+            let page = self.pages.get(&state.identity);
+            let Some(id) = page.and_then(|(_, page)| page.as_ref()) else {
+                continue;
+            };
+            let Ok(id) = ItemId::new(id.as_str()) else {
+                continue;
+            };
+            if store.base_item(self.root, &id)?.is_none()
+                || store.tree(self.key.0).is_own_trash(&id)?
+            {
+                loose.push((path, state, id));
+            }
+        }
+        Ok(loose)
+    }
+
+    /// Whether a file that was changed waits because a program is still writing to it. One that waits
+    /// for long the user is told of.
+    fn still_written(&mut self, there: &There, here: &Here) -> bool {
+        let known: HashMap<_, _> = there
+            .base
+            .items()
+            .iter()
+            .map(|item| (item.local.identity, (item.local.size, item.local.mtime)))
+            .collect();
+        let (now, before) = (self.now(), std::mem::take(&mut self.writing));
+        let mut waits = false;
+        for entry in here.places.keys() {
+            let file = here.tree.get(*entry);
+            let facts = (file.facts.size, file.facts.mtime);
+            if file.skipped
+                || file.hash != LocalHash::Open
+                || known.get(&file.facts.identity) == Some(&facts)
+            {
+                continue;
+            }
+            // A clock that was put back begins anew.
+            let since = before.get(&file.facts.identity).copied();
+            let since = since.filter(|since| *since <= now).unwrap_or(now);
+            self.writing.insert(file.facts.identity, since);
+            if now - since < WRITTEN {
+                waits = true;
+                continue;
+            }
+            let path = here.path(*entry);
+            self.issues.meet(
+                key(None, &path),
+                Group::InUse,
+                &path,
+                Some("A program keeps writing to it.".to_owned()),
+                None,
+                Retry::Seen,
+                now,
+            );
+        }
+        waits
+    }
+
+    /// Does what the plan says, and what goes with it. `next` is what comes when there is nothing.
+    fn carry_out(
+        &mut self,
+        root: &mut SyncRoot,
+        found: Found,
+        (there, here, plan): (&There, &Here, &Plan),
+        unanswered: bool,
+        mut next: Next,
+    ) -> Result<Next, Halt> {
         if plan.fresh_base || plan.old_root.is_some() {
             self.begin(root)?;
             let mut store = self.database.store();
@@ -429,27 +1020,146 @@ impl<D: Drive> Worker<D> {
             }
             next = Next::Now;
         }
+        let mut is_calm = !unanswered
+            && !plan.fresh_base
+            && plan.old_root.is_none()
+            && !plan.steps.iter().any(|step| changes_here(&step.action));
+        let mut is_through = !unanswered && !plan.fresh_base && plan.old_root.is_none();
+        let mut is_full = false;
+        // An item that is asked about has no step, and may have one once there is an answer.
+        if !unanswered {
+            self.end_unwanted(there, plan)?;
+        }
         if plan.steps.is_empty() {
             self.view.trash = None;
+            (self.view.large_files, self.view.large_bytes) = (0, 0);
         } else {
             self.begin(root)?;
             self.show_state(State::Syncing);
-            let did = self.execute(root, &here, &there, &plan)?;
+            let did = self.execute(root, &found, (here, there), plan)?;
+            is_calm &= !did.failed;
             next = match (did.done, did.failed) {
                 (true, _) => Next::Now,
                 (false, true) => Next::Soon,
+                (false, false) if next == Next::Rest && (did.waits_for_feed || did.held) => {
+                    Next::Waits
+                }
                 (false, false) => next,
             };
+            is_through &= did.is_all();
+            is_full = did.disk_full && !did.done;
         }
-        self.discard_unwanted(root, &there, &plan)?;
-        if plan.is_empty() {
-            self.shared.desk().decisions.clear();
-            if there.resync.is_some() {
-                self.database.store().clear_resync(bound.drive)?;
-                next = Next::Now;
+        if is_through && plan.steps.is_empty() && found.is_whole() && !root.is_unfinished() {
+            self.end_unsynced_conflicts()?;
+        }
+        if !unanswered {
+            self.discard_unwanted(root, there, plan)?;
+        }
+        // After a cycle that did not finish the plan says nothing of what is missing here.
+        if is_through && !root.is_unfinished() && self.conclude(there, plan)? {
+            next = Next::Now;
+        }
+        if is_calm && self.is_watched && !root.is_unfinished() && found.has_all(&there.base) {
+            self.last = Some(found);
+        }
+        if is_full {
+            // What needs no space here was done all the same.
+            return Err(Halt::DiskFull);
+        }
+        Ok(next)
+    }
+
+    /// From the next cycle on changes go to the drive too. While only downloading, nobody looked at
+    /// what was deleted or replaced here: none of that is a deletion.
+    fn begin_both_ways(
+        &mut self,
+        bound: &asya_drive_state::SyncRoot,
+        root: &mut SyncRoot,
+        found: &Found,
+    ) -> Result<(), Halt> {
+        self.forget_missing(bound, root, found)?;
+        self.begin(root)?;
+        crate::step("begin to sync both ways").map_err(Halt::Database)?;
+        self.database.store().set_two_way(self.root, true)?;
+        Ok(())
+    }
+
+    /// Nothing of `plan` is left but what waits for its time, perhaps for ever: what the plans since
+    /// the last answer or full listing were made with is over. Decisions stay for what is still to be
+    /// done. Whether a resync ended.
+    fn conclude(&mut self, there: &There, plan: &Plan) -> Result<bool, Halt> {
+        let left: HashSet<&RemoteId> = plan
+            .steps
+            .iter()
+            .flat_map(|step| step.id.iter().chain(&step.base.remove))
+            .collect();
+        {
+            let mut desk = self.shared.desk();
+            let unplanned = std::mem::take(&mut desk.unplanned);
+            let asked = std::mem::take(&mut desk.asked);
+            // What a safety stop asked about has its own end.
+            desk.decisions.retain(|decided| {
+                left.contains(&decided.id)
+                    || unplanned.contains(&decided.id)
+                    || asked.contains(&(decided.side, decided.id.clone()))
+            });
+            desk.asked = asked;
+            desk.unplanned = unplanned;
+        }
+        if there.resync.is_none() {
+            return Ok(false);
+        }
+        // Without the resync the next plan would take the older version of these to the trash. With
+        // no base they are two versions, of which both are kept, whenever that can be.
+        for step in &plan.steps {
+            if matches!(step.action, Action::KeepBoth { .. })
+                && let Some(id) = &step.id
+                && let Ok(id) = ItemId::new(id.as_str())
+            {
+                self.forget(&id)?;
             }
         }
-        Ok((next, looked))
+        if there.resync != Some(asya_drive_state::ResyncKind::ApplyDifferences) {
+            // The drive may only have lost these: what is here is a new file from now on, and goes
+            // there again, instead of to the trash. What is lost for the account is not among them: it
+            // stays, and is told.
+            let said = self.said();
+            for item in there.base.items() {
+                if said.get(item.id.as_str()) != Some(&Existence::NotFound) {
+                    continue;
+                }
+                let Ok(id) = ItemId::new(item.id.as_str()) else {
+                    continue;
+                };
+                let listed = self.database.store().tree(self.key.0).item(&id)?;
+                if listed.is_none() {
+                    self.forget(&id)?;
+                }
+            }
+        }
+        crate::step("end a resync").map_err(Halt::Database)?;
+        self.database.store().clear_resync(self.key.0)?;
+        Ok(true)
+    }
+
+    /// What is in the sync folder: what was there the last time with the places the watcher told of,
+    /// when that is certain to be all, or a scan of everything.
+    fn look(&mut self, root: &SyncRoot) -> Result<Found, Halt> {
+        let last = self.last.take();
+        // What is reported from here on may be missed by what follows.
+        let look_at = std::mem::replace(&mut self.look_at, LookAt::Places(Vec::new()));
+        if let (Some(mut found), LookAt::Places(places)) = (last, look_at)
+            && self.is_watched
+            && !root.is_unfinished()
+            && self.partials.is_empty()
+        {
+            root.still_there()
+                .map_err(|problem| Halt::Folder(problem.into()))?;
+            if found.refresh(root, &places, &|| self.is_stopping()) {
+                return Ok(found);
+            }
+        }
+        self.scan(root)
     }
 
     fn scan(&self, root: &SyncRoot) -> Result<Found, Halt> {
@@ -465,7 +1175,8 @@ impl<D: Drive> Worker<D> {
     }
 
     /// After a cycle that did not finish, what the base has and the disk does not may only be
-    /// missing in this copy of the disk. The base forgets it, so it comes again.
+    /// missing in this copy of the disk; and when changes begin to go both ways, nobody has said yet
+    /// that what is missing should be deleted there. The base forgets it, so it comes again.
     fn forget_missing(
         &mut self,
         bound: &asya_drive_state::SyncRoot,
@@ -474,32 +1185,58 @@ impl<D: Drive> Worker<D> {
     ) -> Result<(), Halt> {
         let there = self.read(bound, root)?;
         let present = found.identities();
+        // The user is asked what is to become of the documents of these, and they stay away until then.
+        let asked: HashSet<&str> = self.issues.deleted_links().collect();
+        // And these they wanted gone with a conflict.
+        let unwanted: HashSet<ItemId> = self.unwanted_copies().cloned().collect();
+        let known: HashSet<asya_drive_sync::Identity> = there
+            .base
+            .items()
+            .iter()
+            .map(|item| item.local.identity)
+            .collect();
         let missing: Vec<ItemId> = there
             .base
             .items()
             .iter()
             .filter(|item| !present.contains(&item.local.identity))
+            .filter(|item| !asked.contains(item.id.as_str()))
             .filter(|item| {
-                // A file saved by renaming is another one at the same place.
+                // A file saved by renaming is another one at the same place, and nobody else's.
                 let path = convert::rel_path(&there::base_path(&there.base, &item.id));
-                path.is_some_and(|path| matches!(root.look(&path), Ok(None)))
+                path.is_some_and(|path| match root.look(&path) {
+                    Ok(None) => true,
+                    Ok(Some(other)) => known.contains(&convert::identity(other.identity())),
+                    Err(_) => false,
+                })
             })
             .filter_map(|item| ItemId::new(item.id.as_str()).ok())
+            .filter(|id| !unwanted.contains(id))
             .collect();
         if missing.is_empty() {
             return Ok(());
         }
         tracing::info!(
             count = missing.len(),
-            "the last cycle did not finish; what is missing since comes again"
+            "what is missing here is not taken for deleted, and comes again"
         );
         self.begin(root)?;
-        let update = asya_drive_state::BaseUpdate {
-            deleted: self.own_deletion(&missing)?,
-            remove: missing,
-            ..asya_drive_state::BaseUpdate::default()
+        // Only what Asya Drive had begun to delete here counts as deleted by it.
+        let (begun, others) = self.begun_to_delete(missing)?;
+        let deleted = asya_drive_state::Deleted {
+            side: asya_drive_state::Side::Local,
+            at: self.now(),
         };
-        self.record_base(&update)
+        for (remove, deleted) in [(begun, Some(deleted)), (others, None)] {
+            if !remove.is_empty() {
+                self.record_base(&asya_drive_state::BaseUpdate {
+                    remove,
+                    deleted,
+                    ..asya_drive_state::BaseUpdate::default()
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// Changes the base. What would make its folders a loop, since the folder above was moved as
@@ -529,22 +1266,19 @@ impl<D: Drive> Worker<D> {
         Ok(())
     }
 
-    /// How to count `ids`, which are gone, when Asya Drive had begun to delete them here itself.
-    pub(crate) fn own_deletion(
-        &self,
-        ids: &[ItemId],
-    ) -> Result<Option<asya_drive_state::Deleted>, Halt> {
+    /// Those of `ids` that Asya Drive had begun to delete here, and the others.
+    fn begun_to_delete(&self, ids: Vec<ItemId>) -> Result<(Vec<ItemId>, Vec<ItemId>), Halt> {
         let store = self.database.store();
+        let (mut begun, mut others) = (Vec::new(), Vec::new());
         for id in ids {
-            let item = store.base_item(self.root, id)?;
+            let item = store.base_item(self.root, &id)?;
             if item.is_some_and(|item| item.removing == Some(asya_drive_state::Side::Local)) {
-                return Ok(Some(asya_drive_state::Deleted {
-                    side: asya_drive_state::Side::Local,
-                    at: self.now(),
-                }));
+                begun.push(id);
+            } else {
+                others.push(id);
             }
         }
-        Ok(None)
+        Ok((begun, others))
     }
 
     fn read(&self, bound: &asya_drive_state::SyncRoot, root: &SyncRoot) -> Result<There, Halt> {
@@ -552,45 +1286,192 @@ impl<D: Drive> Worker<D> {
         Ok(there::read(
             &store,
             bound,
-            &self.rules(root),
-            &self.asked,
+            there::Ways {
+                service: self.drive.service(),
+                rules: &self.rules(root),
+                hides_lost_access: self.drive.hides_lost_access(),
+            },
+            &self.said(),
             self.now(),
         )?)
     }
 
-    fn rules<'a>(&self, root: &'a SyncRoot) -> Rules<'a> {
+    /// What the drive said of items its tree has never had. Where it says the same of what is deleted and of
+    /// what the account may not see any more, a file it does not have is lost. A page whose document it does
+    /// not have is worth nothing.
+    fn said(&self) -> HashMap<String, Existence> {
+        let mut said = self.asked.clone();
+        if !said.is_empty() && self.drive.hides_lost_access() {
+            let pages = self.pages.values().filter_map(|(_, page)| page.as_ref());
+            let documents: HashSet<&str> = pages.map(RemoteId::as_str).collect();
+            for (id, existence) in &mut said {
+                if *existence == Existence::NotFound && !documents.contains(id.as_str()) {
+                    *existence = Existence::Lost;
+                }
+            }
+        }
+        said
+    }
+
+    fn rules<'a>(&'a self, root: &'a SyncRoot) -> Rules<'a, D> {
         Rules {
             root,
-            is_library: self.settings.is_library,
+            drive: &self.drive,
         }
     }
 
-    /// Plans, answers what the plan asks, and plans again until nothing more can be answered.
+    /// The tree's revision in which a folder was chosen again the last time, while what was missing in it
+    /// is not seen to. Only a look at everything that begins now tells what is still in it.
+    fn chosen_again(&mut self) -> Result<Option<u64>, Halt> {
+        let returned = self.database.store().tree(self.key.0).returned()?;
+        let last = returned.iter().map(|(_, revision)| *revision).max();
+        if last.is_some() {
+            self.look_at_everything();
+        }
+        Ok(last)
+    }
+
+    /// What is missing `here` in a folder that is left out, or was until the revision `returned`, is no
+    /// deletion: the user was told that nothing on the drive is deleted by what they do in there. The base
+    /// forgets it, so it comes again where it is synced. Then those folders are as any other. Whether the
+    /// base changed.
+    fn spare_left_out(
+        &mut self,
+        root: &mut SyncRoot,
+        (there, here): (&There, &Here),
+        returned: Option<u64>,
+    ) -> Result<bool, Halt> {
+        if !here.tree.proves_absence() {
+            return Ok(false);
+        }
+        let known = there.returned.iter();
+        let known = known.filter(|(_, revision)| Some(*revision) <= returned);
+        let missing = asya_drive_sync::not_deleted(
+            &there.base,
+            &there.tree,
+            &here.tree,
+            &known
+                .map(|(id, _)| convert::remote_id(id))
+                .collect::<HashSet<_>>(),
+            there.resync.map(resync_of),
+            &self.rules(root),
+        );
+        let unwanted: HashSet<ItemId> = self.unwanted_copies().cloned().collect();
+        // The copy of a conflict the user resolved is still to go from the drive, when its folder is synced.
+        let is_named = |id: &RemoteId| {
+            let item = there.based(id);
+            item.is_some_and(|item| !there.is_left_out(&item.parent))
+                && ItemId::new(id.as_str()).is_ok_and(|id| unwanted.contains(&id))
+        };
+        let remove: Vec<ItemId> = missing
+            .iter()
+            .filter(|id| !is_named(id))
+            .filter_map(|id| ItemId::new(id.as_str()).ok())
+            .collect();
+        let is_any = !remove.is_empty();
+        if is_any {
+            tracing::info!(
+                count = remove.len(),
+                "what is missing in a folder that was left out is not taken for deleted"
+            );
+            self.begin(root)?;
+            crate::step("forget what is missing in a folder that was left out")
+                .map_err(Halt::Database)?;
+            self.record_base(&asya_drive_state::BaseUpdate {
+                remove,
+                ..asya_drive_state::BaseUpdate::default()
+            })?;
+        }
+        if let Some(returned) = returned {
+            crate::step("forget that folders were left out").map_err(Halt::Database)?;
+            self.database
+                .store()
+                .forget_returned(self.key.0, returned)?;
+        }
+        Ok(is_any)
+    }
+
+    /// The entries here that the drive will not take as they are, for the planner: only what is in a folder
+    /// that is no longer synced is judged by it.
+    fn refused_here(&self, there: &There, here: &Here) -> HashSet<LocalRef> {
+        let known = self.issues.refused();
+        if there.excluded.is_empty() || known.is_empty() {
+            return HashSet::new();
+        }
+        let items: HashMap<asya_drive_sync::Identity, &RemoteId> = there
+            .base
+            .items()
+            .iter()
+            .map(|item| (item.local.identity, &item.id))
+            .collect();
+        let is_refused = |entry: &LocalRef| {
+            let version = here.version(*entry);
+            let is_this = |name: &str| known.get(name) == Some(&version.as_str());
+            let id = items.get(&here.tree.get(*entry).facts.identity);
+            is_this(&key(None, &here.path(*entry)))
+                || id.is_some_and(|id| {
+                    let own = key(Some(id.as_str()), Path::new(""));
+                    // Of its name or its folder, whatever is in it.
+                    let is_moved =
+                        known.contains_key(own.as_str()) && !self.issues.is(&own, Group::OnlyHere);
+                    is_moved || is_this(&own) || is_this(&content_key(id.as_str()))
+                })
+        };
+        here.places.keys().copied().filter(is_refused).collect()
+    }
+
+    /// Plans, answers what the plan asks, and plans again until nothing more can be answered. `None` when
+    /// the user chose a folder again since what is here was looked for: that has to be done anew.
+    /// `returned` is what [`chosen_again`](Self::chosen_again) said before.
     fn settle(
         &mut self,
         bound: &asya_drive_state::SyncRoot,
-        root: &SyncRoot,
+        root: &mut SyncRoot,
         found: &Found,
-    ) -> Result<(There, Here, Plan, bool), Halt> {
+        returned: Option<u64>,
+    ) -> Result<Option<Settled>, Halt> {
         let input = |error: asya_drive_sync::InputError| Halt::Database(error.to_string());
         let mut there = self.read(bound, root)?;
+        self.wait_for_hashes(&there);
+        if self.awaits_hashes() {
+            self.ask_for_news();
+        }
+        // Known to the journal, and removed before a folder that is to go.
+        let ours: HashSet<RelPath> = self
+            .partials
+            .values()
+            .filter_map(|entry| Some(entry.folder()?.join(entry.temp_name()?.as_name())))
+            .collect();
         for round in 1.. {
             let now = self.now();
             let here = found
-                .tree(&self.hashes, &self.unreadable, &self.open, now)
+                .tree(
+                    (&self.hashes, &self.pages),
+                    &self.unreadable,
+                    &self.open,
+                    &ours,
+                    (now, root.is_unfinished()),
+                )
                 .map_err(input)?;
+            if round == 1 && self.spare_left_out(root, (&there, &here), returned)? {
+                there = self.read(bound, root)?;
+            }
+            let is_late = |(_, revision): &(ItemId, u64)| Some(*revision) > returned;
+            if there.returned.iter().any(is_late) {
+                return Ok(None);
+            }
             let plan = asya_drive_sync::plan(
                 &there.base,
                 &there.tree,
                 &here.tree,
-                &self.options(root, &there),
+                &self.options(bound, root, (&there, &here)),
                 &self.rules(root) as &dyn NameRules,
             );
             if plan.questions.is_empty() {
-                return Ok((there, here, plan, false));
+                return Ok(Some((there, here, plan, false)));
             }
             if round > ROUNDS {
-                return Ok((there, here, plan, true));
+                return Ok(Some((there, here, plan, true)));
             }
             self.show_state(State::GettingReady(Phase::Comparing));
             let mut answered = self.hash_all(root, &here, &plan)?;
@@ -610,26 +1491,84 @@ impl<D: Drive> Worker<D> {
                 there = self.read(bound, root)?;
             }
             if !answered {
-                return Ok((there, here, plan, true));
+                return Ok(Some((there, here, plan, true)));
             }
         }
         Err(Halt::Database("no plan was made".to_owned()))
     }
 
-    fn options(&self, root: &SyncRoot, there: &There) -> Options {
+    fn options(
+        &self,
+        bound: &asya_drive_state::SyncRoot,
+        root: &SyncRoot,
+        (there, here): (&There, &Here),
+    ) -> Options {
         Options {
-            mode: Mode::DownloadOnly,
+            mode: if bound.two_way {
+                Mode::TwoWay
+            } else {
+                Mode::DownloadOnly
+            },
             limits: self.settings.limits,
             device: self.settings.device.clone(),
             date: crate::local_date(self.now()),
-            resync: there.resync.map(|kind| match kind {
-                asya_drive_state::ResyncKind::ApplyDifferences => Resync::ApplyDifferences,
-                // And what a later version adds: the more careful one.
-                _ => Resync::UploadDifferences,
-            }),
-            decisions: self.shared.desk().decisions.clone(),
+            resync: there.resync.map(resync_of),
+            decisions: {
+                let mut desk = self.shared.desk();
+                desk.unplanned.clear();
+                desk.is_newer = false;
+                // With a version of a conflict the user named its uploaded copy, and nothing else.
+                let copies = self.unwanted_copies().filter(|_| bound.two_way);
+                let copies = copies.map(|id| Decision {
+                    side: Side::Remote,
+                    id: convert::remote_id(id),
+                    choice: Choice::Delete,
+                });
+                desk.decisions.iter().cloned().chain(copies).collect()
+            },
+            asked: self.shared.desk().asked.iter().cloned().collect(),
             path_limit: asya_drive_local::PATH_MAX
                 .saturating_sub(root.path().as_os_str().len() + 1),
+            refused: self.refused_here(there, here),
+            awaits_hashes: self.awaits_hashes(),
+        }
+    }
+
+    /// Whether a hash the drive did not list may still come.
+    fn awaits_hashes(&self) -> bool {
+        self.hashless.1.is_some_and(|wait| !wait.is_over())
+    }
+
+    /// Whether something waits for news of the drive, which only time can end.
+    #[cfg(test)]
+    pub(crate) fn awaits_news(&self) -> bool {
+        self.awaits_hashes() || self.orders.values().any(|wait| wait.has_begun())
+    }
+
+    /// Asks for the change feed because something waits for it. Every page brings the next cycle, so without
+    /// a distance one would ask for the other without a pause.
+    pub(crate) fn ask_for_news(&mut self) {
+        let now = self.now();
+        let is_early = |at: i64| (at..at.saturating_add(NEWS_EVERY)).contains(&now);
+        if !self.news_asked.is_some_and(is_early) {
+            self.news_asked = Some(now);
+            self.view.feed_wanted += 1;
+        }
+    }
+
+    /// Counts how long hashes are waited for. Each file begins the count anew once, so it ends.
+    fn wait_for_hashes(&mut self, there: &There) {
+        let lacking: HashSet<RemoteId> = there.lacking_hashes().cloned().collect();
+        let now = self.now();
+        let (known, wait) = &mut self.hashless;
+        if lacking.is_empty() {
+            known.clear();
+            *wait = None;
+        } else if !lacking.is_subset(known) {
+            known.extend(lacking);
+            *wait = Some(Wait::begun(now));
+        } else if let Some(wait) = wait.as_mut().filter(|_| self.has_heard) {
+            wait.count(now);
         }
     }
 
@@ -666,12 +1605,12 @@ impl<D: Drive> Worker<D> {
             return Ok(Some(hash.clone()));
         }
         let mut hasher = Stoppable {
-            hasher: QuickXorHasher::new(),
+            hasher: D::Hash::default(),
             stopping: &self.stopping,
         };
         match root.hash_file(path, Some(state), &mut hasher) {
             Ok(synced) => {
-                let hash = hasher.hasher.finish().to_string();
+                let hash = hasher.hasher.finish();
                 self.hashes
                     .insert(state.identity, (*synced.state(), hash.clone()));
                 Ok(Some(hash))
@@ -684,6 +1623,11 @@ impl<D: Drive> Worker<D> {
             // It changed: the next scan sees it.
             Err(_) => Ok(None),
         }
+    }
+
+    /// Whether the file `state` could not be read in this cycle.
+    pub(crate) fn is_unreadable(&self, state: &asya_drive_local::FileState) -> bool {
+        self.unreadable.contains(&state.identity)
     }
 
     /// What the drive has to be asked before anything that is gone can be acted on.
@@ -771,7 +1715,19 @@ impl<D: Drive> Worker<D> {
             }
             (answers, trouble)
         });
+        let answered = self.record_said(bound, answers)?;
+        trouble.map_or(Ok(answered), Err)
+    }
+
+    /// Takes in what the drive said of items; those without a question its tree has never had.
+    /// Whether anything new is known. The feed waits meanwhile.
+    fn record_said(
+        &mut self,
+        bound: &asya_drive_state::SyncRoot,
+        answers: Vec<(ItemId, Option<Asked>, Answer)>,
+    ) -> Result<bool, Halt> {
         let mut answered = false;
+        let mut never_listed = false;
         let mut kept = Vec::new();
         for (id, question, answer) in answers {
             if let Some(question) = question {
@@ -782,7 +1738,7 @@ impl<D: Drive> Worker<D> {
                     Existence::NotFound
                 } else {
                     // It is there, and was never listed: the drive's tree has to say where.
-                    self.view.feed_wanted += 1;
+                    never_listed = true;
                     Existence::Waiting
                 };
                 self.asked.insert(id.as_str().to_owned(), existence);
@@ -797,14 +1753,30 @@ impl<D: Drive> Worker<D> {
             answered |= done.deleted + done.present > 0;
             if done.relisting != Relisting::default() {
                 self.view.feed_wanted += 1;
+                never_listed = false;
             }
         }
-        trouble.map_or(Ok(answered), Err)
+        if never_listed {
+            // No change will tell of it, only a full listing. It is asked for once: `asked` has the
+            // item from here on.
+            self.database
+                .store()
+                .list_in_full(bound.drive)
+                .map_err(NotNow::from)?;
+            self.view.feed_wanted += 1;
+        }
+        Ok(answered)
     }
 
     /// What the plan cannot sync, and what the user should know of the rest.
-    fn report(&mut self, there: &There, here: &Here, plan: &Plan) {
+    fn report(
+        &mut self,
+        bound: &asya_drive_state::SyncRoot,
+        (there, here): (&There, &Here),
+        plan: &Plan,
+    ) {
         let now = self.now();
+        let refused = self.refused_here(there, here);
         for odd in &there.odd {
             self.issues.meet(
                 key(Some(&odd.id), &odd.path),
@@ -817,7 +1789,7 @@ impl<D: Drive> Worker<D> {
             );
         }
         for report in &plan.reports {
-            let Some(group) = Group::of(report.reason) else {
+            let Some(group) = Group::of(report.reason, bound.two_way) else {
                 continue;
             };
             let path = match (report.local, report.remote) {
@@ -828,54 +1800,219 @@ impl<D: Drive> Worker<D> {
             let id = report
                 .remote
                 .map(|remote| there.tree.get(remote).id.clone());
-            let detail = match report.reason {
-                Reason::SameName => Some("Another item in this folder has the same name."),
-                Reason::PathTooLong => Some("The path to it would be too long."),
-                Reason::HoldsUnsynced => Some("The folder holds files that don't sync."),
+            let detail = self.detail_of(report, here);
+            let name = report.remote.and_then(|remote| match report.reason {
+                Reason::SameName => there.name_reason(remote, true),
+                Reason::RemoteName => there.name_reason(remote, false),
                 _ => None,
-            };
+            });
+            let key = key(id.as_ref().map(asya_drive_sync::RemoteId::as_str), &path);
+            // So the next plan knows that the drive refused it, as long as it stays as it is.
+            let version = report
+                .local
+                .filter(|local| group == Group::OnlyHere && refused.contains(local))
+                .map(|local| here.version(local));
             self.issues.meet(
-                key(id.as_ref().map(asya_drive_sync::RemoteId::as_str), &path),
+                key.clone(),
                 group,
                 &path,
-                detail.map(str::to_owned),
-                None,
+                Some(detail).filter(|detail| !detail.is_empty()),
+                version,
                 Retry::Seen,
                 now,
             );
+            if let Some(name) = name {
+                self.issues.name_is(&key, name);
+            }
         }
     }
 
-    /// Shows the plan's stops, or that there are none; whether nothing may be done.
-    fn stopped_for_safety(&mut self, there: &There, plan: &Plan) -> bool {
-        let stop = plan
-            .stops
-            .iter()
-            .find(|stop| stop.side == Side::Local && stop.reason != Why::FolderMissing);
-        let shown = self.shared.desk().stop_for(stop, |files| {
-            files
-                .iter()
-                .filter_map(|id| {
-                    Some(crate::view::StopFile {
-                        id: ItemId::new(id.as_str()).ok()?,
-                        path: there::base_path(&there.base, id),
-                    })
-                })
-                .collect()
-        });
-        self.view.stop = shown;
-        if !plan.stops.is_empty() {
-            self.show_state(State::SafetyStop);
+    /// What the user is to know of what the planner reports, besides its group; empty for nothing.
+    fn detail_of(&self, report: &asya_drive_sync::Report, here: &Here) -> String {
+        let service = self.drive.service();
+        match report.reason {
+            Reason::SameName => "Another item in this folder has the same name.".to_owned(),
+            Reason::PathTooLong => "The path to it would be too long.".to_owned(),
+            Reason::LocalName => format!("{service} does not take this name."),
+            Reason::OnlyCase => "Another item in this folder differs only in capitals.".to_owned(),
+            Reason::TakenThere => format!("{service} has another item with this name."),
+            Reason::HoldsUnsynced => "The folder holds files that don't sync.".to_owned(),
+            Reason::Lost => format!(
+                "{service} does not show it any more: it was deleted there for good, or you have no \
+                 access to it any more."
+            ),
+            Reason::LinkCopy => {
+                let page = report
+                    .local
+                    .and_then(|local| here.tree.get(local).page.as_ref());
+                page.map_or_else(String::new, |page| self.missing_document(page))
+            }
+            _ => String::new(),
         }
-        !plan.stops.is_empty()
     }
+
+    /// Why the page of the document `page` opens nothing, when that is known; else nothing.
+    fn missing_document(&self, page: &RemoteId) -> String {
+        let Ok(id) = ItemId::new(page.as_str()) else {
+            return String::new();
+        };
+        let known = self.database.store().tree(self.key.0).item(&id);
+        let is_there = known.is_ok_and(|item| {
+            item.is_some_and(|item| item.state == asya_drive_state::ItemState::Present)
+        });
+        if is_there {
+            return String::new();
+        }
+        format!(
+            "{} does not have the document it opens, or you have no access to it.",
+            self.drive.service()
+        )
+    }
+
+    /// Shows the plan's stops, or that there are none. What the user is asked about is written down before
+    /// anything is done, so that a start shows the same and nothing of it is deleted unasked. `Some` when
+    /// nothing may be done, with what comes then.
+    ///
+    /// `unanswered` says that the plan has questions, `looked` that everything was looked for after a cycle
+    /// that did not finish.
+    fn stopped_for_safety(
+        &mut self,
+        root: &SyncRoot,
+        found: &Found,
+        (there, plan): (&There, &Plan),
+        (unanswered, looked): (bool, bool),
+    ) -> Result<Option<Next>, Halt> {
+        if !plan.stops.is_empty() {
+            crate::step("weigh a question").map_err(Halt::Database)?;
+        }
+        // One after the other, what disappeared here first.
+        let stops = plan.stops.iter();
+        let stop = stops
+            .filter(|stop| stop.reason != Why::FolderMissing)
+            .max_by_key(|stop| stop.side == Side::Remote);
+        // Of any other look nobody can say what is missing here.
+        let is_whole = found.is_whole() && !root.is_unfinished();
+        let is_certain = is_whole
+            && !unanswered
+            && !plan.withheld
+            && !plan.fresh_base
+            && plan.old_root.is_none()
+            && there.resync.is_none();
+        let (is_blocked, is_over, stop, asked) = {
+            let mut desk = self.shared.desk();
+            if desk.is_newer {
+                // Its answer is not in this plan, which may do, or let go of, what the user just decided.
+                drop(desk);
+                self.issues.all_go_on();
+                return Ok(Some(Next::Now));
+            }
+            desk.came_back(&plan.came_back);
+            for stop in &plan.stops {
+                let files = stop.files.iter();
+                desk.asked.extend(files.map(|id| (stop.side, id.clone())));
+            }
+            let mut is_blocked = !plan.stops.is_empty();
+            if let Some(stop) = stop {
+                desk.stop_for(stop, |files| {
+                    let files = files.iter().filter_map(|id| {
+                        Some(crate::view::StopFile {
+                            id: ItemId::new(id.as_str()).ok()?,
+                            path: there::base_path(&there.base, id),
+                        })
+                    });
+                    files.collect()
+                });
+            } else if desk.waits() && !plan.withheld {
+                let mut shown = desk.stop.iter();
+                if !is_whole && shown.any(|stop| stop.deletes == Whose::There) {
+                    // That nothing is missing here is not known, so the question stays.
+                    is_blocked = true;
+                } else {
+                    // None of its files would be deleted any more.
+                    desk.stop = None;
+                }
+            }
+            let has_asked = !desk.asked.is_empty() || desk.stop.is_some();
+            let is_over = is_certain && plan.still_asked.is_empty() && has_asked;
+            if is_certain && !is_over {
+                desk.only_asks(&plan.still_asked);
+            }
+            (is_blocked, is_over, desk.stop.clone(), desk.asked.clone())
+        };
+        let id = root.record().id;
+        self.view.stop.clone_from(&stop);
+        if is_over {
+            self.end_questions(id)?;
+            self.view.stop = None;
+            return Ok(None);
+        }
+        // What nobody knew was trimmed to what is left only by a plan that is certain.
+        let is_known = is_certain || self.journal.are_questions_known()?;
+        self.journal
+            .keep_stop(id, stop.as_ref(), is_known.then_some(&asked))?;
+        if !is_blocked {
+            return Ok(None);
+        }
+        self.show_state(State::SafetyStop);
+        Ok(Some(if looked { Next::Now } else { Next::Rest }))
+    }
+
+    /// What the user was asked about is done with, on the disk first. A crash in between leaves a question
+    /// that ends by itself.
+    fn end_questions(&mut self, id: RootId) -> Result<(), Halt> {
+        let answered = self.shared.desk().answered.clone();
+        for side in answered {
+            // The user knows of what was deleted there until then.
+            crate::step("count the deletions anew").map_err(Halt::Database)?;
+            let side = match side {
+                Side::Local => asya_drive_state::Side::Local,
+                Side::Remote => asya_drive_state::Side::Remote,
+            };
+            self.database.store().clear_deletions(self.root, side)?;
+        }
+        self.journal.keep_stop(id, None, Some(&HashSet::new()))?;
+        self.shared.desk().questions_are_over();
+        Ok(())
+    }
+}
+
+/// Where the files of a stop are deleted, as the planner says it.
+fn side_of(deletes: Whose) -> Side {
+    match deletes {
+        Whose::Here => Side::Local,
+        Whose::There => Side::Remote,
+    }
+}
+
+/// Both sides as they were planned with, the plan, and whether something it asks has no answer yet.
+type Settled = (There, Here, Plan, bool);
+
+fn resync_of(kind: asya_drive_state::ResyncKind) -> Resync {
+    match kind {
+        asya_drive_state::ResyncKind::ApplyDifferences => Resync::ApplyDifferences,
+        // And what a later version adds: the more careful one.
+        _ => Resync::UploadDifferences,
+    }
+}
+
+/// Whether the step may change the sync folder, or needs a proof that something is not in it.
+fn changes_here(action: &Action) -> bool {
+    !matches!(
+        action,
+        Action::Record { .. }
+            | Action::Forget
+            | Action::CreateRemoteFolder { .. }
+            | Action::MoveRemote { .. }
+            | Action::Upload { .. }
+            | Action::Update { .. }
+    )
 }
 
 /// Whether the drive says that the item is gone.
 pub(crate) fn is_gone(answer: &Answer) -> bool {
     matches!(
         answer,
-        Answer::NotFound | Answer::Item(DeltaItem::Deleted(_))
+        Answer::NotFound | Answer::Item(DeltaItem::Deleted(_) | DeltaItem::Trashed { .. })
     )
 }
 
@@ -915,7 +2052,9 @@ pub(crate) fn halted(halt: &Halt, pause: Duration) -> State {
         Halt::Drive(DriveError::Offline) => waiting(Waiting::Offline),
         Halt::Drive(DriveError::Throttled(_)) => waiting(Waiting::Throttled),
         Halt::Drive(DriveError::SignInAgain) => State::SignInAgain,
-        Halt::Drive(DriveError::Failed(what)) => waiting(Waiting::Failed(what.clone())),
+        Halt::Drive(DriveError::Closed(what) | DriveError::Failed(what)) => {
+            waiting(Waiting::Failed(what.clone()))
+        }
         Halt::DiskFull => State::DiskFull,
         Halt::Folder(problem) => State::Folder(problem.clone()),
         Halt::Database(what) => State::Database(what.clone()),
@@ -923,12 +2062,12 @@ pub(crate) fn halted(halt: &Halt, pause: Duration) -> State {
 }
 
 /// A hasher that ends the reading when the engine is to stop.
-struct Stoppable<'a> {
-    hasher: QuickXorHasher,
+struct Stoppable<'a, H> {
+    hasher: H,
     stopping: &'a watch::Receiver<bool>,
 }
 
-impl std::io::Write for Stoppable<'_> {
+impl<H: ContentHash> std::io::Write for Stoppable<'_, H> {
     fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
         if *self.stopping.borrow() {
             return Err(std::io::Error::other("stopped"));
