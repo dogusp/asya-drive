@@ -45,7 +45,7 @@ use crate::write::{
     Destination, FileContent, KnownVersion, Match, UNCONFIRMED, WriteRefusal, Written, file_times,
     is_at, misplaced, read_item, refused, same_id,
 };
-use session::{Ask, Part, SessionReply, parse_session};
+use session::{Ask, Part, SessionReply, WrongKey, parse_session};
 
 #[cfg(feature = "fuzzing")]
 pub(crate) use session::fuzz_answer;
@@ -240,7 +240,10 @@ impl Graph {
                     Ok(UploadStart::Session(Box::new(session)))
                 }
                 // A session nobody knows of shows nothing in the drive and ends by itself.
-                Reply::Lost(error) => Err(error),
+                Reply::Lost(error) => self
+                    .unless_there(drive, upload, error)
+                    .await
+                    .map(UploadStart::Ended),
                 Reply::Refused { details, error } => {
                     let fault = classify(details, &error);
                     if let (Fault::Changed, UploadTo::Replace { item, known }, true) =
@@ -279,11 +282,12 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// The session is still good ([`Error::Offline`], [`Error::Throttled`], …): keep its address
+    /// The session is still good ([`Error::Offline`], [`Error::Throttled`], …, and
+    /// [`Error::InvalidResponse`] when a refusal never came whole): keep its address
     /// and continue later. [`Error::Local`] when the local file cannot be read.
     /// [`Error::UploadPermission`] when the address opens only with a permission this account does
-    /// not have, and the file is too large to go without a session; a smaller one is
-    /// [`WriteRefusal::NoSession`].
+    /// not have or `SharePoint` does not accept, a new session would not open either, and the file is
+    /// too large to go without one; a smaller one is [`WriteRefusal::NoSession`].
     pub async fn continue_upload<S: UploadSource + ?Sized>(
         &self,
         session: &mut UploadSession,
@@ -296,8 +300,16 @@ impl Graph {
         let mut best = 0;
         let mut stalls = 0;
         // Only the first call may send without asking first where the server stands.
-        let mut step = if std::mem::take(&mut session.fresh) {
-            Step::At(0)
+        let mut step = if session.fresh {
+            // Asked for before anything is read or recorded as sent: without the permission every
+            // small file comes this way.
+            match self.session_key(session).await? {
+                Ok(_) => {
+                    session.fresh = false;
+                    Step::At(0)
+                }
+                Err(why) => Step::End(self.not_open(session, why).await?),
+            }
         } else {
             self.stands(session).await?
         };
@@ -319,7 +331,9 @@ impl Graph {
                 Step::Stalled(error) => {
                     stalls += 1;
                     if stalls >= MAX_STALLS {
-                        return Err(error);
+                        let UploadRecord { drive, upload, .. } = &session.record;
+                        let there = self.unless_there(drive, upload, error).await;
+                        return there.map(UploadEnd::Written);
                     }
                     if matches!(&error, Error::Offline { source } if source.is_timeout()) {
                         // The connection is too slow for parts of this size.
@@ -351,7 +365,11 @@ impl Graph {
                 Step::End(self.session_over(session).await?)
             }
             SessionReply::NotOpen(why) => Step::End(self.not_open(session, why).await?),
-            SessionReply::Lost(error) => return Err(error),
+            SessionReply::Lost(error) => {
+                let UploadRecord { drive, upload, .. } = &session.record;
+                let there = self.unless_there(drive, upload, error).await?;
+                Step::End(UploadEnd::Written(there))
+            }
             SessionReply::Refused { details, error } => {
                 let fault = classify(details, &error);
                 Step::End(self.session_refused(session, fault).await?)
@@ -425,7 +443,7 @@ impl Graph {
             // Also before the look: getting a token takes time.
             let key = match self.session_key(session).await? {
                 Ok(key) => key,
-                Err(reply) => break reply,
+                Err(why) => break SessionReply::NotOpen(why),
             };
             // Taken before the look: what waits in this queue has not looked yet.
             let permit = inner.uploads.acquire().await.ok();
@@ -439,14 +457,23 @@ impl Graph {
                 return Ok(Step::End(UploadEnd::Written(written)));
             }
             let ask = part.map_or(Ask::Commit, Ask::LastPart);
+            // Set before it goes out: this future may be dropped while it is on its way.
+            let earlier = std::mem::replace(&mut session.may_be_made, true);
             let reply = self.session_request(ask, session, &key, attempt).await;
             drop(permit);
+            if let Ok(Err(WrongKey) | Ok(SessionReply::NotOpen(_))) = &reply {
+                session.may_be_made = earlier;
+            }
             match reply {
                 Err(Error::Throttled { .. }) if attempt < MAX_STALLS => {}
                 // Nothing was done: with another key it is asked again, after another look.
-                Ok(SessionReply::NotOpen(_))
-                    if self.another_key(session, &key, &mut renewed).await => {}
-                reply => break reply?,
+                Ok(Err(WrongKey)) => {
+                    if let Some(reply) = self.another_key(session, &key, &mut renewed) {
+                        break reply;
+                    }
+                }
+                Ok(Ok(reply)) => break reply,
+                Err(error) => return Err(error),
             }
         };
         if let Some(part) = part {
@@ -564,6 +591,22 @@ impl Graph {
                 ItemAnswer::Gone(_) => Some(Written::Refused(WriteRefusal::Gone)),
             }),
         }
+    }
+
+    /// `lost`, unless it only says that a refusal did not come whole ([`http::UNHEARD`]): then the drive
+    /// is asked first, whose own error counts, and which may show that there is nothing left to do.
+    async fn unless_there(
+        &self,
+        drive: &DriveId,
+        upload: &Upload,
+        lost: Error,
+    ) -> Result<Written, Error> {
+        if http::is_unheard(&lost)
+            && let Some(written) = self.settled(drive, upload).await?
+        {
+            return Ok(written);
+        }
+        Err(lost)
     }
 
     /// As [`settled`](Self::settled), asked a few times with a wait between when every byte was
@@ -714,18 +757,28 @@ impl Graph {
         Ok(settled.map_or(UploadEnd::StartAgain, UploadEnd::Written))
     }
 
-    /// The address does not open (any more), which does not say what it did before. `why` is an
-    /// error only for a file no other way can take.
+    /// The address does not open (any more), which does not say what it did before: the drive is
+    /// asked, and more than once only when the file may be on its way. `why` is an error only for a
+    /// file no other way can take.
     async fn not_open(
         &self,
         session: &UploadSession,
         why: Option<Error>,
     ) -> Result<UploadEnd, Error> {
-        let settled = self.settled_soon(&session.record).await?;
-        if let (None, Some(why)) = (&settled, why)
-            && session.record.upload.content.size > SMALL_UPLOAD_MAX
-        {
-            return Err(why);
+        let UploadRecord { drive, upload, .. } = &session.record;
+        let settled = if session.may_be_made {
+            self.settled_soon(&session.record).await?
+        } else {
+            self.settled(drive, upload).await?
+        };
+        if let (None, Some(why)) = (&settled, why) {
+            if upload.content.size > SMALL_UPLOAD_MAX {
+                return Err(why);
+            }
+            tracing::debug!(
+                code = why.code(),
+                "an upload goes without a session, whose address does not open"
+            );
         }
         Ok(UploadEnd::Written(
             settled.unwrap_or(Written::Refused(WriteRefusal::NoSession)),

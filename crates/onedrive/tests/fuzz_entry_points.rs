@@ -1,23 +1,9 @@
 //! The fuzz targets' entry points (`fuzz/`) under `proptest`, so `cargo test` exercises them too.
 
-use asya_drive_onedrive::fuzzing::{
-    PORT, STATE, download_answers, microsoft_json, redirect_request, upload_answers,
-};
+use asya_drive_onedrive::fuzzing::{download_answers, microsoft_json, upload_answers};
 use proptest::prelude::*;
 
-#[test]
-fn the_redirect_parser_accepts_the_real_thing() {
-    let head = format!("GET /?code=abc&state={STATE} HTTP/1.1\r\nHost: localhost:{PORT}");
-    assert!(redirect_request(head.as_bytes()));
-    assert!(!redirect_request(b"GET / HTTP/1.1\r\nHost: localhost:1"));
-}
-
 proptest! {
-    #[test]
-    fn the_redirect_parser_never_panics(head in proptest::collection::vec(any::<u8>(), 0..2048)) {
-        let _ = redirect_request(&head);
-    }
-
     #[test]
     fn the_json_parsers_never_panic(body in proptest::collection::vec(any::<u8>(), 0..2048)) {
         microsoft_json(&body);

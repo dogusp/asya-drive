@@ -21,6 +21,11 @@ fn verdict(target: &str) -> Verdict {
     parse_request(&request(target, "localhost:41234"), &state(), PORT)
 }
 
+/// The reply page of a Microsoft sign-in.
+fn page_of(redirect: &Redirect) -> Vec<u8> {
+    reply_page(redirect, "Microsoft")
+}
+
 fn ignored(verdict: &Verdict) -> Option<&'static str> {
     match verdict {
         Verdict::Ignore { reason, .. } => Some(reason),
@@ -55,7 +60,7 @@ fn every_host_form_of_this_listener_is_accepted() {
 }
 
 #[test]
-fn an_error_with_the_right_state_ends_the_attempt_with_microsofts_details() {
+fn an_error_with_the_right_state_ends_the_attempt_with_the_providers_words() {
     let Verdict::Accept(Redirect::Error(details)) = verdict(&format!(
         "/?error=access_denied&error_description=AADSTS65004%3A+User+declined+to+consent.&state={STATE}"
     )) else {
@@ -63,7 +68,6 @@ fn an_error_with_the_right_state_ends_the_attempt_with_microsofts_details() {
     };
     assert_eq!(details.code, "access_denied");
     assert_eq!(details.message, "AADSTS65004: User declined to consent.");
-    assert_eq!(details.error_codes, vec![65004]);
     assert_eq!(details.http_status, None);
 }
 
@@ -223,12 +227,12 @@ fn everything_else_is_ignored() {
 }
 
 #[test]
-fn reply_pages_are_static_and_escape_microsofts_text() {
-    let page = String::from_utf8(reply_page(&Redirect::Error(ProviderDetails {
+fn reply_pages_are_static_and_escape_the_providers_text() {
+    let page = String::from_utf8(page_of(&Redirect::Error(OAuthError {
         code: "<b>x</b>".to_owned(),
         message: "<script>alert('1')</script> & \"quoted\" <img src=https://example.com/a>"
             .to_owned(),
-        ..ProviderDetails::default()
+        ..OAuthError::default()
     })))
     .unwrap();
     assert!(page.starts_with("HTTP/1.1 200 OK\r\n"));
@@ -242,7 +246,7 @@ fn reply_pages_are_static_and_escape_microsofts_text() {
     assert!(
         body.contains("&lt;script&gt;alert(&#39;1&#39;)&lt;/script&gt; &amp; &quot;quoted&quot;")
     );
-    // Every tag is one of the page's own: Microsoft's text added none.
+    // Every tag is one of the page's own: the provider's text added none.
     let allowed = [
         "!DOCTYPE", "html", "head", "meta", "title", "/title", "style", "/style", "/head", "body",
         "h1", "/h1", "p", "/p", "/body", "/html",
@@ -253,7 +257,7 @@ fn reply_pages_are_static_and_escape_microsofts_text() {
     }
     assert!(body.contains("<title>Asya Drive</title>"));
     assert!(body.contains("Sign-in didn't finish"));
-    let signed_in = String::from_utf8(reply_page(&Redirect::Code(AuthorizationCode::new(
+    let signed_in = String::from_utf8(page_of(&Redirect::Code(AuthorizationCode::new(
         "secret-code".to_owned(),
     ))))
     .unwrap();
@@ -263,10 +267,10 @@ fn reply_pages_are_static_and_escape_microsofts_text() {
 
 #[test]
 fn the_error_on_the_page_is_cut_to_1000_characters() {
-    let page = String::from_utf8(reply_page(&Redirect::Error(ProviderDetails {
+    let page = String::from_utf8(page_of(&Redirect::Error(OAuthError {
         code: "server_error".to_owned(),
         message: "é".repeat(1500),
-        ..ProviderDetails::default()
+        ..OAuthError::default()
     })))
     .unwrap();
     let shown = page.matches('é').count();
@@ -341,7 +345,9 @@ struct Running {
 }
 
 async fn start(limits: Limits, timeout: Duration) -> Running {
-    let listener = LoopbackListener::bind().await.unwrap();
+    let listener = LoopbackListener::bind(LoopbackHost::Localhost, "Microsoft")
+        .await
+        .unwrap();
     let port = listener.port();
     let has_ipv6 = listener.has_ipv6();
     assert_eq!(listener.redirect_uri(), format!("http://localhost:{port}"));
@@ -390,7 +396,9 @@ async fn still_waiting(running: &Running) {
 
 #[tokio::test]
 async fn listens_on_loopback_only() {
-    let listener = LoopbackListener::bind().await.unwrap();
+    let listener = LoopbackListener::bind(LoopbackHost::Localhost, "Microsoft")
+        .await
+        .unwrap();
     assert!(listener.v4.local_addr().unwrap().ip().is_loopback());
     if let Some(v6) = &listener.v6 {
         assert_eq!(
@@ -399,6 +407,31 @@ async fn listens_on_loopback_only() {
         );
         assert_eq!(v6.local_addr().unwrap().port(), listener.port());
     }
+}
+
+#[tokio::test]
+async fn the_ip_address_is_listened_on_alone() {
+    let listener = LoopbackListener::bind(LoopbackHost::Ipv4, "Google")
+        .await
+        .unwrap();
+    let address = listener.v4.local_addr().unwrap();
+    assert_eq!(address.ip(), local4());
+    assert!(!listener.has_ipv6());
+    assert_eq!(
+        listener.redirect_uri(),
+        format!("http://127.0.0.1:{}", address.port())
+    );
+}
+
+#[test]
+fn the_page_names_the_provider_that_answered() {
+    let refused = Redirect::Error(OAuthError {
+        code: "access_denied".to_owned(),
+        ..OAuthError::default()
+    });
+    let page = String::from_utf8(reply_page(&refused, "Google")).unwrap();
+    assert!(page.contains("Google said: access_denied"), "{page}");
+    assert!(!page.contains("Microsoft"));
 }
 
 #[tokio::test]
@@ -709,4 +742,70 @@ fn the_production_limits_follow_the_design() {
     assert_eq!(SIGN_IN_TIMEOUT, Duration::from_secs(600));
     assert_eq!(Limits::DEFAULT.header_timeout, Duration::from_secs(10));
     assert_eq!(Limits::DEFAULT.max_connections, 32);
+}
+
+#[test]
+fn a_pasted_address_is_taken_as_the_browsers_request_would_be() {
+    for address in [
+        format!("http://127.0.0.1:41234/?state={STATE}&code=4%2F0fake&scope=a%20b"),
+        format!("  HTTP://localhost:41234/?code=4/0fake&state={STATE}\n"),
+        format!("127.0.0.1:41234/?code=4/0fake&state={STATE}"),
+        format!("localhost:41234/?iss=https://accounts.google.com&code=4/0fake&state={STATE}"),
+    ] {
+        let Verdict::Accept(Redirect::Code(code)) = parse_address(&address, &state(), PORT) else {
+            panic!("{address}");
+        };
+        assert_eq!(code.expose_secret(), "4/0fake");
+    }
+    let refused = format!("http://127.0.0.1:41234/?error=access_denied&state={STATE}");
+    assert!(matches!(
+        parse_address(&refused, &state(), PORT),
+        Verdict::Accept(Redirect::Error(error)) if error.code == "access_denied"
+    ));
+}
+
+#[test]
+fn any_other_pasted_text_is_refused() {
+    let good = format!("/?code=c&state={STATE}");
+    for (address, why) in [
+        (String::new(), "nothing"),
+        ("4/0fake".to_owned(), "a code alone"),
+        (format!("https://127.0.0.1:41234{good}"), "https"),
+        (format!("file://127.0.0.1:41234{good}"), "file"),
+        (format!("http://127.0.0.1:41235{good}"), "another port"),
+        (format!("http://127.0.0.1{good}"), "no port"),
+        (format!("http://192.0.2.1:41234{good}"), "another computer"),
+        (format!("http://evil.example:41234{good}"), "another name"),
+        (format!("http://user@127.0.0.1:41234{good}"), "a user name"),
+        (format!("http://127.0.0.1:41234/x{good}"), "another path"),
+        (
+            format!("http://127.0.0.1:41234/?state={STATE}&code=c#x"),
+            "a fragment",
+        ),
+        (format!("http://127.0.0.1:41234{good}&code=d"), "two codes"),
+        (format!("http://127.0.0.1:41234{good} x"), "a space"),
+        (
+            format!("http://127.0.0.1:41234/?a\r\nHost: 127.0.0.1:41234\r\n{good}"),
+            "a second line",
+        ),
+        (format!("http://127.0.0.1:41234{good}\u{e9}"), "not ASCII"),
+        (
+            "http://127.0.0.1:41234/?code=c&state=wrong".to_owned(),
+            "another attempt's state",
+        ),
+        ("http://127.0.0.1:41234/?code=c".to_owned(), "no state"),
+        (
+            format!("http://127.0.0.1:41234{good}&x={}", "a".repeat(MAX_HEAD)),
+            "too long",
+        ),
+        (
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x".to_owned(),
+            "the sign-in address itself",
+        ),
+    ] {
+        assert!(
+            ignored(&parse_address(&address, &state(), PORT)).is_some(),
+            "{why}"
+        );
+    }
 }

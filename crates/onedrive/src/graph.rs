@@ -3,6 +3,7 @@
 
 use std::time::SystemTime;
 
+use asya_drive_auth::{AccessToken, zeroizing_bytes};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderName, HeaderValue};
 use serde::Deserialize;
@@ -14,7 +15,6 @@ use crate::error::{Error, GraphErrorBody, ProviderDetails};
 use crate::guid::TenantId;
 use crate::http::{self, Idempotent};
 use crate::identity::{AccountIdentity, AccountKind, DriveType, IdentityParts, Quota, RawQuota};
-use crate::secret::{AccessToken, zeroizing_bytes};
 use crate::session::Session;
 
 /// `/me`, only the fields used.
@@ -172,8 +172,8 @@ impl Graph {
     /// A `GET` of `url` (on Graph: the caller checked it) with the access token: waits for a
     /// request slot, retries what Microsoft asks to retry, refreshes once on `401` and then
     /// gives up with [`Error::SignInAgain`]. Reads at most `cap` bytes of a success and
-    /// [`ERROR_BODY_CAP`](http::ERROR_BODY_CAP) of an error. `prefer` is the `Prefer` header, if
-    /// any.
+    /// [`ERROR_BODY_CAP`](asya_drive_auth::http::ERROR_BODY_CAP) of an error. `prefer` is the
+    /// `Prefer` header, if any.
     pub(crate) async fn get_url(
         &self,
         url: Url,

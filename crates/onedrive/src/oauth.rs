@@ -1,34 +1,29 @@
 //! Microsoft sign-in: the authorisation code flow with PKCE through the system browser and a
 //! loopback redirect, the device code flow, and token refresh (ARCHITECTURE §5).
 //!
-//! Asya Drive is a public client: no request carries a client secret.
+//! The flows are `asya-drive-auth`'s; here is what Microsoft adds to them: its addresses and
+//! scopes, what its ID tokens and errors mean, and `SharePoint` as a second resource. Asya Drive is
+//! a public client: no request carries a client secret.
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use secrecy::{ExposeSecret as _, SecretString};
+use asya_drive_auth::{
+    AccessToken, Approved, Authorization, BrowserAttempt, CancelHandle, DeviceAttempt, Endpoint,
+    Fewer, LoopbackHost, PastedRedirect, RefreshFailure, RefreshToken, SignInUrl, SignedIn,
+    VerificationAddresses, id_token_claims, parse_token_answer, usable_login_hint,
+};
 use serde::Deserialize;
 use tokio::time::Instant;
 use url::Url;
 
-use crate::cancel::{CancelHandle, CancelWaiter, cancel_pair};
 use crate::endpoints::Endpoints;
 use crate::error::{
-    Error, OAuthStage, ProviderDetails, classify_oauth_error, parse_oauth_error,
-    refresh_error_is_terminal,
+    Error, OAuthStage, ProviderDetails, classify_oauth_error, refresh_error_is_terminal,
 };
 use crate::guid::{ClientId, TenantId};
-use crate::http::{self, Idempotent, Throttle};
-use crate::loopback::{Limits, LoopbackListener, Redirect, SIGN_IN_TIMEOUT};
-use crate::pkce::{Pkce, new_state};
-use crate::secret::{
-    AccessToken, AuthorizationCode, DeviceCode, PkceVerifier, RefreshToken, State, form_body,
-    zeroizing_bytes,
-};
+use crate::http::{self, Throttle};
 use crate::sharepoint;
 
 /// The scopes every sign-in asks for: `openid` (the ID token, whose `tid` tells personal from
@@ -41,9 +36,6 @@ pub const SCOPES: &str = "openid profile offline_access User.Read Files.ReadWrit
 /// The scopes the token must carry; a sign-in granting fewer is refused.
 const REQUIRED_SCOPES: &[&str] = &["User.Read", "Files.ReadWrite.All"];
 
-/// The fields of a token request that hold a secret.
-const SECRET_FIELDS: &[&str] = &["code", "code_verifier", "device_code", "refresh_token"];
-
 /// The redirect URI registered for the built-in client id, and the one a user's own app
 /// registration needs ("Mobile and desktop applications"). Microsoft lets the port of a
 /// loopback redirect vary, so each sign-in uses `http://localhost:{port}` with a port of its
@@ -52,17 +44,6 @@ pub const REDIRECT_URI: &str = "http://localhost";
 
 /// The issuer every Microsoft identity platform v2 ID token of tenant `{tid}` carries.
 const ISSUER_PREFIX: &str = "https://login.microsoftonline.com/";
-
-/// The longest a device code may stay valid, whatever the answer says.
-const MAX_DEVICE_CODE_LIFETIME: Duration = Duration::from_secs(30 * 60);
-
-/// Device code polling, in Microsoft's seconds ([`Timing::poll_second`](crate::endpoints::Timing)):
-/// the interval when the answer gives none (RFC 8628 §3.2), the shortest and longest interval
-/// used whatever it says, and what `slow_down` adds (RFC 8628 §3.5).
-const DEFAULT_POLL_SECONDS: u32 = 5;
-const MIN_POLL_SECONDS: u32 = 1;
-const MAX_POLL_SECONDS: u32 = 60;
-const SLOW_DOWN_SECONDS: u32 = 5;
 
 /// The device code verification addresses Microsoft uses, host and exact path:
 /// `microsoft.com/devicelogin` for work and school accounts, `www.microsoft.com/link` for
@@ -76,6 +57,12 @@ pub const VERIFICATION_ADDRESSES: &[(&str, &str)] = &[
     ("login.microsoftonline.com", "/common/oauth2/deviceauth"),
     ("login.microsoft.com", "/common/oauth2/deviceauth"),
 ];
+
+/// [`VERIFICATION_ADDRESSES`] as the shared device code flow checks them.
+pub(crate) const VERIFICATION: VerificationAddresses = VerificationAddresses {
+    known: VERIFICATION_ADDRESSES,
+    refusal: "the verification address is not one of Microsoft's",
+};
 
 /// Talks to Microsoft's sign-in endpoints for one client id. Cheap to clone; clones share one
 /// HTTP client. Throttling is per account and per sign-in attempt, not per client: one
@@ -173,48 +160,21 @@ impl OAuthClient {
         &self,
         options: &BrowserSignInOptions,
     ) -> Result<BrowserSignIn, Error> {
-        let listener = LoopbackListener::bind().await?;
-        let redirect_uri = listener.redirect_uri();
-        let pkce = Pkce::generate()?;
-        let state = new_state()?;
-        let mut url = self.inner.endpoints.authorize.clone();
-        {
-            let mut query = url.query_pairs_mut();
-            query
-                .append_pair("client_id", &self.inner.client_id.to_string())
-                .append_pair("response_type", "code")
-                .append_pair("redirect_uri", &redirect_uri)
-                .append_pair("response_mode", "query")
-                .append_pair("scope", SCOPES)
-                .append_pair("state", state.expose_secret())
-                .append_pair("code_challenge", &pkce.challenge)
-                .append_pair("code_challenge_method", "S256");
-            match options
-                .login_hint
-                .as_deref()
-                .filter(|hint| valid_login_hint(hint))
-            {
-                Some(hint) => {
-                    query.append_pair("login_hint", hint);
-                }
-                None => {
-                    query.append_pair("prompt", "select_account");
-                }
-            }
-        }
-        tracing::debug!(port = listener.port(), "browser sign-in started");
-        let (cancel, waiter) = cancel_pair();
+        let hint = usable_login_hint(options.login_hint.as_deref());
+        let attempt = BrowserAttempt::start(&Authorization {
+            provider: "Microsoft",
+            address: &self.inner.endpoints.authorize,
+            client_id: &self.inner.client_id.to_string(),
+            scope: SCOPES,
+            response_mode: Some("query"),
+            redirect: LoopbackHost::Localhost,
+            nonce: false,
+            more: &[hint.map_or(("prompt", "select_account"), |hint| ("login_hint", hint))],
+        })
+        .await?;
         Ok(BrowserSignIn {
             oauth: self.clone(),
-            url: SignInUrl(url),
-            listener,
-            state,
-            verifier: pkce.verifier,
-            redirect_uri,
-            cancel,
-            waiter,
-            deadline: Instant::now() + SIGN_IN_TIMEOUT,
-            throttle: Throttle::default(),
+            attempt,
         })
     }
 
@@ -227,70 +187,46 @@ impl OAuthClient {
     /// verification address is not on a Microsoft host.
     pub async fn start_device_sign_in(&self) -> Result<DeviceSignIn, Error> {
         let client_id = self.inner.client_id.to_string();
-        let throttle = Throttle::default();
-        let body = form_body(&[("client_id", &client_id), ("scope", SCOPES)]);
-        let response = self
-            .post_form(&self.inner.endpoints.device_code, &body, &throttle)
-            .await?;
-        let status = response.status();
-        let body = http::read_body(response).await?;
-        if !status.is_success() {
-            return Err(oauth_failure(
-                &body,
-                status.as_u16(),
-                OAuthStage::DeviceStart,
-            ));
+        let endpoint = self.endpoint(&self.inner.endpoints.device_code);
+        let form = [("client_id", client_id.as_str()), ("scope", SCOPES)];
+        match DeviceAttempt::start(&endpoint, &form, &VERIFICATION).await? {
+            Ok(attempt) => Ok(DeviceSignIn {
+                oauth: self.clone(),
+                attempt,
+            }),
+            Err(details) => Err(classify_oauth_error(details, OAuthStage::DeviceStart, None)),
         }
-        let parsed = parse_device_code_response(&body)?;
-        let timing = self.inner.endpoints.timing;
-        let interval = timing.poll_second
-            * parsed
-                .interval_seconds
-                .clamp(MIN_POLL_SECONDS, MAX_POLL_SECONDS);
-        let (cancel, waiter) = cancel_pair();
-        Ok(DeviceSignIn {
-            oauth: self.clone(),
-            device_code: parsed.device_code,
-            user_code: parsed.user_code,
-            verification_uri: parsed.verification_uri,
-            expires_at: Instant::now() + parsed.expires_in,
-            interval,
-            cancel,
-            waiter,
-            throttle,
-        })
     }
 
     /// Exchanges an authorisation code with its PKCE verifier.
-    async fn exchange_code(
-        &self,
-        code: &AuthorizationCode,
-        verifier: &PkceVerifier,
-        redirect_uri: &str,
-        throttle: &Throttle,
-    ) -> Result<TokenSet, Error> {
+    async fn exchange_code(&self, approved: &Approved) -> Result<TokenSet, Error> {
         let client_id = self.inner.client_id.to_string();
-        let answer = self
-            .token_request(
-                &[
-                    ("client_id", &client_id),
-                    ("grant_type", "authorization_code"),
-                    ("code", code.expose_secret()),
-                    ("redirect_uri", redirect_uri),
-                    ("code_verifier", verifier.expose_secret()),
-                    ("scope", SCOPES),
-                ],
-                throttle,
-                Resource::Graph,
+        let answer = approved
+            .exchange(
+                &self.endpoint(&self.inner.endpoints.token),
+                &[("client_id", client_id.as_str())],
+                &[("scope", SCOPES)],
+                |body| parse_token_response(body, &self.inner.client_id, Resource::Graph),
             )
             .await?;
         match answer {
-            Ok(tokens) => tokens.into_token_set(self),
+            Ok(tokens) => Ok(self.token_set(tokens)),
             Err(details) => Err(classify_oauth_error(
                 details,
                 OAuthStage::CodeExchange,
                 None,
             )),
+        }
+    }
+
+    /// The tokens of a finished sign-in, with the client that got them.
+    fn token_set(&self, tokens: SignedIn<IdClaims>) -> TokenSet {
+        TokenSet {
+            oauth: self.clone(),
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            refresh_at: tokens.refresh_at,
+            id_claims: tokens.claims,
         }
     }
 
@@ -302,19 +238,9 @@ impl OAuthClient {
         refresh_token: &RefreshToken,
         throttle: &Throttle,
         tenant: TenantId,
-    ) -> Result<TokenAnswer, RefreshFailure> {
-        let client_id = self.inner.client_id.to_string();
+    ) -> Result<TokenAnswer, RefreshFailure<Error>> {
         let answer = self
-            .token_request(
-                &[
-                    ("client_id", &client_id),
-                    ("grant_type", "refresh_token"),
-                    ("refresh_token", refresh_token.expose_secret()),
-                    ("scope", SCOPES),
-                ],
-                throttle,
-                Resource::Graph,
-            )
+            .refreshed(refresh_token, throttle, SCOPES, Resource::Graph)
             .await;
         match answer {
             Ok(Ok(tokens)) => Ok(tokens),
@@ -343,101 +269,42 @@ impl OAuthClient {
         throttle: &Throttle,
         host: &str,
     ) -> Result<Result<TokenAnswer, ProviderDetails>, Error> {
-        let client_id = self.inner.client_id.to_string();
-        self.token_request(
-            &[
-                ("client_id", &client_id),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh_token.expose_secret()),
-                ("scope", &sharepoint::scopes(host)),
-            ],
-            throttle,
-            Resource::SharePoint(host),
-        )
-        .await
+        let scopes = sharepoint::scopes(host);
+        self.refreshed(refresh_token, throttle, &scopes, Resource::SharePoint(host))
+            .await
     }
 
-    /// One `POST` to the token endpoint: the tokens, or Microsoft's OAuth error as data, without
-    /// the secrets that were sent.
-    async fn token_request(
+    /// One refresh for `scopes`: the tokens, or Microsoft's OAuth error as data.
+    async fn refreshed(
         &self,
-        form: &[(&str, &str)],
+        refresh_token: &RefreshToken,
         throttle: &Throttle,
+        scopes: &str,
         resource: Resource<'_>,
     ) -> Result<Result<TokenAnswer, ProviderDetails>, Error> {
-        let body = form_body(form);
-        let response = self
-            .post_form(&self.inner.endpoints.token, &body, throttle)
+        let client_id = self.inner.client_id.to_string();
+        let answer = self
+            .endpoint(&self.inner.endpoints.token)
+            .refresh(
+                &[("client_id", client_id.as_str())],
+                refresh_token,
+                &[("scope", scopes)],
+                throttle,
+            )
             .await?;
-        let status = response.status();
-        let body = http::read_body(response).await?;
-        if status.is_success() {
-            return parse_token_response(&body, &self.inner.client_id, resource).map(Ok);
-        }
-        let secrets: Vec<&str> = form
-            .iter()
-            .filter(|(name, _)| SECRET_FIELDS.contains(name))
-            .map(|(_, value)| *value)
-            .collect();
-        match parse_oauth_error(&body, Some(status.as_u16()), &secrets) {
-            Some(details) => Ok(Err(details)),
-            None => Err(Error::Provider {
-                details: Box::new(status_only(status.as_u16())),
-            }),
+        match answer {
+            Ok(body) => parse_token_response(&body, &self.inner.client_id, resource).map(Ok),
+            Err(details) => Ok(Err(details)),
         }
     }
 
-    async fn post_form(
-        &self,
-        url: &Url,
-        body: &zeroize::Zeroizing<Vec<u8>>,
-        throttle: &Throttle,
-    ) -> Result<reqwest::Response, Error> {
-        let inner = &self.inner;
-        http::send(
-            || {
-                inner
-                    .http
-                    .post(url.clone())
-                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .header(ACCEPT, "application/json")
-                    .body(zeroizing_bytes(body.clone()))
-            },
-            Idempotent::No,
-            throttle,
-            &inner.endpoints.timing,
-        )
-        .await
-    }
-}
-
-/// A login hint goes into the address as a parameter; one that is too long or holds control
-/// characters is left out rather than sent.
-fn valid_login_hint(hint: &str) -> bool {
-    !hint.is_empty() && hint.len() <= 320 && !hint.chars().any(char::is_control)
-}
-
-fn status_only(status: u16) -> ProviderDetails {
-    ProviderDetails {
-        code: format!("http_{status}"),
-        http_status: Some(status),
-        ..ProviderDetails::default()
-    }
-}
-
-/// A refresh that failed, and whether asking Microsoft again would give the same answer.
-#[derive(Debug)]
-pub(crate) struct RefreshFailure {
-    pub(crate) error: Error,
-    pub(crate) terminal: bool,
-}
-
-fn oauth_failure(body: &[u8], status: u16, stage: OAuthStage) -> Error {
-    match parse_oauth_error(body, Some(status), &[]) {
-        Some(details) => classify_oauth_error(details, stage, None),
-        None => Error::Provider {
-            details: Box::new(status_only(status)),
-        },
+    /// How `url`, one of Microsoft's sign-in endpoints, is asked.
+    fn endpoint<'a>(&'a self, url: &'a Url) -> Endpoint<'a> {
+        Endpoint {
+            http: &self.inner.http,
+            url,
+            timing: &self.inner.endpoints.timing,
+        }
     }
 }
 
@@ -451,58 +318,17 @@ pub struct BrowserSignInOptions {
     pub login_hint: Option<String>,
 }
 
-/// The address the user opens to sign in. It holds the client id, the PKCE challenge and the
-/// `state`, nothing pre-authenticated, so it may be copied (DESIGN §7.3, "Copy sign-in
-/// address"); its `Debug` still leaves out the query.
-#[derive(Clone)]
-pub struct SignInUrl(Url);
-
-impl SignInUrl {
-    /// The full address, to open or copy.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-
-    /// The host the browser opens (`login.microsoftonline.com`), for "A sign-in page from
-    /// {host} opened in your browser".
-    #[must_use]
-    pub fn host(&self) -> &str {
-        self.0.host_str().unwrap_or_default()
-    }
-}
-
-impl fmt::Debug for SignInUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "SignInUrl({}://{}{}?…)",
-            self.0.scheme(),
-            self.0.host_str().unwrap_or_default(),
-            self.0.path()
-        )
-    }
-}
-
 /// A browser sign-in in progress: the loopback listener is open.
 pub struct BrowserSignIn {
     oauth: OAuthClient,
-    url: SignInUrl,
-    listener: LoopbackListener,
-    state: State,
-    verifier: PkceVerifier,
-    redirect_uri: String,
-    cancel: CancelHandle,
-    waiter: CancelWaiter,
-    deadline: Instant,
-    throttle: Throttle,
+    attempt: BrowserAttempt,
 }
 
 impl fmt::Debug for BrowserSignIn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BrowserSignIn")
-            .field("url", &self.url)
-            .field("redirect_uri", &self.redirect_uri)
+            .field("url", self.attempt.sign_in_url())
+            .field("redirect_uri", &self.attempt.redirect_uri())
             .finish_non_exhaustive()
     }
 }
@@ -511,19 +337,26 @@ impl BrowserSignIn {
     /// The address to open in the browser.
     #[must_use]
     pub fn sign_in_url(&self) -> &SignInUrl {
-        &self.url
+        self.attempt.sign_in_url()
     }
 
     /// The redirect URI of this attempt, `http://localhost:{port}`.
     #[must_use]
     pub fn redirect_uri(&self) -> &str {
-        &self.redirect_uri
+        self.attempt.redirect_uri()
     }
 
     /// A handle that cancels this attempt from elsewhere.
     #[must_use]
     pub fn cancel_handle(&self) -> CancelHandle {
-        self.cancel.clone()
+        self.attempt.cancel_handle()
+    }
+
+    /// The other way for the redirect to come back, for a browser on another computer: the user
+    /// pastes the address it ended at ([`PastedRedirect::submit`]).
+    #[must_use]
+    pub fn pasted_redirect(&self) -> PastedRedirect {
+        self.attempt.pasted_redirect()
     }
 
     /// Waits for the browser to come back (at most 10 minutes from the start), then exchanges
@@ -535,30 +368,13 @@ impl BrowserSignIn {
     /// [`Error::CancelledByUser`], [`Error::AdminConsentRequired`], [`Error::BlockedByPolicy`],
     /// [`Error::Provider`] and the others of [`Error`].
     pub async fn finish(self) -> Result<TokenSet, Error> {
-        let Self {
-            oauth,
-            listener,
-            state,
-            verifier,
-            redirect_uri,
-            mut waiter,
-            deadline,
-            throttle,
-            ..
-        } = self;
-        let redirect = listener
-            .wait(state, Limits::DEFAULT, deadline, &mut waiter)
-            .await?;
-        let code = match redirect {
-            Redirect::Code(code) => code,
-            Redirect::Error(details) => {
-                return Err(classify_oauth_error(details, OAuthStage::Redirect, None));
-            }
-        };
-        tokio::select! {
-            result = oauth.exchange_code(&code, &verifier, &redirect_uri, &throttle) => result,
-            () = waiter.cancelled() => Err(Error::Aborted),
-        }
+        let Self { oauth, attempt } = self;
+        attempt
+            .finish(
+                |error| classify_oauth_error(error.into(), OAuthStage::Redirect, None),
+                |approved| async move { oauth.exchange_code(&approved).await },
+            )
+            .await
     }
 }
 
@@ -566,21 +382,14 @@ impl BrowserSignIn {
 /// [`verification_uri`](Self::verification_uri) on any device.
 pub struct DeviceSignIn {
     oauth: OAuthClient,
-    device_code: DeviceCode,
-    user_code: String,
-    verification_uri: Url,
-    expires_at: Instant,
-    interval: Duration,
-    cancel: CancelHandle,
-    waiter: CancelWaiter,
-    throttle: Throttle,
+    attempt: DeviceAttempt,
 }
 
+/// Without the codes: whoever reads the user code in a log could enter it as themselves.
 impl fmt::Debug for DeviceSignIn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeviceSignIn")
-            .field("user_code", &self.user_code)
-            .field("verification_uri", &self.verification_uri.as_str())
+            .field("verification_uri", &self.attempt.verification_uri())
             .finish_non_exhaustive()
     }
 }
@@ -589,91 +398,51 @@ impl DeviceSignIn {
     /// The code the user types on Microsoft's page.
     #[must_use]
     pub fn user_code(&self) -> &str {
-        &self.user_code
+        self.attempt.user_code()
     }
 
     /// Microsoft's verification address, checked: `https` on one of Microsoft's hosts.
     #[must_use]
     pub fn verification_uri(&self) -> &str {
-        self.verification_uri.as_str()
+        self.attempt.verification_uri()
     }
 
     /// How long the code stays valid from now.
     #[must_use]
     pub fn expires_in(&self) -> Duration {
-        self.expires_at.saturating_duration_since(Instant::now())
+        self.attempt.expires_in()
     }
 
     /// A handle that cancels this attempt from elsewhere.
     #[must_use]
     pub fn cancel_handle(&self) -> CancelHandle {
-        self.cancel.clone()
+        self.attempt.cancel_handle()
     }
 
     /// Polls until the user signed in, declined, or the code expired (RFC 8628 §3.4, §3.5:
     /// `authorization_pending` waits, `slow_down` adds 5 seconds to the interval). A poll that
-    /// could not connect (nothing was sent) is skipped, not the end of the sign-in: the user
-    /// may be signing in on a phone while this computer's network comes and goes.
+    /// fails for a moment (no answer, throttled, `408`, `5xx`, `temporarily_unavailable`,
+    /// `server_error`) is not the end of the sign-in: the polling goes on, slower, until the code
+    /// expires. The user may be signing in on a phone while this computer's network comes and goes.
     ///
     /// # Errors
     ///
     /// [`Error::TimedOut`] when the code expired, [`Error::CancelledByUser`] when the user
     /// declined, [`Error::Aborted`] when cancelled, and the others of [`Error`].
     pub async fn finish(self) -> Result<TokenSet, Error> {
-        let Self {
-            oauth,
-            device_code,
-            expires_at,
-            mut interval,
-            mut waiter,
-            throttle,
-            ..
-        } = self;
+        let Self { oauth, attempt } = self;
         let client_id = oauth.inner.client_id.to_string();
-        let timing = oauth.inner.endpoints.timing;
-        loop {
-            tokio::select! {
-                () = tokio::time::sleep(interval) => {}
-                () = waiter.cancelled() => return Err(Error::Aborted),
-            }
-            if Instant::now() >= expires_at {
-                return Err(Error::TimedOut);
-            }
-            let form = [
-                ("client_id", client_id.as_str()),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                ("device_code", device_code.expose_secret()),
-            ];
-            let poll = oauth.token_request(&form, &throttle, Resource::Graph);
-            let answer = tokio::select! {
-                answer = poll => answer,
-                () = waiter.cancelled() => return Err(Error::Aborted),
-            };
-            let answer = match answer {
-                Ok(answer) => answer,
-                Err(Error::Offline { source }) if source.is_connect() => {
-                    tracing::debug!("a device code poll could not connect; polling on");
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            match answer {
-                Ok(tokens) => return tokens.into_token_set(&oauth),
-                Err(details) if details.code == "authorization_pending" => {}
-                Err(details) if details.code == "slow_down" => {
-                    interval = slowed_down(interval, &timing);
-                }
-                Err(details) => {
-                    return Err(classify_oauth_error(details, OAuthStage::DevicePoll, None));
-                }
-            }
+        let endpoint = oauth.endpoint(&oauth.inner.endpoints.token);
+        let answer = attempt
+            .finish(&endpoint, &[("client_id", client_id.as_str())], |body| {
+                parse_token_response(body, &oauth.inner.client_id, Resource::Graph)
+            })
+            .await?;
+        match answer {
+            Ok(tokens) => Ok(oauth.token_set(tokens)),
+            Err(details) => Err(classify_oauth_error(details, OAuthStage::DevicePoll, None)),
         }
     }
-}
-
-/// The poll interval after a `slow_down`: 5 (Microsoft's) seconds longer, at most 60.
-fn slowed_down(interval: Duration, timing: &crate::endpoints::Timing) -> Duration {
-    (interval + timing.poll_second * SLOW_DOWN_SECONDS).min(timing.poll_second * MAX_POLL_SECONDS)
 }
 
 /// The tokens of a successful sign-in, and the client that got them: a refresh token works
@@ -716,34 +485,8 @@ impl TokenSet {
     }
 }
 
-/// A token endpoint answer.
-#[derive(Debug)]
-pub(crate) struct TokenAnswer {
-    pub(crate) access_token: AccessToken,
-    pub(crate) refresh_token: Option<RefreshToken>,
-    pub(crate) refresh_at: Instant,
-    pub(crate) id_claims: Option<IdClaims>,
-    /// Whether the access token opens what it was asked for. For Graph always: an answer without
-    /// is an error. A `SharePoint` one without still brings the account's next refresh token.
-    pub(crate) grants_all: bool,
-}
-
-impl TokenAnswer {
-    /// A sign-in's answer must carry a refresh token and an ID token.
-    fn into_token_set(self, oauth: &OAuthClient) -> Result<TokenSet, Error> {
-        Ok(TokenSet {
-            oauth: oauth.clone(),
-            access_token: self.access_token,
-            refresh_token: self.refresh_token.ok_or(Error::InvalidResponse {
-                reason: "the sign-in gave no refresh token",
-            })?,
-            refresh_at: self.refresh_at,
-            id_claims: self.id_claims.ok_or(Error::InvalidResponse {
-                reason: "the sign-in gave no ID token",
-            })?,
-        })
-    }
-}
+/// A token endpoint answer, with what this crate reads from its ID token.
+pub(crate) type TokenAnswer = asya_drive_auth::TokenAnswer<IdClaims>;
 
 /// What this crate reads from the ID token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -754,34 +497,11 @@ pub(crate) struct IdClaims {
     pub(crate) object_id: Option<String>,
 }
 
-/// `expires_in` and `interval` are numbers in v2's answers; older answers wrote strings.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Seconds {
-    Number(u64),
-    Text(String),
-}
-
-impl Seconds {
-    fn get(&self) -> Option<u64> {
-        match self {
-            Self::Number(n) => Some(*n),
-            Self::Text(text) => text.parse().ok(),
-        }
+impl asya_drive_auth::IdClaims for IdClaims {
+    /// No sign-in at Microsoft sends one ([`Authorization::nonce`]).
+    fn nonce(&self) -> Option<&str> {
+        None
     }
-}
-
-#[derive(Deserialize)]
-struct RawTokenResponse {
-    token_type: String,
-    #[serde(default)]
-    scope: Option<String>,
-    expires_in: Seconds,
-    access_token: SecretString,
-    #[serde(default)]
-    refresh_token: Option<SecretString>,
-    #[serde(default)]
-    id_token: Option<SecretString>,
 }
 
 /// What an access token is for.
@@ -819,42 +539,17 @@ pub(crate) fn parse_token_response(
     client_id: &ClientId,
     resource: Resource<'_>,
 ) -> Result<TokenAnswer, Error> {
-    let invalid = |reason| Error::InvalidResponse { reason };
-    let raw: RawTokenResponse =
-        serde_json::from_slice(body).map_err(|_| invalid("the token answer is not valid"))?;
-    if !raw.token_type.eq_ignore_ascii_case("bearer") {
-        return Err(invalid("the token is not a bearer token"));
-    }
-    if raw.access_token.expose_secret().is_empty() {
-        return Err(invalid("the access token is empty"));
-    }
-    let missing = (raw.scope.as_deref()).map_or_else(Vec::new, |scope| resource.missing(scope));
-    let grants_all = missing.is_empty();
-    if !grants_all && matches!(resource, Resource::Graph) {
-        return Err(Error::PermissionsNotGranted { missing });
-    }
-    let lifetime = Duration::from_secs(
-        raw.expires_in
-            .get()
-            .ok_or(invalid("the token lifetime is not a number"))?
-            .min(24 * 3600),
-    );
-    // Renew ahead of expiry: five minutes before, or halfway for short lifetimes.
-    let margin = (lifetime / 2).min(Duration::from_secs(300));
-    let id_claims = match &raw.id_token {
-        Some(token) => Some(parse_id_token(token.expose_secret(), client_id)?),
-        None => None,
+    // A `SharePoint` token that opens less still brings the account's next refresh token.
+    let fewer = match resource {
+        Resource::Graph => Fewer::Refuse,
+        Resource::SharePoint(_) => Fewer::Accept,
     };
-    Ok(TokenAnswer {
-        access_token: AccessToken::from_secret(raw.access_token),
-        refresh_token: raw
-            .refresh_token
-            .filter(|token| !token.expose_secret().is_empty())
-            .map(RefreshToken::from_secret),
-        refresh_at: Instant::now() + lifetime.saturating_sub(margin),
-        id_claims,
-        grants_all,
-    })
+    Ok(parse_token_answer(
+        body,
+        |scope| resource.missing(scope),
+        fewer,
+        |token| parse_id_token(token, client_id),
+    )?)
 }
 
 /// Whether a granted scope (`Files.ReadWrite.All`, or with Graph's resource prefix) is `required`.
@@ -882,9 +577,6 @@ struct RawIdClaims {
     oid: Option<String>,
 }
 
-/// The longest ID token read.
-const ID_TOKEN_CAP: usize = 16 * 1024;
-
 /// Reads `tid` and `oid` from the ID token of a token endpoint answer.
 ///
 /// The signature is not checked: the token came straight from Microsoft's token endpoint over
@@ -892,24 +584,12 @@ const ID_TOKEN_CAP: usize = 16 * 1024;
 /// place of the signature for the code flow. What is checked: the audience is this client id,
 /// the tenant is a GUID, the issuer is that tenant's v2 issuer, and the object id is there for
 /// a work or school account (a personal account's may be missing).
-pub(crate) fn parse_id_token(token: &str, client_id: &ClientId) -> Result<IdClaims, Error> {
-    let invalid = |reason| Error::InvalidResponse { reason };
-    if token.len() > ID_TOKEN_CAP {
-        return Err(invalid("the ID token is too large"));
-    }
-    let mut parts = token.split('.');
-    let (Some(_header), Some(payload), Some(_signature), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(invalid("the ID token is not a JWT"));
-    };
-    let payload = zeroize::Zeroizing::new(
-        URL_SAFE_NO_PAD
-            .decode(payload)
-            .map_err(|_| invalid("the ID token is not a JWT"))?,
-    );
-    let claims: RawIdClaims = serde_json::from_slice(&payload)
-        .map_err(|_| invalid("the ID token's claims are not valid"))?;
+pub(crate) fn parse_id_token(
+    token: &str,
+    client_id: &ClientId,
+) -> Result<IdClaims, asya_drive_auth::Error> {
+    let invalid = |reason| asya_drive_auth::Error::InvalidResponse { reason };
+    let claims: RawIdClaims = id_token_claims(token)?;
     if ClientId::parse(&claims.aud).ok() != Some(*client_id) {
         return Err(invalid("the ID token is for another app"));
     }
@@ -936,106 +616,12 @@ pub(crate) fn parse_id_token(token: &str, client_id: &ClientId) -> Result<IdClai
     })
 }
 
-#[derive(Deserialize)]
-struct RawDeviceCode {
-    device_code: SecretString,
-    user_code: String,
-    #[serde(default)]
-    verification_uri: Option<String>,
-    #[serde(default)]
-    verification_url: Option<String>,
-    expires_in: Seconds,
-    #[serde(default)]
-    interval: Option<Seconds>,
-}
-
-pub(crate) struct DeviceCodeAnswer {
-    device_code: DeviceCode,
-    user_code: String,
-    verification_uri: Url,
-    expires_in: Duration,
-    interval_seconds: u32,
-}
-
-/// Parses the device code endpoint's answer. Microsoft's own `message` is not used: the
-/// caller words the instruction itself, with the checked address and code.
-pub(crate) fn parse_device_code_response(body: &[u8]) -> Result<DeviceCodeAnswer, Error> {
-    let invalid = |reason| Error::InvalidResponse { reason };
-    let raw: RawDeviceCode =
-        serde_json::from_slice(body).map_err(|_| invalid("the device code answer is not valid"))?;
-    if raw.device_code.expose_secret().is_empty() {
-        return Err(invalid("the device code is empty"));
-    }
-    if raw.user_code.is_empty()
-        || raw.user_code.len() > 32
-        || !raw
-            .user_code
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
-        return Err(invalid("the user code is not a code"));
-    }
-    let address = raw
-        .verification_uri
-        .or(raw.verification_url)
-        .ok_or(invalid(
-            "the device code answer has no verification address",
-        ))?;
-    let verification_uri = checked_verification_uri(&address)?;
-    let expires_in = Duration::from_secs(
-        raw.expires_in
-            .get()
-            .ok_or(invalid("the device code lifetime is not a number"))?,
-    )
-    .min(MAX_DEVICE_CODE_LIFETIME);
-    let interval_seconds = raw
-        .interval
-        .and_then(|i| i.get())
-        .map_or(DEFAULT_POLL_SECONDS, |seconds| {
-            u32::try_from(seconds).unwrap_or(u32::MAX)
-        });
-    Ok(DeviceCodeAnswer {
-        device_code: DeviceCode::from_secret(raw.device_code),
-        user_code: raw.user_code,
-        verification_uri,
-        expires_in,
-        interval_seconds,
-    })
-}
-
-/// The verification address, only if it is exactly one of [`VERIFICATION_ADDRESSES`]: `https`,
-/// a known host and path, no user name, password, port, query or fragment (ARCHITECTURE §5:
-/// device codes are what phishing abuses, and the address is shown for the user to type).
-pub(crate) fn checked_verification_uri(address: &str) -> Result<Url, Error> {
-    let refuse = Error::InvalidResponse {
-        reason: "the verification address is not one of Microsoft's",
-    };
-    let url = Url::parse(address).map_err(|_| Error::InvalidResponse {
-        reason: "the verification address is not valid",
-    })?;
-    let known = match url.host() {
-        Some(url::Host::Domain(host)) => VERIFICATION_ADDRESSES
-            .iter()
-            .any(|&(known_host, path)| host == known_host && url.path() == path),
-        _ => false,
-    };
-    if url.scheme() != "https"
-        || !known
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(refuse);
-    }
-    Ok(url)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::BUILTIN_CLIENT_ID;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use proptest::prelude::*;
 
     const TENANT: &str = "11111111-2222-3333-4444-555555555555";
@@ -1177,7 +763,7 @@ mod tests {
             "https://MICROSOFT.COM/devicelogin",
             "https://login.microsoftonline.com/common/oauth2/deviceauth",
         ] {
-            assert!(checked_verification_uri(good).is_ok(), "{good}");
+            assert!(VERIFICATION.check(good).is_ok(), "{good}");
         }
         for bad in [
             "http://microsoft.com/devicelogin",
@@ -1201,38 +787,8 @@ mod tests {
             "javascript:alert(1)",
             "",
         ] {
-            assert!(checked_verification_uri(bad).is_err(), "{bad}");
+            assert!(VERIFICATION.check(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn slow_down_adds_five_seconds_up_to_a_minute() {
-        let timing = crate::endpoints::Endpoints::microsoft().unwrap().timing;
-        let mut interval = Duration::from_secs(5);
-        let mut seen = Vec::new();
-        for _ in 0..13 {
-            interval = slowed_down(interval, &timing);
-            seen.push(interval.as_secs());
-        }
-        assert_eq!(seen, [10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 60, 60]);
-    }
-
-    #[test]
-    fn device_code_intervals_are_kept_between_one_second_and_a_minute() {
-        let answer = |interval: &str| {
-            let body = format!(
-                r#"{{"device_code":"fake","user_code":"FAKE1234","verification_uri":"https://microsoft.com/devicelogin","expires_in":900{interval}}}"#
-            );
-            parse_device_code_response(body.as_bytes())
-                .unwrap()
-                .interval_seconds
-                .clamp(MIN_POLL_SECONDS, MAX_POLL_SECONDS)
-        };
-        assert_eq!(answer(""), 5);
-        assert_eq!(answer(r#","interval":0"#), 1);
-        assert_eq!(answer(r#","interval":"7""#), 7);
-        assert_eq!(answer(r#","interval":86400"#), 60);
-        assert_eq!(answer(r#","interval":99999999999"#), 60);
     }
 
     #[test]
@@ -1254,7 +810,6 @@ mod tests {
         #[test]
         fn token_parsing_never_panics(body in proptest::collection::vec(any::<u8>(), 0..512)) {
             let _ = parse_token_response(&body, &BUILTIN_CLIENT_ID, Resource::Graph);
-            let _ = parse_device_code_response(&body);
         }
 
         #[test]

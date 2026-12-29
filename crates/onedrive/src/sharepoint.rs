@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
+use asya_drive_auth::{AccessToken, OtherTokens};
 use tokio::time::Instant;
 use url::{Host, Url};
 
@@ -19,7 +20,6 @@ use crate::error::{
     ADMIN_CONSENT_CODES, CONSENT_MISSING, Error, POLICY_CODES, ProviderDetails,
     refresh_error_is_terminal,
 };
-use crate::secret::AccessToken;
 
 /// The delegated permission of `SharePoint` an upload needs: writing the user's files. The same one
 /// Microsoft's file picker asks for to write to `OneDrive`.
@@ -47,8 +47,8 @@ pub enum UploadProblem {
     /// The app registration does not list the permission: whoever owns it adds it. Asya Drive's
     /// maintainer for the built-in client id, the user for one of their own.
     NotRegistered,
-    /// The organisation's rules, or how it set up `SharePoint`, refuse it: its administrator can say
-    /// why.
+    /// The organisation's rules, or how it set up `SharePoint`, refuse it, or `SharePoint` does not
+    /// take the token: its administrator can say why.
     Blocked,
 }
 
@@ -137,8 +137,10 @@ pub(crate) fn grants(granted: &str, host: &str) -> bool {
 /// 28002, 28003 and 70011 a scope that is not one.
 const NOT_REGISTERED_CODES: &[u32] = &[65005, 650_056, 650_057, 28002, 28003, 70011];
 
-/// The organisation has no `SharePoint` for the app: 500011 not in the tenant, 500014 switched off,
-/// 650052 not subscribed to.
+/// The organisation has no `SharePoint` for the app: 500011 not in the tenant, 500014 switched off or
+/// its subscription lapsed, 650052 not subscribed to. The numbers' meanings are Microsoft's ("AADSTS
+/// error codes"); that 500011 and 500014 come with `invalid_resource` is known only from answers people
+/// posted on Microsoft's Q&A. So the numbers are looked at before that word.
 const NO_SHAREPOINT_CODES: &[u32] = &[500_011, 500_014, 650_052];
 
 /// Why the token endpoint gave no `SharePoint` token.
@@ -157,14 +159,15 @@ pub(crate) fn classify(details: &ProviderDetails) -> Refusal {
         Refusal::Problem(UploadProblem::AdminApproval)
     } else if is(&[CONSENT_MISSING]) || details.code == "consent_required" {
         Refusal::Problem(UploadProblem::ConsentMissing)
-    } else if is(NOT_REGISTERED_CODES)
-        || matches!(
-            details.code.as_str(),
-            "invalid_scope" | "invalid_resource" | "invalid_target"
-        )
-    {
+    } else if is(NOT_REGISTERED_CODES) {
         Refusal::Problem(UploadProblem::NotRegistered)
     } else if is(NO_SHAREPOINT_CODES) || is(POLICY_CODES) {
+        Refusal::Problem(UploadProblem::Blocked)
+    } else if matches!(details.code.as_str(), "invalid_scope" | "invalid_target") {
+        Refusal::Problem(UploadProblem::NotRegistered)
+    } else if details.code == "invalid_resource" {
+        // Without a number: "the resource [...] hasn't been configured in the tenant" (Microsoft's
+        // table of these words).
         Refusal::Problem(UploadProblem::Blocked)
     } else if matches!(
         details.code.as_str(),
@@ -247,13 +250,26 @@ impl HostTokens {
         }
     }
 
+    /// `host` refused the token of `generation` and the one before it. That is remembered in place of
+    /// this very token. A token got meanwhile stays, and where there is none any more nothing is put:
+    /// the session may have stopped, and its error is the one to give then.
+    pub(crate) fn takes_none(&mut self, host: &str, generation: u64, error: &Error, now: Instant) {
+        if matches!(self.hosts.get(host), Some(Known::Token { generation: kept, .. }) if *kept == generation)
+        {
+            self.refuse(host, error, now);
+        }
+    }
+
     /// Asks again for what was refused.
     pub(crate) fn forget_refusals(&mut self) {
         self.hosts
             .retain(|_, known| matches!(known, Known::Token { .. }));
     }
+}
 
-    pub(crate) fn clear(&mut self) {
+/// A session that stopped has none of them.
+impl OtherTokens for HostTokens {
+    fn clear(&mut self) {
         self.hosts.clear();
     }
 }
@@ -372,7 +388,14 @@ mod tests {
             ("invalid_scope", 70011, (NotRegistered, true)),
             ("invalid_scope", 0, (NotRegistered, true)),
             ("invalid_grant", 53003, (Blocked, true)),
-            ("invalid_resource", 500_011, (NotRegistered, true)),
+            ("invalid_grant", 53011, (Blocked, true)),
+            ("invalid_grant", 530_034, (Blocked, true)),
+            ("invalid_grant", 530_035, (Blocked, true)),
+            ("invalid_resource", 500_011, (Blocked, true)),
+            ("invalid_resource", 500_014, (Blocked, true)),
+            ("invalid_resource", 650_052, (Blocked, true)),
+            ("invalid_resource", 0, (Blocked, true)),
+            ("invalid_target", 0, (NotRegistered, true)),
             ("unauthorized_client", 500_014, (Blocked, true)),
             ("invalid_grant", 700_082, (ConsentMissing, false)),
             ("interaction_required", 50076, (ConsentMissing, false)),
@@ -419,6 +442,31 @@ mod tests {
         assert!(tokens.get("contoso.sharepoint.com", now).is_some());
         tokens.clear();
         assert!(tokens.get("contoso.sharepoint.com", now).is_none());
+
+        // Refused by the host itself: remembered, but not over a token got meanwhile.
+        let old = tokens.keep(HOST, token(), later);
+        let new = tokens.keep(HOST, token(), later);
+        tokens.takes_none(HOST, old, &refused, now);
+        assert!(matches!(tokens.get(HOST, now), Some(Ok((_, of))) if of == new));
+        tokens.takes_none(HOST, new, &refused, now);
+        assert!(matches!(tokens.get(HOST, now), Some(Err(_))));
+    }
+
+    /// Two uploads at once: one hears that the sign-in ended while the other is told that the host takes
+    /// no token.
+    #[test]
+    fn a_refusal_does_not_come_back_after_the_session_stopped() {
+        let mut tokens = HostTokens::default();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(600);
+        let last = tokens.keep(HOST, AccessToken::new("fake".to_owned()), later);
+        tokens.clear();
+        let refused = Error::UploadPermission {
+            problem: UploadProblem::Blocked,
+            details: None,
+        };
+        tokens.takes_none(HOST, last, &refused, now);
+        assert!(tokens.get(HOST, now).is_none());
     }
 
     proptest! {

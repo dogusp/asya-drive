@@ -94,6 +94,7 @@ async fn polling_waits_slows_down_and_gets_the_tokens() {
     assert!(attempt.expires_in() > Duration::from_secs(890));
     let shown = format!("{attempt:?}");
     assert!(!shown.contains("fake-device-code"), "{shown}");
+    assert!(!shown.contains("FAKE1234"), "{shown}");
 
     let tokens = attempt.finish().await.unwrap();
     assert_eq!(tokens.access_token().expose_secret(), "fake-access-token-1");
@@ -260,12 +261,16 @@ async fn vanishing_server(device_code: String, tokens: Option<String>) -> (u16, 
         answer_one(&listener, &device_code).await;
         *counter.lock().unwrap() += 1;
         drop(listener);
+        // Bound again at once, so no other test gets the port.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(([127, 0, 0, 1], port).into()).unwrap();
         // Several polls (50 ms apart) find nothing listening.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let Some(tokens) = tokens else {
             return;
         };
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let listener = socket.listen(16).unwrap();
         answer_one(&listener, &tokens).await;
         *counter.lock().unwrap() += 1;
     });
@@ -343,4 +348,144 @@ async fn polls_that_never_connect_end_when_the_code_expires() {
         .expect("the polling did not end");
     assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
     assert!(started.elapsed() >= Duration::from_millis(900));
+}
+
+/// Answers on a connection that stays open.
+async fn answer_and_keep(stream: &mut TcpStream, status: &str, body: &str) {
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(reply.as_bytes()).await.unwrap();
+}
+
+/// The network drops while a poll is on a kept-alive connection, and the server has trouble of its
+/// own after that: the sign-in still ends with the tokens.
+#[tokio::test]
+async fn polls_that_fail_for_a_moment_do_not_end_the_sign_in() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        read_request(&mut stream).await;
+        answer_and_keep(&mut stream, "200 OK", &fixture("devicecode.json")).await;
+        // The first poll comes on the same connection, which breaks after it was read.
+        read_request(&mut stream).await;
+        drop(stream);
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let tokens = token_fixture("token.json", &BUILTIN_CLIENT_ID, Account::Personal);
+        for (status, body) in [
+            ("502 Bad Gateway", "<html>Bad gateway</html>"),
+            ("408 Request Timeout", ""),
+            (
+                "400 Bad Request",
+                r#"{"error":"temporarily_unavailable","error_description":"Try again."}"#,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":"server_error","error_description":"Try again."}"#,
+            ),
+            (
+                "500 Internal Server Error",
+                r#"{"error":"invalid_request","error_description":"Try again."}"#,
+            ),
+            ("200 OK", tokens.as_str()),
+        ] {
+            read_request(&mut stream).await;
+            answer_and_keep(&mut stream, status, body).await;
+        }
+    });
+    let attempt = client_for(port).start_device_sign_in().await.unwrap();
+    let tokens = tokio::time::timeout(Duration::from_secs(10), attempt.finish())
+        .await
+        .expect("the polling did not end")
+        .unwrap();
+    assert_eq!(tokens.access_token().expose_secret(), "fake-access-token-1");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_throttled_poll_does_not_end_the_sign_in() {
+    let fake = FakeMicrosoft::start().await;
+    device_code(&fake, json(200, &fixture("devicecode.json"))).await;
+    // Four in a row are as many as one poll waits out by itself.
+    let mut answers = vec![ResponseTemplate::new(503); 4];
+    answers.push(json(
+        200,
+        &token_fixture("token.json", &fake.client_id(), Account::Work),
+    ));
+    poll_answers(&fake, answers).await;
+    let attempt = fake.oauth.start_device_sign_in().await.unwrap();
+    let tokens = tokio::time::timeout(Duration::from_secs(10), attempt.finish())
+        .await
+        .expect("the polling did not end")
+        .unwrap();
+    assert_eq!(tokens.access_token().expose_secret(), "fake-access-token-1");
+}
+
+#[tokio::test]
+async fn a_wait_longer_than_the_code_lives_ends_with_the_code() {
+    let fake = FakeMicrosoft::start().await;
+    let short = fixture("devicecode.json").replace("\"expires_in\": 900", "\"expires_in\": 1");
+    device_code(&fake, json(200, &short)).await;
+    // `poll_answers` expects exactly one poll: none comes before the provider said.
+    poll_answers(
+        &fake,
+        vec![ResponseTemplate::new(429).insert_header("Retry-After", "3600")],
+    )
+    .await;
+    let attempt = fake.oauth.start_device_sign_in().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), attempt.finish())
+        .await
+        .expect("the polling did not end");
+    assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
+    let received = fake.server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2, "the device code and one poll");
+}
+
+/// A server that gives a device code and never answers the poll; the receiver hears when the poll
+/// was read.
+async fn silent_server(device_code: String) -> (u16, tokio::sync::oneshot::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (polled, hears) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        read_request(&mut stream).await;
+        answer_and_keep(&mut stream, "200 OK", &device_code).await;
+        read_request(&mut stream).await;
+        let _ = polled.send(());
+        std::future::pending::<()>().await;
+    });
+    (port, hears)
+}
+
+#[tokio::test]
+async fn a_poll_without_an_answer_ends_with_the_code() {
+    let short = fixture("devicecode.json").replace("\"expires_in\": 900", "\"expires_in\": 1");
+    let (port, polled) = silent_server(short).await;
+    let attempt = client_for(port).start_device_sign_in().await.unwrap();
+    let started = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(10), attempt.finish())
+        .await
+        .expect("the poll outlived the code");
+    assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    polled.await.expect("no poll was sent");
+}
+
+#[tokio::test]
+async fn cancelling_ends_a_poll_without_an_answer() {
+    let (port, polled) = silent_server(fixture("devicecode.json")).await;
+    let attempt = client_for(port).start_device_sign_in().await.unwrap();
+    let cancel = attempt.cancel_handle();
+    let finish = tokio::spawn(attempt.finish());
+    polled.await.expect("no poll was sent");
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(5), finish)
+        .await
+        .expect("cancelling did not end the poll")
+        .unwrap();
+    assert!(matches!(result, Err(Error::Aborted)), "{result:?}");
 }

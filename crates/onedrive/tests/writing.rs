@@ -180,6 +180,59 @@ async fn a_folder_is_created_once_whatever_happens_to_the_answer() {
     assert_eq!(fake.state().find(ROOT, "never"), None);
 }
 
+/// Half of a `403` or a `409` does not say whether the drive is full, the service wants it slower, a
+/// name is taken or something is not allowed. Taken for a refusal, it would keep the change waiting
+/// until the file changes again.
+#[tokio::test]
+async fn a_refusal_that_does_not_come_whole_is_none() {
+    let fake = FakeDrive::start().await;
+    let folder = at(ROOT, "folder");
+    let cut = Fault::CutRefusal(403, "activityLimitReached");
+    for fault in [cut, Fault::CutRefusal(409, "nameAlreadyExists")] {
+        // Not "offline", which would stop everything else too.
+        fake.state().faults = [fault].into();
+        let result = fake.graph.create_folder(&drive(), &folder).await;
+        assert!(is_unheard(&result), "{result:?}");
+        assert_eq!(fake.state().seen.last().unwrap().method, "GET");
+        // The connection is gone as well, and nobody can ask the drive.
+        fake.state().faults = [fault, Fault::LostBefore].into();
+        let result = fake.graph.create_folder(&drive(), &folder).await;
+        assert!(matches!(result, Err(Error::Offline { .. })), "{result:?}");
+    }
+    done(fake.graph.create_folder(&drive(), &folder).await.unwrap());
+
+    // The first part of a session, which goes on.
+    let data = bytes(3, 20 * MIB);
+    let mut open = session(&fake, &new_file("a", &data)).await;
+    fake.state().faults = [cut, cut].into();
+    let end = go_on(&fake, &mut open, &data).await;
+    assert!(is_unheard(&end), "{end:?}");
+    fake.state().faults = [cut, Fault::LostBefore].into();
+    let end = go_on(&fake, &mut open, &data).await;
+    assert!(matches!(end, Err(Error::Offline { .. })), "{end:?}");
+    fake.state().faults = [Fault::Fine, cut].into();
+    let end = go_on(&fake, &mut open, &data).await.unwrap();
+    assert!(
+        matches!(end, UploadEnd::Written(Written::Done(_))),
+        "{end:?}"
+    );
+
+    // A new session, and a file in one request.
+    let small = new_file("b", b"small");
+    fake.state().faults = [cut].into();
+    let start = fake.graph.start_upload(&drive(), &small).await;
+    assert!(is_unheard(&start), "{start:?}");
+    // The drive is looked at first, and once more before the last piece.
+    fake.state().faults = [Fault::Fine, Fault::Fine, cut].into();
+    let source = Arc::new(b"small".to_vec());
+    let sent = fake.graph.upload_small(&drive(), &small, &source).await;
+    assert!(is_unheard(&sent), "{sent:?}");
+}
+
+fn is_unheard<T>(result: &Result<T, Error>) -> bool {
+    matches!(result, Err(Error::InvalidResponse { reason }) if reason.contains("whole"))
+}
+
 #[tokio::test]
 async fn a_folder_does_not_take_a_name_from_anything_else() {
     let fake = FakeDrive::start().await;

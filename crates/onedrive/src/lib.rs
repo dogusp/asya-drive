@@ -2,7 +2,8 @@
 //! identity and its quota, the drive's items (a folder's children and the drive's delta, page
 //! by page: [`Graph::delta_page`], [`Graph::children_page`]), and OneDrive's content hash,
 //! `QuickXorHash` ([`QuickXorHasher`]) (ARCHITECTURE §5). A library only: no Qt, no D-Bus, no
-//! Secret Service; the daemon wires those.
+//! Secret Service; the daemon wires those. The sign-in flows, the loopback listener and the renewal
+//! of tokens are `asya-drive-auth`'s, shared with the other providers.
 //!
 //! # Signing in
 //!
@@ -152,7 +153,6 @@
 //! so idle connections cannot lock the browser out, and the redirect counts the moment it is
 //! read.
 
-mod cancel;
 mod download;
 mod endpoints;
 mod error;
@@ -163,21 +163,20 @@ mod identity;
 mod item;
 mod items;
 mod listing;
-mod loopback;
 mod names;
 mod oauth;
-mod pkce;
 mod quickxor;
 #[cfg(feature = "fuzzing")]
 mod quickxor_reference;
-mod secret;
 mod session;
 mod sharepoint;
 mod timestamp;
 mod upload;
 mod write;
 
-pub use cancel::CancelHandle;
+pub use asya_drive_auth::{
+    AccessToken, CancelHandle, NotTaken, PastedRedirect, RefreshToken, SignInUrl,
+};
 pub use download::{
     Checked, DownloadError, Downloaded, FileVersion, MAX_CONCURRENT_DOWNLOADS, MAX_RESTARTS,
     Partial, PartialFile, Progress, Refusal, RemoteFile,
@@ -204,11 +203,10 @@ pub use names::{
     MAX_PATH_UNITS, NameFor, NameProblem, check_name, check_name_at_library_root, path_fits,
 };
 pub use oauth::{
-    BrowserSignIn, BrowserSignInOptions, DeviceSignIn, OAuthClient, REDIRECT_URI, SCOPES,
-    SignInUrl, TokenSet, VERIFICATION_ADDRESSES,
+    BrowserSignIn, BrowserSignInOptions, DeviceSignIn, OAuthClient, REDIRECT_URI, SCOPES, TokenSet,
+    VERIFICATION_ADDRESSES,
 };
 pub use quickxor::{InvalidQuickXorHash, QuickXorHash, QuickXorHasher};
-pub use secret::{AccessToken, RefreshToken};
 pub use session::Session;
 pub use sharepoint::UploadProblem;
 pub use timestamp::Timestamp;
@@ -229,28 +227,15 @@ pub use write::{
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing {
+    use asya_drive_auth::ErrorBody;
+
     use crate::guid::BUILTIN_CLIENT_ID;
-    use crate::secret::State;
     use crate::{QuickXorHash, QuickXorHasher};
 
     pub use crate::quickxor_reference::{
         MicrosoftReference as QuickXorMicrosoftReference, Naive as QuickXorNaive,
         naive as quickxor_naive,
     };
-
-    /// The `state` the redirect parser is given.
-    pub const STATE: &str = "fuzz-state-0123456789abcdefghijklmnopqrstuv";
-    /// The listener port the redirect parser is given.
-    pub const PORT: u16 = 41234;
-
-    /// Parses a loopback request head; `true` when it would be accepted.
-    #[must_use]
-    pub fn redirect_request(head: &[u8]) -> bool {
-        matches!(
-            crate::loopback::parse_request(head, &State::new(STATE.to_owned()), PORT),
-            crate::loopback::Verdict::Accept(_)
-        )
-    }
 
     /// Runs every JSON parser of Microsoft's answers on `body`.
     pub fn microsoft_json(body: &[u8]) {
@@ -260,11 +245,15 @@ pub mod fuzzing {
         ] {
             let _ = crate::oauth::parse_token_response(body, &BUILTIN_CLIENT_ID, resource);
         }
-        if let Some(details) = crate::error::parse_oauth_error(body, Some(400), &[]) {
-            let _ = crate::sharepoint::classify(&details);
+        for secret in ["", "secret"] {
+            let refused = ErrorBody::parse(body, &[secret]);
+            if let Some(details) =
+                refused.and_then(|body| crate::error::parse_oauth_error(&body, Some(400)))
+            {
+                let _ = crate::sharepoint::classify(&details);
+            }
         }
-        let _ = crate::oauth::parse_device_code_response(body);
-        let _ = crate::error::parse_oauth_error(body, Some(400), &["secret"]);
+        let _ = asya_drive_auth::fuzzing::device_code(body, &crate::oauth::VERIFICATION);
         let _ = crate::error::GraphErrorBody::parse(body).details(500);
         let _ = crate::graph::parse_me(body);
         let _ = crate::graph::parse_drive(body);
@@ -272,7 +261,7 @@ pub mod fuzzing {
         let _ = crate::graph::parse_organisation(body, &crate::PERSONAL_ACCOUNTS_TENANT);
         if let Ok(text) = std::str::from_utf8(body) {
             let _ = crate::oauth::parse_id_token(text, &BUILTIN_CLIENT_ID);
-            let _ = crate::oauth::checked_verification_uri(text);
+            let _ = crate::oauth::VERIFICATION.check(text);
         }
     }
 

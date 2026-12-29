@@ -53,16 +53,25 @@ macro_rules! secret_type {
 }
 
 secret_type!(
-    /// An OAuth access token for Microsoft Graph: short-lived (about an hour), sent as
+    /// An OAuth access token for a provider's API: short-lived (about an hour), sent as
     /// `Authorization: Bearer` and never stored.
     pub AccessToken
 );
 
 secret_type!(
     /// An OAuth refresh token. It lives only in the Secret Service (ARCHITECTURE §8) and in
-    /// memory while in use. Microsoft rotates it: a refresh can return a new one, which the
-    /// caller stores in place of the old one ([`Session::new`](crate::Session::new)).
+    /// memory while in use. A provider may rotate it (Microsoft does with every refresh): a
+    /// refresh can return a new one, which the caller stores in place of the old one
+    /// ([`Session::new`](crate::Session::new)).
     pub RefreshToken
+);
+
+secret_type!(
+    /// The client secret of an app registration of the user's own (Google's desktop clients have
+    /// one). Google does not count on it staying secret, but it is the user's, so it is kept as
+    /// the refresh token is: in the Secret Service and nowhere else (ARCHITECTURE §5). It is sent
+    /// to the token endpoint alone, never in a sign-in address. Asya Drive has none of its own.
+    pub ClientSecret
 );
 
 secret_type!(
@@ -83,6 +92,11 @@ secret_type!(
 );
 
 secret_type!(
+    /// The OpenID Connect `nonce` of one sign-in attempt, compared with the ID token's.
+    pub(crate) Nonce
+);
+
+secret_type!(
     /// The device code of a device code sign-in: whoever holds it can collect the tokens once
     /// the user has signed in.
     pub(crate) DeviceCode
@@ -99,6 +113,13 @@ fn take_secret(value: &mut String) -> SecretString {
 impl State {
     /// Compares with `other` in time that depends only on the lengths, not on where the values
     /// first differ.
+    pub(crate) fn matches(&self, other: &str) -> bool {
+        constant_time_eq(self.expose_secret().as_bytes(), other.as_bytes())
+    }
+}
+
+impl Nonce {
+    /// As [`State::matches`].
     pub(crate) fn matches(&self, other: &str) -> bool {
         constant_time_eq(self.expose_secret().as_bytes(), other.as_bytes())
     }
@@ -124,7 +145,8 @@ impl AsRef<[u8]> for ZeroizingOwner {
 
 /// `Bytes` over `data`, wiped when the HTTP client drops it (request bodies and the
 /// `Authorization` header).
-pub(crate) fn zeroizing_bytes(data: Zeroizing<Vec<u8>>) -> Bytes {
+#[must_use]
+pub fn zeroizing_bytes(data: Zeroizing<Vec<u8>>) -> Bytes {
     Bytes::from_owner(ZeroizingOwner(data))
 }
 
@@ -171,6 +193,8 @@ mod tests {
         let shown = format!("{token:?} {refresh:?} {:?}", Some(&refresh));
         assert!(!shown.contains("secret"), "{shown}");
         assert_eq!(format!("{token:?}"), "AccessToken([redacted])");
+        let client = ClientSecret::new("GOCSPX-fake-secret".to_owned());
+        assert_eq!(format!("{client:?}"), "ClientSecret([redacted])");
         assert_eq!(
             token.expose_secret(),
             "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.secret"
@@ -196,6 +220,9 @@ mod tests {
         assert!(!state.matches("abcde"));
         assert!(!state.matches(""));
         assert!(!state.matches("abcdefg"));
+        let nonce = Nonce::new("abcdef".to_owned());
+        assert!(nonce.matches("abcdef"));
+        assert!(!nonce.matches("abcdeg") && !nonce.matches(""));
     }
 
     #[test]

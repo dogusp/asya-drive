@@ -17,11 +17,13 @@ mod fake_drive;
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use asya_drive_onedrive::{
     BUILTIN_CLIENT_ID, Cancelled, Destination, DriveId, Error, FileContent, ItemAnswer, ItemId,
     ItemName, KnownVersion, QuickXorHash, SMALL_UPLOAD_MAX, Upload, UploadEnd, UploadProblem,
-    UploadSession, UploadSource, UploadStart, UploadTo, UploadUrl, WriteRefusal, Written,
+    UploadRecord, UploadSession, UploadSource, UploadStart, UploadTo, UploadUrl, WriteRefusal,
+    Written,
 };
 use common::{Account, token_fixture};
 use fake_drive::{Answer, DRIVE, Elsewhere, FakeDrive, Fault, ROOT, SHAREPOINT_HOST, WORK_DRIVE};
@@ -94,6 +96,43 @@ async fn put_large(fake: &FakeDrive, name: &str) -> Result<UploadEnd, Error> {
     let source = Arc::new(Zeros);
     let end = fake.graph.continue_upload(&mut session, &source, &|_| {});
     end.await
+}
+
+/// The session after a restart, from what the state database kept of it.
+fn restarted(session: &UploadSession) -> UploadSession {
+    let url = UploadUrl::new(session.url().expose_secret().to_owned()).unwrap();
+    UploadSession::stored(url, session.record().clone())
+}
+
+/// Every request but those for tokens, as its method and whether it went to a session's address.
+fn requests(fake: &FakeDrive) -> Vec<(String, bool)> {
+    let state = fake.state();
+    let request = |seen: &fake_drive::Seen| (seen.method.clone(), seen.path.starts_with("/up/"));
+    state.seen.iter().map(request).collect()
+}
+
+/// A session is made, and nothing goes to its address: the drive is asked once whether the file is
+/// there.
+fn one_look() -> Vec<(String, bool)> {
+    vec![("POST".to_owned(), false), ("GET".to_owned(), false)]
+}
+
+/// The status of `SharePoint`'s answer in an [`Error::UploadPermission`] that says "blocked".
+fn blocked(end: &Result<UploadEnd, Error>) -> Option<u16> {
+    match end {
+        Err(Error::UploadPermission {
+            problem: UploadProblem::Blocked,
+            details: Some(details),
+        }) => details.http_status,
+        end => panic!("{end:?}"),
+    }
+}
+
+/// Waits until a request for tokens is held.
+async fn held(fake: &FakeDrive) {
+    while fake.state().tokens_held == 0 {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
 }
 
 /// The drive holds exactly `bytes` under `name`, and the upload said so.
@@ -297,6 +336,11 @@ async fn a_refused_permission_is_an_error_of_its_own_and_the_account_goes_on() {
             "upload_permission_not_registered",
         ),
         (
+            refusal(400, "invalid_resource", 500_011),
+            Blocked,
+            "upload_blocked_by_policy",
+        ),
+        (
             refusal(400, "invalid_grant", 53003),
             Blocked,
             "upload_blocked_by_policy",
@@ -338,20 +382,257 @@ async fn a_refused_permission_is_an_error_of_its_own_and_the_account_goes_on() {
     }
 }
 
-/// An address from before a restart whose `tempauth` has aged, and no permission: as ever, a large
-/// file starts again with a new session. The error would keep it on the old address.
+/// Without the permission every small file costs one look at the drive: nothing is sent, so nothing
+/// is waited for.
+#[tokio::test]
+async fn a_small_file_without_the_permission_costs_one_look() {
+    let fake = FakeDrive::start_sharepoint().await;
+    let refused = refusal(400, "invalid_grant", 65001);
+    fake.state().sharepoint_refusals.push_back(refused);
+    // Refused just now, and remembered.
+    for name in ["a", "b"] {
+        fake.state().seen.clear();
+        let mut session = start(&fake, &new_file(name, content(b"small"))).await;
+        let source = Arc::new(b"small".to_vec());
+        let end = fake
+            .graph
+            .continue_upload(&mut session, &source, &|record| {
+                panic!("recorded as sent: {record:?}")
+            })
+            .await;
+        assert_eq!(end.unwrap(), no_session());
+        assert_eq!(requests(&fake), one_look());
+    }
+    assert_eq!(asked(&fake), 1);
+}
+
+/// The last part may have arrived before the restart: then the drive is asked more than once.
+#[tokio::test]
+async fn a_file_that_may_be_on_its_way_is_looked_for_longer() {
+    let fake = FakeDrive::start_sharepoint().await;
+    let mut session = start(&fake, &new_file("a", content(b"small"))).await;
+    fake.state().faults = [Fault::Refuse(423)].into();
+    let end = go_on(&fake, &mut session, b"small").await.unwrap();
+    assert_eq!(end, UploadEnd::Later(WriteRefusal::Locked));
+    // The permission is taken away.
+    {
+        let mut state = fake.state();
+        state.good_tokens.clear();
+        let refused = refusal(400, "invalid_grant", 65001);
+        state.sharepoint_refusals.push_back(refused);
+        state.seen.clear();
+    }
+    let end = go_on(&fake, &mut restarted(&session), b"small").await;
+    assert_eq!(end.unwrap(), no_session());
+    let looks = requests(&fake).iter().filter(|(_, up)| !up).count();
+    assert_eq!(looks, 4);
+}
+
+/// `SharePoint`'s token can do less than Graph's: its `403` is not the last word on a small file.
+#[tokio::test]
+async fn a_403_to_the_token_leaves_the_answer_to_graph() {
+    let fake = FakeDrive::start_sharepoint().await;
+    for (name, status) in [("a", None), ("b", Some(403))] {
+        {
+            let mut state = fake.state();
+            state.seen.clear();
+            state.faults = [Fault::Fine, Fault::RefuseAs(403, "accessDenied")].into();
+        }
+        assert_eq!(put(&fake, name, b"small").await.unwrap(), no_session());
+        // Sent once, without another token, and without a wait before the look.
+        let mut expected = one_look();
+        expected.insert(1, ("PUT".to_owned(), true));
+        assert_eq!(requests(&fake), expected);
+        // The two looks of the single request, and the request.
+        let answer = status.map_or(Fault::Fine, Fault::Refuse);
+        fake.state().faults = [Fault::Fine, Fault::Fine, answer].into();
+        let upload = new_file(name, content(b"small"));
+        let source = Arc::new(b"small".to_vec());
+        let small = fake
+            .graph
+            .upload_small(&drive(&fake), &upload, &source)
+            .await
+            .unwrap();
+        match small {
+            Written::Done(_) => assert_eq!(status, None),
+            Written::Refused(WriteRefusal::NoPermission(details)) => {
+                assert_eq!(details.http_status, status);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // A large one has no other way, and says why.
+    fake.state().faults = [Fault::Fine, Fault::Refuse(403)].into();
+    let end = put_large(&fake, "large").await;
+    assert_eq!(blocked(&end), Some(403));
+    assert_eq!(end.unwrap_err().code(), "upload_blocked_by_policy");
+    // It may be about one place, so the next upload tries again, with the same token.
+    assert_done(&fake, put(&fake, "c", b"more").await, "c", b"more");
+    assert_eq!(asked(&fake), 1);
+}
+
+/// Only "you may not" is about the token. What else a `403` says is about the file.
+#[tokio::test]
+async fn a_403_for_a_full_drive_stays_one() {
+    let fake = FakeDrive::start_sharepoint().await;
+    fake.state().faults = [Fault::Fine, Fault::RefuseAs(403, "quotaLimitReached")].into();
+    let end = put(&fake, "a", b"small").await.unwrap();
+    assert_eq!(end, UploadEnd::Later(WriteRefusal::QuotaFull));
+}
+
+/// A `tempauth` that opened before and has aged, and no permission: a large file starts again with
+/// a new session, which opens. The error would keep it on the old address.
 #[tokio::test]
 async fn an_aged_tempauth_without_the_permission_is_no_error() {
+    // From before a restart.
+    let fake = FakeDrive::start_sharepoint().await;
+    fake.state().session_query = TEMPAUTH.to_owned();
+    let refused = refusal(400, "invalid_grant", 65001);
+    fake.state().sharepoint_refusals.push_back(refused.clone());
+    let source = Arc::new(Zeros);
+    let mut session = restarted(&start(&fake, &large("large")).await);
+    let end = fake
+        .graph
+        .continue_upload(&mut session, &source, &|_| {})
+        .await;
+    assert_eq!(end.unwrap(), no_session());
+    assert_eq!(asked(&fake), 1);
+    assert_eq!(fake.state().authorized, [None]);
+
+    // In this run, after its first part.
     let fake = FakeDrive::start_sharepoint().await;
     {
         let mut state = fake.state();
         state.session_query = TEMPAUTH.to_owned();
-        let refused = refusal(400, "invalid_grant", 65001);
+        state.honours_tempauth = true;
         state.sharepoint_refusals.push_back(refused);
     }
-    assert_eq!(put_large(&fake, "large").await.unwrap(), no_session());
+    let mut session = start(&fake, &large("large")).await;
+    let state = Arc::clone(&fake.state);
+    let ages = move |record: &UploadRecord| {
+        if record.sent.size > 0 {
+            state.lock().unwrap().honours_tempauth = false;
+        }
+    };
+    let end = fake
+        .graph
+        .continue_upload(&mut session, &source, &ages)
+        .await;
+    assert_eq!(end.unwrap(), no_session());
     assert_eq!(asked(&fake), 1);
-    assert_eq!(fake.state().authorized, [None]);
+    assert_eq!(fake.state().authorized, [None, None]);
+}
+
+/// The host knows the token and says no. A new one would hear the same, and costs a request for it and
+/// another one to the address.
+#[tokio::test]
+async fn a_403_on_an_address_that_opened_before_is_not_asked_again() {
+    // From before a restart, so its `tempauth` may have opened, and has aged.
+    let fake = FakeDrive::start_sharepoint().await;
+    fake.state().session_query = TEMPAUTH.to_owned();
+    let mut session = restarted(&start(&fake, &large("large")).await);
+    {
+        let mut state = fake.state();
+        state.seen.clear();
+        // Without a token first, which is answered with `401`.
+        state.faults = [Fault::Fine, Fault::RefuseAs(403, "accessDenied")].into();
+    }
+    let end = fake
+        .graph
+        .continue_upload(&mut session, &Arc::new(Zeros), &|_| {})
+        .await;
+    // Worth a new session, so no error.
+    assert_eq!(end.unwrap(), no_session());
+    let sent = [
+        ("GET".to_owned(), true),
+        ("GET".to_owned(), true),
+        ("GET".to_owned(), false),
+    ];
+    assert_eq!(requests(&fake), sent);
+    assert_eq!(asked(&fake), 1);
+
+    // Nothing is remembered of it.
+    fake.state().session_query = String::new();
+    assert_done(&fake, put(&fake, "a", b"small").await, "a", b"small");
+    assert_eq!(asked(&fake), 1);
+}
+
+/// A new session's `tempauth` that opens nothing has not aged: the next session would end the
+/// same way, so a large file says why.
+#[tokio::test]
+async fn a_new_tempauth_that_opens_nothing_says_what_is_missing() {
+    let fake = FakeDrive::start_sharepoint().await;
+    fake.state().session_query = TEMPAUTH.to_owned();
+    let refused = refusal(400, "invalid_grant", 65001);
+    fake.state().sharepoint_refusals.push_back(refused);
+    for _ in 0..2 {
+        let end = put_large(&fake, "large").await;
+        assert!(
+            matches!(
+                &end,
+                Err(Error::UploadPermission {
+                    problem: UploadProblem::ConsentMissing,
+                    ..
+                })
+            ),
+            "{end:?}"
+        );
+    }
+    assert_eq!(asked(&fake), 1);
+    assert_eq!(fake.state().authorized, [None, None]);
+}
+
+/// Microsoft gives tokens and `SharePoint` takes none: a large file says so, and the next ones do not
+/// ask, send and rotate the refresh token again.
+#[tokio::test]
+async fn a_host_that_takes_no_token_is_remembered() {
+    let fake = FakeDrive::start_sharepoint().await;
+    fake.state().faults = [Fault::Fine, Fault::Refuse(401), Fault::Refuse(401)].into();
+    let end = put_large(&fake, "large").await;
+    assert_eq!(blocked(&end), Some(401));
+    assert_eq!(asked(&fake), 2);
+    fake.state().seen.clear();
+    assert_eq!(blocked(&put_large(&fake, "large").await), Some(401));
+    assert_eq!(requests(&fake), one_look());
+    fake.state().seen.clear();
+    assert_eq!(put(&fake, "a", b"small").await.unwrap(), no_session());
+    assert_eq!(requests(&fake), one_look());
+    assert_eq!(asked(&fake), 2);
+    // The user checks the account.
+    fake.graph.session().refresh_now().await.unwrap();
+    assert_done(&fake, put(&fake, "b", b"more").await, "b", b"more");
+    assert_eq!(asked(&fake), 3);
+}
+
+/// One session that ended with a `401` says nothing about its host.
+#[tokio::test]
+async fn a_dead_session_does_not_block_its_host() {
+    // From before a restart: a new session is worth a try, so it is no error.
+    let fake = FakeDrive::start_sharepoint().await;
+    let mut session = restarted(&start(&fake, &large("large")).await);
+    fake.state().faults = [Fault::Refuse(401), Fault::Refuse(401)].into();
+    let source = Arc::new(Zeros);
+    let end = fake
+        .graph
+        .continue_upload(&mut session, &source, &|_| {})
+        .await;
+    assert_eq!(end.unwrap(), no_session());
+    assert_done(&fake, put(&fake, "a", b"small").await, "a", b"small");
+    assert_eq!(asked(&fake), 2);
+
+    // In this run, after a part was taken with a token.
+    let fake = FakeDrive::start_sharepoint().await;
+    fake.state().faults = [
+        Fault::Fine,
+        Fault::Fine,
+        Fault::Refuse(401),
+        Fault::Refuse(401),
+    ]
+    .into();
+    let end = put_large(&fake, "large").await;
+    assert_eq!(blocked(&end), Some(401));
+    assert_done(&fake, put(&fake, "a", b"small").await, "a", b"small");
+    assert_eq!(asked(&fake), 2);
 }
 
 #[tokio::test]
@@ -457,6 +738,80 @@ async fn uploads_at_the_same_time_share_a_token() {
     assert_eq!(asked(&fake), 1);
 }
 
+/// While a token for `SharePoint` is fetched, Graph's goes on being used; a refresh for Graph waits,
+/// so that each request for tokens has the refresh token the one before it brought.
+#[tokio::test]
+async fn a_token_being_fetched_holds_up_refreshes_and_nothing_else() {
+    let fake = FakeDrive::start_sharepoint().await;
+    let mut session = start(&fake, &new_file("a", content(b"small"))).await;
+    fake.state().holds_tokens = Some("sharepoint.com");
+    let id = drive(&fake);
+    let root = ItemId::new(ROOT).unwrap();
+    let meanwhile = async {
+        held(&fake).await;
+        let read = tokio::time::timeout(Duration::from_secs(5), fake.graph.item(&id, &root));
+        let read = read.await.expect("a request to Graph waited");
+        assert!(matches!(read, Ok(ItemAnswer::Present(_))), "{read:?}");
+        // Time for the refresh below to go out, if it did not wait.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut state = fake.state();
+        assert_eq!(state.tokens_asked.len(), 1, "two refreshes at once");
+        state.holds_tokens = None;
+    };
+    let refresh = async {
+        held(&fake).await;
+        fake.graph.session().refresh_now().await
+    };
+    let (end, refreshed, ()) =
+        tokio::join!(go_on(&fake, &mut session, b"small"), refresh, meanwhile);
+    refreshed.unwrap();
+    assert_done(&fake, end, "a", b"small");
+    let state = fake.state();
+    let used: Vec<&str> = (state.tokens_asked.iter())
+        .map(|(_, token)| token.as_str())
+        .collect();
+    let brought = [
+        "fake-refresh-token",
+        "fake-refresh-token-1",
+        "fake-refresh-token-2",
+    ];
+    assert_eq!(used, brought);
+    assert_eq!(state.rotated[..2], brought[1..]);
+    assert_eq!(state.rotated.len(), 3);
+}
+
+/// A token Graph refused is not given out while its successor is fetched.
+#[tokio::test]
+async fn a_token_graph_refused_is_not_used_again() {
+    let fake = FakeDrive::start_sharepoint().await;
+    let id = drive(&fake);
+    let root = ItemId::new(ROOT).unwrap();
+    fake.graph.item(&id, &root).await.unwrap();
+    {
+        let mut state = fake.state();
+        state.seen.clear();
+        state.holds_tokens = Some("User.Read");
+        state.faults = [Fault::Refuse(401)].into();
+    }
+    let second = async {
+        held(&fake).await;
+        fake.graph.item(&id, &root).await
+    };
+    let release = async {
+        held(&fake).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut state = fake.state();
+        assert_eq!(state.seen.len(), 1, "the refused token was used again");
+        state.holds_tokens = None;
+    };
+    let (first, second, ()) = tokio::join!(fake.graph.item(&id, &root), second, release);
+    first.unwrap();
+    second.unwrap();
+    let state = fake.state();
+    assert_eq!(state.seen.len(), 3);
+    assert_eq!(state.tokens_asked.len(), 2);
+}
+
 /// After a restart: the address and the record from the state database, and a new session.
 #[tokio::test]
 async fn a_stored_session_goes_on_and_ends_with_a_token() {
@@ -466,11 +821,7 @@ async fn a_stored_session_goes_on_and_ends_with_a_token() {
     fake.state().faults = [Fault::Fine, Fault::Refuse(423)].into();
     let end = go_on(&fake, &mut first, &bytes).await.unwrap();
     assert_eq!(end, UploadEnd::Later(WriteRefusal::Locked));
-    let again = || {
-        let url = UploadUrl::new(first.url().expose_secret().to_owned()).unwrap();
-        UploadSession::stored(url, first.record().clone())
-    };
-    let end = go_on(&fake, &mut again(), &bytes).await;
+    let end = go_on(&fake, &mut restarted(&first), &bytes).await;
     assert_done(&fake, end, "a", &bytes);
 
     let second = start(&fake, &new_file("b", content(&bytes))).await;

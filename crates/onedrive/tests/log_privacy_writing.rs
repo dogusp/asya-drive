@@ -15,13 +15,14 @@ mod common;
 mod fake_drive;
 
 use std::fmt::Write as _;
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use asya_drive_onedrive::{
-    Destination, DriveId, FileContent, ItemId, ItemName, QuickXorHash, Upload, UploadStart,
-    UploadTo,
+    Destination, DriveId, Error, FileContent, ItemId, ItemName, QuickXorHash, SMALL_UPLOAD_MAX,
+    Upload, UploadSource, UploadStart, UploadTo,
 };
-use fake_drive::{DRIVE, FakeDrive, Fault, ROOT, WORK_DRIVE};
+use fake_drive::{DRIVE, FakeDrive, Fault, ROOT, SENT_TOKEN, WORK_DRIVE};
 use tracing::field::{Field, Visit};
 use tracing::span;
 
@@ -37,7 +38,9 @@ impl Visit for Fields<'_> {
 
 impl tracing::Subscriber for Lines {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("asya_drive_onedrive")
+        // The sign-in and the transport are `asya-drive-auth`'s.
+        let target = metadata.target();
+        target.starts_with("asya_drive_onedrive") || target.starts_with("asya_drive_auth")
     }
     fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
         span::Id::from_u64(1)
@@ -51,6 +54,65 @@ impl tracing::Subscriber for Lines {
     }
     fn enter(&self, _: &span::Id) {}
     fn exit(&self, _: &span::Id) {}
+}
+
+/// A file too large to go without a session. Nothing here gets as far as its end.
+struct Zeros;
+
+impl UploadSource for Zeros {
+    fn read_exact_at(&self, buffer: &mut [u8], _: u64) -> io::Result<()> {
+        buffer.fill(0);
+        Ok(())
+    }
+}
+
+/// What a refusal shows of itself when Microsoft's answer quotes the refresh token it was sent: the
+/// error of a large file, which keeps the answer, in every way it can be printed.
+async fn a_quoting_refusal() -> String {
+    let fake = FakeDrive::start_sharepoint().await;
+    let drive = DriveId::new(WORK_DRIVE).unwrap();
+    let upload = Upload {
+        to: UploadTo::New(Destination {
+            parent: ItemId::new(ROOT).unwrap(),
+            name: ItemName::new("PRIVATE").unwrap(),
+        }),
+        content: FileContent {
+            size: SMALL_UPLOAD_MAX + 1,
+            hash: QuickXorHash::of(b""),
+        },
+        modified: None,
+    };
+    let started = fake.graph.start_upload(&drive, &upload).await.unwrap();
+    let UploadStart::Session(mut session) = started else {
+        panic!("no session");
+    };
+    let quoting = serde_json::json!({
+        "error": "invalid_grant",
+        "error_description": format!("AADSTS65001: no consent, sent {SENT_TOKEN}, bye"),
+        "error_codes": [65001],
+        "trace_id": SENT_TOKEN,
+    });
+    fake.state().sharepoint_refusals.push_back((400, quoting));
+    let source = Arc::new(Zeros);
+    let error = fake
+        .graph
+        .continue_upload(&mut session, &source, &|_| {})
+        .await
+        .unwrap_err();
+    // The answer is in the error, without the token it quoted: were the text left out as a whole,
+    // the caller's search for the token would prove nothing.
+    let Error::UploadPermission {
+        details: Some(details),
+        ..
+    } = &error
+    else {
+        panic!("another error");
+    };
+    let sent = fake.state().tokens_asked.last().unwrap().1.clone();
+    assert!(sent.starts_with("fake-refresh-token"));
+    assert!(details.message.contains("no consent, sent "));
+    assert!(details.message.ends_with(", bye"));
+    format!("{error:?} {error} {}", error.details_text().unwrap())
 }
 
 /// Uploads to `SharePoint` with its own token: one that works, one that is refused, and no token.
@@ -82,7 +144,7 @@ async fn with_a_token() -> String {
             state.good_tokens.clear();
             let quoting = serde_json::json!({
                 "error": "invalid_grant",
-                "error_description": "AADSTS65001: no consent, fake-refresh-token-2",
+                "error_description": format!("AADSTS65001: no consent, {SENT_TOKEN}"),
                 "error_codes": [65001],
             });
             state.sharepoint_refusals.push_back((400, quoting));
@@ -160,6 +222,7 @@ async fn writing_logs_ids_never_names_addresses_or_tokens() {
         let _ = fake.graph.upload_small(&drive, &upload, &source).await;
     }
     said.push_str(&with_a_token().await);
+    said.push_str(&a_quoting_refusal().await);
     said.push_str(&logged.lock().unwrap());
     assert!(said.contains("made another content"), "{said}");
     assert!(said.contains("not one of Microsoft's"), "{said}");

@@ -1,5 +1,6 @@
 //! Live tests against Microsoft with the project's **test accounts** only (the `testing` skill).
-//! Never run them with an account that holds real files.
+//! Never run them with an account that holds real files. What you do by hand for each test account, once,
+//! is in `docs/ROADMAP.md`, "Things the owner has to do by hand".
 //!
 //! They are `#[ignore]`d, so `cargo test` and public CI skip them, and they do nothing unless
 //! `ASYA_DRIVE_LIVE=1`. With it, `ASYA_DRIVE_LIVE_ACCOUNT` must name the test account, or every test
@@ -7,15 +8,15 @@
 //! the address to open and waits up to 10 minutes for the sign-in):
 //!
 //! ```text
-//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --exact live_browser_sign_in
+//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact live_browser_sign_in
 //! ```
 //!
 //! then, for every change, the rest (one at a time: they share the stored refresh token, which
 //! each refresh rotates):
 //!
 //! ```text
-//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --skip live_browser_sign_in --test-threads=1
-//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work     cargo test -p asya-drive-onedrive --test live -- --ignored --skip live_browser_sign_in --test-threads=1
+//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --skip live_browser_sign_in --test-threads=1
+//! ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work     cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --skip live_browser_sign_in --test-threads=1
 //! ```
 //!
 //! - `ASYA_DRIVE_LIVE_ACCOUNT`: `personal` or `work` (work or school), the test account to use.
@@ -27,10 +28,12 @@
 //! `item={refresh-token|identity}`, read and written with `secret-tool` (libsecret).
 //! `live_browser_sign_in` stores both; the other tests use them and store every rotated token.
 //! Nothing is written to files. The tests of `live/writing.rs` (`writing::…`) write, in one folder
-//! of their own; no other test changes anything in the account: they read the
+//! of their own, and only to a drive that was marked by hand as a test drive (`live/test_drive.rs`); no
+//! other test changes anything in the account: they read the
 //! profile, the drive, its items (the whole delta and the root's children), its small files' content
 //! and the quota. They
-//! print counts only, never a file name.
+//! print counts and ids only, never a file name, and of an error its code and HTTP status, never
+//! Microsoft's own words (`live/told.rs`).
 
 #![allow(
     clippy::unwrap_used,
@@ -40,124 +43,37 @@
 )]
 
 mod common;
+#[path = "live/sign_in.rs"]
+mod sign_in;
+#[path = "live/test_drive.rs"]
+mod test_drive;
+#[path = "live/told.rs"]
+mod told;
 #[path = "live/writing.rs"]
 mod writing;
-
-use std::io::Write as _;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
 
 use std::collections::BTreeMap;
 
 use asya_drive_onedrive::{
-    AccountIdentity, AccountKind, BrowserSignInOptions, Checked, ChildrenFrom, ClientId,
-    DeltaAnswer, DeltaFrom, DeltaPageLink, DownloadError, DriveId, DriveItem, Error, FileHash,
-    FileVersion, GoneProof, Graph, GraphLink, ItemAnswer, ItemChange, ItemId, ItemKind,
-    OAuthClient, Partial, QuickXorHasher, RefreshToken, RemoteFile, Session,
-    VERIFICATION_ADDRESSES,
+    AccountIdentity, BrowserSignInOptions, Checked, ChildrenFrom, DeltaAnswer, DeltaFrom,
+    DeltaPageLink, DownloadError, DriveId, DriveItem, Error, FileHash, FileVersion, GoneProof,
+    Graph, GraphLink, ItemAnswer, ItemChange, ItemId, ItemKind, Partial, QuickXorHasher,
+    RefreshToken, RemoteFile, Session, VERIFICATION_ADDRESSES,
 };
-
-const SECRET_APPLICATION: &str = "asya-drive-live-tests";
+use sign_in::{
+    account_attribute, client, live_account, store_refresh_token, store_secret, stored_identity,
+    stored_session,
+};
+use told::told;
 
 /// What a live test fails with: a sentence for the person running it.
 type Live = Result<(), String>;
 
-/// `Ok(None)` (and a note) unless live tests are switched on; an error naming the missing
-/// setting when they are but no test account is named.
-fn live_account() -> Result<Option<AccountKind>, String> {
-    if std::env::var("ASYA_DRIVE_LIVE").as_deref() != Ok("1") {
-        eprintln!("ASYA_DRIVE_LIVE is not 1: live test not run");
-        return Ok(None);
-    }
-    match std::env::var("ASYA_DRIVE_LIVE_ACCOUNT").as_deref() {
-        Ok("personal") => Ok(Some(AccountKind::Personal)),
-        Ok("work") => Ok(Some(AccountKind::WorkOrSchool)),
-        _ => Err("ASYA_DRIVE_LIVE=1 needs ASYA_DRIVE_LIVE_ACCOUNT=personal or ASYA_DRIVE_LIVE_ACCOUNT=work, the test account to use".to_owned()),
-    }
-}
-
-fn account_attribute(kind: AccountKind) -> &'static str {
-    match kind {
-        AccountKind::Personal => "personal",
-        AccountKind::WorkOrSchool => "work",
-    }
-}
-
-fn client() -> OAuthClient {
-    let id = match std::env::var("ASYA_DRIVE_LIVE_CLIENT_ID") {
-        Ok(text) => ClientId::parse(text.trim()).expect("ASYA_DRIVE_LIVE_CLIENT_ID is not a GUID"),
-        Err(_) => ClientId::builtin(),
-    };
-    OAuthClient::new(id).unwrap()
-}
-
-fn store_secret(kind: AccountKind, item: &str, value: &[u8]) {
-    let mut child = Command::new("secret-tool")
-        .args([
-            "store",
-            "--label",
-            &format!(
-                "Asya Drive live tests: {} account, {item}",
-                account_attribute(kind)
-            ),
-            "application",
-            SECRET_APPLICATION,
-            "account",
-            account_attribute(kind),
-            "item",
-            item,
-        ])
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("secret-tool (libsecret) is needed for the live tests");
-    child.stdin.take().unwrap().write_all(value).unwrap();
-    assert!(child.wait().unwrap().success(), "secret-tool store failed");
-}
-
-fn stored_secret(kind: AccountKind, item: &str) -> Result<String, String> {
-    let output = Command::new("secret-tool")
-        .args([
-            "lookup",
-            "application",
-            SECRET_APPLICATION,
-            "account",
-            account_attribute(kind),
-            "item",
-            item,
-        ])
-        .output()
-        .map_err(|error| {
-            format!("secret-tool (libsecret) is needed for the live tests: {error}")
-        })?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Err(format!(
-            "no stored {item} for the {} test account: run live_browser_sign_in first",
-            account_attribute(kind)
-        ));
-    }
-    String::from_utf8(output.stdout).map_err(|_| format!("the stored {item} is not text"))
-}
-
-fn store_refresh_token(kind: AccountKind, token: &RefreshToken) {
-    store_secret(kind, "refresh-token", token.expose_secret().as_bytes());
-}
-
-/// A session from the stored token and identity; rotated tokens are stored again right away.
-fn stored_session(
-    kind: AccountKind,
-) -> Result<(Session, AccountIdentity, mpsc::Receiver<RefreshToken>), String> {
-    let identity: AccountIdentity = serde_json::from_str(&stored_secret(kind, "identity")?)
-        .map_err(|error| format!("the stored identity is not valid: {error}"))?;
-    let token = RefreshToken::new(stored_secret(kind, "refresh-token")?);
-    let (sender, receiver) = mpsc::channel();
-    let oauth = client();
-    let client_id = *oauth.client_id();
-    let session = Session::from_refresh_token(oauth, &client_id, token, &identity, move |token| {
-        store_refresh_token(kind, token);
-        let _ = sender.send(token.clone());
-    })
-    .map_err(|error| format!("the stored sign-in cannot be used: {error}"))?;
-    Ok((session, identity, receiver))
+/// Not with the error's own words, which have the e-mail address in them.
+fn is_same(stored: &AccountIdentity, now: &AccountIdentity) -> Live {
+    stored
+        .ensure_same_account(now)
+        .map_err(|error| told(&error))
 }
 
 #[tokio::test]
@@ -170,26 +86,29 @@ async fn live_browser_sign_in() -> Live {
     let attempt = oauth
         .start_browser_sign_in(&BrowserSignInOptions::default())
         .await
-        .unwrap();
+        .map_err(|error| told(&error))?;
     assert_eq!(attempt.sign_in_url().host(), "login.microsoftonline.com");
     eprintln!(
         "Open this address and sign in with the {} test account:\n{}",
         account_attribute(kind),
         attempt.sign_in_url().as_str()
     );
-    let tokens = attempt.finish().await.unwrap();
+    let tokens = attempt.finish().await.map_err(|error| told(&error))?;
     assert_eq!(tokens.client_id(), oauth.client_id());
     store_refresh_token(kind, tokens.refresh_token());
     let session = Session::new(tokens, move |token| store_refresh_token(kind, token));
     let graph = Graph::new(session);
-    let identity = graph.account_identity().await.unwrap();
+    let identity = graph
+        .account_identity()
+        .await
+        .map_err(|error| told(&error))?;
     assert_eq!(identity.kind(), kind);
     store_secret(
         kind,
         "identity",
         serde_json::to_string(&identity).unwrap().as_bytes(),
     );
-    let quota = graph.quota().await.unwrap();
+    let quota = graph.quota().await.map_err(|error| told(&error))?;
     eprintln!(
         "signed in: kind {:?}, drive type {:?}, quota state {:?}",
         identity.kind(),
@@ -207,12 +126,18 @@ async fn live_refresh_rotates_and_the_identity_stays_the_same() -> Live {
     };
     let (session, stored, rotated) = stored_session(kind)?;
     let graph = Graph::new(session.clone());
-    let first = graph.account_identity().await.unwrap();
+    let first = graph
+        .account_identity()
+        .await
+        .map_err(|error| told(&error))?;
     assert_eq!(first.kind(), kind);
     // What the daemon does on every start, before any sync.
-    stored.ensure_same_account(&first).unwrap();
-    session.refresh_now().await.unwrap();
-    let second = graph.account_identity().await.unwrap();
+    is_same(&stored, &first)?;
+    session.refresh_now().await.map_err(|error| told(&error))?;
+    let second = graph
+        .account_identity()
+        .await
+        .map_err(|error| told(&error))?;
     assert!(first.same_account(&second));
     assert!(first.ensure_same_account(&second).is_ok());
     // Microsoft rotates refresh tokens on every refresh; each one was stored.
@@ -224,6 +149,30 @@ async fn live_refresh_rotates_and_the_identity_stays_the_same() -> Live {
     Ok(())
 }
 
+/// The caller loses patience at once; the refresh goes on, and the token it brings is stored and
+/// good.
+#[tokio::test]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in"]
+async fn live_a_refresh_given_up_by_its_caller_is_finished() -> Live {
+    let Some(kind) = live_account()? else {
+        return Ok(());
+    };
+    let (session, stored, rotated) = stored_session(kind)?;
+    let given_up =
+        tokio::time::timeout(std::time::Duration::from_millis(1), session.refresh_now()).await;
+    assert!(given_up.is_err());
+    // Waits for the refresh.
+    assert!(!session.is_stopped().await);
+    assert_eq!(rotated.try_iter().count(), 1);
+    let identity = Graph::new(session)
+        .account_identity()
+        .await
+        .map_err(|error| told(&error))?;
+    is_same(&stored, &identity)?;
+    assert_eq!(rotated.try_iter().count(), 0);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in"]
 async fn live_quota_has_microsofts_shape() -> Live {
@@ -231,7 +180,10 @@ async fn live_quota_has_microsofts_shape() -> Live {
         return Ok(());
     };
     let (session, _, _) = stored_session(kind)?;
-    let quota = Graph::new(session).quota().await.unwrap();
+    let quota = Graph::new(session)
+        .quota()
+        .await
+        .map_err(|error| told(&error))?;
     assert!(quota.used.is_some(), "{quota:?}");
     if let (Some(total), Some(remaining)) = (quota.total, quota.remaining) {
         assert!(remaining <= total, "{quota:?}");
@@ -249,8 +201,7 @@ async fn live_a_made_up_refresh_token_is_sign_in_again() -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
     };
-    let identity: AccountIdentity = serde_json::from_str(&stored_secret(kind, "identity")?)
-        .map_err(|error| format!("the stored identity is not valid: {error}"))?;
+    let identity = stored_identity(kind)?;
     let oauth = client();
     let client_id = *oauth.client_id();
     let session = Session::from_refresh_token(
@@ -264,7 +215,8 @@ async fn live_a_made_up_refresh_token_is_sign_in_again() -> Live {
     let result = session.refresh_now().await;
     assert!(
         matches!(result, Err(Error::SignInAgain { .. })),
-        "{result:?}"
+        "{}",
+        told(&result)
     );
     // Remembered: asking again does not reach Microsoft, and says the same.
     assert!(matches!(
@@ -280,7 +232,10 @@ async fn live_device_code_points_at_microsoft() -> Live {
     if live_account()?.is_none() {
         return Ok(());
     }
-    let attempt = client().start_device_sign_in().await.unwrap();
+    let attempt = client()
+        .start_device_sign_in()
+        .await
+        .map_err(|error| told(&error))?;
     let address = url::Url::parse(attempt.verification_uri()).unwrap();
     // Exactly one of the known addresses (the client refuses anything else; this checks that
     // Microsoft's real answer is on the list).
@@ -316,7 +271,7 @@ async fn enumerate(
         } else {
             graph.delta_page(drive, from).await
         };
-        match answer.map_err(|error| format!("delta page {pages}: {error:?}"))? {
+        match answer.map_err(|error| format!("delta page {pages}: {}", told(&error)))? {
             DeltaAnswer::Page(page) => {
                 for item in page.items {
                     items.insert(item.id().clone(), item);
@@ -334,7 +289,10 @@ async fn enumerate(
             }
             DeltaAnswer::Resync(kind) => return Err(format!("a second resync: {kind:?}")),
             DeltaAnswer::LinkRefused(refusal) => {
-                return Err(format!("page {pages}'s link was refused: {refusal:?}"));
+                return Err(format!(
+                    "page {pages}'s link was refused: {}",
+                    told(&refusal)
+                ));
             }
         }
     }
@@ -413,8 +371,10 @@ async fn live_delta_enumerates_the_whole_drive() -> Live {
                 ) => {}
             other => {
                 return Err(format!(
-                    "item {}'s parent {} is not a folder in the enumeration: {other:?}",
-                    item.id, parent.id
+                    "item {}'s parent {} is not a folder in the enumeration: {}",
+                    item.id,
+                    parent.id,
+                    told(&other)
                 ));
             }
         }
@@ -440,7 +400,7 @@ async fn live_delta_enumerates_the_whole_drive() -> Live {
         match graph
             .delta_page(&drive, DeltaFrom::Link(&link))
             .await
-            .map_err(|error| format!("changes page {page}: {error:?}"))?
+            .map_err(|error| format!("changes page {page}: {}", told(&error)))?
         {
             DeltaAnswer::Page(changes) => match changes.link {
                 DeltaPageLink::Next(next) => link = next,
@@ -453,7 +413,10 @@ async fn live_delta_enumerates_the_whole_drive() -> Live {
                 return Err(format!("a fresh delta link asked for a resync: {kind:?}"));
             }
             DeltaAnswer::LinkRefused(refusal) => {
-                return Err(format!("a fresh delta link was refused: {refusal:?}"));
+                return Err(format!(
+                    "a fresh delta link was refused: {}",
+                    told(&refusal)
+                ));
             }
         }
     }
@@ -480,7 +443,7 @@ async fn live_root_children_agree_with_delta() -> Live {
         let listed = graph
             .children_page(&drive, from)
             .await
-            .map_err(|error| format!("children page {page}: {error:?}"))?;
+            .map_err(|error| format!("children page {page}: {}", told(&error)))?;
         if let Some(item) = listed.unusable.first() {
             return Err(format!("child {} is unusable: {:?}", item.id, item.reason));
         }
@@ -657,7 +620,7 @@ async fn live_downloads_match_graphs_hash_and_resume() -> Live {
                 differing += 1;
                 continue;
             }
-            Err(error) => return Err(format!("item {}: {error:?}", item.id)),
+            Err(error) => return Err(format!("item {}: {}", item.id, told(&error))),
         }
         // As after a restart: the first half read back, the rest fetched with a range.
         let mut again = whole[..whole.len() / 2].to_vec();
@@ -672,7 +635,7 @@ async fn live_downloads_match_graphs_hash_and_resume() -> Live {
                 std::future::pending(),
             )
             .await
-            .map_err(|error| format!("item {}, resumed: {error:?}", item.id))?;
+            .map_err(|error| format!("item {}, resumed: {}", item.id, told(&error)))?;
         if again != whole {
             return Err(format!("item {}: resumed to other bytes", item.id));
         }
@@ -718,7 +681,7 @@ async fn live_one_item_is_there_or_gone() -> Live {
                 ours.ctag == theirs.ctag
             );
         }
-        other => return Err(format!("a listed item: {other:?}")),
+        other => return Err(format!("a listed item: {}", told(&other))),
     }
 
     // The last character changed: a well-formed id that no item has.
@@ -734,7 +697,7 @@ async fn live_one_item_is_there_or_gone() -> Live {
         let id = ItemId::new(&id).map_err(|error| error.to_string())?;
         match graph.item(&drive, &id).await {
             Ok(ItemAnswer::Gone(GoneProof::NotFound)) => {}
-            other => return Err(format!("missing item {id}: {other:?}")),
+            other => return Err(format!("missing item {id}: {}", told(&other))),
         }
     }
 
@@ -744,9 +707,9 @@ async fn live_one_item_is_there_or_gone() -> Live {
         .map_err(|error| error.to_string())?;
     match graph.item(&other_drive, &listed.id).await {
         Err(error) => {
-            eprintln!("in a drive that is not there: {error:?}");
+            eprintln!("in a drive that is not there: {}", told(&error));
             Ok(())
         }
-        Ok(answer) => Err(format!("in a drive that is not there: {answer:?}")),
+        Ok(answer) => Err(format!("in a drive that is not there: {}", told(&answer))),
     }
 }

@@ -113,6 +113,8 @@ pub struct World {
     /// Answers Graph gives instead of its own: for the item, and for its content.
     pub item: Option<Canned>,
     pub answers: VecDeque<Canned>,
+    /// Graph's next answer for the content breaks off before the end it announced.
+    pub cuts_answer: bool,
     /// The heads, in lower case, of the requests answered with content.
     pub seen: Vec<String>,
     /// The heads of the requests for `/content`.
@@ -185,6 +187,7 @@ impl Setup {
             item_delay: Duration::ZERO,
             item: None,
             answers: VecDeque::new(),
+            cuts_answer: false,
             seen: Vec::new(),
             contents: Vec::new(),
             items: 0,
@@ -367,7 +370,10 @@ fn answer(head: &str, host: SocketAddr, world: &mut World) -> (Vec<u8>, End) {
         assert!(path.starts_with(&format!("/{SECRET}")), "{head}");
         return content(&lower, world);
     };
-    let length = body.len();
+    let mut length = body.len();
+    if path.ends_with("/content") && std::mem::take(&mut world.cuts_answer) {
+        length += 100;
+    }
     let reply = format!(
         "HTTP/1.1 {status} X\r\n{headers}content-length: {length}\r\nconnection: close\r\n\r\n{body}"
     );

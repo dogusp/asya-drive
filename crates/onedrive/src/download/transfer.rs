@@ -458,7 +458,7 @@ where
         };
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
-            let error = self.read_error(response).await?;
+            let error = self.read_error(response).await?.unwrap_or_default();
             if self.token_refused {
                 return Err(Error::SignInAgain {
                     details: Some(Box::new(error.details(status.as_u16()))),
@@ -492,7 +492,10 @@ where
             }
             _ if asks_to_wait(status) => self.throttled(&response).map(|()| None),
             _ => {
-                let error = self.read_error(response).await?;
+                let Some(error) = self.read_error(response).await? else {
+                    self.failed(DownloadError::Interrupted).await?;
+                    return Ok(None);
+                };
                 Err(if may_pass(status) {
                     self.failed(provider(error.details(status.as_u16())).into())
                         .await?;
@@ -504,12 +507,18 @@ where
         }
     }
 
-    async fn read_error(&mut self, response: Response) -> Result<GraphErrorBody, DownloadError> {
-        let read = tokio::time::timeout(self.patience(), http::read_error_body(response));
+    /// What Graph says of an error; `None` when that did not come and the status alone leaves open
+    /// what it is about.
+    async fn read_error(
+        &mut self,
+        response: Response,
+    ) -> Result<Option<GraphErrorBody>, DownloadError> {
+        let status = response.status();
+        let read = tokio::time::timeout(self.patience(), http::read_refusal(response));
         Ok(match or_cancel(self.cancel.as_mut(), read).await? {
-            Ok(Ok(body)) => GraphErrorBody::parse(&body),
-            // The status says enough.
-            Ok(Err(_)) | Err(_) => GraphErrorBody::parse(b""),
+            Ok(Ok(body)) => Some(GraphErrorBody::parse(&body)),
+            Err(_) if http::says_enough(status) => Some(GraphErrorBody::default()),
+            Ok(Err(_)) | Err(_) => None,
         })
     }
 

@@ -643,6 +643,20 @@ async fn content_from_graph_meets_throttling_refusals_and_a_new_form() {
     result.unwrap();
     assert_eq!(file, bytes(5000));
 
+    // A refusal that does not come whole may be anything, and is asked for again.
+    let setup = Setup::new(&bytes(5000)).await;
+    {
+        let mut world = setup.world();
+        world.direct = true;
+        let refusal = r#"{"error":{"code":"accessDenied"}}"#;
+        world.answers = [canned(403, refusal)].into();
+        world.cuts_answer = true;
+    }
+    let (result, file) = setup.fresh().await;
+    result.unwrap();
+    assert_eq!(file, bytes(5000));
+    assert_eq!(setup.world().contents.len(), 2);
+
     // From redirects to content in the middle of a file.
     let setup = Setup::new(&bytes(5000)).await;
     setup.acts([Act::Cut(1200), Act::Status(403, "")]);

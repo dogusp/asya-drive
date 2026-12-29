@@ -12,7 +12,7 @@ mod common;
 use std::time::Duration;
 
 use asya_drive_onedrive::{
-    BrowserSignInOptions, ClientId, Error, OAuthClient, SCOPES, TestEndpoints,
+    BrowserSignInOptions, ClientId, Error, NotTaken, OAuthClient, SCOPES, TestEndpoints,
 };
 use common::{
     Account, AuthorizeRequest, FakeMicrosoft, PkceMatches, TOKEN_PATH, fixture, form_fields, json,
@@ -153,6 +153,43 @@ async fn the_code_is_exchanged_with_the_matching_verifier() {
     }
 }
 
+/// The browser was on another computer, and the user pastes the address it ended at.
+#[tokio::test]
+async fn a_pasted_redirect_signs_in() {
+    let fake = FakeMicrosoft::start().await;
+    let attempt = fake
+        .oauth
+        .start_browser_sign_in(&BrowserSignInOptions::default())
+        .await
+        .unwrap();
+    let request = AuthorizeRequest::from(&attempt);
+    Mock::given(method("POST"))
+        .and(path(TOKEN_PATH))
+        .and(body_string_contains("code=fake-code-123"))
+        .respond_with(json(
+            200,
+            &token_fixture("token.json", &fake.client_id(), Account::Work),
+        ))
+        .expect(1)
+        .mount(&fake.server)
+        .await;
+    let pasted = attempt.pasted_redirect();
+    let finish = tokio::spawn(attempt.finish());
+    let redirect_uri = &request.params["redirect_uri"];
+    let wrong = format!("{redirect_uri}/?code=fake-code-123&state=wrong");
+    assert!(matches!(
+        pasted.submit(&wrong),
+        Err(NotTaken::NotTheRedirect { .. })
+    ));
+    let good = format!(
+        "{redirect_uri}/?code=fake-code-123&state={}",
+        request.state()
+    );
+    pasted.submit(&good).unwrap();
+    assert!(finish.await.unwrap().is_ok());
+    assert_eq!(pasted.submit(&good), Err(NotTaken::Over));
+}
+
 #[tokio::test]
 async fn a_users_own_client_id_goes_through_the_same_code() {
     let own = ClientId::parse(OWN_CLIENT_ID).unwrap();
@@ -175,7 +212,7 @@ async fn a_users_own_client_id_goes_through_the_same_code() {
         .mount(&fake.server)
         .await;
     let finish = tokio::spawn(attempt.finish());
-    request.redirect_with_code("c").await;
+    request.redirect_with_code("a-made-up-code").await;
     assert!(finish.await.unwrap().is_ok());
 }
 
@@ -198,7 +235,7 @@ async fn an_id_token_for_another_app_is_refused() {
         .mount(&fake.server)
         .await;
     let finish = tokio::spawn(attempt.finish());
-    request.redirect_with_code("c").await;
+    request.redirect_with_code("a-made-up-code").await;
     assert!(matches!(
         finish.await.unwrap(),
         Err(Error::InvalidResponse { .. })
@@ -227,7 +264,7 @@ async fn a_sign_in_without_the_files_permission_is_refused() {
         .mount(&fake.server)
         .await;
     let finish = tokio::spawn(attempt.finish());
-    request.redirect_with_code("c").await;
+    request.redirect_with_code("a-made-up-code").await;
     match finish.await.unwrap() {
         Err(Error::PermissionsNotGranted { missing }) => {
             assert_eq!(missing, vec!["Files.ReadWrite.All"]);
@@ -387,7 +424,7 @@ async fn exchange_answer(answer: ResponseTemplate) -> Result<(), Error> {
         .mount(&fake.server)
         .await;
     let finish = tokio::spawn(attempt.finish());
-    request.redirect_with_code("c").await;
+    request.redirect_with_code("a-made-up-code").await;
     finish.await.unwrap().map(|_| ())
 }
 
@@ -465,7 +502,7 @@ async fn throttling_on_the_token_endpoint_waits_retry_after_then_succeeds() {
         .mount(&fake.server)
         .await;
     let finish = tokio::spawn(attempt.finish());
-    request.redirect_with_code("c").await;
+    request.redirect_with_code("a-made-up-code").await;
     let started = std::time::Instant::now();
     assert!(finish.await.unwrap().is_ok());
     assert!(started.elapsed() >= Duration::from_millis(900));
@@ -502,7 +539,7 @@ async fn an_unreachable_token_endpoint_is_offline() {
         .unwrap();
     let request = AuthorizeRequest::from(&attempt);
     let finish = tokio::spawn(attempt.finish());
-    request.redirect_with_code("c").await;
+    request.redirect_with_code("a-made-up-code").await;
     let result = finish.await.unwrap();
     assert!(matches!(result, Err(Error::Offline { .. })), "{result:?}");
 }
@@ -550,7 +587,7 @@ async fn cancelling_during_the_exchange_drops_the_tokens() {
         .await;
     let cancel = attempt.cancel_handle();
     let finish = tokio::spawn(attempt.finish());
-    request.redirect_with_code("c").await;
+    request.redirect_with_code("a-made-up-code").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     cancel.cancel();
     let result = tokio::time::timeout(Duration::from_secs(2), finish)

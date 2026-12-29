@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 use std::io;
 use std::time::Duration;
 
+use asya_drive_auth::{ErrorBody, OAuthError, Refusal, cap_str, is_final};
 use serde::Deserialize;
-use zeroize::Zeroizing;
 
 use crate::guid::TenantId;
 use crate::sharepoint::{PERMISSION, UploadProblem};
@@ -53,7 +53,7 @@ pub enum Error {
         details: Box<ProviderDetails>,
     },
     /// A conditional access or similar policy of the organisation refused this app, device or
-    /// user (`AADSTS53000`–`53004`, `530003`, `530032`, `50097`, `50105`).
+    /// user (`AADSTS53000`–`53004`, `53011`, `530003`, `530032`, `530034`, `530035`, `50097`, `50105`).
     #[error("the organisation's policy blocked this sign-in")]
     BlockedByPolicy {
         /// Microsoft's answer.
@@ -65,7 +65,9 @@ pub enum Error {
         /// Microsoft's answer, when it sent one.
         details: Option<Box<ProviderDetails>>,
     },
-    /// The caller cancelled this attempt ([`CancelHandle::cancel`](crate::CancelHandle::cancel)).
+    /// The caller cancelled this attempt ([`CancelHandle::cancel`](crate::CancelHandle::cancel)). From a
+    /// [`Session`](crate::Session): another one [took over](crate::Session::take_over), or the runtime
+    /// ended. The sign-in is good then, and nobody has to be told.
     #[error("the sign-in attempt was cancelled")]
     Aborted,
     /// The sign-in page or device code waited 10 minutes (or the device code's own lifetime)
@@ -145,16 +147,18 @@ pub enum Error {
         /// The missing scopes.
         missing: Vec<&'static str>,
     },
-    /// This upload needs `SharePoint`'s own permission, which this account does not have. Only an
+    /// This upload needs `SharePoint`'s own permission, which this account does not have, or which
+    /// `SharePoint` did not accept ([`UploadProblem::Blocked`] with its HTTP status). Only an
     /// upload gives this, only for a file too large for [`Graph::upload_small`](crate::Graph::upload_small),
     /// and only where `SharePoint` does not open its upload addresses by themselves
     /// (ARCHITECTURE §5). It never ends the sign-in: everything else goes on. The answer is kept for
-    /// an hour, or until [`Session::refresh_now`](crate::Session::refresh_now).
+    /// an hour, or until [`Session::refresh_now`](crate::Session::refresh_now); only a `403`, which
+    /// may be about one place in the drive, is asked for again with every upload.
     #[error("this upload needs a permission for SharePoint: {problem}")]
     UploadPermission {
         /// What is in the way, and so who can change it.
         problem: UploadProblem,
-        /// Microsoft's answer, when it was a refusal.
+        /// Microsoft's answer, or `SharePoint`'s, when it was a refusal.
         details: Option<Box<ProviderDetails>>,
     },
     /// Something on this computer failed (the loopback listener, the random number generator,
@@ -346,8 +350,31 @@ impl Error {
     }
 }
 
-/// The most text kept from any one field Microsoft sent, in bytes.
-const TEXT_CAP: usize = 2048;
+/// Each failure of the shared sign-in code and of the transport as the variant that means the same
+/// here.
+impl From<asya_drive_auth::Error> for Error {
+    fn from(error: asya_drive_auth::Error) -> Self {
+        use asya_drive_auth::Error as Shared;
+
+        match error {
+            Shared::Aborted => Self::Aborted,
+            Shared::TimedOut => Self::TimedOut,
+            Shared::Offline { source } => Self::Offline { source },
+            Shared::Throttled { retry_after } => Self::Throttled { retry_after },
+            Shared::Status { status } => Self::Provider {
+                details: Box::new(ProviderDetails {
+                    code: format!("http_{status}"),
+                    http_status: Some(status),
+                    ..ProviderDetails::default()
+                }),
+            },
+            Shared::InvalidResponse { reason } => Self::InvalidResponse { reason },
+            Shared::PermissionsNotGranted { missing } => Self::PermissionsNotGranted { missing },
+            Shared::Local { context, source } => Self::Local { context, source },
+        }
+    }
+}
+
 /// The most `AADSTS` codes kept from one answer.
 const CODES_CAP: usize = 16;
 
@@ -413,24 +440,6 @@ impl ProviderDetails {
     }
 }
 
-/// The start of `text`, at most [`TEXT_CAP`] bytes, cut on a character boundary.
-fn cap_str(text: &str) -> String {
-    let mut end = text.len().min(TEXT_CAP);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-/// Cuts `text` to at most [`TEXT_CAP`] bytes on a character boundary.
-pub(crate) fn cap_text(text: String) -> String {
-    if text.len() > TEXT_CAP {
-        cap_str(&text)
-    } else {
-        text
-    }
-}
-
 /// The `AADSTS` number that opens a Microsoft Entra `error_description`
 /// (`"AADSTS65001: The user or administrator has not consented…"`): the digits right after the
 /// prefix at the very start, ended by `:`. Anything else gives `None`; the text itself is never
@@ -461,47 +470,13 @@ struct OAuthErrorBody {
     timestamp: Option<String>,
 }
 
-/// What stands in an answer's text for a secret this crate sent.
-const REMOVED: &str = "[removed]";
-
-/// `text` without any of `secrets`, as they are, as a form encodes them, or as an address does.
-fn without_secrets(text: String, secrets: &[&str]) -> String {
-    let mut forms: Vec<Zeroizing<String>> = secrets
-        .iter()
-        .filter(|secret| !secret.is_empty())
-        .flat_map(|secret| {
-            let form: Zeroizing<String> =
-                Zeroizing::new(form_urlencoded::byte_serialize(secret.as_bytes()).collect());
-            let in_address = Zeroizing::new(form.replace('+', "%20"));
-            let in_address = Zeroizing::new(in_address.replace('*', "%2A"));
-            let in_address = Zeroizing::new(in_address.replace("%7E", "~"));
-            [Zeroizing::new((*secret).to_owned()), form, in_address]
-        })
-        .collect();
-    // One may be the beginning of another: the longest goes first, so nothing of it is left.
-    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-    forms.iter().fold(text, |text, form| {
-        if text.contains(form.as_str()) {
-            Zeroizing::new(text).replace(form.as_str(), REMOVED)
-        } else {
-            text
-        }
-    })
-}
-
-/// Parses an OAuth error body. `None` when it is not one (the caller then reports the status).
-///
-/// `secrets` are the ones the request carried (the authorisation code, the PKCE verifier, the
-/// device code, the refresh token). An error may quote them, and its text goes to "Show details"
-/// and the clipboard, while nobody outside this crate knows the values to look for. So they are
-/// taken out here, before the text is cut to its cap: a secret cut in two would not be found.
+/// Reads an OAuth error body, which is clean of secrets already. `None` when it is not one (the
+/// caller then reports the status).
 pub(crate) fn parse_oauth_error(
-    body: &[u8],
+    body: &ErrorBody,
     http_status: Option<u16>,
-    secrets: &[&str],
 ) -> Option<ProviderDetails> {
-    let clean = |text| cap_text(without_secrets(text, secrets));
-    let parsed: OAuthErrorBody = serde_json::from_slice(body).ok()?;
+    let parsed: OAuthErrorBody = body.read()?;
     if parsed.error.is_empty() {
         return None;
     }
@@ -513,14 +488,38 @@ pub(crate) fn parse_oauth_error(
         .take(CODES_CAP)
         .collect();
     Some(ProviderDetails {
-        code: clean(parsed.error),
-        message: clean(parsed.error_description.unwrap_or_default()),
+        code: parsed.error,
+        message: parsed.error_description.unwrap_or_default(),
         error_codes,
         http_status,
-        trace_id: parsed.trace_id.map(clean),
-        correlation_id: parsed.correlation_id.map(clean),
-        timestamp: parsed.timestamp.map(clean),
+        trace_id: parsed.trace_id,
+        correlation_id: parsed.correlation_id,
+        timestamp: parsed.timestamp,
     })
+}
+
+impl Refusal for ProviderDetails {
+    fn read(body: &ErrorBody, status: u16) -> Option<Self> {
+        parse_oauth_error(body, Some(status))
+    }
+
+    fn code(&self) -> &str {
+        &self.code
+    }
+}
+
+/// What a browser brought back has no field for the `AADSTS` number: it is read from the start of
+/// the description.
+impl From<OAuthError> for ProviderDetails {
+    fn from(error: OAuthError) -> Self {
+        Self {
+            error_codes: leading_aadsts_code(&error.message).into_iter().collect(),
+            code: error.code,
+            message: error.message,
+            http_status: error.http_status,
+            ..Self::default()
+        }
+    }
 }
 
 /// How many levels of a Graph error (the error, its `innerError`, that one's, and on) are
@@ -530,6 +529,7 @@ const MAX_ERROR_DEPTH: usize = 16;
 /// Graph's error answer, `{"error": {"code", "message", "innerError": {...}}}`, parsed once and
 /// then only walked by reference: reading each `innerError` into a value of its own copied
 /// everything below it once per level, which a hostile body could turn into many seconds.
+#[derive(Default)]
 pub(crate) struct GraphErrorBody(serde_json::Value);
 
 impl GraphErrorBody {
@@ -608,11 +608,15 @@ pub(crate) const CONSENT_MISSING: u32 = 65001;
 /// Microsoft Entra errors meaning a policy of the organisation refused the sign-in: 50097
 /// device authentication required, 50105 user not assigned to the app, 53000 device not
 /// compliant, 53001 device not domain joined, 53002 app not approved, 53003 blocked by
-/// conditional access, 53004 proof-up blocked, 530003 managed device required, 530032 blocked
-/// by a security policy.
+/// conditional access, 53004 proof-up blocked, 53011 user blocked for a risk, 530003 managed device
+/// required, 530032 blocked by a security policy, 530034 delegated administrator blocked, 530035
+/// blocked by security defaults (Microsoft's "AADSTS error codes" reference, 2026-12-29).
 pub(crate) const POLICY_CODES: &[u32] = &[
-    50097, 50105, 53000, 53001, 53002, 53003, 53004, 530_003, 530_032,
+    50097, 50105, 53000, 53001, 53002, 53003, 53004, 53011, 530_003, 530_032, 530_034, 530_035,
 ];
+
+/// "Verification code expired. Have the user retry the sign-in": the device code flow's own end.
+const DEVICE_CODE_EXPIRED: u32 = 70019;
 
 /// Turns Microsoft's OAuth error into the matching [`Error`]. `tenant` is the account's tenant
 /// when it is known from a structured source (the session's ID token): it fills
@@ -640,6 +644,9 @@ pub(crate) fn classify_oauth_error(
             details: Some(details),
         };
     }
+    if stage == OAuthStage::DevicePoll && details.has_code(&[DEVICE_CODE_EXPIRED]) {
+        return Error::TimedOut;
+    }
     match (details.code.as_str(), stage) {
         ("access_denied" | "authorization_declined", _) => Error::CancelledByUser {
             details: Some(details),
@@ -654,24 +661,16 @@ pub(crate) fn classify_oauth_error(
     }
 }
 
-/// Whether Microsoft's OAuth error to a refresh will be the same answer next time: every
-/// error it sent as a client error (`4xx` with an OAuth body), except the ones it documents as
-/// temporary. Transport failures, throttling, server errors and answers that are not OAuth
-/// errors are not.
+/// Whether Microsoft's OAuth error to a refresh will be the same answer next time ([`is_final`]):
+/// it documents no temporary codes but OAuth's own.
 pub(crate) fn refresh_error_is_terminal(details: &ProviderDetails) -> bool {
-    let client_error = details
-        .http_status
-        .is_some_and(|status| (400..500).contains(&status) && status != 408 && status != 429);
-    client_error
-        && !matches!(
-            details.code.as_str(),
-            "temporarily_unavailable" | "server_error"
-        )
+    is_final(&details.code, details.http_status, &[])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use asya_drive_auth::TEXT_CAP;
     use proptest::prelude::*;
 
     #[test]
@@ -710,8 +709,8 @@ mod tests {
             "correlation_id": format!("{padding}{code}"),
             "timestamp": format!("at {longer}"),
         });
-        let details =
-            parse_oauth_error(body.to_string().as_bytes(), None, &["", code, longer]).unwrap();
+        let body = ErrorBody::parse(body.to_string().as_bytes(), &["", code, longer]).unwrap();
+        let details = parse_oauth_error(&body, None).unwrap();
         let shown = format!("{details:?}{}", details.to_text());
         for part in ["0.AX", "secret", "and-more"] {
             assert!(!shown.contains(part), "{part}");
@@ -729,7 +728,7 @@ mod tests {
     #[test]
     fn oauth_errors_parse_with_microsofts_fields() {
         let body = br#"{"error":"invalid_grant","error_description":"AADSTS65001: The user or administrator has not consented to use the application.","error_codes":[65001],"timestamp":"2026-12-15 10:00:00Z","trace_id":"00000000-0000-0000-0000-00000000aaaa","correlation_id":"00000000-0000-0000-0000-00000000bbbb","suberror":"consent_required"}"#;
-        let details = parse_oauth_error(body, Some(400), &[]).unwrap();
+        let details = parse_oauth_error(&ErrorBody::parse(body, &[]).unwrap(), Some(400)).unwrap();
         assert_eq!(details.code, "invalid_grant");
         assert_eq!(details.error_codes, vec![65001]);
         assert_eq!(details.http_status, Some(400));
@@ -949,7 +948,9 @@ mod tests {
             error_codes: codes.to_vec(),
             ..ProviderDetails::default()
         };
-        let classify = |code, codes, stage| classify_oauth_error(details(code, codes), stage, None);
+        let classify = |code: &str, codes: &[u32], stage| {
+            classify_oauth_error(details(code, codes), stage, None)
+        };
         assert!(matches!(
             classify("access_denied", &[53003], OAuthStage::Redirect),
             Error::BlockedByPolicy { .. }
@@ -978,6 +979,16 @@ mod tests {
             classify("expired_token", &[], OAuthStage::DevicePoll),
             Error::TimedOut
         ));
+        assert!(matches!(
+            classify("invalid_grant", &[70019], OAuthStage::DevicePoll),
+            Error::TimedOut
+        ));
+        for blocked in [53011, 530_032, 530_034, 530_035] {
+            assert!(matches!(
+                classify("invalid_grant", &[blocked], OAuthStage::DevicePoll),
+                Error::BlockedByPolicy { .. }
+            ));
+        }
         assert!(matches!(
             classify("authorization_declined", &[], OAuthStage::DevicePoll),
             Error::CancelledByUser { .. }
@@ -1020,16 +1031,78 @@ mod tests {
     }
 
     #[test]
-    fn long_text_is_capped_on_a_character_boundary() {
-        let capped = cap_text("é".repeat(TEXT_CAP));
-        assert!(capped.len() <= TEXT_CAP);
-        assert!(capped.chars().all(|c| c == 'é'));
+    fn a_browsers_error_gives_its_number_and_keeps_its_words() {
+        let details = ProviderDetails::from(OAuthError {
+            code: "access_denied".to_owned(),
+            message: "AADSTS65004: User declined to consent.".to_owned(),
+            ..OAuthError::default()
+        });
+        assert_eq!(details.code, "access_denied");
+        assert_eq!(details.message, "AADSTS65004: User declined to consent.");
+        assert_eq!(details.error_codes, vec![65004]);
+        assert_eq!(details.http_status, None);
+        let other = ProviderDetails::from(OAuthError::default());
+        assert_eq!(other, ProviderDetails::default());
+    }
+
+    #[test]
+    fn the_shared_codes_failures_keep_their_meaning() {
+        use asya_drive_auth::Error as Shared;
+
+        let io = || io::Error::from_raw_os_error(24);
+        for (shared, same) in [
+            (Shared::Aborted, Error::Aborted),
+            (Shared::TimedOut, Error::TimedOut),
+            (
+                Shared::Throttled {
+                    retry_after: Some(Duration::from_secs(9)),
+                },
+                Error::Throttled {
+                    retry_after: Some(Duration::from_secs(9)),
+                },
+            ),
+            (
+                Shared::Status { status: 502 },
+                Error::Provider {
+                    details: Box::new(ProviderDetails {
+                        code: "http_502".to_owned(),
+                        http_status: Some(502),
+                        ..ProviderDetails::default()
+                    }),
+                },
+            ),
+            (
+                Shared::InvalidResponse { reason: "why" },
+                Error::InvalidResponse { reason: "why" },
+            ),
+            (
+                Shared::PermissionsNotGranted {
+                    missing: vec!["User.Read"],
+                },
+                Error::PermissionsNotGranted {
+                    missing: vec!["User.Read"],
+                },
+            ),
+            (
+                Shared::Local {
+                    context: "what",
+                    source: io(),
+                },
+                Error::Local {
+                    context: "what",
+                    source: io(),
+                },
+            ),
+        ] {
+            let error = Error::from(shared);
+            assert_eq!(format!("{error:?}"), format!("{same:?}"));
+        }
     }
 
     proptest! {
         #[test]
         fn error_parsers_never_panic(body in proptest::collection::vec(any::<u8>(), 0..512)) {
-            let _ = parse_oauth_error(&body, Some(400), &["a"]);
+            let _ = ErrorBody::parse(&body, &["a"]).map(|body| parse_oauth_error(&body, Some(400)));
             let _ = GraphErrorBody::parse(&body).details(500);
         }
 

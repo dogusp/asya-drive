@@ -19,6 +19,14 @@ impl CancelHandle {
         self.sender.send_replace(true);
     }
 
+    /// Another waiter for the same cancellation.
+    pub(crate) fn waiter(&self) -> CancelWaiter {
+        CancelWaiter {
+            receiver: self.sender.subscribe(),
+            _sender: Arc::clone(&self.sender),
+        }
+    }
+
     /// Whether [`cancel`](Self::cancel) was called.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
@@ -70,18 +78,20 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_wakes_the_waiter_once_and_for_all() {
-        let (handle, mut waiter) = cancel_pair();
+        let (handle, waiter) = cancel_pair();
         assert!(!handle.is_cancelled());
         let other = handle.clone();
         other.cancel();
         other.cancel();
         assert!(handle.is_cancelled());
-        tokio::time::timeout(Duration::from_secs(5), waiter.cancelled())
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), waiter.cancelled())
-            .await
-            .unwrap();
+        for mut waiter in [handle.waiter(), waiter] {
+            tokio::time::timeout(Duration::from_secs(5), waiter.cancelled())
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), waiter.cancelled())
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]

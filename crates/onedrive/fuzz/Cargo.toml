@@ -19,13 +19,6 @@ libfuzzer-sys = "0.4.13"
 asya-drive-onedrive = { path = "..", features = ["fuzzing"] }
 
 [[bin]]
-name = "redirect_request"
-path = "fuzz_targets/redirect_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "microsoft_json"
 path = "fuzz_targets/microsoft_json.rs"
 test = false

@@ -20,11 +20,11 @@ use crate::http::{self, Idempotent};
 use crate::items::{DriveId, InvalidValue};
 use crate::listing::MAX_LINK_LEN;
 use crate::quickxor::QuickXorHasher;
-use crate::sharepoint;
+use crate::sharepoint::{self, UploadProblem};
 use crate::timestamp::Timestamp;
 use crate::upload::{Upload, is_personal};
-use crate::write::FileContent;
-use crate::write::request::{Reply, time_limit};
+use crate::write::request::{Fault, Reply, classify, time_limit};
+use crate::write::{FileContent, WriteRefusal};
 
 /// The domains file content is uploaded to: `up.1drv.com` (Graph's own examples),
 /// `api.onedrive.com` and `microsoftpersonalcontent.com` (personal drives, as public reports show
@@ -157,8 +157,15 @@ pub struct UploadSession {
     pub(super) record: UploadRecord,
     /// Made by this process just now: nothing has been sent, so there is nothing to ask.
     pub(super) fresh: bool,
+    /// The request that makes the file went out, and the server did not say that it left it: the
+    /// file may be there, or be on its way.
+    pub(super) may_be_made: bool,
     /// Its address answered `401` by itself, so it is asked with a token from then on.
     needs_token: AtomicBool,
+    /// Its address opened before without a token, or is from an earlier run and may have.
+    opened: AtomicBool,
+    /// Its host took a token.
+    took_token: AtomicBool,
 }
 
 impl UploadSession {
@@ -166,6 +173,7 @@ impl UploadSession {
     pub(super) fn new(url: UploadUrl, record: UploadRecord) -> Self {
         Self {
             fresh: true,
+            opened: AtomicBool::new(false),
             ..Self::stored(url, record)
         }
     }
@@ -181,11 +189,22 @@ impl UploadSession {
     #[must_use]
     pub fn stored(url: UploadUrl, record: UploadRecord) -> Self {
         Self {
+            fresh: false,
+            may_be_made: record.all_sent(),
+            needs_token: AtomicBool::new(false),
+            opened: AtomicBool::new(true),
+            took_token: AtomicBool::new(false),
             url,
             record,
-            fresh: false,
-            needs_token: AtomicBool::new(false),
         }
+    }
+
+    /// `why` the account has nothing that opens `url`, this session's address; `None` when its own
+    /// `tempauth` did and only aged: a new session opens again, and the error would keep the upload
+    /// on this one.
+    fn reason(&self, url: &Url, why: Error) -> Option<Error> {
+        let aged = sharepoint::opens_by_itself(url) && self.opened.load(Ordering::Relaxed);
+        (!aged).then_some(why)
     }
 
     /// Its address, to store.
@@ -268,8 +287,8 @@ pub(super) enum SessionReply {
     Complete(Zeroizing<Vec<u8>>),
     /// `404` or `410`: the session is over, finished, cancelled or expired.
     Over,
-    /// `401`: the address does not open. With the reason when it needs a token this account cannot
-    /// get ([`Error::UploadPermission`]).
+    /// The address does not open: `401` with every key there is, or `403` to `SharePoint`'s token. With
+    /// the reason when a new session would not open either ([`Error::UploadPermission`]).
     NotOpen(Option<Error>),
     /// `416`: it stands elsewhere than this run was told.
     OtherRange,
@@ -281,6 +300,9 @@ pub(super) enum SessionReply {
     /// Nobody can tell whether it took the part.
     Lost(Error),
 }
+
+/// The address answered `401`: another key may open it ([`Graph::another_key`]).
+pub(super) struct WrongKey;
 
 /// A part of the file on its way.
 pub(super) struct Part {
@@ -321,13 +343,12 @@ impl Graph {
     /// account that are not personal. Graph's own page warns that a token may make an address that
     /// opens by itself answer `401`.
     ///
-    /// `Err` is the answer when the account cannot have the token: the address does not open, with
-    /// the reason. An address that once opened by itself is only too old, so it gets no
-    /// reason: a new session opens again.
+    /// `Err` when the account cannot have the token: the address does not open, with the reason
+    /// as [`SessionReply::NotOpen`] has it.
     pub(super) async fn session_key(
         &self,
         session: &UploadSession,
-    ) -> Result<Result<Key, SessionReply>, Error> {
+    ) -> Result<Result<Key, Option<Error>>, Error> {
         let mut key = Key {
             host: None,
             authorization: None,
@@ -342,12 +363,11 @@ impl Graph {
         let Some(host) = sharepoint::token_host(&url, self.endpoints()) else {
             return Ok(Ok(key));
         };
-        let opened = sharepoint::opens_by_itself(&url);
-        if !opened || session.needs_token.load(Ordering::Relaxed) {
+        if !sharepoint::opens_by_itself(&url) || session.needs_token.load(Ordering::Relaxed) {
             let (token, generation) = match self.session().sharepoint_token(&host).await {
                 Ok(token) => token,
                 Err(why @ Error::UploadPermission { .. }) => {
-                    return Ok(Err(SessionReply::NotOpen((!opened).then_some(why))));
+                    return Ok(Err(session.reason(&url, why)));
                 }
                 Err(error) => return Err(error),
             };
@@ -358,29 +378,42 @@ impl Graph {
         Ok(Ok(key))
     }
 
-    /// After a `401` to a request that took `key` along: whether another key may open the address.
-    /// A token where there was none, and a new token once (`renewed`).
-    pub(super) async fn another_key(
+    /// After a `401` to a request that took `key` along: `None` when another key may open the
+    /// address, a token where there was none and a new token once (`renewed`); otherwise the
+    /// answer.
+    pub(super) fn another_key(
         &self,
         session: &UploadSession,
         key: &Key,
         renewed: &mut bool,
-    ) -> bool {
+    ) -> Option<SessionReply> {
         let Some(host) = &key.host else {
-            return false;
+            return Some(SessionReply::NotOpen(None));
         };
         if key.authorization.is_none() {
             session.needs_token.store(true, Ordering::Relaxed);
-            return true;
+            return None;
         }
-        if *renewed {
-            return false;
+        if !*renewed {
+            *renewed = true;
+            self.session().sharepoint_rejected(host, key.generation);
+            return None;
         }
-        *renewed = true;
-        self.session()
-            .sharepoint_rejected(host, key.generation)
-            .await;
-        true
+        // Two tokens did not open it. An address that did open, or may have, is over: a new session
+        // is worth a try. For a new one this is what every other address of the host will say.
+        if session.opened.load(Ordering::Relaxed) {
+            return Some(SessionReply::NotOpen(None));
+        }
+        let why = token_refused(ProviderDetails {
+            code: "http_401".to_owned(),
+            http_status: Some(StatusCode::UNAUTHORIZED.as_u16()),
+            ..ProviderDetails::default()
+        });
+        if !session.took_token.load(Ordering::Relaxed) {
+            self.session()
+                .sharepoint_takes_none(host, key.generation, &why);
+        }
+        Some(SessionReply::NotOpen(Some(why)))
     }
 
     /// Asks the session's host for what may be asked again when its address needs another key:
@@ -394,18 +427,20 @@ impl Graph {
         loop {
             let key = match self.session_key(session).await? {
                 Ok(key) => key,
-                Err(reply) => return Ok(reply),
+                Err(why) => return Ok(SessionReply::NotOpen(why)),
             };
-            let reply = self.session_request(ask, session, &key, 1).await?;
-            if !matches!(reply, SessionReply::NotOpen(_))
-                || !self.another_key(session, &key, &mut renewed).await
-            {
+            if let Ok(reply) = self.session_request(ask, session, &key, 1).await? {
+                return Ok(reply);
+            }
+            if let Some(reply) = self.another_key(session, &key, &mut renewed) {
                 return Ok(reply);
             }
         }
     }
 
-    /// Sends one request to the session's own address, with `key`.
+    /// Sends one request to the session's own address, with `key`. A `401` is [`WrongKey`]:
+    /// [`another_key`](Self::another_key) says what is next. A `403` to a token is an answer: the host
+    /// knows the token, and a new one can do no more.
     ///
     /// [`Ask::LastPart`] and [`Ask::Commit`] are right only because of what the drive showed a
     /// moment ago. They wait for nothing: the caller holds one of the `uploads` permits since
@@ -416,10 +451,10 @@ impl Graph {
         session: &UploadSession,
         key: &Key,
         attempt: u32,
-    ) -> Result<SessionReply, Error> {
+    ) -> Result<Result<SessionReply, WrongKey>, Error> {
         let Some(url) = session.url.checked(self.endpoints()) else {
             tracing::warn!("an upload address is not one of Microsoft's; nothing was sent to it");
-            return Ok(SessionReply::NotOpen(None));
+            return Ok(Ok(SessionReply::NotOpen(None)));
         };
         let inner = &self.session().inner;
         let client = &inner.oauth.inner.http;
@@ -462,42 +497,82 @@ impl Graph {
         };
         let response = match sent {
             Ok(response) => response,
-            Err(error @ Error::Offline { .. }) => return Ok(SessionReply::Lost(error)),
+            Err(error @ Error::Offline { .. }) => return Ok(Ok(SessionReply::Lost(error))),
             Err(error) => return Err(error),
         };
         let status = response.status();
         if status.is_success() {
+            let opened = if key.authorization.is_some() {
+                &session.took_token
+            } else {
+                &session.opened
+            };
+            opened.store(true, Ordering::Relaxed);
             let body = match http::read_body(response).await {
                 Ok(body) => body,
-                Err(error) => return Ok(SessionReply::Lost(error)),
+                Err(error) => return Ok(Ok(SessionReply::Lost(error))),
             };
             let makes_files = part.is_some() || matches!(ask, Ask::Commit);
             let complete = makes_files && status != StatusCode::ACCEPTED;
-            return Ok(if complete {
+            return Ok(Ok(if complete {
                 SessionReply::Complete(body)
             } else {
                 SessionReply::State(parse_state(&body))
-            });
+            }));
         }
-        let body = http::read_error_body(response).await.unwrap_or_default();
-        Ok(match status {
-            StatusCode::NOT_FOUND | StatusCode::GONE => SessionReply::Over,
-            StatusCode::UNAUTHORIZED => SessionReply::NotOpen(None),
-            StatusCode::RANGE_NOT_SATISFIABLE => SessionReply::OtherRange,
-            _ => match Reply::failed(status, &body) {
-                Reply::Refused { mut details, error } => {
-                    // Text of a host that knows the address, on its way to "Show details".
-                    details.message.clear();
+        let body = match http::read_refusal(response).await {
+            Ok(body) => body,
+            Err(error) => return Ok(Ok(SessionReply::Lost(error))),
+        };
+        if status == StatusCode::UNAUTHORIZED {
+            return Ok(Err(WrongKey));
+        }
+        Ok(Ok(refusal(session, &url, key, status, &body)))
+    }
+}
+
+/// What an error status of the session's host means, but for `401`. `url` is the session's address, and
+/// `key` what the request took along.
+fn refusal(
+    session: &UploadSession,
+    url: &Url,
+    key: &Key,
+    status: StatusCode,
+    body: &[u8],
+) -> SessionReply {
+    match status {
+        StatusCode::NOT_FOUND | StatusCode::GONE => SessionReply::Over,
+        StatusCode::RANGE_NOT_SATISFIABLE => SessionReply::OtherRange,
+        _ => match Reply::failed(status, body) {
+            Reply::Refused { mut details, error } => {
+                // Text of a host that knows the address, on its way to "Show details".
+                details.message.clear();
+                // Graph let this account make the session, so what may not write is
+                // `SharePoint`'s token, which can do less than Graph's. Graph has the last word.
+                if key.authorization.is_some()
+                    && let Fault::Refused(WriteRefusal::NoPermission(details)) =
+                        classify(details.clone(), &error)
+                {
+                    SessionReply::NotOpen(session.reason(url, token_refused(*details)))
+                } else {
                     SessionReply::Refused { details, error }
                 }
-                Reply::Lost(Error::Provider { mut details }) => {
-                    details.message.clear();
-                    SessionReply::Lost(Error::Provider { details })
-                }
-                Reply::Lost(error) => SessionReply::Lost(error),
-                Reply::Done(_) => SessionReply::State(None),
-            },
-        })
+            }
+            Reply::Lost(Error::Provider { mut details }) => {
+                details.message.clear();
+                SessionReply::Lost(Error::Provider { details })
+            }
+            Reply::Lost(error) => SessionReply::Lost(error),
+            Reply::Done(_) => SessionReply::State(None),
+        },
+    }
+}
+
+/// `SharePoint` does not let this account's token in: `details` is its answer.
+fn token_refused(details: ProviderDetails) -> Error {
+    Error::UploadPermission {
+        problem: UploadProblem::Blocked,
+        details: Some(Box::new(details)),
     }
 }
 

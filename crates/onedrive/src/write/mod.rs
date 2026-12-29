@@ -254,7 +254,7 @@ pub enum WriteRefusal {
     /// became a file; start again with the new content.
     LocalChanged,
     /// No upload session can carry this: the file is empty, or the session's address does not
-    /// open without a token (`SharePoint` from April 2027) or is not Microsoft's. Use
+    /// open, not even with `SharePoint`'s token where one belongs, or is not Microsoft's. Use
     /// [`Graph::upload_small`] when the content is at most
     /// [`SMALL_UPLOAD_MAX`](crate::SMALL_UPLOAD_MAX). A larger file starts again with a new
     /// session, later; when that one does not open either, the file cannot be uploaded for now
@@ -471,10 +471,10 @@ impl Graph {
             },
             Reply::Lost(error) => error,
         };
-        // A lookup that fails says no more than the lost answer did.
         match self.folder_there(drive, to).await {
             Ok(Some(written)) => Ok(written),
-            Ok(None) | Err(_) => Err(lost),
+            Ok(None) => Err(lost),
+            Err(asked) => Err(http::unresolved(lost, asked)),
         }
     }
 
@@ -692,7 +692,8 @@ impl Graph {
         };
         match self.item(drive, item).await {
             Ok(ItemAnswer::Gone(_)) => Ok(Recycled::AlreadyGone),
-            _ => Err(lost),
+            Ok(_) => Err(lost),
+            Err(asked) => Err(http::unresolved(lost, asked)),
         }
     }
 
@@ -742,7 +743,8 @@ impl Graph {
         match self.item(drive, item).await {
             Ok(ItemAnswer::Present(now)) if is_done(&now) => written(Written::AlreadyThere(now)),
             Ok(ItemAnswer::Gone(_)) => written(Written::Refused(WriteRefusal::Gone)),
-            _ => Err(lost),
+            Ok(_) => Err(lost),
+            Err(asked) => Err(http::unresolved(lost, asked)),
         }
     }
 

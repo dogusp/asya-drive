@@ -1,9 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/auth",
     "crates/core",
     "crates/desktop",
     "crates/engine",
+    "crates/gdrive",
     "crates/ipc",
     "crates/local",
     "crates/log",
@@ -32,8 +34,10 @@ authors = ["The Asya Drive contributors"]
 publish = false
 
 [workspace.dependencies]
+asya-drive-auth = { path = "crates/auth" }
 asya-drive-core = { path = "crates/core" }
 asya-drive-desktop = { path = "crates/desktop" }
+asya-drive-gdrive = { path = "crates/gdrive" }
 asya-drive-ipc = { path = "crates/ipc" }
 asya-drive-log = { path = "crates/log" }
 asya-drive-onedrive = { path = "crates/onedrive" }
@@ -85,6 +89,15 @@ expect_used = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
 print_stderr = "warn"
+
+# The tests run whole courses of the engine against real files and a real database, which takes minutes
+# without any optimisation. The checks of a debug build (overflow, assertions) stay.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

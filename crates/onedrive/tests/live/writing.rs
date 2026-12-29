@@ -1,5 +1,6 @@
-//! The live tests that write. **They touch one folder only**: `asya-drive live tests` in the root of
-//! the test account's drive. Each test makes a folder of its own in it, writes to nothing whose id
+//! The live tests that write. **They touch one folder only**: `Asya Drive live tests` in the root of
+//! the test account's drive, and only when that drive is marked by hand as a test drive
+//! (`test_drive.rs`). Each test makes a folder of its own in it, writes to nothing whose id
 //! it did not get from there, and moves that folder to the recycle bin at the end, also after a
 //! failure. What a killed run leaves is in that one folder.
 
@@ -7,13 +8,18 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use asya_drive_onedrive::{
-    Cancelled, Destination, DriveId, DriveItem, FileContent, Graph, ItemAnswer, ItemChange, ItemId,
-    ItemKind, ItemName, KnownVersion, NameFor, QuickXorHash, Recycled, Relocated, Relocation,
-    Timestamp, Upload, UploadEnd, UploadRecord, UploadSession, UploadStart, UploadTo, UploadUrl,
-    WriteRefusal, Written, probing,
+    Cancelled, ChildrenFrom, Destination, DriveId, DriveItem, FileContent, Graph, GraphLink,
+    ItemAnswer, ItemChange, ItemId, ItemKind, ItemName, KnownVersion, NameFor, QuickXorHash,
+    Recycled, Relocated, Relocation, Timestamp, Upload, UploadEnd, UploadRecord, UploadSession,
+    UploadStart, UploadTo, UploadUrl, WriteRefusal, Written, probing,
 };
 
-use super::{Live, enumerate, live_account, stored_session};
+use super::{
+    Live, enumerate, live_account,
+    sign_in::same_account,
+    test_drive::{self, Contents, Kind, Listed, MARKER},
+    told::told,
+};
 
 const FOLDER: &str = "Asya Drive live tests";
 
@@ -22,10 +28,61 @@ struct Place {
     graph: Graph,
     drive: DriveId,
     folder: DriveItem,
+    /// The ids of the drive's top folder and of its marker.
+    marked: (ItemId, ItemId),
 }
 
 fn text(error: impl std::fmt::Debug) -> String {
-    format!("{error:?}")
+    told(&error)
+}
+
+fn listed(item: &DriveItem) -> Listed<ItemId> {
+    Listed {
+        id: item.id.clone(),
+        parent: item.parent.as_ref().map(|parent| parent.id.clone()),
+        name: item.name.as_str().to_owned(),
+        kind: match item.kind {
+            ItemKind::Root => Kind::Top,
+            ItemKind::Folder { .. } => Kind::Folder,
+            ItemKind::File { .. } => Kind::File,
+            _ => Kind::Other,
+        },
+        size: item.size,
+        // What somebody shares is a shortcut in this drive, and never a folder of it.
+        is_own: true,
+    }
+}
+
+/// What the drive has, for the rule of all live tests that write.
+async fn contents(graph: &Graph, drive: &DriveId) -> Result<Contents<ItemId>, String> {
+    let (items, _, _) = enumerate(graph, drive, false).await?;
+    let all = items.values().filter_map(|item| match item {
+        ItemChange::Present(item) => Some(listed(item)),
+        ItemChange::Unusable(item) => Some(Listed {
+            id: item.id.clone(),
+            parent: item.parent.clone(),
+            name: String::new(),
+            kind: Kind::Other,
+            size: None,
+            is_own: true,
+        }),
+        ItemChange::Deleted(_) => None,
+    });
+    let all = all.collect();
+    let mut at_top = Vec::new();
+    let mut next: Option<GraphLink> = None;
+    loop {
+        let from = next.as_ref().map_or(ChildrenFrom::Root, ChildrenFrom::Link);
+        let page = graph.children_page(drive, from).await.map_err(text)?;
+        if !page.unusable.is_empty() {
+            return Err("the top of the drive has something without a usable name".to_owned());
+        }
+        at_top.extend(page.items.iter().map(listed));
+        next = page.next;
+        if next.is_none() {
+            return Ok(Contents { all, at_top });
+        }
+    }
 }
 
 fn at(parent: &ItemId, name: &str) -> Destination {
@@ -39,27 +96,22 @@ fn at(parent: &ItemId, name: &str) -> Destination {
 fn done(what: &str, written: Written) -> Result<DriveItem, String> {
     match written {
         Written::Done(item) | Written::AlreadyThere(item) => Ok(*item),
-        other => Err(format!("{what}: {other:?}")),
+        other => Err(format!("{what}: {}", told(&other))),
     }
 }
 
-/// Runs `test` in a new folder and recycles the folder, whatever the test said.
+/// Proves that the drive is a test drive, runs `test` in a new folder and recycles the folder,
+/// whatever the test said.
 async fn in_a_folder(name: &str, test: impl AsyncFnOnce(&Place) -> Live) -> Live {
     let Some(kind) = live_account()? else {
         return Ok(());
     };
-    let (session, identity, _) = stored_session(kind)?;
-    let graph = Graph::new(session);
+    let (graph, identity) = same_account(kind).await?;
     let drive = DriveId::new(identity.drive_id()).map_err(text)?;
-    let (items, _, _) = enumerate(&graph, &drive, false).await?;
-    let root = items
-        .into_values()
-        .find_map(|item| match item {
-            ItemChange::Present(item) if item.kind == ItemKind::Root => Some(item.id),
-            _ => None,
-        })
-        .ok_or("delta shows no root")?;
-    let ours = graph.create_folder(&drive, &at(&root, FOLDER)).await;
+    // Before the first write.
+    let marked = test_drive::prove(async || contents(&graph, &drive).await).await?;
+    let root = &marked.0;
+    let ours = graph.create_folder(&drive, &at(root, FOLDER)).await;
     let ours = done("the tests' folder", ours.map_err(text)?)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let own = at(&ours.id, &format!("{name} {}", now.as_millis()));
@@ -71,6 +123,7 @@ async fn in_a_folder(name: &str, test: impl AsyncFnOnce(&Place) -> Live) -> Live
         graph,
         drive,
         folder,
+        marked,
     };
     let result = test(&place).await;
     let removed = place.remove().await;
@@ -80,6 +133,16 @@ async fn in_a_folder(name: &str, test: impl AsyncFnOnce(&Place) -> Live) -> Live
 impl Place {
     /// Its version changes with everything put in it, so it is read first.
     async fn remove(&self) -> Live {
+        let (top, marker) = &self.marked;
+        let is_marked = match self.now(marker).await? {
+            ItemAnswer::Present(item) => test_drive::is_marker(&listed(&item), top),
+            ItemAnswer::Gone(_) | ItemAnswer::Unusable(_) => false,
+        };
+        if !is_marked {
+            return Err(format!(
+                "the folder \"{MARKER}\" is gone: the test's folder stays"
+            ));
+        }
         let ItemAnswer::Present(now) = self.now(&self.folder.id).await? else {
             return Err("the test's folder is gone".to_owned());
         };
@@ -87,7 +150,7 @@ impl Place {
         let recycled = self.graph.recycle(&self.drive, &now.id, &known).await;
         match recycled.map_err(text)? {
             Recycled::Done | Recycled::AlreadyGone => Ok(()),
-            Recycled::Refused(why) => Err(format!("the test's folder stays: {why:?}")),
+            Recycled::Refused(why) => Err(format!("the test's folder stays: {}", told(&why))),
         }
     }
 
@@ -102,7 +165,7 @@ impl Place {
     async fn start(&self, upload: &Upload) -> Result<UploadSession, String> {
         match self.graph.start_upload(&self.drive, upload).await {
             Ok(UploadStart::Session(session)) => Ok(*session),
-            other => Err(format!("no session: {other:?}")),
+            other => Err(format!("no session: {}", told(&other))),
         }
     }
 
@@ -111,7 +174,7 @@ impl Place {
         let end = self.graph.continue_upload(session, &source, &|_| {}).await;
         match end {
             Ok(UploadEnd::Written(written)) => Ok(written),
-            other => Err(format!("the session ended: {other:?}")),
+            other => Err(format!("the session ended: {}", told(&other))),
         }
     }
 
@@ -174,12 +237,12 @@ async fn live_files_arrive_under_the_names_they_were_given() -> Live {
             let file = place.new_file(name, &data);
             match place.put(&file, &data).await? {
                 Written::Done(item) if item.modified == file.modified => {}
-                other => wrong.push(format!("{name}, session: {other:?}")),
+                other => wrong.push(format!("{name}, session: {}", told(&other))),
             }
             let small = place.new_file(&format!("small {name}"), &data);
             match place.put_small(&small, &data).await? {
                 Written::Done(item) if item.modified == small.modified => {}
-                other => wrong.push(format!("{name}, one request: {other:?}")),
+                other => wrong.push(format!("{name}, one request: {}", told(&other))),
             }
             let folder = at(&place.folder.id, &format!("folder {name}"));
             let made = place.graph.create_folder(&place.drive, &folder).await;
@@ -233,7 +296,7 @@ async fn live_nothing_is_overwritten_blindly() -> Live {
         let session = place.graph.start_upload(&place.drive, &stale).await;
         match session.map_err(text)? {
             UploadStart::Ended(Written::Refused(WriteRefusal::Changed { .. })) => {}
-            other => return Err(format!("a session for an old version: {other:?}")),
+            other => return Err(format!("a session for an old version: {}", told(&other))),
         }
         changed("one request", &place.put_small(&stale, &three).await?)?;
         let old = KnownVersion::of(&first).map_err(text)?;
@@ -243,15 +306,18 @@ async fn live_nothing_is_overwritten_blindly() -> Live {
             .await;
         match renamed.map_err(text)? {
             Relocated::Refused(WriteRefusal::Changed { .. }) => {}
-            other => return Err(format!("a rename of an old version: {other:?}")),
+            other => return Err(format!("a rename of an old version: {}", told(&other))),
         }
         match place.graph.recycle(&place.drive, &first.id, &old).await {
             Ok(Recycled::Refused(WriteRefusal::Changed { .. })) => {}
-            other => return Err(format!("a delete of an old version: {other:?}")),
+            other => return Err(format!("a delete of an old version: {}", told(&other))),
         }
         match place.now(&first.id).await? {
             ItemAnswer::Present(now) if now.size == second.size => Ok(()),
-            other => Err(format!("the file is not the second version: {other:?}")),
+            other => Err(format!(
+                "the file is not the second version: {}",
+                told(&other)
+            )),
         }
     })
     .await
@@ -262,14 +328,14 @@ fn taken(what: &str, written: &Written, by: &DriveItem) -> Live {
         Written::Refused(WriteRefusal::NameTaken {
             existing: Some(existing),
         }) if existing.id == by.id => Ok(()),
-        other => Err(format!("{what} for a name that is taken: {other:?}")),
+        other => Err(format!("{what} for a name that is taken: {}", told(&other))),
     }
 }
 
 fn changed(what: &str, written: &Written) -> Live {
     match written {
         Written::Refused(WriteRefusal::Changed { .. }) => Ok(()),
-        other => Err(format!("{what} for an old version: {other:?}")),
+        other => Err(format!("{what} for an old version: {}", told(&other))),
     }
 }
 
@@ -300,7 +366,7 @@ async fn live_a_change_during_a_session_wins() -> Live {
         changed("the session", &place.go_on(&mut session, &two).await?)?;
         match place.now(&first.id).await? {
             ItemAnswer::Present(now) if now.size == Some(800) => Ok(()),
-            other => Err(format!("the newer content is not there: {other:?}")),
+            other => Err(format!("the newer content is not there: {}", told(&other))),
         }
     })
     .await
@@ -325,7 +391,7 @@ async fn live_a_large_upload_goes_on_after_a_restart_and_can_be_cancelled() -> L
         };
         let record = tokio::select! {
             end = place.graph.continue_upload(&mut session, &source, &progress) => {
-                return Err(format!("not interrupted: {end:?}"));
+                return Err(format!("not interrupted: {}", told(&end)));
             }
             record = second => record.ok_or("no record")?,
         };
@@ -337,14 +403,14 @@ async fn live_a_large_upload_goes_on_after_a_restart_and_can_be_cancelled() -> L
         let mut session = place.start(&never).await?;
         match place.graph.cancel_upload(&session).await {
             Ok(Cancelled::Ended) => {}
-            other => return Err(format!("cancelled: {other:?}")),
+            other => return Err(format!("cancelled: {}", told(&other))),
         }
         match (place.graph)
             .continue_upload(&mut session, &source, &|_| {})
             .await
         {
             Ok(UploadEnd::StartAgain) => Ok(()),
-            other => Err(format!("a cancelled session: {other:?}")),
+            other => Err(format!("a cancelled session: {}", told(&other))),
         }
     })
     .await
@@ -369,12 +435,12 @@ async fn live_items_move_get_their_time_and_go_to_the_recycle_bin() -> Live {
         };
         let moved = match relocate().await? {
             Relocated::Done(item) => item,
-            other => return Err(format!("a move: {other:?}")),
+            other => return Err(format!("a move: {}", told(&other))),
         };
         // The same call again, as after a lost answer.
         match relocate().await? {
             Relocated::AlreadyThere(_) => {}
-            other => return Err(format!("the move again: {other:?}")),
+            other => return Err(format!("the move again: {}", told(&other))),
         }
         let time = Timestamp::from_unix_millis(1_600_000_000_000).unwrap();
         let known = KnownVersion::of(&moved).map_err(text)?;
@@ -383,7 +449,7 @@ async fn live_items_move_get_their_time_and_go_to_the_recycle_bin() -> Live {
             .await;
         let timed = match timed.map_err(text)? {
             Relocated::Done(item) => item,
-            other => return Err(format!("a time: {other:?}")),
+            other => return Err(format!("a time: {}", told(&other))),
         };
         if timed.modified != Some(time) {
             return Err(format!("another time: {:?}", timed.modified));
@@ -392,7 +458,7 @@ async fn live_items_move_get_their_time_and_go_to_the_recycle_bin() -> Live {
         for expected in [Recycled::Done, Recycled::AlreadyGone] {
             let recycled = place.graph.recycle(&place.drive, &timed.id, &known).await;
             if recycled.as_ref().ok() != Some(&expected) {
-                return Err(format!("{recycled:?} instead of {expected:?}"));
+                return Err(format!("{} instead of {expected:?}", told(&recycled)));
             }
         }
         Ok(())
@@ -469,7 +535,12 @@ async fn live_a_deferred_session_makes_no_file_before_its_commit() -> Live {
         eprintln!("the last part of a deferred session: {status}");
         match place.now(&first.id).await? {
             ItemAnswer::Present(now) if now.size == Some(900) => {}
-            other => return Err(format!("the file is there before the commit: {other:?}")),
+            other => {
+                return Err(format!(
+                    "the file is there before the commit: {}",
+                    told(&other)
+                ));
+            }
         }
         // Somebody else writes: does the commit of the older version go through?
         done(
@@ -506,6 +577,16 @@ async fn live_a_deferred_session_makes_no_file_before_its_commit() -> Live {
     .await
 }
 
+/// The session's address without its `tempauth`.
+fn without_tempauth(session: &UploadSession) -> Result<UploadUrl, String> {
+    let mut address = url::Url::parse(session.url().expose_secret()).map_err(text)?;
+    let rest: Vec<(String, String)> = (address.query_pairs().into_owned())
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("tempauth"))
+        .collect();
+    address.query_pairs_mut().clear().extend_pairs(rest);
+    UploadUrl::new(address.into()).map_err(text)
+}
+
 /// The addresses of April 2027, today: the same upload session with `tempauth` taken out of its
 /// address, which `SharePoint` then opens only with its own token. Needs the work test account and
 /// its agreement to `MyFiles.Write` (ROADMAP, M4); it says which of the two is missing.
@@ -522,23 +603,58 @@ async fn live_an_upload_address_without_tempauth_opens_with_sharepoints_token() 
             .collect();
         let upload = place.new_file("a.bin", &bytes);
         let session = place.start(&upload).await?;
-        let mut address = url::Url::parse(session.url().expose_secret()).map_err(text)?;
-        let rest: Vec<(String, String)> = (address.query_pairs().into_owned())
-            .filter(|(name, _)| !name.eq_ignore_ascii_case("tempauth"))
-            .collect();
-        address.query_pairs_mut().clear().extend_pairs(rest);
-        let address = UploadUrl::new(address.into()).map_err(text)?;
+        let address = without_tempauth(&session)?;
         match probing::sharepoint_token(&place.graph, &address).await {
             Ok(Some(_)) => {}
             Ok(None) => return Err("the session is not on a SharePoint host".to_owned()),
             Err(error) => {
-                let details = error.details_text().unwrap_or_default();
-                return Err(format!("no token: {error}\n{details}"));
+                return Err(format!("no token: {}", told(&error)));
             }
         }
         let mut session = UploadSession::stored(address, session.record().clone());
         let item = done("the upload", place.go_on(&mut session, &bytes).await?)?;
         if item.size != Some(bytes.len() as u64) {
+            return Err(format!("another size: {:?}", item.size));
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A small file arrives with and without the permission for `SharePoint`, while the account renews
+/// Graph's token and reads the drive. It says which way the file went.
+#[tokio::test]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+async fn live_a_small_file_arrives_whatever_sharepoint_says_to_the_token() -> Live {
+    in_a_folder("sharepoint small", async |place| {
+        if place.drive.as_str().len() <= 16 {
+            eprintln!("skipped: a personal drive has no SharePoint address");
+            return Ok(());
+        }
+        let data = bytes(5, 1000);
+        let upload = place.new_file("a.bin", &data);
+        let made = place.start(&upload).await?;
+        let mut session = UploadSession::stored(without_tempauth(&made)?, made.record().clone());
+        let (written, refreshed, read) = tokio::join!(
+            place.go_on(&mut session, &data),
+            place.graph.session().refresh_now(),
+            place.now(&place.folder.id)
+        );
+        refreshed.map_err(text)?;
+        if !matches!(read?, ItemAnswer::Present(_)) {
+            return Err("the test's folder is gone".to_owned());
+        }
+        let item = match written? {
+            Written::Refused(WriteRefusal::NoSession) => {
+                eprintln!("SharePoint's token did not open the address; sent through Graph");
+                done("the single request", place.put_small(&upload, &data).await?)?
+            }
+            written => {
+                eprintln!("SharePoint's token opened the address");
+                done("the upload", written)?
+            }
+        };
+        if item.size != Some(data.len() as u64) {
             return Err(format!("another size: {:?}", item.size));
         }
         Ok(())

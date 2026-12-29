@@ -5,9 +5,10 @@
 //! different account, because a folder bound to one drive must never be compared with another
 //! drive, whose items would all look deleted (sync-safety invariant 9).
 
+use asya_drive_auth::cap_text;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, cap_text};
+use crate::error::Error;
 use crate::guid::TenantId;
 
 /// A personal Microsoft account or one of a work or school organisation.

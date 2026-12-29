@@ -906,7 +906,8 @@ async fn a_call_dropped_during_a_refresh_leaves_the_session_usable() {
         .mount(&fake.server)
         .await;
     let (session, rotations) = fake.stored_session(Account::Personal, "fake-stored-refresh-token");
-    // The caller gives up while the refresh is on its way: the future is dropped.
+    // The caller gives up while the refresh is on its way: the future is dropped, and the refresh
+    // goes on, as its answer may hold a new refresh token.
     let dropped = tokio::time::timeout(Duration::from_millis(50), session.access_token()).await;
     assert!(dropped.is_err());
     // The session is not locked, not stopped, and still has its refresh token.
@@ -924,11 +925,31 @@ async fn a_call_dropped_during_a_refresh_leaves_the_session_usable() {
         .iter()
         .map(|request| String::from_utf8_lossy(&request.body).into_owned())
         .collect();
-    assert!(
-        bodies
-            .iter()
-            .all(|body| body.contains("refresh_token=fake-stored-refresh-token"))
-    );
+    assert_eq!(bodies.len(), 1, "asked again: {bodies:?}");
+    assert!(bodies[0].contains("refresh_token=fake-stored-refresh-token"));
+}
+
+/// A session replaced during a refresh, with the stored token Microsoft has given another one for.
+#[tokio::test]
+async fn a_session_that_replaces_another_goes_on_with_its_newest_token() {
+    let fake = FakeMicrosoft::start().await;
+    let answer = token_fixture("token-refreshed.json", &fake.client_id(), Account::Personal);
+    let slow = json(200, &answer).set_delay(Duration::from_millis(300));
+    fake.on_refresh(slow, 2).await;
+    let (old, _) = fake.stored_session(Account::Personal, "fake-stored-refresh-token");
+    let dropped = tokio::time::timeout(Duration::from_millis(50), old.access_token()).await;
+    assert!(dropped.is_err());
+
+    let (new, rotations) = fake.stored_session(Account::Personal, "fake-stored-refresh-token");
+    new.take_over(&old).await;
+    assert_eq!(rotations.seen(), ["fake-refresh-token-2"]);
+    new.access_token().await.unwrap();
+    let sent = fake.server.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 2);
+    let body = String::from_utf8_lossy(&sent[1].body);
+    assert!(body.contains("refresh_token=fake-refresh-token-2"));
+    assert!(matches!(old.refresh_now().await, Err(Error::Aborted)));
+    assert!(!old.is_stopped().await);
 }
 
 #[tokio::test]

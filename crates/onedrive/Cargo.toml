@@ -14,36 +14,26 @@ publish.workspace = true
 # fake Microsoft server on a loopback address, and `probing` sends the live tests' raw requests.
 # No shipped program enables it, which CI checks, and even with it only `http://127.0.0.1`,
 # `http://[::1]` and `http://localhost` addresses are accepted (src/endpoints.rs).
-test-endpoints = []
+test-endpoints = ["asya-drive-auth/test-endpoints"]
 # The parsers of untrusted input, and the slow QuickXorHash implementations the fast one is
 # checked against, for the fuzz targets (`fuzz/`) and the property tests. No shipped program
 # enables it.
-fuzzing = []
+fuzzing = ["asya-drive-auth/fuzzing"]
 
 [dependencies]
+# The sign-in flows, the session and the HTTPS client, shared by the providers.
+asya-drive-auth.workspace = true
 base64 = "0.23.1"
-# Request bodies holding secrets are handed to the HTTP client as `Bytes` that own a zeroising
-# buffer, so our copy is wiped when the client drops it.
 bytes = "1.12"
-form_urlencoded = "1.2.3"
-# The PKCE verifier, `state` and the retry jitter come from the operating system's CSPRNG.
-getrandom = { version = "0.4.4", features = ["std"] }
-# `Retry-After` may be an HTTP date (RFC 9110 §10.2.3).
-httpdate = "1.0.3"
 # The request body of a file sent in one piece: read and checked while it is sent.
 http-body = "1.1"
-# HTTPS client. Only the rustls backend, configured in src/http.rs: aws-lc-rs as the crypto
-# provider (rustls's default and the one with post-quantum key exchange; rustls 0.23.48
-# deprecated its ring provider for lacking it) and the system's root store as the verifier.
+# The HTTPS client, which asya-drive-auth builds (rustls alone; the reasons are in its Cargo.toml).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
-rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
-rustls-platform-verifier = "0.7.1"
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.11.3"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tracing.workspace = true
 url = "2.5.9"
 zeroize = "1.9.2"
@@ -51,7 +41,9 @@ zeroize = "1.9.2"
 [dev-dependencies]
 # The crate itself with the test-only features, for the integration tests in `tests/`.
 asya-drive-onedrive = { path = ".", features = ["test-endpoints", "fuzzing"] }
+form_urlencoded = "1.2.3"
 proptest.workspace = true
+sha2 = "0.11.3"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 # The fake Microsoft server of the integration tests.
 wiremock = "0.6.5"

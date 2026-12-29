@@ -15,8 +15,10 @@
 //! `::1` or `localhost`), so a token can never be sent to another machine through them, and the
 //! production constructor [`OAuthClient::new`](crate::OAuthClient::new) never reads them.
 
+#[cfg(feature = "test-endpoints")]
 use std::time::Duration;
 
+use asya_drive_auth::http::Timing;
 use url::Url;
 
 use crate::error::Error;
@@ -27,35 +29,6 @@ pub(crate) const AUTHORITY: &str = "https://login.microsoftonline.com/common/oau
 
 /// Microsoft Graph v1.0.
 pub(crate) const GRAPH: &str = "https://graph.microsoft.com/v1.0/";
-
-/// Timing of retries and polling. Fixed in production; shorter for tests so they do not sleep.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Timing {
-    /// The first back-off step; each retry doubles it, up to `retry_cap`, then full jitter.
-    pub(crate) retry_base: Duration,
-    /// The longest back-off step.
-    pub(crate) retry_cap: Duration,
-    /// The longest `Retry-After` this crate waits by itself, and the longest an account's
-    /// throttle holds its other requests; longer ones become [`Error::Throttled`] for the
-    /// caller to schedule.
-    pub(crate) max_retry_after: Duration,
-    /// The shortest wait after a `429` or `503`, whatever `Retry-After` says.
-    pub(crate) min_retry_wait: Duration,
-    /// How long one of Microsoft's device code seconds (its `interval`, and the 5 seconds
-    /// `slow_down` adds) lasts: a second in production, a few milliseconds in tests, so the
-    /// tests run the real polling arithmetic without sleeping for it.
-    pub(crate) poll_second: Duration,
-}
-
-impl Timing {
-    const PRODUCTION: Self = Self {
-        retry_base: Duration::from_secs(1),
-        retry_cap: Duration::from_secs(32),
-        max_retry_after: Duration::from_secs(300),
-        min_retry_wait: Duration::from_secs(1),
-        poll_second: Duration::from_secs(1),
-    };
-}
 
 /// Where requests go.
 #[derive(Clone, Debug)]

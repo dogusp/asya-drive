@@ -1,4 +1,4 @@
-//! PKCE (RFC 7636) and the `state` value, from the operating system's CSPRNG.
+//! PKCE (RFC 7636), the `state` and the `nonce`, from the operating system's CSPRNG.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -6,7 +6,7 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::error::Error;
-use crate::secret::{PkceVerifier, State};
+use crate::secret::{Nonce, PkceVerifier, State};
 
 /// Random bytes behind each value: 32 bytes (256 bits) give 43 characters of base64url, the
 /// length RFC 7636 §4.1 recommends for the verifier.
@@ -34,6 +34,11 @@ impl Pkce {
 /// A fresh `state` value.
 pub(crate) fn new_state() -> Result<State, Error> {
     Ok(State::new(random_token()?))
+}
+
+/// A fresh `nonce` value.
+pub(crate) fn new_nonce() -> Result<Nonce, Error> {
+    Ok(Nonce::new(random_token()?))
 }
 
 /// `BASE64URL-ENCODE(SHA256(ASCII(verifier)))`, RFC 7636 §4.2.
@@ -97,6 +102,9 @@ mod tests {
         let s2 = new_state().unwrap();
         assert_eq!(s1.expose_secret().len(), 43);
         assert_ne!(s1.expose_secret(), s2.expose_secret());
+        let nonce = new_nonce().unwrap();
+        assert_eq!(nonce.expose_secret().len(), 43);
+        assert_ne!(nonce.expose_secret(), new_nonce().unwrap().expose_secret());
     }
 
     #[test]

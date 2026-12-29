@@ -22,7 +22,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 const DRIVE: &str = "0a1b2c3d4e5f6a7b";
 
-/// Keeps every event of our own crate, at every level, one per line.
+/// Keeps every event of our own crates, at every level, one per line.
 struct Lines(Arc<Mutex<String>>);
 
 struct Fields<'a>(&'a mut String);
@@ -35,7 +35,9 @@ impl Visit for Fields<'_> {
 
 impl tracing::Subscriber for Lines {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("asya_drive_onedrive")
+        // The sign-in and the transport are `asya-drive-auth`'s.
+        let target = metadata.target();
+        target.starts_with("asya_drive_onedrive") || target.starts_with("asya_drive_auth")
     }
     fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
         span::Id::from_u64(1)

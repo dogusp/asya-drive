@@ -23,6 +23,8 @@ pub const WORK_DRIVE: &str = "b!fakeWorkDriveId-0123456789";
 pub const ROOT: &str = "R!1";
 /// The host the second address of [`FakeDrive::start_sharepoint`] stands for.
 pub const SHAREPOINT_HOST: &str = "contoso-my.sharepoint.com";
+/// Stands for the refresh token of the request in a refusal of it.
+pub const SENT_TOKEN: &str = "__SENT_TOKEN__";
 const UNIT: usize = 320 * 1024;
 
 /// What happens to one request instead of an answer.
@@ -38,6 +40,14 @@ pub enum Fault {
     FailedAfter(u16),
     /// The server answers with this status and did nothing.
     Refuse(u16),
+    /// As `Refuse`, with this code.
+    #[allow(
+        dead_code,
+        reason = "not every test program that shares this module needs it"
+    )]
+    RefuseAs(u16, &'static str),
+    /// As `RefuseAs`, and the connection breaks in the middle of the answer's body.
+    CutRefusal(u16, &'static str),
     /// `504`, and the server makes the file only this many requests later.
     Late(usize),
 }
@@ -136,7 +146,12 @@ pub struct State {
     pub good_tokens: Vec<String>,
     /// The scope and the refresh token of every request for tokens, of a drive with `SharePoint`.
     pub tokens_asked: Vec<(String, String)>,
-    /// How the next requests for a `SharePoint` token are refused, and all for Graph.
+    /// Requests for tokens with this in their scope wait until it is `None` again.
+    pub holds_tokens: Option<&'static str>,
+    /// How many requests for tokens have waited so.
+    pub tokens_held: usize,
+    /// How the next requests for a `SharePoint` token are refused, and all for Graph. The answer may
+    /// quote the refresh token that was sent, as [`SENT_TOKEN`].
     pub sharepoint_refusals: VecDeque<Answer>,
     pub graph_refusal: Option<Answer>,
     /// The refresh tokens the session handed over.
@@ -159,6 +174,28 @@ fn error(status: u16, code: &str) -> Answer {
 }
 
 impl State {
+    /// The answer at the address the drive redirected a download to, and the content where there is one;
+    /// `None` for any other request.
+    fn content(&self, request: &Request) -> Option<((u16, Value), Vec<u8>)> {
+        let id = request.path.strip_prefix(CONTENT)?;
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.header("authorization"), None, "a token to the host");
+        let item = self.items.get(&decode(id));
+        Some(match item.and_then(|item| item.content.clone()) {
+            Some(content) => ((200, Value::Null), content),
+            None => (error(404, "itemNotFound"), Vec::new()),
+        })
+    }
+
+    /// The last part of an upload arrives, and counts only `after` more requests.
+    fn takes_late(&mut self, request: &Request, after: usize) {
+        let key = request.path.strip_prefix("/up/").expect("a part");
+        self.late = Some((self.seen.len() + after, key.to_owned()));
+        let upload = self.uploads.get_mut(key).unwrap();
+        upload.received.extend_from_slice(&request.body);
+        upload.total = Some(upload.received.len());
+    }
+
     fn new_id(&mut self) -> String {
         self.next_id += 1;
         format!("N!{}", self.next_id)
@@ -344,6 +381,9 @@ impl State {
         }
         match (method, action) {
             ("GET", "") => (200, self.describe(&id)),
+            ("GET", "content") if self.items[&id].content.is_none() => error(400, "notAFile"),
+            // The content is on a host of its own, which needs no token.
+            ("GET", "content") => (302, json!(format!("{base}{CONTENT}{id}"))),
             ("GET", "children") => {
                 let children: Vec<Value> = (self.items.iter())
                     .filter(|(_, item)| item.parent == id)
@@ -451,14 +491,15 @@ impl State {
         let number = self.tokens_asked.len() + 1;
         let scope = form["scope"].clone();
         let used = form["refresh_token"].clone();
-        self.tokens_asked.push((scope.clone(), used));
+        self.tokens_asked.push((scope.clone(), used.clone()));
         let mut answer: Value = serde_json::from_str(graph).unwrap();
         answer["refresh_token"] = json!(format!("fake-refresh-token-{number}"));
         if !scope.contains("sharepoint.com") {
             return self.graph_refusal.clone().unwrap_or((200, answer));
         }
-        if let Some(refusal) = self.sharepoint_refusals.pop_front() {
-            return refusal;
+        if let Some((status, body)) = self.sharepoint_refusals.pop_front() {
+            let quoting = body.to_string().replace(SENT_TOKEN, &used);
+            return (status, serde_json::from_str(&quoting).unwrap());
         }
         let token = format!("fake-sharepoint-token-{number}");
         self.good_tokens.push(token.clone());
@@ -736,6 +777,9 @@ impl FakeDrive {
     }
 }
 
+/// Where the content of a file is, before its id.
+const CONTENT: &str = "/content/";
+
 /// Which of the two addresses a request came to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -756,6 +800,7 @@ async fn serve(
     };
     if request.path == TOKEN_PATH {
         assert!(place == Place::Graph, "a refresh token to SharePoint");
+        hold_tokens(&state, &request).await;
         let answer = {
             let mut state = state.lock().unwrap();
             state.tokens(&request, &tokens)
@@ -769,7 +814,8 @@ async fn serve(
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    let (answer, crash) = {
+    let content;
+    let (answer, crash, is_cut) = {
         let mut state = state.lock().unwrap();
         state.elsewhere();
         let requests = state.seen.len();
@@ -784,19 +830,13 @@ async fn serve(
         });
         let fault = state.faults.pop_front().unwrap_or(Fault::Fine);
         if let Fault::Late(after) = fault {
-            let key = request
-                .path
-                .strip_prefix("/up/")
-                .expect("a part")
-                .to_owned();
-            let due = state.seen.len() + after;
-            state.late = Some((due, key.clone()));
-            let upload = state.uploads.get_mut(&key).unwrap();
-            upload.received.extend_from_slice(&request.body);
-            upload.total = Some(upload.received.len());
+            state.takes_late(&request, after);
         }
+        content = state.content(&request);
         let mut handle = || {
-            if place == Place::SharePoint {
+            if let Some((answer, _)) = &content {
+                answer.clone()
+            } else if place == Place::SharePoint {
                 state.sharepoint(&request)
             } else if request.path.starts_with("/up/") {
                 assert_eq!(
@@ -821,15 +861,22 @@ async fn serve(
                 Some(error(status, "generalException"))
             }
             Fault::Refuse(status) => Some(error(status, "aRefusal")),
+            Fault::RefuseAs(status, code) | Fault::CutRefusal(status, code) => {
+                Some(error(status, code))
+            }
             Fault::Late(_) => Some(error(504, "generalException")),
         };
         let number = state.seen.len();
-        (answer, state.crashes.contains(&number))
+        let is_cut = matches!(fault, Fault::CutRefusal(..));
+        (answer, state.crashes.contains(&number), is_cut)
     };
     if crash {
         crashed.notify_one();
         // The client is gone before it reads an answer.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if let Some((302, Value::String(address))) = &answer {
+        return redirect(&mut stream, address).await;
     }
     if let Some((status, body)) = answer {
         let body = if body.is_null() {
@@ -837,8 +884,62 @@ async fn serve(
         } else {
             body.to_string()
         };
+        if is_cut {
+            return respond_in_part(&mut stream, status, &body).await;
+        }
+        if let (200, Some((_, content))) = (status, content) {
+            return respond_with(&mut stream, &content).await;
+        }
         respond(&mut stream, status, &body).await;
     }
+}
+
+/// Lets a request for tokens wait while the test holds those of its scope.
+async fn hold_tokens(state: &Mutex<State>, request: &Request) {
+    let body = String::from_utf8_lossy(&request.body);
+    let mut counted = false;
+    loop {
+        {
+            let mut state = state.lock().unwrap();
+            let held = state.holds_tokens.is_some_and(|scope| body.contains(scope));
+            if !held {
+                return;
+            }
+            state.tokens_held += usize::from(!counted);
+            counted = true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+/// Half of the body, and the connection closes.
+async fn respond_in_part(stream: &mut TcpStream, status: u16, body: &str) {
+    let answer = format!(
+        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        &body[..body.len() / 2]
+    );
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn redirect(stream: &mut TcpStream, address: &str) {
+    let answer = format!(
+        "HTTP/1.1 302 X\r\nLocation: {address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+/// The content of a file, whole: a host may leave a range out of account.
+async fn respond_with(stream: &mut TcpStream, content: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 200 X\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        content.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(content).await;
+    let _ = stream.shutdown().await;
 }
 
 async fn respond(stream: &mut TcpStream, status: u16, body: &str) {

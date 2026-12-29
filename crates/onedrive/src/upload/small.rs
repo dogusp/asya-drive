@@ -137,7 +137,8 @@ impl Graph {
         record.sending = upload.content;
         match self.settled_soon(&record).await {
             Ok(Some(written)) => Ok(written),
-            Ok(None) | Err(_) => Err(lost),
+            Ok(None) => Err(lost),
+            Err(asked) => Err(http::unresolved(lost, asked)),
         }
     }
 

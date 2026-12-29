@@ -1,7 +1,7 @@
 //! The loopback redirect listener of the browser sign-in (ARCHITECTURE §5, RFC 8252 §7.3).
 //!
-//! It binds `127.0.0.1` on a random port, and `::1` on the same port, because the redirect is
-//! `http://localhost:{port}` and a browser may resolve `localhost` to either; never `0.0.0.0` or
+//! It binds `127.0.0.1` on a random port, and, when the redirect is `http://localhost:{port}`,
+//! `::1` on the same port, because a browser may resolve `localhost` to either; never `0.0.0.0` or
 //! `::`. It accepts exactly one request: a `GET` of the exact path `/`, with a `Host` naming this
 //! listener, whose `state` equals this attempt's, carrying either a `code` or an `error`.
 //! Anything else (another path or method, a wrong or missing `state`, an error reply without the
@@ -13,7 +13,7 @@
 //! written afterwards.
 //!
 //! Every page is static: no script, no image, no style sheet or font from elsewhere; a
-//! `Content-Security-Policy` allows only the page's own inline style. Microsoft's error text is
+//! `Content-Security-Policy` allows only the page's own inline style. The provider's error text is
 //! HTML-escaped before it is shown.
 
 use std::collections::VecDeque;
@@ -35,7 +35,8 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::cancel::CancelWaiter;
-use crate::error::{Error, ProviderDetails, cap_text, leading_aadsts_code};
+use crate::error::Error;
+use crate::refusal::{OAuthError, cap_text};
 use crate::secret::{AuthorizationCode, State};
 
 /// The most bytes a request's head (request line and headers) may have.
@@ -73,8 +74,8 @@ impl Limits {
 pub(crate) enum Redirect {
     /// An authorisation code, to be exchanged with this attempt's PKCE verifier.
     Code(AuthorizationCode),
-    /// Microsoft's error, with this attempt's `state`.
-    Error(ProviderDetails),
+    /// The provider's error, with this attempt's `state`.
+    Error(OAuthError),
 }
 
 /// What became of one request.
@@ -92,9 +93,24 @@ impl Verdict {
     }
 }
 
+/// Which address of this computer the browser is sent back to: the one the provider's
+/// registration of the app allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopbackHost {
+    /// `http://localhost:{port}`: the listener answers on `127.0.0.1` and `::1`, since a browser
+    /// may pick either.
+    Localhost,
+    /// `http://127.0.0.1:{port}`, which RFC 8252 §8.3 prefers: no name to look up, and `127.0.0.1`
+    /// alone is listened on.
+    Ipv4,
+}
+
 /// The listening sockets of one attempt.
 #[derive(Debug)]
 pub(crate) struct LoopbackListener {
+    host: LoopbackHost,
+    /// The provider's name, for the reply page ("Microsoft said: …").
+    provider: &'static str,
     v4: TcpListener,
     v6: Option<TcpListener>,
     port: u16,
@@ -107,8 +123,9 @@ impl LoopbackListener {
     /// Binds `127.0.0.1` on a port the system picks, then `::1` on the same port. If `::1` is
     /// taken there, another port is tried: a program on `::1` would otherwise receive the code
     /// of a browser that picked IPv6. Without IPv6 on the machine (`::1` cannot be bound at all),
-    /// `127.0.0.1` alone is used; browsers cannot reach `::1` there either.
-    pub(crate) async fn bind() -> Result<Self, Error> {
+    /// `127.0.0.1` alone is used; browsers cannot reach `::1` there either. So it is for
+    /// [`LoopbackHost::Ipv4`], whose address leaves a browser no choice.
+    pub(crate) async fn bind(host: LoopbackHost, provider: &'static str) -> Result<Self, Error> {
         let local = |source| Error::Local {
             context: "the sign-in listener could not be opened",
             source,
@@ -118,18 +135,22 @@ impl LoopbackListener {
                 .await
                 .map_err(local)?;
             let port = v4.local_addr().map_err(local)?.port();
+            let listener = |v4, v6| Self {
+                host,
+                provider,
+                v4,
+                v6,
+                port,
+            };
+            if host == LoopbackHost::Ipv4 {
+                return Ok(listener(v4, None));
+            }
             match TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port))).await {
-                Ok(v6) => {
-                    return Ok(Self {
-                        v4,
-                        v6: Some(v6),
-                        port,
-                    });
-                }
+                Ok(v6) => return Ok(listener(v4, Some(v6))),
                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
                 Err(error) => {
                     tracing::debug!(error = %error, "no IPv6 loopback; listening on 127.0.0.1 only");
-                    return Ok(Self { v4, v6: None, port });
+                    return Ok(listener(v4, None));
                 }
             }
         }
@@ -150,10 +171,14 @@ impl LoopbackListener {
         self.v6.is_some()
     }
 
-    /// The redirect URI for this listener: `http://localhost:{port}`, the registered
-    /// [`REDIRECT_URI`](crate::REDIRECT_URI) with the port Microsoft allows to vary.
+    /// The redirect URI for this listener: the registered loopback address with this port, which
+    /// a provider lets vary (RFC 8252 §7.3).
     pub(crate) fn redirect_uri(&self) -> String {
-        format!("{}:{}", crate::REDIRECT_URI, self.port)
+        let host = match self.host {
+            LoopbackHost::Localhost => "localhost",
+            LoopbackHost::Ipv4 => "127.0.0.1",
+        };
+        format!("http://{host}:{}", self.port)
     }
 
     /// Serves requests until this attempt's redirect arrives, the deadline passes
@@ -203,6 +228,7 @@ impl LoopbackListener {
                 stream,
                 Arc::clone(&state),
                 self.port,
+                self.provider,
                 limits,
                 Accepted {
                     id,
@@ -329,6 +355,7 @@ async fn serve(
     mut stream: TcpStream,
     state: Arc<State>,
     port: u16,
+    provider: &'static str,
     limits: Limits,
     accepted: Accepted,
 ) {
@@ -336,7 +363,7 @@ async fn serve(
     let page = match head {
         Ok(Ok(Head::Complete(head))) => match parse_request(&head, &state, port) {
             Verdict::Accept(redirect) => {
-                let page = reply_page(&redirect);
+                let page = reply_page(&redirect, provider);
                 accepted.phase.store(ACCEPTED, Ordering::Release);
                 // Only the first redirect counts; a second one (a reload) finds the channel
                 // full or closed and is answered all the same.
@@ -379,6 +406,38 @@ async fn serve(
         };
         let _ = tokio::time::timeout(LINGER_TIME, linger).await;
     }
+}
+
+/// Decides what `address` is, which somebody copied out of a browser on another computer: the
+/// address this attempt's redirect went to. It goes through [`parse_request`] as the request that
+/// browser would have sent, so nothing is accepted that the listener would not accept.
+pub(crate) fn parse_address(address: &str, state: &State, port: u16) -> Verdict {
+    let address = address.trim();
+    if address.len() > MAX_HEAD {
+        return Verdict::ignore("too long", 414);
+    }
+    // Nothing in here can end the request line or a header, or start another.
+    if !address.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Verdict::ignore("not an address", 400);
+    }
+    // A browser never sends the part behind a `#`, so it would not reach the listener either.
+    if address.contains('#') {
+        return Verdict::ignore("an address with a fragment", 400);
+    }
+    // Some browsers hide the scheme, and a copy may be without it.
+    let rest = match address.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
+        Some((scheme, _)) if !scheme.contains(['/', '?']) => {
+            return Verdict::ignore("not an http address", 400);
+        }
+        _ => address,
+    };
+    let Some(at) = rest.find('/') else {
+        return Verdict::ignore("not an address", 400);
+    };
+    let (host, target) = rest.split_at(at);
+    let head = Zeroizing::new(format!("GET {target} HTTP/1.1\r\nHost: {host}"));
+    parse_request(head.as_bytes(), state, port)
 }
 
 /// Decides what one request head (without its final blank line) is. Total for any input: never
@@ -469,11 +528,10 @@ pub(crate) fn parse_request(head: &[u8], state: &State, port: u16) -> Verdict {
                 .error_description
                 .map(|text| text.to_string())
                 .unwrap_or_default();
-            Verdict::Accept(Redirect::Error(ProviderDetails {
+            Verdict::Accept(Redirect::Error(OAuthError {
                 code: cap_text(error.to_string()),
-                error_codes: leading_aadsts_code(&message).into_iter().collect(),
                 message: cap_text(message),
-                ..ProviderDetails::default()
+                ..OAuthError::default()
             }))
         }
         _ => Verdict::ignore("neither a code nor an error", 400),
@@ -547,12 +605,12 @@ static CONTENT_SECURITY_POLICY: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// The most characters of Microsoft's error shown on the reply page (DESIGN §7.3).
+/// The most characters of the provider's error shown on the reply page (DESIGN §7.3).
 const PAGE_ERROR_CHARS: usize = 1000;
 
 /// The page for this attempt's redirect (DESIGN §7.3). It says nothing about the account: the
 /// window does, once the daemon has checked it.
-fn reply_page(redirect: &Redirect) -> Vec<u8> {
+fn reply_page(redirect: &Redirect, provider: &'static str) -> Vec<u8> {
     match redirect {
         Redirect::Code(_) => page(
             200,
@@ -570,7 +628,8 @@ fn reply_page(redirect: &Redirect) -> Vec<u8> {
                 String::from("<p>Go back to Asya Drive to see what happened and try again.</p>");
             let _ = write!(
                 body,
-                "<p class=\"muted\">Microsoft said: {}</p>",
+                "<p class=\"muted\">{} said: {}</p>",
+                escape_html(provider),
                 escape_html(&said)
             );
             page(200, "Sign-in didn't finish", &body)

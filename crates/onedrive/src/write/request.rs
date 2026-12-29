@@ -40,8 +40,8 @@ pub(crate) enum Reply {
         details: ProviderDetails,
         error: GraphErrorBody,
     },
-    /// Nobody can tell from here whether it was done: the connection broke, or the server failed
-    /// on the way. The drive has to be asked.
+    /// Nobody can tell from here whether it was done, or why not: the connection broke, or the server
+    /// failed on the way. The drive has to be asked.
     Lost(Error),
 }
 
@@ -77,8 +77,11 @@ impl Answered {
                 Err(error) => Reply::Lost(error),
             });
         }
-        // The status is known: a body that cannot be read must not turn it into a loss.
-        let body = http::read_error_body(response).await.unwrap_or_default();
+        let body = match http::read_refusal(response).await {
+            Ok(body) => body,
+            // Not done, and for what reason nobody knows: the drive is asked, and it may be tried again.
+            Err(error) => return Self::Reply(Reply::Lost(error)),
+        };
         if status == StatusCode::UNAUTHORIZED {
             Self::Unauthorised(GraphErrorBody::parse(&body), status.as_u16())
         } else {
