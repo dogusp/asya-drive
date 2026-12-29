@@ -3652,6 +3652,12 @@ shown and a thread of its own. What the menu holds and what its numbers mean is 
 Windows draws it. The icon comes back when the Explorer starts again. It is drawn in the middle grey that stands out
 on a light and a dark taskbar alike.
 
+**The menu bar on a Mac** (`crates/desktop`, 2026-12-30): macOS lets only a program's first thread draw. The daemon's
+own work therefore goes to another one (`main_thread::on_a_thread_beside`), and the first is there for AppKit, as a
+program without a place in the Dock. When the user logs out macOS would end such a program on the spot; it is told to
+wait, the daemon stops as it does for any other end, and then macOS gets its answer. The icon is given as a shape,
+which macOS colours to fit the menu bar.
+
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
 name's owner by the pipe or the socket, of which there is one; the sender of a call, which such a connection

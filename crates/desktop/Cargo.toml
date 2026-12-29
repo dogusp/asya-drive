@@ -59,11 +59,35 @@ block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2-core-foundation = { version = "0.3.2", features = ["CFError", "CFURL"] }
 objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSAccessibility",
+    "NSAccessibilityProtocols",
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSButton",
+    "NSControl",
+    "NSEvent",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "objc2-core-foundation",
+] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
     "NSBundle",
     "NSError",
+    "NSGeometry",
     "NSSet",
     "NSString",
     "NSURL",
@@ -84,6 +108,10 @@ asya-drive-test-bus.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
+
+[[test]]
+name = "tray_macos"
+harness = false
 
 # The workspace's lints, except `unsafe_code = "forbid"`: Windows' and Apple's calls are `unsafe`
 # (`src/windows`, `src/macos`, the only places that allow it).

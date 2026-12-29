@@ -3021,7 +3021,8 @@ Where the desktop shows StatusNotifierItems (Plasma, Xfce, Cinnamon, most bars; 
 
 - **Icon**: a cloud outline; with an up arrow while syncing, a pause mark when paused, "!" when an
   account needs attention; monochrome, as tray icons are on both Plasma and the GNOME extensions.
-- **Left click** opens the window (raises it if open).
+- **Left click** opens the window (raises it if open). On a Mac (2026-12-30) it opens the menu, as with every item
+  of the menu bar there; **Open Asya Drive** is its first command.
 - **Menu**: a header "Asya Drive" (bold) with the overall state below it ("Syncing · 3 files", "Up to
   date", "Paused", "Needs attention"; with files to review only (2026-12-29) the "!" icon and "2 files to
   review", and "can't sync" comes first when both are there), a separator, **Open Asya Drive**, **Pause syncing** /

@@ -13,6 +13,7 @@
 //! - [`files`]: opening a folder in the file manager, or showing a file in it.
 //! - [`window`]: bringing Asya Drive's own window to the front, or starting it.
 //! - [`trash`]: whether what is in a folder can be moved to a trash.
+//! - [`main_thread`]: the program's first thread, which a Mac keeps for what is drawn.
 //! - [`system`]: what a problem report says of the computer.
 //!
 //! What a desktop lacks is a typed reason ([`Unavailable`]), never a failure of Asya Drive. The
@@ -31,6 +32,7 @@ pub mod files;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod main_thread;
 pub mod network;
 pub mod notifications;
 #[cfg(target_os = "linux")]
@@ -43,7 +45,6 @@ mod task;
 mod text;
 mod token;
 pub mod trash;
-#[cfg(not(target_os = "macos"))]
 pub mod tray;
 #[cfg(target_os = "linux")]
 pub mod window;
