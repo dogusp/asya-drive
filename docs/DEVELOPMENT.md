@@ -6,7 +6,7 @@ Asya Drive is built and run on Linux only. The owner develops on Fedora.
 
 | Tool | Version | Fedora | Debian / Ubuntu |
 | --- | --- | --- | --- |
-| Rust | latest stable, edition 2024; 1.89 at least (`rust-version`, set by zbus 6.6) | `rustup` (https://rustup.rs) | the same |
+| Rust | latest stable, edition 2024; 1.89 at least (`rust-version`, set by zbus 6.9) | `rustup` (https://rustup.rs) | the same |
 | D-Bus daemon | for the tests: each D-Bus test runs its own private bus | `dbus-daemon` | `dbus-daemon` |
 | GNOME Keyring | for the tests: the Secret Service tests run their own `gnome-keyring-daemon` on a private bus | `gnome-keyring` | `gnome-keyring` |
 | Qt | 6.8 or newer: Qt Network (for the window's network guard), Qt Quick, its Templates, Effects, Layouts and Shapes; Qt Quick Test for the QML tests | `qt6-qtbase-devel qt6-qtdeclarative-devel` (every QML module below is in `qt6-qtdeclarative`) | `qt6-base-dev qt6-declarative-dev`, and the QML modules the window loads at run time: `qml6-module-qtquick`, `qml6-module-qtquick-templates`, `qml6-module-qtquick-effects`, `qml6-module-qtquick-layouts`, `qml6-module-qtquick-shapes`, `qml6-module-qtquick-window`, `qml6-module-qtqml-workerscript`; for the QML tests `qml6-module-qttest` |
@@ -40,9 +40,11 @@ cargo fmt --all
 
 The tests pass in release mode too (`cargo test --release --workspace`): distributions build and
 run them that way in their `%check`, so no test, and no feature a test needs, may depend on debug
-assertions. `crates/onedrive`'s test-only features (`test-endpoints`, `fuzzing`),
-`crates/core`'s and `crates/state`'s (`fuzzing`) and `crates/ipc`'s (`test-support`, `dev-unchecked-daemon`) are kept out of the shipped programs by
-CI checks instead (the `deny` job; ARCHITECTURE §4, §5). The one exception is the owner check's
+assertions. The crates' test-only features are kept out of the shipped programs by CI checks instead
+(the `deny` job; ARCHITECTURE §4, §5): `test-endpoints` (`crates/auth`, `crates/onedrive`,
+`crates/gdrive`), `fuzzing` (those three, `crates/core`, `crates/state`, `crates/sync`), `testing`
+(`crates/local`), `test-support` and `dev-unchecked-daemon` (`crates/ipc`). A new one of another name
+is added to that check. The one exception is the owner check's
 development bypass, which exists only with debug assertions and its feature together: its test
 runs in debug builds, and its counterpart (the check is never skipped) in release, which the
 Fedora job runs as `cargo test --release -p asya-drive-ipc --lib owner`.
@@ -215,12 +217,12 @@ python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
   root, not writable by your group), and build with `QMAKE=/opt/qt/<version>/gcc_64/bin/qmake`.
   There is no switch that lets the window load modules you can change: anything that can set it
   could hand the window its own code.
-- `QT_QPA_PLATFORM=offscreen` runs it with no display at all, as the QML tests do.
+- `QT_QPA_PLATFORM=offscreen` runs it with no display at all, as the tests do in CI.
 
 ## The QML tests
 
 `app/qml-tests` (`asya-drive-qml-tests`) runs the `tst_*.qml` files in `app/qml-tests/qml` with Qt
-Quick Test, offscreen, against the window's own QML module: the theme tokens and their WCAG
+Quick Test, on the tests' screen (below), against the window's own QML module: the theme tokens and their WCAG
 contrast in light, dark and high contrast, the controls with mouse and keyboard, every page at
 the smallest window size and at twice the text size, what each page announces to a screen
 reader and when, the whole window with the real link on a private bus where the daemon cannot be
@@ -247,6 +249,62 @@ cargo test -p asya-drive-qml-tests
 
 They are a separate crate because `cxx-qt-build` takes one folder of bridge files per crate, and
 so that `libQt6QuickTest` never becomes a dependency of the `asya-drive` binary.
+
+## A visible screen for the tests
+
+The tests that open the window show nothing by default: CI has no display. On a Wayland desktop,
+
+```bash
+ASYA_DRIVE_TEST_SCREEN=visible cargo test --workspace --locked --no-fail-fast
+```
+
+shows them, isolated as before: each test program opens a nested KWin, one window on the desktop,
+and every window it tests opens inside that. `visible` is the only value; any other one, no Wayland
+desktop, or no `kwin_wayland` or `dbus-run-session` on the path fails those tests with a message that
+says what to do. They are never run hidden instead, and never skipped. It needs `kwin` (Fedora) or
+`kwin-wayland` (Debian, Ubuntu); it works on any Wayland desktop, not only Plasma.
+
+**How many windows open.** One at a time, in this order; each closes when its test program ends:
+
+| Test program | Its nested display | What is in it |
+| --- | --- | --- |
+| `app/tests/qt_messages.rs` | 800×800 | nothing: Qt starts, no window opens |
+| `app/tests/single_instance.rs` | 800×800 | many windows, several at once, for a moment each |
+| `app/tests/window.rs` | 800×800 | one window |
+| `app/qml-tests` | 1280×800 | the QML tests' windows, one after another |
+
+`--test-threads=1` shows `single_instance`'s windows one test after another. The desktop tests and
+the package checks obey the same switch: `tools/desktop-tests/README.md` ("On your screen") lists
+their windows.
+
+**While they run,** leave the window open and uncovered, don't minimise it or lock the screen (the
+desktop then asks it for no pictures, and the tests wait for one in vain), and keep the pointer and
+the keyboard out of it: what you type into it reaches the test. Closing it fails the tests that are
+left.
+
+**Why nothing reaches your own windows.** `app/tests/support/screen.rs` gives the nested KWin the
+desktop's socket on its command line and nothing else: an empty environment, a home and a runtime
+folder of its own (so none of your settings are read or written), and a private bus that can start no
+service. A window under test is told the nested socket and no other display. The keys and clicks of
+the QML tests are Qt's own events inside the test process and never leave it.
+
+**What a window under test knows of your desktop:** nothing, hidden or visible. Its environment is made
+anew: what the test itself sets, the few variables in `KEPT_VARIABLES` (where programs and a Qt of your
+own are, temporary files, backtraces, coverage), `LANG=C.UTF-8`, and a home, XDG folders and a runtime
+folder of its own, `$TMPDIR/asya-drive-test-home-…`, removed when the window has ended. So your input
+method, scaling, accessibility, fonts, theme and language change no result, and Qt and the graphics
+drivers write no cache into your `~/.cache`. The system's fonts and Qt's plugins are found without a
+variable. To pass one on for a try, set it on the command in the test.
+
+**How it ends.** A small shell script starts KWin and waits for the test program's end, which the
+kernel tells it by closing a pipe, whether the program finished, panicked, was stopped with Ctrl+C
+or killed. It then ends KWin (by force after five seconds) and removes the folder with its sockets,
+`$TMPDIR/asya-drive-test-screen-…`, also when the disk is full. `app/tests/screen.rs` tests all of this
+without a display.
+
+A new test that starts the window calls `screen::place(&mut command, size)` after it set its own
+variables and before it starts it, keeps the `Home` it returns until the program has ended, and sets no
+`QT_QPA_PLATFORM` itself; a test in `app/tests/screen.rs` fails when one forgets it.
 
 ## Tests that need a bus
 
@@ -285,7 +343,7 @@ text, an error of its own or an error the client counts as the bus refusing the 
 Settings portal (`app/tests/appearance.rs`). `app/tests/qt_messages.rs` checks that Qt's
 messages reach the log as escaped, capped lines with the journal's priority, that QML's
 `console` never does, and that a `TypeError` quoting a value is written as its file and line,
-the value reaching debug only; `app/tests/window.rs` runs the window's program offscreen and checks its
+the value reaching debug only; `app/tests/window.rs` runs the window's program and checks its
 Wayland app id and its private cache folder. It builds
 the daemon itself with the same `cargo`, into a target folder of its own under
 `target/tmp`, so it works with `cargo test -p asya-drive` alone and never waits on the outer

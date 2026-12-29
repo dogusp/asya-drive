@@ -1,9 +1,9 @@
 # Asya Drive
 
-The owner's own cloud drive client **for Linux, and only Linux**: Rust core, Qt Quick interface, the
-same product on every distribution and desktop. Windows and macOS have their providers' own clients;
-Linux is the one left without, and that is the gap this project fills. OneDrive first, then Google
-Drive, then more. It stands on its own: no code is shared with the owner's other projects.
+The owner's own cloud drive client for **Linux, Windows and macOS**: Rust core, Qt Quick interface, the
+same product on every system, distribution and desktop. It began because Linux has no official client,
+so Linux is finished and tested first; the first release has all three. OneDrive and Google Drive first,
+then more. It stands on its own: no code is shared with the owner's other projects.
 
 Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the plan.
 
@@ -17,8 +17,10 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   interface is English only, with no translations (the owner's rule, 2026-12-15).
 - **Free and open source, forever** (the owner's rule, 2026-12-14): GPL-3.0-or-later. No paid tier,
   no paid features, no ads, no telemetry, no server of ours. Never add anything that phones home.
-- **Linux only** (the owner's rule, 2026-12-15). No Windows or macOS code, packages, CI jobs or
-  plans; nothing in the design gives way for them.
+- **Linux, Windows and macOS** (the owner's decision, 2026-12-29; it replaces "Linux only" of 2026-12-15).
+  All three are in the first release; none goes out alone. One core and one interface: what a system does
+  in its own way sits behind a small interface in the crate it belongs to, never spread over the code.
+  "Never lose a file" is proven on each system with its own file system, not taken over from Linux.
 - **The same product on every desktop.** No dependency on KDE, GNOME or any desktop: no Kirigami, no
   desktop styles, no KDE Frameworks, no KIO or GVfs plug-ins. Our own controls draw everything; fonts
   are bundled. Only freedesktop standards and portals (notifications, Secret Service, trash,
@@ -163,7 +165,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
 
 - **Rust + Qt Quick, `cxx-qt` bridge** (2026-12-14): one look of our own, identical on every
   desktop; Qt is a library here, not KDE, and brings Wayland, AT-SPI accessibility and input methods.
-- **Linux only** (2026-12-15, the owner): Windows and macOS left the plan (ARCHITECTURE §1).
+- **Linux, Windows and macOS** (2026-12-29, the owner), all in the first release; "Linux only" held from
+  2026-12-15 to then (ARCHITECTURE §1, ROADMAP "Windows and macOS").
 - **Two processes** (2026-12-15): the daemon `asya-drived` (no Qt) and the window `asya-drive`, over
   D-Bus with `zbus`; plus `asya-drive-cli` for headless machines (ARCHITECTURE §4).
 - **The user's own client id** as an advanced setting per account (2026-12-15, ARCHITECTURE §5).
@@ -181,7 +184,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   was released under them. The project folder is `/work/my-dev/asya-drive` (moved from
   `/work/my-dev/my-drive` on 2026-12-28).
 - **OneDrive first, as a synced folder** (2026-12-14); files on demand in phase 3, through FUSE.
-- **Packaging** (2026-12-14, Linux only since 2026-12-15): Flatpak for sync-folder mode, with the
+- **Packaging** (2026-12-14; Windows `.exe` and macOS `.dmg` since 2026-12-29): Flatpak for sync-folder mode, with the
   permissions listed in ARCHITECTURE §9; .rpm and .deb for files on demand (FUSE is not allowed in
   Flatpak's sandbox).
 - **The look** (approved by the owner, 2026-12-15): our own controls with a blue accent, the

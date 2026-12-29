@@ -106,7 +106,8 @@ Colour and type
   is never the only carrier (WCAG 1.4.1).
 - **Account avatars**: the first letter of the account's name; accent when selected, neutral
   otherwise.
-- **Account names**: "Personal" for a personal account, the organisation's name for a work or school
+- **Account names**: "OneDrive" or "Google Drive" for a personal account ("Personal" until 2026-12-29, §18.1),
+  the organisation's name for a work or school
   account ("Work" if Microsoft gives none); a name already in use gets " 2", " 3"; renamed in
   Settings › Accounts.
 - **Sizes in the provider's units**: 1024-based labelled KB, MB, GB, TB, at most one decimal, as
@@ -118,8 +119,9 @@ Colour and type
 
 Flows
 
-- **No provider step while OneDrive is the only provider**; Google Drive is not mentioned in the
-  interface until it works (no dead buttons, no promises).
+- **Which drive to add is asked first** since the first release has both (2026-12-29, §18.2). Until then
+  there was no provider step, and Google Drive wasn't mentioned before it works (no dead buttons, no
+  promises).
 - **Sign-in happens in the system browser**, with a waiting page, a way to copy the address, and
   Cancel; the password store is checked *before* the browser opens, so nobody signs in for nothing.
 - **The client ID is per account**: two accounts of different organisations may need different
@@ -211,7 +213,7 @@ design.
   syncing, would be a lie the owner tests against.
 - **The step label shows only when a flow has two steps or more**: "Step 1 of 1" says nothing.
 - **The account page names the account's address and type above its status**: the sidebar shows
-  only the name, and two personal accounts ("Personal", "Personal 2") are told apart by address.
+  only the name, and two personal accounts ("OneDrive", "OneDrive 2") are told apart by address.
 - **An account without a folder has no Folder card and no activity; its Storage card spans the
   page**: nothing can have synced, and an empty card would only say so.
 - **Storage figures: used and free space are rounded down, totals to the nearest, "over the
@@ -237,7 +239,7 @@ design.
   sign-out finds no key in an open keyring (2026-12-22, §9.4): it may be in another, closed one.
 - **Signing out from Settings stays in Settings**: the user is managing accounts there; jumping to
   another account's page loses their place. The welcome page shows when no account is left.
-- **The password store item is labelled "Asya Drive: OneDrive sign-in for {email}"**: what users see
+- **The password store item is labelled "Asya Drive: {service} sign-in for {email}"** (§18.9): what users see
   in Seahorse or KWalletManager says what it is and whose.
 - **A work account without a OneDrive is refused at sign-in with its own message**: Microsoft
   creates a work OneDrive only on its first visit, and "Sign-in didn't work" would hide the fix.
@@ -388,8 +390,135 @@ Choosing folders
 - **Files are shown in their folder, never opened, by Asya Drive** (§10.1; replaces "Open" and the
   2026-12-15 rule on opening files): `crates/desktop` opens only folders, because opening could
   run something, and one button that always does the same is easier than two that depend on the file.
-- **Early versions say what they don't do** (§17): while Asya Drive only downloads, the folder step and
-  the account page say that changes made here are not uploaded.
+- **Early versions say what they don't do** (§17). Since 2026-12-29 a confirmed setup syncs both ways, so
+  no page says "early version" any more; an account that only downloads says so itself (below).
+
+### Decided while building the folder step and the syncing page (2026-12-29)
+
+§17 was checked against the rest of this document and against the daemon's interface
+(`crates/ipc`); where they disagreed, this is what holds.
+
+- **Pause and Resume come in M3**, not M6: the daemon has them, and someone who sees an early
+  version download must be able to stop it. Metered stays in M6.
+- **What the drive needs is not made smaller by what is in the folder** (§7.4): how much of it is
+  the same is known only once it was compared. For a folder that holds something the line says
+  "Downloads up to {needed}", and a drive that doesn't fit is a warning with **Start syncing**
+  enabled, since most of it may be there already; for a new or empty folder it stays an error.
+- **A figure of 0 is not shown where it may mean "not known"**: the engine doesn't report the
+  changes being applied and the bytes in the trash yet. "Applying {n} changes" shows from 1 on, and
+  otherwise the detail is "Bringing your files up to date."; the trash is left out while small.
+- **Changes among Getting ready, Syncing and Up to date are not announced** (§5.7), nor are their
+  details: they come and go with every changed file. Every other state is.
+- **`columnTime` is 130, not 70**: times are sentences ("2 minutes ago").
+- **The rows of the transfers and the activity stay while what is in them changes**, so the keyboard
+  focus stays where it is. Three and six are all there are, however many files sync.
+- **An activity row shows its file in its folder** (Enter or a click). Rows about several files or
+  about what went to the trash do nothing: there is no single file to show.
+- **Leaving the Folder step keeps the account** as "Setup not finished", and Esc does nothing there
+  (§7.1): a sign-in that worked is never thrown away by a stray key. Its row in the sidebar is
+  selected during the step, which is about that account.
+- **Download again** and **Sync with the new OneDrive…** open dialogs that start on Cancel: they
+  delete nothing, but take long to undo, so Enter alone doesn't confirm. **Use this folder…** keeps
+  its primary button: the user has just picked that folder.
+- **Changing, losing or leaving the folder never deletes a file**; signing out of an account with a
+  folder says that the files stay on this computer and on OneDrive.
+- **A toast can offer one action** besides Undo, **Copy path** (§5.8). F6 goes to the action first,
+  and the toast stays while it has the focus.
+- **A problem this window doesn't know gets general words** that say syncing waits and nothing was
+  deleted, never a guess (§5.6).
+- **A file changed as it went to the trash is told until the user has read it** (§10.6): it is the one
+  case where the last edit may be only in a place nobody looks.
+
+### Decided while building the long lists, the safety page and syncing both ways (2026-12-29)
+
+- **The setup says what both ways means before anything is chosen.** Directly under "Asya Drive keeps a
+  copy of your {service} in this folder.": "Syncing goes both ways. What you change or delete in this
+  folder is changed or deleted on {service} too, and the other way round. What is deleted here goes to
+  {bin}; what is deleted there goes to the trash on this computer." It is also the accessible
+  description of **Start syncing**, so a screen reader says it where it is agreed to.
+- **Enter in the folder field never starts syncing.** It moves the focus to **Start syncing** when the
+  folder can be used, and does nothing otherwise: one more Enter agrees, after the sentence was read.
+- **A question about a folder is answered by its number.** The question can change under the pointer: the
+  folder holds files by now, or the drive was replaced once more. Each new question has a new number, the
+  answer carries it back, and the answer to another one counts for nothing. The button that says yes takes
+  no key and no click for 500 ms after a question came or changed; **Cancel** always does.
+- **An answer to a stop that comes late** is about that stop only. If the page shows the next one
+  meanwhile, it stays free to be answered and says nothing of the answer before.
+- **A file changed in the trash has two things to copy**: its row's **Copy path** gives the path there, and
+  the copy button of its open details gives the details.
+- **An account that hasn't agreed to both ways** (`SyncRootStatus.two_way` is false; set up before the
+  daemon had it) keeps downloading and is never switched by itself. Its Folder card says "This account
+  only downloads. What you change here stays on this computer." with **Sync both ways…**. That opens
+  **Sync both ways?** — "First both sides are merged: files that are only in {path} are uploaded to
+  {service}, files that differ are both kept, and nothing is deleted. From then on, what you change or
+  delete in this folder is changed or deleted on {service} too. What is deleted there goes to {bin}." — **Cancel** (focused), **Sync both ways**. In the card and not as a banner: nothing is wrong,
+  and a banner that never leaves is not read. There is no way back in the app yet: the daemon has none.
+- **A replaced drive and a folder that was moved, copied or restored.** The new drive can't be taken for
+  a folder that is not the one of before. The dialog **Choose the folder to go on with** says so, that
+  the files stay and nothing is deleted, and has **Choose folder…**. The folder is checked as in §7.4
+  and asked about: **Sync this folder with the new {service}?**, with how many files are uploaded and
+  that a folder left behind no longer syncs (`AdoptDriveInFolder`). If the drive was replaced once
+  more meanwhile, the question comes again. No signing out is needed.
+- **A stored sign-in this version can't use** is shown as the missing one: the fix is the same, and the
+  details say which it was. The words fit both: "… has no sign-in for {email} that Asya Drive can use".
+- **`upload_permission`** ("To fix"): title "{n} large files need a permission", sentence "Files over
+  250 MB need a permission your organisation hasn't given Asya Drive. Ask your administrator for it.
+  Until then your changes to them are only on this computer.", **Try again**.
+- **Leave them here** moves the group `only_here` to "Good to know" without a button, until another file
+  joins. It does not vanish: the files are still only on this computer.
+- **One group of "Files that can't sync" is open at a time.** Its files are read page by page as the
+  reader goes on (§5.1's Activity page and the full list of a safety stop too), and only those around
+  the reader are held, so there is no **Show more**. A row keeps its place while others come and go.
+- **The keyboard in a long list.** Tab stops once, at the current row, then at its buttons; Up, Down,
+  Page Up, Page Down, Home and End walk the rows; Up from the first one comes back to the heading. A
+  thousand rows must not be a thousand stops.
+- **These pages start on their heading**, which has the focus and is read out, and have **Back** at the
+  top, which stays while the page scrolls. This holds for the safety page too (it replaces "Focus
+  starts on the recommended button", §6): an Enter pressed once too often must not answer it. For
+  500 ms after another question came, no answer is taken by key or click. **Check again** is not
+  focused either.
+- **The banner about the trash has no Show details**: it says the reason itself, and shows the command
+  that makes a trash, with **Copy**.
+- **Two banners at most, the rest as links**: each link leads to where the banner's button would.
+- **A card of the safety page names the side**: "Delete them on {service} too", "Delete them on this
+  computer too". Its file list says "Files that would be deleted on …" for the same reason.
+- **"See what doesn't sync"** in the Folder card leads to the page also when nothing needs fixing, so
+  that "Good to know" can be found without a banner.
+
+### Decided while building Settings and the window's side of M6 (2026-12-29)
+
+- **What nobody can say is never shown as "off".** A switch whose value is not known stands in the
+  middle, in an outline, with a line that says so; a screen reader hears "partly checked". Using it
+  turns it on. An appearance of a newer service reads "Not known". Settings that can't be read are
+  not shown at all: the reason, **Try again** and **Show details** take their place (§9.1).
+- **A switch moves at once and goes back when saving fails**, with "Asya Drive couldn't save this
+  setting. Try again." Start at login waits where it was instead: the desktop has the last word. One
+  change of a setting is on its way at a time, so what the user chose last is saved last.
+- **A page asked for by a notification or the tray never ends work.** It waits for a dialog that is
+  signing in, signing out or changing the folder; a dialog that only asks or tells closes. During the
+  sign-in of a new account it is dropped with "Finish or cancel adding the account first." The
+  sign-in dialog opens only if the account is still signed out. Conflicts opens the Activity page
+  until it has a page of its own.
+- **The window opens in the appearance of last time** (kept in `window.toml`), and its first page
+  waits for the settings and for the page that was asked for, so neither light nor dark, nor another
+  page, flashes by.
+- **Quit asks nothing**: no file and no setting is lost, and opening Asya Drive starts it again. One thing
+  can be: an account's new name that is still in its field when Asya Drive is quit from the tray or the
+  command line. The window sends it, but the background service is stopping by then and may not take it.
+  Quit in Settings saves it first, as leaving the Accounts tab does.
+- **A request for the page that already shows changes nothing**: opened afresh it would forget the answer
+  under way and where the list stands. One that could not open before the connection was lost opens when
+  it is back.
+- **Sync anyway is taken only while the account's page offers it**, since it can't be taken back.
+- **Try again for start at login repeats what failed**, not an older wish that was granted: where the
+  failure came from elsewhere, it asks for the other way than it is.
+- **Metered is quiet and calm** like Syncing: not announced, and the two take turns no faster than
+  §5.7 says, because small changes go on. The sidebar reads "Large files wait".
+- **Every tab has its number of the final order from the start**; a setting the service doesn't have
+  yet has no row (the safety limits, the skipped files, the computer's name, the speed limits).
+- **Two answers on the safety page.** When the next question was answered before the daemon replied
+  to the first, a toast says what became of the first one; it never stands beside the other
+  question's answers.
 
 ## 3. Tokens
 
@@ -492,10 +621,14 @@ of rows that hold text grow with it. Its source, checked with M0: on GNOME the
 | `settingsRowMin` | 56 | settings rows |
 | `tableHeaderHeight` | 32 | header rows of the tree and lists |
 | `treeRowHeight` | 36 | selective sync tree; also combo box popup rows |
-| `treeIndent` | 20 | per level |
+| `tableHeaderHeight` | 32 | the header over the tree |
+| `treeDeepest` | 8 levels | from there on the indent of the tree stops growing (§19.3) |
+| `disclosureTarget` | 24 | the triangle of a tree row: what can be clicked |
+| `treeIndent` | 20 | per level; less where the names would have less than `treeNameLeast` |
+| `treeNameLeast` | 80 | what a narrow tree leaves its names (2026-12-29) |
 | `treeMinRows` | 3 | the tree card never gets shorter than three rows |
 | `disclosureTarget` | 24 | chevron target in the tree |
-| `columnSize` / `columnTime` / `columnAction` / `columnFolder` | 80 / 70 / 150 / 200 | fixed list columns |
+| `columnSize` / `columnTime` / `columnAction` / `columnFolder` | 80 / 130 / 150 / 200 | fixed list columns |
 | `avatar` | 32 | sidebar and settings avatars |
 | `statusDot` | 8 | sidebar status dot |
 | `chip` | 30 | icon chip in list rows |
@@ -531,7 +664,8 @@ Flat by default: cards have a 1 px `line` border and no shadow. Only dialogs and
 See §13 for motion. Other timings, also in `Theme`: `checkDelay` 300 ms (the pause after typing
 before a path is checked), `undoGrace` 8 s (a toast's Undo window), `undoHoldLimit` 60 s (the
 daemon's upper limit for a held change, §4.5), `toastTurn` 3 s (how long a toast shows at least
-while another one waits).
+while another one waits), `typeAhead` 1 s (letters typed in a tree within it belong to one name),
+`announceDelay` 500 ms (the pause before a screen reader hears what a choice of folders does).
 
 ## 4. The window
 
@@ -757,7 +891,7 @@ Sub-pages show a quiet **Back** button (arrow icon) at the top left and the acco
 | Key | Does |
 | --- | --- |
 | Tab / Shift+Tab | next / previous control; order: sidebar list → Add account → Settings → page, top to bottom, left to right → toast (last, when one shows) |
-| F6 / Shift+F6 | jump between regions: sidebar, page, toast |
+| F6 / Shift+F6 | jump between regions: sidebar, page, toast; on an account page without a control, its header (§15.7) |
 | Up / Down in the sidebar | move between accounts; the page follows (navigation list) |
 | Ctrl+1 … Ctrl+9 | show account 1–9 |
 | Ctrl+, (also Ctrl+Shift+,) | Settings |
@@ -825,17 +959,22 @@ These rules apply to every "What the daemon provides" table below. Names there a
     toast is hovered or focused, or while a screen reader keeps the toast open. The daemon applies a
     held change at `undoHoldLimit` (60 s) at the latest, whatever the window says.
   - `CommitPendingChange(id)`: a newer toast replaces an older one, and the older change is
-    applied at once.
+    applied at once. The exception is a choice of folders: a newer one takes the older one's place, and
+    the older is never applied (§19).
   - `CancelPendingChange(id)`: Undo.
   - Hold, Release, Commit and Cancel are accepted only from the bus connection that created the
     change; any other caller gets "unknown change".
   - A pending change is **cancelled**, never applied, when the window that made it closes (its bus
     connection drops), when the daemon stops, or when its account signs out. Cancelling is the safe
-    side: nothing moves. The next time the window opens, the choice is as it was before.
+    side: nothing moves. The next time the window opens, the choice is as it was before. A choice of
+    folders is different when the user closes the window: the window commits it first (§19).
   - Signal `PendingChangeFinished(id, applied | cancelled | failed{reason})`.
 - **What the window shows.** `ReportView(account?, page, focused)` (own) tells the daemon which
   account and page the window shows and whether it has focus, so notifications about what the user
   is already looking at are not sent (§11.1). A dropped connection means "no window".
+- **A page that is asked for** (2026-12-29). A notification or the tray leaves the page with the
+  daemon, which announces `PageRequested`; the window takes it with `TakeRequestedPage`, at its start
+  and at every announcement, and the daemon gives it once. §2 says when it waits.
 - **No automatic restart.** The window starts the daemon (D-Bus activation) only once, when the
   window itself starts. Every later call is sent with the bus's "no auto-start" flag. When the
   daemon announces `Quitting` (Quit from the tray, the CLI or Settings), the window closes too. When
@@ -979,7 +1118,7 @@ Storage card spans both columns. The page is then: identity line, status header,
 | Up to date | success | Up to date | Checked 2 minutes ago | Pause, **Open folder** |
 | Syncing | accent | Syncing | 3 files uploading · 48 MB left | Pause, **Open folder** |
 | Paused | muted | Paused | Nothing syncs until you resume. | Open folder, **Resume** |
-| Metered | muted | Waiting for an unmetered network | Small changes still sync; large files wait. | Sync anyway, **Open folder** |
+| Metered | muted (`clock`) | Waiting for an unmetered network | Small changes still sync; large files wait. | Sync anyway, **Open folder** |
 | Offline | muted | Offline | Changes will sync when you're back online. | **Open folder** |
 | Safety stop | warning | Syncing stopped to keep your files safe | {n} files would be deleted. Nothing was deleted. | Open folder, **Review** |
 | OneDrive looks empty | warning | Syncing stopped: OneDrive suddenly looks empty | Asya Drive deleted nothing on this computer. This often passes; Asya Drive checks again every few minutes. | Review, **Check again** |
@@ -993,7 +1132,7 @@ Storage card spans both columns. The page is then: identity line, status header,
 | Keyring locked, no folder yet (2026-12-15; reworded the same day) | muted | Waiting for your keyring | Asya Drive keeps your sign-in in your keyring, and it's locked. Unlock it so Asya Drive can read and save your sign-in. | **Unlock** |
 | Signed out, saved sign-in of another account (2026-12-15) | warning | Sign in to keep syncing | The saved sign-in for {email} belongs to a different account, so Asya Drive stopped using it. Sign in to keep syncing; your files are safe. | Open folder, **Sign in** |
 | The same, no folder yet (2026-12-15) | warning | You're signed out | The saved sign-in for {email} belongs to a different account, so Asya Drive stopped using it. Sign in to continue. | **Sign in** |
-| Signed out, sign-in missing from the password store (2026-12-15; `missing`) | warning | Asya Drive can't find your sign-in | Your password store's default keyring has no sign-in for {email}. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
+| Signed out, sign-in missing from the password store (2026-12-15; `missing`) | warning | Asya Drive can't find your sign-in | Your password store's default keyring has no sign-in for {email} that Asya Drive can use. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
 | Signed out, the organisation must approve (2026-12-15; `admin_consent_required`) | warning | Your organisation has to approve Asya Drive | {Organisation} now lets only approved apps reach work files, so Asya Drive can't reach the files of {email}. Ask your IT administrator to approve Asya Drive, then sign in again. | Copy a request for your administrator, **Sign in** |
 | Signed out, blocked by policy (2026-12-15; `blocked_by_policy`) | warning | Your organisation blocked the sign-in | A rule of {organisation} no longer lets {email} sign in from this app or this device. Your IT administrator can tell you why, and the details help them; then sign in again. | Copy details, **Sign in** |
 | Signed out, permissions withdrawn (2026-12-15; `permissions_not_granted`) | warning | Asya Drive lost permissions it needs | The sign-in for {email} no longer gives Asya Drive every permission it needs. Sign in again and accept every permission Asya Drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | **Sign in** |
@@ -1125,7 +1264,7 @@ sign-in error pages, §15.1); OneDrive replaced `warningTint`, `cloud-exclamatio
 **Which state shows** (2026-12-15) when several hold: the password store rows (missing, not
 answering, can't encrypt, no default keyring), then keyring locked, then signed out, then OneDrive
 replaced, before every other state but the two safety stops (Safety stop, OneDrive looks empty),
-which stay on screen until the user answers them: without the sign-in nothing else can be checked,
+which stay on screen until the user answers them (but for §5.6, "Which state shows"): without the sign-in nothing else can be checked,
 without the right drive nothing may sync, but a stop that says what was not deleted is never
 hidden. **Try again** on the password store rows calls `CheckNow` (above). The rows "no folder
 yet" replace "Signed out" and "Keyring locked" for an account without a folder, whose wording would
@@ -1227,7 +1366,10 @@ is the recommended action.
 little space, files that can't sync, conflicts, watch limit, news. When there are more, the rest
 follow as links in one line under them (`small`): "Also: 2 files changed in two places". A banner
 that is **news** (Live Photos) has **Got it**, which the daemon remembers for the account; it comes
-back only when more such files arrive. Every other banner stays while its cause does (§12.11).
+back only when more such files arrive. So has the one about the first links to Google documents (§18.8,
+2026-12-29). Files of which nothing waits to sync are not among those that "can't sync": `changed_in_trash`,
+`link_deleted`, `link_in_trash`, `overtaken`, `took_along` and `left_drive` each have a banner of their own
+after it, with the group's title and one sentence (2026-12-29). Every other banner stays while its cause does (§12.11).
 
 ### 5.4 What the daemon provides
 
@@ -1241,12 +1383,14 @@ back only when more such files arrive. Every other banner stays while its cause 
 | method | `CheckNow(account)` | any | F5, "Check again" and the storage card's "Try again": checks the sign-in and the storage too; ignored while a check runs and within 30 seconds of the last one |
 | method | `UnlockKeyring()` | any | asks the Secret Service to unlock (its own prompt shows; one prompt at a time), or, when it shows no keyring at all, to create the default one (2026-12-15); never dismisses the prompt (§7.3); once it is unlocked, the work that waited without prompting (a renewed sign-in to save, sign-ins queued for deletion) goes on (2026-12-15, §5.2) |
 | method | `ReauthenticateAccount(account)` | own | starts a sign-in as in §7.8; `Failed{DifferentAccount{other_email}}` when the canonical identity (Graph `/me` id, plus the tenant id for work or school, plus the `/me/drive` id and drive type) differs from the stored one; the other account's tokens are discarded, never stored. The same person with another drive (2026-12-15) is `Succeeded`: the tokens are stored and the account takes the `drive_replaced` state, or, without a folder, the new drive (§5.2). `Busy` (2026-12-15) when the account is signing in or being signed out already (§5.2, "Already signing in or out elsewhere") |
-| method | `LocateSyncRoot(account, path)` | own | `SameFolder` (resumes), `OtherFolder{file_count, check_token}`, or `Refused{reason}` |
-| method | `UseSyncRoot(account, check_token)` | own | after the dialog; the daemon repeats every check against the token's folder identity |
+| method | `LocateSyncRoot(account, path)` | own | a `FolderCheck` as `CheckSyncRoot`'s (2026-12-29); `same` is the folder of before, and syncing goes on at once; another usable one comes with a `check_token` |
+| method | `UseSyncRoot(account, check_token)` | own | after the dialog; the daemon repeats every check against the token's folder identity; answers a `SetupAnswer`, as `FinishSetup` (§7.8) |
 | method | `DownloadAgain(account)` | own | re-checks the path, recreates it (0700), starts from an empty base |
-| method | `PrepareAdoptDrive(account)` (2026-12-15) | own | for **Sync with the new OneDrive…**: `{file_count, excluded_folders, drive_token}`, the token naming the new drive and bound to the connection; `NotReplaced` when the account is not in that state |
+| method | `ContinueWithFolder(account, files, more)` (2026-12-29) | own | **Go on with this folder…** (§5.6): the number of files the user was told of, and `more` when they were told that not all of them were counted; `changed` with a new check when either is another by now |
+| method | `SyncRootStatus(account)`, `SyncProgress(account)` (2026-12-29) | any | the disk and the trash of the folder; what moves: counts, bytes left, the first transfers and how many more. Signal `SyncProgressChanged(account)` |
+| method | `PrepareAdoptDrive(account)` (2026-12-15) | own | for **Sync with the new OneDrive…**: `{file_count, excluded_folders, drive_token, drive}`, `drive` a short name of it that stays the same (for the command line), the token naming the new drive and bound to the connection; `NotReplaced` when the account is not in that state |
 | method | `AdoptReplacedDrive(account, drive_token)` (2026-12-15) | own | checks the drive again; `Ok` (the new drive is recorded, the exclusions dropped, a fresh base merged as ARCHITECTURE §6), `Changed` (the drive is no longer the one the token names; nothing done) |
-| method | `Activity(account, offset, limit ≤ 500)` | any | `[{kind, name, folder, time, page?}]`; signal `ActivityAdded(account)` |
+| method | `Activity(account, before, limit)` | any | a page of entries `{id, kind, name?, folder, count, at, moved_from?, other_name?}`, newest first, those before the entry `before` (0: from the newest). By entry and not by offset (2026-12-29), which would skip or repeat rows as new ones join; signal `ActivityChanged(account)` |
 | method | `WatchLimitCommand()` | any | the command of §5.3, integers filled in by the daemon |
 | method | `OpenSyncRoot(account, activation_token)` | any | opens the folder through the OpenURI portal's `OpenFile` with the folder's fd; where the portal can't, `org.freedesktop.FileManager1` (2026-12-22, as `crates/desktop` does it; before, `xdg-open`); the result as §5.8 |
 | signal | `AccountChanged(account)` | | ids only; status, storage or details of that account changed |
@@ -1301,6 +1445,15 @@ a figure on screen changes nothing visible until it ends.
 "yesterday at {time}", then "on {d MMM} at {time}" ("on 12 Dec at 10:24"), with the year when it
 is not this year. It is refreshed every minute while shown.
 
+**When the background service can't say** (2026-12-29). A read of the storage that ends in an error
+never leaves the card out: a missing card reads as "this account has no storage", and nobody can
+act on it. Without a figure from before the card says "Couldn't read your storage."; with one, the
+figure stays and the freshness line starts with "Last updated {when}.". The reason follows: "The
+background service couldn't say." with **Try again**, which also calls `CheckNow`, or "The background
+service is another version than this window." without it, since the same answer would come again.
+The words are not those of a failed check at Microsoft ("Couldn't check your storage."): the fault
+is on this computer, and local faults never blame Microsoft (§2).
+
 **Accessibility.** The card is a group named "Storage". The bar has the role `ProgressBar`,
 accessible name "Storage used", value text "{percent} percent" (rounded down; "less than 1
 percent" above 0 and under 1; "full" for Full; "over the limit" for Over the limit), and the
@@ -1326,7 +1479,7 @@ while it runs. "Details" means **Show details** (§5.2).
 | `replaced` (also a marker of another folder, a link or a file in its place, or an unsuitable file system) | `warningTint`, `folder-x` | Another folder is in its place | What is at {path} isn't the folder Asya Drive synced. A disk may not be connected, or the folder may come from a backup. Nothing was changed in it or on OneDrive. | Use this folder…, **Locate folder…** |
 | `other_time` (`Older`, `Newer`) | `warningTint`, `folder-x` | Your folder and Asya Drive's record don't match | {path} and what Asya Drive remembers of it are from different times, as after restoring a backup. Syncing stopped so that nothing is deleted by mistake. | Locate folder…, **Use this folder…** |
 | `emptied` (the same folder, without its marker and without files) | `warningTint`, `folder-x` | Your OneDrive folder is empty | Everything in {path} is gone, so syncing stopped. Asya Drive deleted nothing on OneDrive. | Open folder, **Download again** |
-| `unmarked` (the same folder, with files, without its marker) | `warningTint`, `folder-x` | Is this still your OneDrive folder? | The file Asya Drive knows {path} by, .asya-drive-root, was deleted. If this is the folder you have been syncing, go on with it. Nothing was changed. | Locate folder…, **Go on with this folder** |
+| `unmarked` (the same folder, with files, without its marker) | `warningTint`, `folder-x` | Is this still your OneDrive folder? | The file Asya Drive knows {path} by, .asya-drive-root, was deleted. If this is the folder you have been syncing, go on with it. Nothing was changed. | Locate folder…, **Go on with this folder…** |
 | `others_can_write` | `warningTint`, `shield-alert` | Other people can change your OneDrive folder | Other users of this computer can write to {path}, and what they put there would be uploaded as yours. In your file manager, open the folder's properties and let only you change it. | Open folder, **Check again** |
 | `unreadable` | `warningTint`, `folder-x` | Asya Drive can't open your OneDrive folder | {You don't have permission to open {path}. \| The system reported an error when Asya Drive opened {path}.} Syncing waits, and nothing was deleted. | **Check again**; details |
 | `read_only` | `warningTint`, `hard-drive` | Your OneDrive folder can't be changed | The disk with {path} is read-only at the moment; Linux does that after a disk error, for example. Syncing waits. | Open folder, **Check again** |
@@ -1337,8 +1490,14 @@ while it runs. "Details" means **Show details** (§5.2).
 - **Download again** on `emptied` has its own body: "Asya Drive downloads your files into {path}
   again. If you also want them gone from OneDrive, delete them on OneDrive's website." The files are
   downloaded into the folder that is there; it is not created again.
-- **Go on with this folder** marks the folder again (`mark_again`), without a dialog: what was
-  deleted in it since then is an ordinary change, and the safety limits (§6) apply.
+- **Go on with this folder…** asks first, with what the folder holds now (`LocateSyncRoot` counts it): what
+  was deleted in it since then is deleted on the service too, so an emptied or exchanged folder has to be
+  noticed here. Title **Go on with {path}?** Body: "It holds {n} files now. If that looks like the folder you
+  have been syncing, Asya Drive marks it again and goes on. What was deleted or changed in it since Asya
+  Drive last looked is deleted or changed on OneDrive too; before many files are deleted, Asya Drive asks."
+  Buttons **Cancel**, **Go on**. Above 100,000 it says "more than 100,000 files". When the number is another
+  one by the time of the answer, the dialog asks again: "Something changed in the folder meanwhile: it holds
+  {n} now." The safety limits (§6) apply all the same.
 - A folder on a disk that isn't connected is never offered "Download again": it would fill the
   empty folder the disk belongs on.
 
@@ -1383,21 +1542,31 @@ and syncing goes on.":
 
 Button **Continue setup**: the Folder step (§7.4) with the folder of before proposed when the daemon
 knows it, whose merge line says what will happen, then (from M5) Choose folders (§8). There the
-folders that are not on this computer start unchecked, with the line "Folders that aren't on this
-computer are unchecked. Check the ones you want." when the daemon can tell which. Finishing the
+folders that are not on this computer start unchecked, when the daemon can tell which, with the line
+"Folders that aren't on this computer are unchecked. One you renamed, moved or added on {service} lately
+can be among them. Check the ones you want." (2026-12-29). Only when the chosen folder is the account's
+folder of before and was once in step; folders that are new or changed on the drive since then stay
+checked. One renamed or moved on one side meanwhile can't be told apart and starts unchecked. When nothing
+can be told everything stays checked and the line is left out. Finishing the
 steps dismisses the notice. Nothing syncs before that. An account that had no folder shows nothing
 of a notice; the window dismisses it.
 
 **Which state shows**, after §5.2's order (safety stops, password store, keyring, signed out,
 OneDrive replaced): `database_newer`, `database`, setting up again, the folder on this computer, disk
 space, `drive_not_found`, Paused, Offline, the two rests, `throttled`, Metered, `provider`, Getting
-ready, Syncing, Up to date.
+ready, Syncing, Up to date. A safety stop gives way to `database_newer`, `database` and a problem with the
+folder on this computer (2026-12-29): nobody can carry out an answer then, so the user first has to read
+what to mend. The question stays and is shown again as soon as that is over. The tray icon and the
+notifications follow the same order.
 
 **Sidebar.** "Needs attention" with the `warning` dot for every row with `warningTint`; "Disk not
 connected", "Waiting to check again" and "Waiting for Microsoft" with the `muted` dot; "Getting ready"
 and "Syncing 3 files" with `accent`. When the account is up to date but files need fixing (§10.6),
-"3 files can't sync" with the `warning` dot: a green dot would hide that a file never arrives. While
-OneDrive is the only provider the line has no "OneDrive · " (§15.11).
+"3 files can't sync" with the `warning` dot: a green dot would hide that a file never arrives.
+When only files to review are there (2026-12-29, the six groups of §5.3 that have nothing left to sync):
+"2 files to review" with the `warning` dot. Under **Up to date** in the header both are said, those that
+can't sync first. When the numbers are absent the dot is `muted` and the header says "Files that can't sync
+aren't known yet" (2026-12-29). The line has no "OneDrive · " (§15.11, §18.9).
 
 ### 5.7 What syncing looks like (2026-12-22)
 
@@ -1415,14 +1584,16 @@ OneDrive is the only provider the line has no "OneDrive · " (§15.11).
 - **Waiting files** add nothing to the title. With only those left the state is Up to date and the
   detail reads "Checked 2 minutes ago · 2 files wait"; "2 files wait" is a link to their group
   (§10.6).
-- **Calm changes.** Syncing shows once it has lasted 1 second and stays at least 1 second. The
+- **Calm changes.** Syncing shows once it has lasted 1 second and stays at least 1 second; the same
+  holds between Syncing and Metered (2026-12-29). The
   Transfers card replaces the two cards once syncing has lasted 3 seconds, and the cards come back 1
   second after it ended. Figures change at most twice a second. If the focus was in a card that
   leaves, it goes to the header's primary button.
 - **The Transfers card** (§5.1) lists running files first (uploads and downloads as they started),
   then queued ones. Its rows are not focusable; the card's accessible name is "Transfers", each bar's
-  "{name}, {percent} percent". Progress is not announced; the state's title is, once (polite), when
-  it changes, but not a change between Syncing and Up to date that happened by itself.
+  "{name}, downloading, {percent} percent". Progress is not announced; the state's title and detail
+  are, once (polite), when the state changes, but not for Getting ready, Syncing, Metered and Up to
+  date (2026-12-29).
 - **Before the first sync ends** the Folder card's second line reads "{done} of {total} files are on
   this computer" while the total is known.
 - **Activity** (§5.1): ten or more files of one kind, in one folder, in one sync make one row, "{n}
@@ -1500,7 +1671,12 @@ limits again, so a deletion still in progress cannot keep changing the page. The
 showing and choosing, the choice is refused, the page reloads and shows the line "The list
 changed. Look at it again." above the cards; nothing is applied.
 
-Focus starts on the recommended button; Esc goes back to the account page with nothing changed; the
+**The question stays until it is answered** (2026-12-29). Neither time nor a smaller number ends it: what was in the
+list is never deleted without the user, also when most of it is back and the rest alone would be no reason to stop.
+The page then lists what is left. It goes by itself only when none of the files would be deleted any more. The
+first answer holds; the page takes no second one.
+
+Focus starts on the page's heading (2026-12-29, §2); Esc goes back to the account page with nothing changed; the
 page stays reachable from the header's **Review** until the user picks one. The choice is applied
 at once (no Undo toast: both choices are themselves reversible, from the trash or the recycle bin)
 and the account page shows the result.
@@ -1511,17 +1687,36 @@ and the account page shows the result.
   the detail "Checking with OneDrive whether {n} files were really deleted".
 - **Both sides at once.** The page shows the stop of this computer first and the other after it was
   answered, with the line "One more to look at." above the header. Nothing syncs until both are.
+- **An answered stop** (2026-12-29) is in the list until the answer is carried out (`answered`), though the
+  account's state is another one by then. The page stays open for it with the title "Your answer is being carried
+  out" and "It is about the {n} files that disappeared on this computer. If OneDrive can't be reached now, it goes
+  on as soon as it can.", without cards, files and footnote; the circle is `accentTint`. Then the account's page
+  comes. A stop that still waits for the user is shown first.
+  - If the background service restarts before that, the answer is lost and the stop is asked again, under "Asya
+    Drive can't tell what became of your answer. Look at the list again before you go on."
+  - What the user chooses meanwhile is taken and waits: "What you choose is done once your answer to the safety
+    stop is carried out." on the page **Conflicts**, "2 folders are waiting to be removed from this computer until
+    your answer to the safety stop is carried out." on the Folder card. Signed out, paused and offline are named
+    first, as the user can act on them.
+  - Nothing says that it is done but `SyncProgressChanged`, so the page asks again then, at most every 2 seconds,
+    and once by itself 2 seconds after the stop is first seen as answered.
+  - When the cards of the same stop come back, no answer is taken for half a second (`keyGuard`), as for a new stop.
+- **A stop that leaves the list without an answer from this window** (2026-12-29) has ended, or nothing syncs the
+  account now, as after a pause, and then it comes back. The window can't tell which, so the toast is true for both:
+  "Syncing doesn't wait for this answer now. If it is still needed, Asya Drive asks again."
+- **A problem of the folder or of the record** (`folder_problem`, `database`, `database_newer`) comes before the
+  stop: the page gives way to the account's page, which says it (2026-12-29).
 - **While the choice is applied** both buttons are disabled and the chosen one is busy; when the
   daemon can't be asked, the line "Nothing was changed. Try again." shows above the cards.
-- **While Asya Drive only downloads (M3 only)** there is only the remote-side variant, and nothing can
+- **While an account only downloads** (one that hasn't agreed to both ways, §2) there is only the remote-side variant, and nothing can
   be uploaded. **Keep them here** (recommended) — "The {n} files stay on this computer and no longer
   sync. Choose this if they were deleted by mistake or on another device." — **Keep {n} files**;
-  **Delete them here too** as above. "OneDrive suddenly looks empty" has **Check again** only. The
-  footnote ends before "Change it in", as Settings › Sync comes with M4.
+  **Delete them here too** as above. "OneDrive suddenly looks empty" has **Check again** only.
+- **Footnote** (2026-12-29): until Settings › Sync is there it ends before "Change it in".
 
 | Kind | Name | Caller | Carries |
 | --- | --- | --- | --- |
-| property | `SafetyStop(account)` | any | `{stop_id, side: local\|remote, reason: limit\|looks_empty, count, percent, main_folder, limits: {percent, files}, retention_days?}` |
+| property | `SafetyStop(account)` | any | `{stop_id, side: local\|remote, reason: limit\|looks_empty, count, percent, main_folder, limits: {percent, files}, retention_days?, choices, answered}` (`answered` with no `choices`: it is being carried out, 2026-12-29) |
 | method | `SafetyStopFiles(account, stop_id, offset, limit ≤ 500, sort: name\|folder\|size)` | own | `[{name, folder, size}]` |
 | method | `ResolveSafetyStop(account, stop_id, BringBack \| ApplyDeletions)` | own | `Ok`, `Changed` (the page reloads), `NotOffered` (`ApplyDeletions` for `looks_empty`); applies to exactly the files of that `stop_id` |
 
@@ -1549,9 +1744,8 @@ The bottom bar has `space4` vertical and `space6` horizontal padding, `line` on 
 pinned while the column scrolls. The welcome page has no step label and no bottom bar; it is
 centred vertically (a status page, as both HIGs do for empty states).
 
-Steps: **Sign in → Folder → Choose folders**. A provider step appears before "Sign in" only when
-more than one provider is supported (§7.8); then it is a list of providers by name, each a
-`rowHeight` row with a neutral cloud icon. The step label ("Step {n} of {total}") shows only when
+Steps: **Sign in → Folder → Choose folders**. Before them comes the choice of the service, which is no
+numbered step (§18.2, with its keys and those of Google's page). The step label ("Step {n} of {total}") shows only when
 the flow has two steps or more (2026-12-15): M1's flow is Sign in alone (§15.3), so it has none.
 
 | Page | Bottom bar left | Bottom bar right | Esc |
@@ -1572,8 +1766,8 @@ another account** does the same removal and returns to Sign in (ready).
 ### 7.2 Welcome (first run only)
 
 - App icon (`appIconLarge`), title **Welcome to Asya Drive**.
-- Body: "Asya Drive keeps a folder on this computer in step with your OneDrive. It works quietly in
-  the background. Anything Asya Drive removes goes to the trash or the recycle bin first."
+- Body: "Asya Drive keeps a folder on this computer in step with your OneDrive or Google Drive. It works
+  quietly in the background. Anything Asya Drive removes goes to the trash or the recycle bin first."
 - Primary button **Add account** (focused; Enter).
 - Accessible name of the page: "Welcome to Asya Drive".
 
@@ -1780,7 +1974,8 @@ upload; the new account's address is shown at once in the toast "Signed in as {e
 page's identity line (§15.3), so a sign-in finished by someone else's account is visible there and
 can be removed with **Sign out**.
 
-Title **Where should your files go?** Body: "Asya Drive keeps a copy of your OneDrive in this folder."
+Title **Where should your files go?** Body: "Asya Drive keeps a copy of your OneDrive in this folder.",
+and under it what syncing both ways means (§2, 2026-12-29).
 
 Field **Folder**: an editable text field holding the proposed path (shown with `~` for the home
 folder) and a secondary button **Choose…** that opens the desktop's folder chooser (FileChooser
@@ -1799,13 +1994,15 @@ and at once after **Choose…**; under the field one line shows the result:
 | Couldn't be checked (2026-12-22, `Failed`) | "Asya Drive couldn't look at this folder." (danger icon, `danger` text) with **Try again** and **Show details** (the system's error) | disabled |
 
 **Space** (2026-12-22). When the folder can be used, one more line under the result, from the same
-check (`free_bytes`, and `needed_bytes`: what has to be downloaded, less what is there already):
+check (`free_bytes`, and `needed_bytes`: what has to be downloaded at most; what is in the folder already is not taken off,
+2026-12-29):
 
 | Case | Line | Continue |
 | --- | --- | --- |
-| It fits | "Downloads {needed} · {free} free on this disk" (`muted`) | enabled |
+| It fits | "Downloads {needed} · {free} free on this disk" (`muted`); "Downloads up to {needed}", here and below, for a folder that holds something | enabled |
 | Tight (§8.4's limits) | Warning line: "Downloads {needed}, which leaves only {left} free on this disk." | enabled |
 | It doesn't fit | Warning line: "Your OneDrive needs {needed} and only {free} is free on this disk. You can leave folders out in the next step." While there is no such step (M3, M4), an error line instead: "Your OneDrive needs {needed} and only {free} is free on this disk. Choose a folder on a bigger disk." | enabled; disabled in M3 and M4 |
+| It doesn't fit, M3 and M4, and the folder holds something (2026-12-29) | Warning line: "Your OneDrive needs {needed} and only {free} is free on this disk. That is enough only if most of it is in this folder already; Asya Drive stops before the disk is full." | enabled |
 | The size isn't known, because the first listing isn't complete | "Asya Drive is still listing your OneDrive, so its size isn't known yet. {free} is free on this disk." (`muted`); it changes into one of the others by itself | enabled |
 
 | Refused because | Wording |
@@ -1863,6 +2060,24 @@ at most 255 bytes at a character boundary. If the path belongs to another accoun
 banner explains it).
 
 **Use another account** removes this sign-in and returns to Sign in. **Continue** (Enter) goes on.
+
+**Continue** changes nothing: the folder is made at the end of the third step. When **Start syncing** fails
+there (§7.5), that page stays and says "Asya
+Drive couldn't finish the setup: something on this computer failed. Your files are as they were. Try
+again; if it happens again, copy the details and report the problem." with **Show details**. A folder
+that changed meanwhile leads back here, with its new result.
+
+**Setting up again** (§5.6) shows the same page without the step label and without **Use another
+account**, and with **Not now** in place of **Cancel setup**: this account had a folder, and is never
+removed from here.
+
+**Removing the sign-in** (Cancel setup, Use another account) asks nothing: its button is busy until it
+is done. Only when the keyring is locked or it fails does the sign-out dialog of §9.4 show, with the
+title "Couldn't remove {Account}" for a failure.
+
+**The desktop's chooser**: the folder it gives goes into the field and is checked at once; closing it
+changes nothing. Where it can't open, a toast says "Asya Drive couldn't open your desktop's folder
+chooser. Type the path instead."
 
 ### 7.5 Choose folders (first run)
 
@@ -1999,8 +2214,10 @@ One line in `body`, live as boxes change, then more lines in `caption` when they
 | Both | Downloads {size} more and removes {n} folders ({size}) from this computer | As above. "Doesn't fit" counts without the space in the trash. |
 | Working it out (2026-12-22) | Working out the sizes… (small spinner) | Apply stays enabled |
 | Sizes not known yet, because the first listing isn't complete (2026-12-22) | {free} free on this disk | Asya Drive is still listing your OneDrive, so sizes aren't known yet. If the disk gets too full, Asya Drive stops and tells you. |
-| Changes not uploaded yet in an unchecked folder | (as above) | Warning line: "{folder} has {n} changes that aren't uploaded yet. Asya Drive uploads them first, then removes the folder." |
-| Files only on this computer in an unchecked folder | (as above) | Line: "{n} files in {folder} exist only on this computer and stay where they are." |
+| New or changed files not uploaded yet in an unchecked folder | (as above) | Warning line: "{folder} has {n} new or changed files that aren't uploaded yet. Asya Drive uploads them first, then removes the folder." |
+| Files in an unchecked folder that {service} doesn't get as they are: links, names it can't hold, refused files (2026-12-29: new files go up first, like changed ones) | (as above) | Line: "{n} files in {folder} stay on this computer: Asya Drive can't upload them to {service} as they are." |
+| New or changed files in an unchecked folder of an account that only downloads (2026-12-29, the preview's `two_way` is false) | (as above) | Line: "{n} files in {folder} stay on this computer and no longer sync: this account only downloads." |
+| Nothing goes by the last answer, but a folder is newly left out (2026-12-29) | Nothing on this computer has to change | **Apply** gives the 8 seconds all the same (§19.8) |
 | Doesn't fit | Error banner: "Not enough space: {size} to download, {free} free. Uncheck some folders, or move the folder to a bigger disk." | Apply disabled |
 | Tight (less than 10 % of the disk or 2 GB would be left) | Warning line: "This leaves only {left} free on this disk." | Apply enabled |
 
@@ -2089,7 +2306,7 @@ Rewritten 2026-12-22 to what `crates/ipc` has since M2 (signatures in its `src/l
 | signal | `FolderTreeChanged(s account)` | to all | the tree, its status **or the choice** changed (there is no signal of its own for the choice); at most about once a second. The page reads the status first and the open folders again only when `revision` moved |
 | errors | `TreeNotReady`, `Busy`, `UnknownFolder` | | §8.5 |
 
-**Still to come, with M5** (names indicative):
+**Still to come, with M5** (names indicative; §19.7 adds to it and wins where they differ):
 
 | Kind | Name and signature | Caller | Carries |
 | --- | --- | --- | --- |
@@ -2113,8 +2330,15 @@ each row is at least `settingsRowMin` high: label (`body` 600) and description (
 on the left, the control on the right, padding `space4`, `divider` between rows. Esc goes back to
 the account that was showing. Every change applies at once; the daemon stores settings.
 
-Only the tabs whose settings exist are shown (2026-12-15), in this order; Settings opens on the
-first one shown. M1 shows **Accounts · About** (§15.6).
+All four tabs are shown (2026-12-29); Settings opens on General. A row whose setting the background
+service doesn't have yet is left out. Ctrl+PageUp and Ctrl+PageDown from
+inside a tab put the focus on the tab row, as the focused control goes with its tab.
+
+**When the settings can't be read** (2026-12-29), General and Sync show, in place of their rows,
+"Asya Drive can't read its settings." or, when the service is another version, "The background
+service is another version and has no settings this window can read. It updates when you log out and
+back in.", with **Try again** and **Show details**. **Quit** stays. While they are being read the
+tab is empty.
 
 ### 9.2 General
 
@@ -2146,6 +2370,11 @@ used again or the state changes. Asya Drive syncs the same while it runs, whatev
 | `NotInstalled` | off, disabled | This is a development build. Start at login works once Asya Drive is installed. |
 | `NoEffect`, `Portal`, anything unknown | where it was | This couldn't be changed. **Show details** · **Try again** |
 | `Untold` (the desktop doesn't say) | what was last set | none |
+| The daemon doesn't know whether it is on (2026-12-29) | not known (§12.5) | Asya Drive can't tell whether it starts when you log in. Turn this on to make sure. |
+
+**The tray's line** (2026-12-29), while the switch is on: "Your desktop has no tray that shows it at
+the moment.", or, while that is not known, "Asya Drive can't tell yet whether your desktop has a
+tray."
 
 There is no notification setting: GNOME and Plasma both let the user silence an app's
 notifications in their own settings.
@@ -2163,6 +2392,10 @@ notifications in their own settings.
 Number fields apply on Enter or when focus leaves; outside 10–1,000,000 they show "Enter a number
 from 10 to 1,000,000." and keep the previous value. A KB is 1024 bytes. Accessible names "Download
 limit, kilobytes per second" and "Upload limit, kilobytes per second".
+
+**The line of the metered switch** (2026-12-29): "This network is metered now." while it is; "Your
+system doesn't say whether this network is metered, so no file waits." while the switch is on and
+nobody can tell.
 
 **Safety** (the section the safety stop links to)
 
@@ -2336,8 +2569,8 @@ connection receives:
 Name field (the previous card's when it was the last). When no account is left, the welcome page
 shows (§7.2), with focus on **Add account**. Toast "Signed out of {account}" in both cases.
 
-The password store item of an account is labelled "Asya Drive: OneDrive sign-in for {email}"
-(2026-12-15), so the user can tell it apart in Seahorse or KWalletManager; its attributes are the
+The password store item of an account is labelled "Asya Drive: {service} sign-in for {email}"
+(2026-12-15; the service's name 2026-12-29, §18.9), so the user can tell it apart in Seahorse or KWalletManager; its attributes are the
 core's choice (ARCHITECTURE §8).
 
 **Empty**: no accounts: "No accounts yet." with primary **Add account**.
@@ -2359,24 +2592,56 @@ core's choice (ARCHITECTURE §8).
 
 **Save diagnostics** (dialog, `dialogWidthLarge`): title **Save diagnostics**; "Preparing…" with a
 spinner while the daemon builds it; then "The archive holds:" and its files with sizes
-(`version.txt`, `system.txt`, `settings.toml`, `log.txt`…), each expandable to a read-only,
+(`version.txt`, `system.txt`, `settings.txt`, `accounts.txt`, `log.txt`), each expandable to a read-only,
 scrollable plain-text preview. Check box **Include file, folder and account names**, off, with
-"Adds file and folder names, account names and email addresses. Helps when one file won't sync;
-anyone who gets the archive can read them." Ticking it rebuilds the preview.
+"Adds file and folder names, account names, email addresses, the name of your organisation, and error
+messages from your drive and your system. Helps when one file won't sync; anyone who gets the archive
+can read them." Ticking it rebuilds the preview. Whatever else comes with the names one day is named here
+first; a test in `crates/core/src/diagnostics/facts.rs` holds the list.
 
 - **Names** (replaced by placeholders unless the box is ticked): file and folder names, sync folder
-  paths (anywhere, in or outside home), account names, email addresses, Microsoft's free-text
-  messages, ignore patterns, and conflict copy names.
-- **Always replaced**, ticked or not: item, tenant and drive IDs, host names, this computer's name
+  paths (anywhere, in or outside home), account names, email addresses, organisations' names, the free-text
+  messages of the providers and the system, ignore patterns, and conflict copy names.
+- **Always replaced**, ticked or not: item, tenant and drive IDs, the ID and number of the user's own
+  Google project, host names, this computer's name and network
   (and the conflict-copy name of §9.2), and your user name in paths. A final pass then removes
   anything shaped like a token or a pre-authenticated address (ARCHITECTURE §10), and a test
   plants a fake token in every source to prove the archive never holds it.
 - **Never included**: environment variables, the machine id, the state database, and anything from
   the password store.
-- The preview id is bound to the window's bus connection; only that window can save it.
+- The preview id is bound to the window's bus connection; only that window can save it. The daemon keeps
+  the last two of a connection; saving an older one gives the error `UnknownCheck`: prepare it again.
+- **Times** (2026-12-29), ticked or not: a line of the log says how long before the newest line it was
+  logged, never the time of day.
+- The daemon says what it left out (2026-12-29): a line of the log ends with "[left out: error, item]", so
+  whoever reads the report can ask for it.
 
 Buttons **Cancel**, primary **Save…** (the desktop's save dialog,
 suggested name `asya-drive-diagnostics-{date}.tar.gz`). Toast "Diagnostics saved · Show in folder".
+
+Decided while building the dialog (2026-12-29):
+
+- **What is saved is what was on screen.** The focus starts on **Cancel** and Enter alone saves nothing.
+  When the daemon doesn't hold the report any more, another one is shown first: "The report had to be
+  prepared again and isn't saved yet. Look at it, then save it."
+- **Ticking the box leaves everything where it is**: the focus, the files that are open and the report
+  before, dimmed, until the new one is there. **Save…** waits for it. A report with names never shows
+  without the tick.
+- **A file is read line by line** (§12.19), as it can have thousands. It is one stop for the keyboard.
+  Nothing in it can be selected: the archive is what is passed on.
+- **The desktop asks where**, and asks before it replaces a file. Without its save dialog nothing can be
+  saved, and the dialog says so, with details. The window opens the file, for its user alone if it is
+  new; the daemon writes it. A place that can't be written to: "Asya Drive can't write there. Choose
+  another place."
+- **Closing the dialog** stops nothing that is being written; the toast says how it ended. Closed in the
+  moment the file is opened, a new, empty file can stay: Asya Drive deletes nothing at a place the user
+  chose.
+- **Show in folder** shows the very file that was written, also when it was renamed since. In the Flatpak
+  its folder has a path nobody chose, so that path is never shown.
+- **Cancel closes the desktop's save dialog too** (through its request, as the portal has it): one that
+  stays would ask for something nobody waits for.
+- **A background service that goes away while it writes** leaves nobody who knows how it ended, so the
+  toast says that Asya Drive can't tell whether the file is good.
 
 ### 9.6 Keyboard and accessibility
 
@@ -2405,7 +2670,7 @@ where the Qt version has one, otherwise check box. The tab row has role `PageTab
 | property | `AccountDetails(account)` | any | `{path?, kept_folders?, total_folders?, client_id: builtin\|own(id), unuploaded_changes?}`; the folder fields are absent while the account has no folder; storage is `AccountStorage` (§5.4) |
 | property | `RedirectUri` | any | for the client ID help |
 | method | `PrepareDiagnostics(include_names)` | own | a preview `{id, files: [{name, size, text}]}` |
-| method | `SaveDiagnostics(preview_id, fd)` | own | the window passes the file the save dialog returned |
+| method | `SaveDiagnostics(preview_id, fd)` | own | the window passes the file the save dialog returned, a regular file open for writing; its content is replaced. `UnknownCheck`: not kept any more; `Failed`: it couldn't be written and is empty |
 | method | `Quit()` | own | announces `Quitting`, then stops (§4.5) |
 | property | `Version`, `InstallKind` | any | |
 
@@ -2425,11 +2690,11 @@ One card per conflict, newest first:
 ┌ [file icon] Recipes.md                                   in Notes ────────────────┐
 │ ┌ OneDrive version ─────────────────┐  ┌ This computer's version ──────────────┐ │
 │ │ Recipes.md                         │  │ Recipes (conflict, laptop,            │ │
-│ │ Changed 15 Dec 2026, 10:24 by Alex │  │   2026-12-15).md                      │ │
-│ │ 12 KB                              │  │ Changed 15 Dec 2026, 10:21 on this    │ │
-│ │ [Show in folder]  Keep only this   │  │   computer                            │ │
-│ └────────────────────────────────────┘  │ 14 KB                                 │ │
-│                                          │ [Show in folder]  Keep only this      │ │
+│ │ Changed 15 Dec 2026, 10:24 on      │  │   2026-12-15).md                      │ │
+│ │   OneDrive                         │  │ Changed 15 Dec 2026, 10:21 on this    │ │
+│ │ 12 KB                              │  │   computer                            │ │
+│ │ [Show in folder]  Keep only this   │  │ 14 KB                                 │ │
+│ └────────────────────────────────────┘  │ [Show in folder]  Keep only this      │ │
 │                                          └───────────────────────────────────────┘ │
 │                                                                   [Keep both]      │
 └────────────────────────────────────────────────────────────────────────────────────┘
@@ -2438,8 +2703,8 @@ One card per conflict, newest first:
 - Card title row: file icon, the original name (`heading`), "in {folder}" (`caption`).
 - Two equal columns (stacked in the narrow layout), each a box with 1 px `line`, `radiusControl`,
   padding `space3`: label (`caption` 600, `muted`) **OneDrive version** / **This computer's
-  version**; the name the copy has now (`body`, middle-elided); "Changed {date, time} by {person}"
-  for OneDrive (person from the provider, plain text; "by someone else" when unknown) and
+  version**; the name the copy has now (`body`, middle-elided); "Changed {date, time} on OneDrive"
+  (2026-12-29; who changed it isn't known, and often it was the user on another device) and
   "Changed {date, time} on this computer" for the local copy; size. Buttons: secondary **Show in
   folder** (selects the file in the file manager), quiet **Keep only this**.
 - **Asya Drive opens no file, only its folder** (2026-12-22; before, an **Open** button for files that
@@ -2478,8 +2743,10 @@ of this one). The table gives the wording of each reason.
 - **Keep only this** on this computer's version: the conflict copy takes the original name (so
   OneDrive records it as a new version of the same file, keeping its history); the file it replaces
   goes to the trash, and the conflict copy's twin on OneDrive goes to the recycle bin. Toast: "Kept
-  this computer's version under the original name. The other copy is going to the trash and the
-  OneDrive recycle bin. · Undo".
+  this computer's version under the original name. The OneDrive version is going to the trash, and stays on
+  OneDrive as an earlier version of the file. · Undo" (2026-12-29; what goes to the bin there is the second
+  copy of the version that stays, so naming the bin sent the user to the wrong file). When the copy was not
+  uploaded: "The other copy is going to the trash."
 - All three are pending changes (§4.5); nothing changes before the grace ends.
 - Each conflict carries a **generation** (each local copy's identity, size and modification time,
   and the OneDrive copy's eTag). The action sends the generation it was shown; the daemon checks it
@@ -2487,21 +2754,68 @@ of this one). The table gives the wording of each reason.
   action is refused, nothing moves, the line "This file changed since it was listed. Look at it
   again." shows on the card, and the card refreshes.
 - If the trash refuses the copy that should go, both copies stay, the conflict stays in the list
-  with the line "The other copy couldn't be moved to the trash, so both are still here.", and the
-  file appears under "Files that can't sync" with the reason "Trash refused".
+  with the line "The other copy couldn't be moved to the trash, so both are still here." (2026-12-29: not
+  under "Files that can't sync" as well, as both copies do sync.)
+- **While changes only come from the drive** (2026-12-29), only **Keep only this** on the drive's version is offered,
+  and only for a copy that isn't on the drive: anything else would need a change there.
+- **When it couldn't be done after the seconds were over** (2026-12-29), the card stays and says why: the line above, or
+  "This file changed since it was listed. Look at it again."
+- **When the choice before is being done already** (2026-12-29), a new one, also **Keep both**, is refused (`under_way`):
+  "The version you chose before is already being kept, so this can't be changed any more." No file changed, so the
+  line above would be wrong.
 
 ### 10.3 States
 
 - **Loading**: a spinner in place of the list.
 - **Empty**: icon, **No conflicts**, "When a file changes in two places, Asya Drive keeps both copies
   and lists them here."
+- **Not all can be listed** (2026-12-29): a conflict of which a file was moved while the account doesn't sync has no
+  card until Asya Drive finds the file. A line below the cards, and in place of the empty state's text when there
+  is no card, says so, as the status counts it: "1 more file changed in two places and can't be listed now: one of
+  its versions isn't where it was. It is listed when Asya Drive finds it again{, once syncing is resumed}."
 - **Error**: "Couldn't read the list of conflicts." with **Try again**.
+
+Decided while building (2026-12-29):
+
+- **How far it is stands on the card**, in a line above its foot: "Keeping only the OneDrive version." during the
+  seconds, without buttons, as **Undo** is the way back; then "Keeping only the OneDrive version. The other copy
+  is going to the trash and the OneDrive recycle bin." until it is done. **Keep both** stays there meanwhile: it
+  takes the choice back while nothing of it was begun, and `under_way` says when it is too late.
+- **Every choice has the 8 seconds**, whatever the numbers, as choosing folders. Those of **Keep both** and **Keep
+  both for all** leave the list at once and come back with **Undo**. Another choice makes the one that waits.
+- **A choice carries the versions the user has seen.** When a card is read again, its new generation counts only
+  after half a second (`keyGuard`) without another change. A click before that still carries the old one, so the
+  background service refuses it and the card says why. That is better than swallowing the click: the user gets an
+  answer, and a file that keeps changing is never decided by chance.
+- **Rows that move under the pointer**: for half a second after a row on screen has left its place no click on a
+  row's button counts, here and under "Files that can't sync", as it may be meant for the row that was there
+  before; a screen reader is told that the list has changed. In a list that never rests clicks count again after
+  `guardMost` (2 seconds), but for the buttons that can lose the wrong file: **Move document to trash** in a file's
+  row and **Keep only this**. They wait for the rest, and a toast says "The list has just changed. Look at it
+  again." Keys always count: they are for the button that has the focus, and the page never gives
+  it to a button that decides something.
+- **While Keep both for all reads the list** no card takes a choice: its buttons are dimmed and say "Waits until
+  both are kept for all". Otherwise the choice would lose its seconds. Leaving the page meanwhile gives it up, with
+  a toast.
+- **The button with the focus is always in view**, clear of a toast, also where a card is taller than the page. One the user has scrolled away from stays there when a toast comes or
+  the window gets another height.
+- **Keep both for all** is for all up to the newest card that was there: the window reads the rest of the ids first.
+  One that came since, one that is being decided and one that can't be listed stay.
+- **What keeps a choice from being done** (`waits_for`) stands under the title: "What you choose is done once you
+  resume."
+- **What wasn't done is said on the card** while it shows, else in a toast with **Review**.
+- **An activity row "Conflict · both kept"** opens this page while there are conflicts, else it shows the file. The
+  rows of a decided one say "Conflict · kept the version of OneDrive" and "Conflict · kept this computer's
+  version".
+- **The sidebar says nothing of conflicts**: both copies are safe, so nothing needs attention.
 
 ### 10.4 Keyboard and accessibility
 
 Each card is a group (accessible name "Conflict: {name} in {folder}"); Tab moves through Show in
 folder, Keep only this (OneDrive), Show in folder, Keep only this (this computer), Keep both, then
-the next card. Up and Down move between cards. The buttons' accessible names carry the side: "Show
+the page's other controls. Up and Down move between cards, and only the current card's buttons are stops for Tab
+(2026-12-29, as in §10.6): the list can have thousands of cards, of which only those in sight are made, and Tab
+could neither pass them nor come to the ones that aren't. The card itself is the stop where the arrow keys land. The buttons' accessible names carry the side: "Show
 the OneDrive version in its folder",
 "Keep only the OneDrive version", and so on. Ctrl+Z undoes while the toast shows.
 
@@ -2509,13 +2823,14 @@ the OneDrive version in its folder",
 
 | Kind | Name | Caller | Carries |
 | --- | --- | --- | --- |
-| property | `Conflicts(account)` | own | `[{id, generation, original_name, folder, remote: {name, size, modified, modified_by?}, local: {name, size, modified}}]` (own: `modified_by` comes from OneDrive) |
-| method | `ResolveConflict(id, generation, KeepBoth)`, `MarkAllReviewed(account, grace)` | any | KeepBoth moves nothing; the second returns a pending change id |
-| method | `ResolveConflict(id, generation, KeepRemote \| KeepLocal, grace)` | own | a pending change id; `Changed` when the generation differs, now or when the grace ends; `TrashRefused` |
+| method | `Conflicts(account, before, limit)` (2026-12-29) | own | `{conflicts: [{id, generation, remote: {folder, name, size, modified_at}, local: {the same}, uploaded, happened_at, offers: [remote\|local], under_way?, trouble?: changed\|trash_refused}], next?, not_found, waits_for?}`: those not reviewed, the newest first. Who changed the drive's version isn't known yet, so the card says only where it was changed. `not_found`: how many more there are whose files aren't where they were (§10.3); the sum over the pages |
+| method | `ReviewConflict(account, conflict, grace)`, `ReviewConflicts(account, conflicts, grace)` (2026-12-29) | own | **Keep both** and **Mark all as reviewed**: a pending change (§4.5), `conflicts` the ids of the cards that were shown, 1 to 10,000: one that couldn't be shown is never marked unseen. Own, as they hide something from the user. Without a generation: nothing moves, so nothing is gained by refusing |
+| method | `KeepConflictVersion(account, conflict, generation, remote\|local, grace)` (2026-12-29) | own | `{result, change?, count, waits_for?}`; `result` is `waiting`, `applied`, `changed`, `not_offered`, `under_way`, `folder_problem`, `safety_stop`, `setting_up` or `drive_replaced`. When the grace ends `PendingChangeFinished` says `applied`, `changed`, `not_offered`, `under_way` or `failed` |
 | method | `SyncIssues(account)` (2026-12-22, replaces `Unsyncable`) | any | `{groups: [{group, class: fix\|waiting\|info, count, oldest_at?, retry_at?}]}`: counts only, no names |
 | method | `SyncIssueItems(account, group, after?, limit ≤ 500)` | own | `{items: [{id, name, folder, reason, detail?, local: bool, since, retry_at?}], more}` (own: it names files that exist only on OneDrive); includes what `ListUnusableItems` lists |
-| method | `RetrySyncIssues(account, group)` | any | tries the group's files in the next cycle; never sooner than Microsoft allows |
+| method | `RetrySyncIssues(account, group)` | any | tries the group's files in the next cycle; never sooner than Microsoft allows. `NotSyncing` when nothing syncs the account (2026-12-29, as for the answers of §18.8) |
 | method | `DismissSyncIssues(account, group)` | own | for "Only on this computer" and the Live Photos banner; back when a new file joins |
+| method | `DismissNotices(account, group, until)` (2026-12-29; `DismissTrashNotices` is the same for `changed_in_trash` alone) | own | **Got it** on a group that is a notice, `changed_in_trash` and those of §18.8, and **Leave them here** on `left_drive`: those since `until` or before are told no more. `until` is always the group's `newest_at` that was on screen, whether the group is open or not (2026-12-29): the button is for the whole group, whose number its title and the button's description say. Its files are in the order of their folders and names, so "as far as shown" would have hidden some that weren't and left others |
 | method | `ShowInFolder(account, relative_path, activation_token)` | any | the daemon resolves the path inside the folder (no links followed), then the portal's `OpenDirectory` with the file's fd; without the portal, `org.freedesktop.FileManager1.ShowItems`; the result as §5.8 |
 | signal | `ConflictsChanged(account)`, `SyncIssuesChanged(account)` | | |
 
@@ -2524,6 +2839,13 @@ the display string (§14: the escaped set, isolates inside sentences) and QML dr
 text.
 
 ### 10.6 The page "Files that can't sync" (2026-12-22)
+
+**While syncing is paused** (2026-12-29) the buttons that need a running sync (**Try again**, and those of deleted
+links and documents in the trash, §18.8) say so and send nothing: "Asya Drive can't do this while syncing is
+paused. Resume syncing, then try again." When the background service answers `NotSyncing` for another reason, no
+reason is made up: "This account isn't syncing now, so Asya Drive can't do this yet." `OnlyDownloads`, when the
+mode changed under the page: "This account only downloads, so Asya Drive can't restore documents on Google Drive.
+Restore them in its trash." with **Open Google Drive's trash**.
 
 A sub-page of the account, opened from the banner, "2 files wait", the notification or the activity
 list. Top: **Back**, caption "{Account}", title **Files that can't sync**, body "Everything else
@@ -2534,7 +2856,9 @@ Each section is a card of groups. A group is an expander: its title with the cou
 sentence saying what happens to the files and what to do (`caption`), its button at the right.
 Opened, it lists the files in `rowHeight` rows: name, "in {folder}", the reason of the file where
 the group has several (§10.1's wording, `caption`), and **Show in folder** when the file is on this
-computer. It shows 50 and then **Show more**. The only group in "To fix" is open from the start.
+computer. More are read as the list scrolls
+(2026-12-29, §2; before: 50 and then **Show more**). One group is open at a time, and the only one in
+"To fix" is open from the start.
 
 **To fix**
 
@@ -2545,12 +2869,27 @@ computer. It shows 50 and then **Show more**. The only group in "To fix" is open
 | `name_taken_here` | {n} files are in the way | Something that doesn't sync, such as a link, has the name of a file on OneDrive. Move it away, and the file comes. | `TakenHere` |
 | `like_unsynced` | {n} folders share a name with a folder you don't sync | They are only on this computer. Rename them, or check the folder in Choose folders. | `LikeExcluded` |
 | `only_here` | {n} files are only on this computer | They are in folders you chose not to sync. Move them elsewhere to sync them. Button **Leave them here**: the group goes until another file joins it. | `InExcluded` |
+| `stays_here` (2026-12-29) | {n} files stayed in folders you don't sync | Changes only come from OneDrive, so these files weren't uploaded and are only on this computer. Move them elsewhere if you need them. | `InExcluded`, while changes only come from the drive |
+| `not_compared` (2026-12-29) | {n} files couldn't be compared | They are in folders you chose not to sync. OneDrive has a file of the same name but doesn't say whether it is the same, so they weren't removed. Delete them yourself if you don't need them. | `NoHash` |
 | `unreadable` | {n} files or folders can't be read | You don't have permission to read them, or the disk reported an error. Nothing in them counts as deleted. | `Unreadable` |
 | `too_large` | {n} files are too large | OneDrive takes files up to 250 GB. They stay on this computer only. | `TooLarge` |
 | `no_permission` | {n} changes OneDrive doesn't allow | You can't change these files on OneDrive. Your versions stay on this computer. | `NoPermission` |
-| `refused` | {n} files OneDrive refused | {OneDrive says these files hold malware. \| OneDrive didn't accept these files.} **Show details**. **Try again** | `Malware`, `Rejected`, `TooManyItems` |
+| `refused` (heading reworded 2026-12-29) | {n} files OneDrive won't sync | Each file says why, and where its newest version is. In the rows: "Microsoft says it holds malware, so it wasn't downloaded. If there is a copy here, it is an older version." (`malware_there`) \| "Microsoft says it holds malware and didn't take it. It, or your last change to it, is only on this computer." (`malware_here`) \| "OneDrive didn't accept it, so your change to it is only on this computer." A heading has to be true for every file under it, and a file that never came here is not "only on this computer". **Try again** | `Malware`, `Rejected`, `TooManyItems` |
 | `not_as_listed` | {n} files don't arrive complete | What OneDrive sends isn't the file it lists, so Asya Drive didn't keep it. The files are on OneDrive; open them there. Asya Drive tries again when they change. | `ContentDiffers` without `try_later` |
 | `still_here` | {n} files couldn't be removed or replaced | {They couldn't be moved to the trash. \| Their folder holds files that don't sync.} They were left in place; delete them yourself if you don't need them. | `Trash refused`, `HoldsUnsynced` |
+
+| `changed_in_trash` (2026-12-29) | {n} files were changed as they went to the trash | Your last change to them may be only in the trash. Restore them from there if you need them. Button **Got it** | each file's row says where it is: "In the trash: {path}" (`trashed`; without it "It couldn't be looked at in the trash.") |
+
+**`changed_in_trash`** (2026-12-29). The file was changed at the very moment Asya Drive moved it to the
+trash, or nobody could see whether it was. Nothing is lost, but the user's last change may be in a
+place nobody looks. So it is in "To fix", although there may be nothing to do.
+
+- Its rows have no **Show in folder**: at the old place is another file, or none. The path can be
+  selected and copied.
+- **Got it** says only that the user has read it, for the whole group (§10.5). It dismisses up to the newest file there was,
+  so one that joins while the page is open stays. It asks nothing and has no Undo: no file changes.
+- It has no **Try again** and does not age; it goes when the files have left the trash or with **Got
+  it**.
 
 **Waiting** (Asya Drive tries again by itself; no banner, no dot, no notification)
 
@@ -2580,11 +2919,15 @@ the start.
 
 - A file is in one group: the first that fits, in the order of these tables.
 - **States.** Loading: a spinner. Empty: `cloud-check`, **Everything syncs**, "Files that need your
-  attention are listed here." Error: "Couldn't read the list." with **Try again**.
+  attention are listed here." Error: "Couldn't read the list." with **Try again**. Not known (2026-12-29:
+  `known` is false, as nothing has synced the account since the background service started): **Not known yet**,
+  "Asya Drive doesn't know yet which files can't sync. It shows them here once this account syncs again.", and
+  over files that are known already "There may be more. Asya Drive shows all of them once this account syncs
+  again." A group that isn't there then is not "done", and a number that is absent is never shown as 0.
 - **Changes while open.** A group whose last file was fixed leaves; the focus goes to the next group
   (polite: "{title}: done"). Opened groups and the scroll position stay.
-- **Keyboard.** Tab goes through the groups and, in an open one, its rows' buttons; Space or Enter
-  opens and closes a group; Up and Down move between rows. A group's accessible name is its title,
+- **Keyboard** (2026-12-29, §2). Tab stops at the current row and its buttons; Up and Down move between
+  rows; Space or Enter opens and closes a group, or shows a file in its folder. A group's accessible name is its title,
   its description the sentence, with the state `expanded`.
 
 ## 11. Notifications and the tray
@@ -2621,11 +2964,21 @@ page.
 | Folder missing | Your OneDrive folder is missing | {path} isn't there. Nothing was deleted on OneDrive. | Open Asya Drive |
 | Disk full (reworded 2026-12-22) | Not enough disk space | {account} waits until there is more space. Nothing was deleted. | Open Asya Drive |
 | Files can't sync (2026-12-22: only "To fix" of §10.6, once the count has stood still for a minute; at most one a day, and only when files were added) | {n} files can't sync | Open Asya Drive to see why and what to do. | Review |
+| `link_in_trash` (2026-12-29, as the next two) | {n} links open documents that are in the trash on Google Drive | Google deletes them there for good after 30 days. Restore those you want to keep. | Review |
+| `left_drive` | {n} files are no longer in your Google Drive | Your copies stay here and no longer sync. | Review |
+| `changed_in_trash` | {n} files were changed as they went to the trash | Your last change to them may be only in the trash. Restore them from there if you need them. | Review |
 | No usable trash (2026-12-22, replaces one notification per refused file) | Asya Drive can't use the trash | Changes that replace or remove files wait. Nothing was deleted. | Open Asya Drive |
 | OneDrive full (2026-12-22) | Your OneDrive is full | {n} files wait to be uploaded. They're safe on this computer. | Open Asya Drive |
 | The folder: replaced, from another time, emptied, unmarked, others can write to it, unreadable, read-only (2026-12-22) | the page's title (§5.6) | Syncing stopped for {account}. Nothing was deleted. | Open Asya Drive |
 | OneDrive not found, the record unusable, a newer Asya Drive needed, folders to check (2026-12-22) | the page's title (§5.6) | Syncing stopped for {account}. Your files are safe. | Open Asya Drive |
 | Nothing synced for 24 hours though the computer was online, for a reason of Microsoft's or Asya Drive's (2026-12-22; once until it syncs again) | {account} hasn't synced since yesterday | Asya Drive keeps trying. Your files are safe. | Open Asya Drive |
+
+The six groups that only ask for a look (2026-12-29: `link_deleted`, `link_in_trash`, `left_drive`,
+`overtaken`, `took_along`, `changed_in_trash`) have a notification each. Once the count has stood still for a
+minute; the four that only tell what happened at most once a day.
+A number on the screen is corrected at once when there are fewer than it says.
+
+**Review** of a conflict's notification opens the page **Conflicts** (§10.1; 2026-12-29).
 
 No notification for: a finished sync, downloads and uploads, a successful sign-in, going offline;
 and (2026-12-22) a disk that isn't connected, files that wait, everything under "Good to know", and
@@ -2639,7 +2992,8 @@ Where the desktop shows StatusNotifierItems (Plasma, Xfce, Cinnamon, most bars; 
   account needs attention; monochrome, as tray icons are on both Plasma and the GNOME extensions.
 - **Left click** opens the window (raises it if open).
 - **Menu**: a header "Asya Drive" (bold) with the overall state below it ("Syncing · 3 files", "Up to
-  date", "Paused", "Needs attention"), a separator, **Open Asya Drive**, **Pause syncing** /
+  date", "Paused", "Needs attention"; with files to review only (2026-12-29) the "!" icon and "2 files to
+  review", and "can't sync" comes first when both are there), a separator, **Open Asya Drive**, **Pause syncing** /
   **Resume syncing** (all accounts), **Open {account} folder** (one per account), a separator,
   **Quit**. The desktop draws the menu.
 
@@ -2655,12 +3009,12 @@ the control's own fill; minimum target `pointerTarget`; text is plain text.
 | 12.2 | **Button, secondary** | `field` fill, 1 px `lineStrong`, `text` | hover/pressed overlays |
 | 12.3 | **Button, quiet** | no fill, `textSoft`, padding 0 `space3` | overlays on hover/pressed; a **danger** variant uses `danger` text |
 | 12.4 | **Icon button** | `pointerTarget` square, `iconSmall` `textSoft`, no fill | tooltip and accessible name always |
-| 12.5 | **Switch** | `switchTrack`, `radiusSwitch`; `switchThumb` at `switchInset` | on: `accent` track, `textOnAccent` thumb; off: `control` track, `surface` thumb; the label toggles it too; Space toggles; thumb slides (§13) |
+| 12.5 | **Switch** | `switchTrack`, `radiusSwitch`; `switchThumb` at `switchInset` | on: `accent` track, `textOnAccent` thumb; off: `control` track, `surface` thumb; the label toggles it too; Space toggles; thumb slides (§13); **not known** (2026-12-29): no fill, a 2 px `control` outline, a `control` thumb in the middle, turned on when used; **busy**: `spinnerSmall` at its left, and it takes no press |
 | 12.6 | **CheckBox** | `checkBox`, `radiusCheck` | unchecked: `checkBoxBorder` `control` border on `field`; checked: `accent` fill, `textOnAccent` check mark; partly: `accent` fill, `textOnAccent` dash; the label and its row are the target; Space toggles |
 | 12.7 | **TextField** | `controlHeight`, `field` fill, 1 px `control` border, `radiusControl`, padding 0 `space3`, placeholder `muted` | focused: 2 px `accent` border (the ring); error: `danger` border and a message line under it linked as the accessible description; read-only: `subtle` fill, no border; keeps its own Ctrl+Z |
-| 12.8 | **ComboBox** | as TextField with a chevron at the right | popup: `surface`, `shadow`, `radiusControl`, rows `treeRowHeight`, selected row `selected` with a check mark; Up/Down change the value without opening, Alt+Down or Space opens |
+| 12.8 | **ComboBox** | as TextField with a chevron at the right | popup: `surface`, `shadow`, `radiusControl`, rows `treeRowHeight`, selected row `selected` with a check mark; Up/Down change the value without opening, Alt+Down or Space opens, Esc closes only the list; as wide as its longest choice; a value that is none of them shows its placeholder in `muted` (2026-12-29) |
 | 12.9 | **ProgressBar** | `progressHeight` track `line`, `radiusProgress`, fill `accent` | indeterminate: a 30 % segment sliding (still with reduced motion); the storage bar takes its colour from the level of §5.5: `warning` from 90 %, `danger` when full or over the limit (then drawn full) |
-| 12.10 | **Toast** | inverted: fill `text`, text `surface`, the action in the other theme's `link`; `radiusDialog`, `shadow`, padding `space3` × `space4`, width `min(toastMaxWidth, pane − 2×space4)`, bottom centre, `space4` above the edge | shows for `undoGrace`; hovered or focused, the window holds the pending change (§4.5); one at a time (a newer toast commits the older one's change); reachable by F6 and last in Tab order; Undo also on Ctrl+Z; announced politely to screen readers; **while a screen reader is active, an Undo toast stays until dismissed** (the daemon still applies the change at `undoHoldLimit`, and the toast then says "Done" without Undo) |
+| 12.10 | **Toast** | inverted: fill `text`, text `surface`, the action in the other theme's `link`; `radiusDialog`, `shadow`, padding `space3` × `space4`, width `min(toastMaxWidth, pane − 2×space4)`, bottom centre, `space4` above the edge or above a pinned bottom bar | shows for `undoGrace`; hovered or focused, the window holds the pending change (§4.5); one at a time (a newer toast commits the older one's change); reachable by F6 and last in Tab order; Undo also on Ctrl+Z; announced politely to screen readers; one with Undo goes when the daemon says how the change ended, not after a time of its own (§19.8) |
 | 12.11 | **Banner** | inside the page, full width, `radiusCard`, 1 px tint line, tint fill, `icon` in the state colour, `body` `text`, action as quiet button at the right | info (accent), warning, error (danger), success; not dismissible while the condition holds |
 | 12.12 | **Card** | `surface`, 1 px `line`, `radiusCard`, padding `space4` | a card that is a recommended choice (safety stop) takes `successTint` / `successLine` |
 | 12.13 | **ListItem** | `rowHeight` (two lines) or `rowHeightCompact`; `chip` (`subtle`, `radiusChip`) with an `iconSmall` icon; name `body` 600, second line `caption` `muted`; trailing columns `small` | rows divided by 1 px `divider`; hover overlay; selected `selected`; navigation lists (sidebar) select on focus, others on Enter |
@@ -2669,6 +3023,7 @@ the control's own fill; minimum target `pointerTarget`; text is plain text.
 | 12.16 | **Expander** | quiet button with a chevron that turns 90° | Space/Enter toggle; `expanded` exposed |
 | 12.17 | **Spinner** | `spinnerSmall` or `spinnerLarge`, a 2 px `accent` arc | one turn per `spinnerTurn`; reduced motion: a still ring, the text beside it does the talking |
 | 12.18 | **TabBar** | text tabs, `body` 600, active tab `text` with a `tabUnderline` `accent` underline, inactive `muted` | Left/Right move, Ctrl+PageUp/PageDown from anywhere on the page |
+| 12.19 | **TextPreview** (2026-12-29) | `subtle` fill, `radiusControl`, padding `space3`, `small` text that wraps; at most `detailsLines` lines tall, then it scrolls | one tab stop, on the line read last, which has the `selected` fill; Up/Down, Page Up/Down, Home and End move on; at the first and the last line the dialog scrolls on; each line is a list item, an empty one is read as "Empty line" |
 
 ## 13. Motion
 
@@ -2700,6 +3055,11 @@ only, at `fast`; indeterminate progress and spinners stand still.
   the log formatter's rule, ARCHITECTURE §12, not the interface's), by the window's Rust side before QML sees them
   (and by the daemon in notifications and logs). The marks LRM (U+200E), RLM (U+200F) and ALM
   (U+061C) are left alone: they cannot reorder text outside the name.
+- **"Asya Drive" stays on one line** (2026-12-29): in every title and sentence of the app that can
+  wrap, the name is drawn with a no-break space, so no line ends in "Asya" with "Drive's" below it.
+  It is done where the text is drawn (`Label.words`), in one place: the sentences in the source,
+  what a screen reader gets and what is copied keep an ordinary space, so searching and pasting them
+  works.
 - **Isolates**: every name placed inside a sentence ("{name} changed in two places") is wrapped in
   FSI (U+2068) … PDI (U+2069), so a right-to-left name cannot reorder the words around it. A name
   that stands alone in its own label needs none. The order is fixed: a name is escaped first and
@@ -2862,8 +3222,8 @@ tooltip.
 M1 never shows "OneDrive replaced": its accounts have no folder, so they take a replaced drive
 without asking (§5.2).
 
-Accessible name of a row: "{name}, OneDrive, {second line}", for example "Personal, OneDrive, Not
-syncing yet". The selected row follows the page.
+Accessible name of a row: "{name}, {service}, {second line}", for example "Personal, OneDrive, Up to
+date"; the service is left out when the name is just that, or when the window doesn't know it (§18.9). The selected row follows the page.
 
 ### 15.5 The account page
 
@@ -2880,13 +3240,21 @@ folder). The header shows one of:
 | Password store not answering (2026-12-15) | `warningTint`, `key-round` | Asya Drive can't reach your password store | Asya Drive keeps your sign-in in your system's password store, and it isn't answering. Try again, or log out and back in. | **Try again** |
 | Password store can't encrypt (2026-12-15) | `warningTint`, `key-round` | Asya Drive can't use your password store | The password store running here only takes sign-ins sent unencrypted, which other programs could read on the way, so Asya Drive won't use it. Switch to one that encrypts them, such as GNOME Keyring, KWallet or KeePassXC. | **Try again** |
 | No default keyring (2026-12-15) | `warningTint`, `key-round` | Asya Drive can't find your keyring | Your sign-in for {email} is kept in your password store's default keyring, and none is set. In the app that manages your passwords, make the keyring that holds it the default, then try again. | **Try again** |
-| Signed out, sign-in missing (2026-12-15; `missing`) | `warningTint`, `key-round` | Asya Drive can't find your sign-in | Your password store's default keyring has no sign-in for {email}. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
+| Signed out, sign-in missing (2026-12-15; `missing`) | `warningTint`, `key-round` | Asya Drive can't find your sign-in | Your password store's default keyring has no sign-in for {email} that Asya Drive can use. If you changed your default keyring, make the old one the default again and try again; otherwise sign in again. | Try again, **Sign in** |
 | Signed out, the organisation must approve (2026-12-15; `admin_consent_required`) | `warningTint`, `shield-alert` | Your organisation has to approve Asya Drive | {Organisation} now lets only approved apps reach work files, so Asya Drive can't reach the files of {email}. Ask your IT administrator to approve Asya Drive, then sign in again. | Copy a request for your administrator, **Sign in** |
 | Signed out, blocked by policy (2026-12-15; `blocked_by_policy`) | `warningTint`, `shield-alert` | Your organisation blocked the sign-in | A rule of {organisation} no longer lets {email} sign in from this app or this device. Your IT administrator can tell you why, and the details help them; then sign in again. | Copy details, **Sign in** |
 | Signed out, permissions withdrawn (2026-12-15; `permissions_not_granted`) | `warningTint`, `shield-alert` | Asya Drive lost permissions it needs | The sign-in for {email} no longer gives Asya Drive every permission it needs. Sign in again and accept every permission Asya Drive asks for. If your organisation decides which permissions apps get, your IT administrator can grant them. | **Sign in** |
 | Signed out, own client ID refused (2026-12-15; `client_refused`, `builtin_client_id` false) | `warningTint`, `shield-alert` | Microsoft refused your client ID | {email} signs in with a client ID of your own, and Microsoft no longer accepts it: it may have been deleted or changed in the Microsoft Entra admin center. Sign in with Asya Drive's built-in ID, or change the client ID. | Change client ID…, **Sign in with the built-in ID** |
 | Signed out, built-in client ID refused (2026-12-15; `client_refused`, `builtin_client_id` true) | `warningTint`, `shield-alert` | Microsoft refused Asya Drive's sign-in | Microsoft no longer accepts the sign-in Asya Drive uses for {email}. Sign in again; if that fails too, use a client ID of your own and report the problem. | Use your own client ID…, **Sign in**; Report a problem beside Show details |
 | Signed out, a reason the window doesn't know (2026-12-15) | `warningTint`, `log-in` | You're signed out | Asya Drive can't use the sign-in for {email} any more. Sign in to continue. | **Sign in** |
+| The background service couldn't say (2026-12-29) | `subtle`, `cloud` in `muted` | Asya Drive can't show this account's state | The background service couldn't say how this account is. Try again; the details below say what it was. | **Try again** |
+| The background service is another version and its answer can't be read (2026-12-29) | `subtle`, `cloud` in `muted` | Asya Drive can't show this account's state | The background service is another version than this window. Close this window and open it again; if that doesn't help, log out and back in. | none |
+
+The last two rows (2026-12-29) stand in place of the state shown before, never beside it: an old
+state would be shown as if it held now, and a page without a header says nothing. The second has no
+**Try again**, as the same answer would come again. Both have **Show details**; the first's says what
+the service answered. **Try again** there asks for the status again as well.
+The account's row in the sidebar reads just "OneDrive" meanwhile, as for a state it doesn't know.
 
 The order when several hold, and which store answer gives which row, are §5.2's. **Try again**
 calls `CheckNow`. What each signed-out row's buttons do, where "{Organisation}" comes from, and
@@ -2902,7 +3270,7 @@ example "Personal: Not syncing yet".
 
 ### 15.6 Settings
 
-Tabs **Accounts · About**; Settings opens on Accounts (§9.1). It is reached from the sidebar's
+Tabs **Accounts · About**, and since M6 the four of §9.1. It is reached from the sidebar's
 Settings row, Ctrl+, and Ctrl+Shift+,; not from the welcome page or the first run's flow, where
 there is nothing to set and no page for Esc to return to (so §9.4's "No accounts yet" does not show
 in M1). Esc returns to the page shown before.
@@ -2913,7 +3281,7 @@ in M1). Esc returns to the page shown before.
   password-store states, and what follows, §9.4; every step and result of its 2026-12-15 table,
   including "Couldn't sign out of {account}" and "{account} is busy"). Renaming applies on Enter or when focus leaves;
   the sidebar follows; no toast.
-- **About**: §9.5 without Third-party licences (before R1) and Diagnostics (M6): "Asya Drive
+- **About**: §9.5 without Third-party licences (before R1); Diagnostics came with M6: "Asya Drive
   {version}", the install kind, the background service's line when its version differs, the
   free-software sentence, and the links **Source code** and **Report a problem**.
 
@@ -2922,7 +3290,8 @@ in M1). Esc returns to the page shown before.
 **Keys that work in M1**: Tab and Shift+Tab, F6, Up and Down in the sidebar, Ctrl+1…9, Ctrl+, and
 Ctrl+Shift+,, Ctrl+N, F5, Esc and Alt+Left, Ctrl+?, Ctrl+W and Ctrl+Q, Ctrl+PageUp and
 Ctrl+PageDown in Settings, and Ctrl+Z inside text fields. Not in M1: Ctrl+O, and Ctrl+Z outside a
-text field (nothing to undo).
+text field (nothing to undo). Up, Down, Home and End in the sidebar change the account and stay in the
+sidebar; Ctrl+1…9 leads into the page, to its first control (2026-12-29).
 
 **Keyboard shortcuts** (dialog, `dialogWidth`, opened by Ctrl+? anywhere): title **Keyboard
 shortcuts**; groups with a `heading` each; one `rowHeightCompact` row per shortcut, the action in
@@ -2962,6 +3331,11 @@ then Settings; a toast, when shown, always last):
 - On an account page: its first control in tab order (the header's primary button, else the
   Storage card's Try again). A page with no control (Not syncing yet, with no Try again showing)
   leaves focus on the account's row in the sidebar; the page's name is still announced.
+- **F6 always arrives** (2026-12-29): on an account page without a control, and while the account is
+  still being read, it puts the focus on the header (the identity line and the status), with the focus
+  ring; a screen reader reads the account, its state and the detail. The header is no stop for Tab:
+  it does nothing, and Tab goes through what can be used. A key that silently does nothing makes
+  people think the window hangs.
 - After adding an account: as on its page, so usually its row in the sidebar.
 - After Cancel setup: where it was before the flow started (the Add account row, or **Add
   account** on the welcome page).
@@ -3017,11 +3391,11 @@ errors `TooManyAccounts` and `TooManySignIns` are in the daemon since 2026-12-22
 daemon answers `AccountProblem` with an unknown method, the status header shows no Show details
 and the admin request has no address (§7.3's sentence without one).
 
-The daemon also keeps, for M1: the Secret Service item per account labelled "Asya Drive: OneDrive
+The daemon also keeps, for M1: the Secret Service item per account labelled "Asya Drive: {service}
 sign-in for {email}" (§9.4); the list of sign-ins to delete when the store answers again (§9.4);
 the account's canonical identity from its first sign-in (§2), whose drive it replaces when the
 same person's OneDrive was recreated (§5.2: M1's accounts have no folder, so this is taken without
-asking and logged); its name ("Personal", the organisation's name, "Work", with " 2" when
+asking and logged); its name ("OneDrive", the organisation's name, "Work", with " 2" when
 taken, §2); and (2026-12-15) why it is signed out with that error's details text, except
 `missing`, which is found again at each check (§5.2).
 
@@ -3037,14 +3411,12 @@ taken, §2); and (2026-12-15) why it is signed out with that error's details tex
 
 | Item | Replaced in | By |
 | --- | --- | --- |
-| The welcome page's "This early version…" line | reworded in M3 for download-only sync, removed in M4 | nothing: §7.2's body is then true |
-| "Not syncing yet" (header and sidebar line) | M3, with the folder step | §5.2's "Setup not finished" (**Continue setup**) and the sidebar's "Setup not finished" |
+| The welcome page's "This early version…" line | removed on 2026-12-29, when a setup began to sync both ways | nothing: §7.2's body is true |
+| "Not syncing yet" (header and sidebar line) | M3, with the folder step (written 2026-12-29) | §5.2's "Setup not finished" (**Continue setup**) and the sidebar's "Setup not finished" |
 | "Already added" with **Show account** | M3 | §7.3's rows with their paths and **Continue setup** |
 | The flow ending at sign-in | M3 (Folder), M5 (Choose folders) | §7.4, §7.5, with the step label |
 
-§17 has the whole list for M3, M4 and M5 (2026-12-22). In M3 the welcome page's line reads "This early
-version only downloads: your files come to this computer, but changes you make here aren't uploaded
-yet."
+§17 has the whole list for M3, M4 and M5 (2026-12-22).
 
 ### 15.11 Decided while building (2026-12-22)
 
@@ -3052,7 +3424,7 @@ Where this is more exact than the sections above, it is what was built.
 
 **Sidebar.** The second line has no "OneDrive · " in M1: in the 236 px sidebar "OneDrive · waiting
 for keyring" was cut at "waiting f…", which lost the part that matters, and OneDrive is the only
-provider. The accessible name still says OneDrive. Home and End go to the first and last account.
+provider then. The accessible name says the service (§18.9). Home and End go to the first and last account.
 
 **The sign-in.**
 
@@ -3075,7 +3447,7 @@ provider. The accessible name still says OneDrive. Home and End go to the first 
 - The administrator's request names the client ID the sign-in used, and always the one in its link.
 
 **The account page.** Below 760 px of window width the header's buttons stand under its text. A
-state the window doesn't know shows "Asya Drive can't show this account's state". A call without an
+state the window doesn't know or can't read shows "Asya Drive can't show this account's state" (§15.5). A call without an
 answer for 10 seconds (30 for one that changes something) shows "Asya Drive isn't answering".
 
 **Settings.** Esc in a changed Name field restores the name; without a change it goes back. A
@@ -3084,8 +3456,13 @@ program outside the folders packages use reads "A development build".
 **A name being typed** is saved when its field leaves the screen, also when the window closes, which
 waits up to 2 seconds for the daemon to take it; a text that can't be a name is dropped. Names of one
 account are sent one at a time, and only the last of those typed meanwhile. A name the daemon was not
-there for is sent once when it is back. Esc gives back the name entered last, even while the daemon is
-still taking it.
+there for is sent when it is back, and one it did not answer is sent once more then (2026-12-29); a
+second silence ends that, so that a daemon which stops at a name does not stop for ever. No name is
+lost without a word: when it is given up, or refused after its field left the screen, a toast says
+"Asya Drive couldn't save the name {name}. Try again in Settings." Only a window that closes while the
+daemon is silent can't say it. A name changed by another program shows in the field at once, also while
+it has the focus, unless the user has typed there; the focus passing through the field changes nothing.
+Esc gives back the name entered last, even while the daemon is still taking it.
 
 **Dialogs and focus.**
 
@@ -3103,6 +3480,14 @@ still taking it.
   not jump. When a control disappears with the focus, the page's first control gets it.
 - Reaching a text field with Tab selects its text. Details longer than 12 lines scroll and are
   then a stop for the keyboard. Toasts without an action take no focus.
+- **What an expander opens comes into view** (2026-12-29): **Advanced** in Settings and on the Sign in
+  page, and **Show details** everywhere. The page scrolls just far enough to show it, and never so
+  far that the expander itself leaves the view. Only when the user opens it: a section that opens by
+  itself with an error does not push the error's words away.
+- **A toast in a small window** (2026-12-29) floats over the page, and at 640×480 that is part of the
+  Storage card. The page does not shrink or jump for a message of some seconds. Instead nothing has
+  to stay under it: while it shows, the page scrolls further by the toast's height, a control with the
+  focus moves out from under it, and on the Sign in page it stands above the bar with **Cancel setup**.
 
 **Copying and opening.** The sign-in address is marked as a secret for clipboard managers. An
 account's address has direction isolates (§14) only when it holds a non-ASCII character, so an
@@ -3162,23 +3547,25 @@ interim wording is for the owner's own trials.
 
 | Part | In M3 | Defined in |
 | --- | --- | --- |
-| Add an account | Provider-less sign-in, then **Folder** as the last step, button **Start syncing**; the step label counts two steps | §7.4 |
-| Merge line, while nothing is uploaded | "This folder already holds {n} files. They stay as they are: files that differ are both kept, and nothing is overwritten. This early version doesn't upload, so they are only on this computer for now." | §7.4 |
+| Add an account | Sign-in, then **Folder** as the last step, button **Start syncing**; the step label counts two steps | §7.4 |
+| Merge line (2026-12-29) | §7.4's: what is only in the folder is uploaded | §7.4 |
 | Account page | header, Folder card, Storage card, Transfers (downloads only), Recent activity | §5.1, §5.7 |
-| One more line in the Folder card (`caption`, `muted`) | "This early version only downloads. What you change here stays here." | here |
+| One more line in the Folder card (`caption`, `muted`) | only for an account that hasn't agreed to both ways, with **Sync both ways…** (2026-12-29) | §2 |
+| Folder card | the path, and how many files are on this computer while the first sync runs; no **Choose folders** and no count of folders before M5, and **Open folder** in its place in `disk_full` (2026-12-29) | §5.1 |
+| Pause and Resume (2026-12-29) | **Pause** in the header, and the state Paused with **Resume** | §5.2 |
+| Dialogs about another folder or a new OneDrive (2026-12-29) | what is only in the folder is uploaded; for an account that only downloads: "What is only in this folder stays only here, because this account only downloads." | §5.2 |
 | States | all of §5.6 except `others_can_write`'s words "and what they put there would be uploaded as yours" (then: "so Asya Drive doesn't sync into it"); Offline, Signed out, keyring and password store, OneDrive replaced, Setup not finished | §5.2, §5.6 |
 | Setting up again | the Folder step only | §5.6 |
 | Safety stop | the remote side, with **Keep them here** | §6 |
 | Banners | no usable trash, little space, files that can't sync, Live Photos | §5.3 |
-| Files that can't sync | `rename_there`, `name_taken_here`, `unreadable`, `not_as_listed`, `still_here`, `try_later`, `in_use`, and "Good to know" without `links` and `special` | §10.6 |
-| A file changed on both sides | both copies are kept here; an activity row "Conflict · both kept", no page yet | §5.1 |
+| Files that can't sync | `rename_there`, `name_taken_here`, `unreadable`, `not_as_listed`, `still_here`, `changed_in_trash`, `try_later`, `in_use`, and "Good to know" without `links` and `special` | §10.6 |
+| A file changed on both sides | both copies are kept here; an activity row "Conflict · both kept", which leads to the page of §10 since M4 | §5.1 |
 | Settings | Accounts gains Folder (**Open** only) and In the trash | §9.4 |
 
 ### 17.2 M4, two-way sync
 
 | Part | New in M4 | Defined in |
 | --- | --- | --- |
-| Wording | the interim lines of 17.1 and the welcome page's line leave; the merge line of §7.4 is true | §7.2, §7.4 |
 | Transfers, activity | uploads | §5.7 |
 | Safety stop | both sides, all choices, the link to Settings › Sync | §6 |
 | Banners | OneDrive full, conflicts, watch limit | §5.3 |
@@ -3195,21 +3582,29 @@ interim wording is for the owner's own trials.
 | Setting up again | the second step | §5.6 |
 | Groups | `like_unsynced`, `only_here` | §10.6 |
 
-**With M6**: Pause and Metered, every notification of §11.1, start at login, the tray, the Network
+**With M6**: Metered, every notification of §11.1, start at login, the tray, the Network
 settings, diagnostics. Until then the states are on the page and in the sidebar only.
 
 **Icons to bundle** (Lucide, as §15's; each in the milestone that first shows it): M3 `folder`,
-`folder-x`, `hard-drive`, `refresh-cw`, `arrow-down`, `trash-2`, `file`; M4 `arrow-up`, `files`; M5
-`users`, `notebook`; M6 `pause`.
+`folder-x`, `hard-drive`, `refresh-cw`, `arrow-down`, `trash`, `file`, `files` (both copies kept),
+`pause`; M4 `arrow-up`; M5 `users`, `notebook`; M6 `check` (the combo box). (2026-12-29: `trash-2` is called `trash` in the
+Lucide version we bundle.)
+
+**Written with M3** (2026-12-29), as the daemon syncs both ways since then: the uploads among the
+transfers and the activity, both sides of the safety stop, the banner of a full drive, and every group of
+§10.6. The page **Conflicts** followed on the same day. The watch limit and the Settings of M4 wait for their
+members of the daemon.
 
 ### 17.4 What the core still has to provide
 
-The daemon's interface has the folder tree (§8.8) and nothing of syncing yet. By milestone; names
-are indicative where no section defines them.
+By milestone; names are indicative where no section defines them. **The members for M3 are in
+`crates/ipc` since 2026-12-29**, which has their final names and shapes; the engine does not report the
+number of changes being applied and the bytes in the trash yet. The rows for M3 stay as the record of
+why each exists.
 
 | For | Needed | Used in |
 | --- | --- | --- |
-| M3 | `ProposedSyncRoot`, `CheckSyncRoot` with counts, space, trash and the new reasons, `FinishSetup`, `LocateFolder`, `DownloadAgain`, and `ContinueWithFolder(account)` (`mark_again`) | §5.2, §5.6, §7.8 |
+| M3 | `ProposedSyncRoot`, `CheckSyncRoot` with counts, space, trash and the new reasons, `FinishSetup`, `LocateFolder`, `DownloadAgain`, and `ContinueWithFolder(account, files, more)` (`mark_again`) | §5.2, §5.6, §7.8 |
 | M3 | `AccountState` values `up_to_date`, `getting_ready` (with which phase), `syncing`, `offline`, `folder_problem{reason}`, `disk_full`, `setup_again`, `waiting` (from the tree's problem, with `retry_at`), `database`, `database_newer`, `safety_stop` | §5.6, §5.7 |
 | M3 | The disk's absence told apart from a deleted folder: whether the file system recorded for the folder is mounted anywhere. Today both are `Missing` or `Replaced`; until then the window uses those rows | §5.6 |
 | M3 | A folder emptied told apart from one that lost only its marker: today both are `Unmarked` | §5.6 |
@@ -3227,3 +3622,803 @@ are indicative where no section defines them.
 | M4 | `quota_full` with its count, the watcher's mode and `WatchLimitCommand`, `Conflicts` and `ResolveConflict`, pending changes (§4.5), the settings of §9.3 | §5.3, §9, §10 |
 | M5 | `PreviewSelection`, `ApplySelection`, `partly`, folders waiting to be removed, and which folders are not on this computer when setting up again | §8.3, §8.8, §5.6 |
 | M6 | `SetStartAtLogin` with every answer, and the time of the last sync for the 24-hour notification | §9.2, §11.1 |
+
+## 18. Google Drive beside OneDrive (2026-12-29)
+
+Decided by ux-designer after the owner's decision that the first release has both. Where this section
+and an older sentence disagree about an account of Google's, this one holds. What Google does is taken
+from its pages as ARCHITECTURE §5 cites them; what nobody has seen on a real account is in §18.13.
+
+### 18.1 Decisions
+
+- **The provider is asked first, on a page of two rows that go on with one click** (§18.2): two
+  answers need no selection and no **Continue**. The page is not a numbered step: it is a fork, and
+  the steps after it are the same three for both.
+- **OneDrive stands first**: it needs nothing but a sign-in. The row of Google Drive says that it needs
+  a setup, so nobody starts it unaware.
+- **Making the client is part of "Sign in", not a step of its own** (§18.3): one page with three
+  numbered tasks, because the user goes back and forth between it and the browser. A wizard would hide
+  the task they are at.
+- **The file Google offers for download is the first way, typing the ID and the secret the second.**
+  This settles the open idea. One file cannot be mixed up or cut short, tells a wrong kind of client
+  before anything is sent, names the project for the next task, and keeps the secret off the clipboard.
+- **"Client" is the word, as on Google's pages**, never "key": Google's console also makes "API keys",
+  which are the wrong thing here.
+- **Personal mode is the way shown**; the ordinary project is behind one link: it has twice the
+  tasks and brings Google's warning.
+- **Why is said in two sentences, what Google learns behind one click** (§18.3). Nothing is played
+  down: it is a nuisance, and the reason is that Google has not reviewed Asya Drive.
+- **No duration and no price are named**: nobody has measured the first, and the second is Google's.
+- **While the browser is open the window can explain Google's page** (§18.4): Google keeps most
+  refusals on its own page, so a silent window would be all the help there is.
+- **A Google Drive API that is off does not undo the sign-in** (§18.5): it is one switch, and the
+  account goes on by itself.
+- **A new secret for the same client needs no browser** (§18.7): the saved sign-in stays good.
+- **The secret goes from the window to the background service through a file descriptor, never in a
+  message** (§18.11): programs that listen on the session bus could read it there. Password stores that
+  take secrets in the clear are refused for the same reason (§2).
+- **New accounts are named after the service**, "OneDrive" and "Google Drive", an organisation's still
+  after the organisation: "Personal" twice would say nothing now. Names that exist stay.
+- **The provider's name is written where it belongs to the account, by one rule** (§18.9).
+- **No logo of either company** (§18.10): §2's rule stays; names in text are enough.
+- **Deleting a document's link asks before the document goes to the trash on Google Drive** (§18.8;
+  changed the same day after a review). A link holds nothing of the document, and it can go without
+  anybody meaning the document: moved to the desktop, converted, removed by a script. Without an answer
+  the document stays, and the link doesn't come back by itself.
+
+### 18.2 Choosing the service
+
+Shown when `Providers` has two or more entries; with one, the flow starts at its sign-in as before.
+**Add account** and Ctrl+N open it. The flow's column (§7.1), no step label.
+
+- Title **Which drive do you want to add?**, no body.
+- A card with one row per provider (`rowHeight`, at least `pointerTarget`; `divider` between): a neutral
+  `cloud` in a `chip`, the name (`body` 600), a `caption`, `chevron-right` at the right.
+
+| Row | Caption |
+| --- | --- |
+| OneDrive | Personal, work or school account |
+| Google Drive | Needs a one-time setup on Google's website |
+| one this window doesn't know | none; it can't be chosen: "This window is older than the background service. Close it and open it again." |
+
+A click, Enter or Space goes on. The rows are one stop for Tab with Up and Down inside; the first has
+the focus. Accessible name "{name}", description the caption.
+
+**The way back.** The pages where a sign-in is prepared (OneDrive's Ready, §18.3) have the secondary
+button **Back** at the right of the bottom bar, and Esc is Back there; on the choosing page Esc is
+**Cancel setup**. Back keeps what was typed and the chosen file until the flow is left, and the focus
+returns to the row that was chosen. There is no Back once an attempt runs (**Cancel** ends it first)
+or an account exists. **Use another account** (§7.4) returns to the same provider's page, not here.
+
+| Page | Bottom bar left | Bottom bar right | Esc |
+| --- | --- | --- | --- |
+| Which drive | Cancel setup | none | Cancel setup |
+| OneDrive, Ready | Cancel setup | Back | Back |
+| Google Drive, ready (§18.3) | Cancel setup | Back, **Sign in with browser** | Back |
+| Waiting, errors | as §7.1 | as §7.1 | as §7.1 |
+
+The steps stay "Step 1 of 3" (Sign in), 2 (Folder), 3 (Choose folders), for both.
+
+The welcome page's body becomes: "Asya Drive keeps a folder on this computer in step with your OneDrive
+or Google Drive. It works quietly in the background. Anything Asya Drive removes goes to the trash or
+the recycle bin first."
+
+### 18.3 Google Drive: ready to sign in
+
+Step "Step 1 of 3". Title **Sign in to Google Drive**. Body: "Google reviews apps before it lets them
+reach a whole Drive, and it hasn't reviewed Asya Drive. Until it has, you make your own access on
+Google's website, once. Google calls it a client."
+
+Under it the expander **Why, and what does Google learn?**, closed:
+
+> - Google sees that a client you made reads and changes your Drive, and that the program is called
+>   Asya Drive. It sees which of your Drive's files are read and changed, as with any app you allow.
+>   It learns nothing about other files on this computer.
+> - The people who make Asya Drive learn nothing. The app talks to Google directly from this computer.
+> - The client is yours: it is in your Google Account, and its secret is kept in this computer's
+>   password store. If you delete it at Google, syncing stops and your files stay.
+> - You can take the access back at any time: [Google's page of connected apps].
+
+Then three cards (`radiusCard`, padding `space4`, `space3` apart), each with its number in a `subtle`
+circle (`chip`), a `heading`, one or two sentences (`small`, `textSoft`) and its buttons under them:
+
+| # | Heading | Text | Buttons |
+| --- | --- | --- | --- |
+| 1 | Make your client | In Google's page, use the account whose Drive you want. Choose the application type "Desktop app", accept the terms and select Continue. | secondary **Open Google's page**, quiet **Copy address** |
+| 2 | Give it to Asya Drive | Google then shows "OAuth client created". Select Download JSON there and choose the file here. Google shows the secret only this once. | secondary **Choose file…**; the expander **Enter the ID and secret instead** |
+| 3 | Switch on the Google Drive API | Google keeps it off until you do. Check that the page shows {the same project \| the project {project}}, then select Enable. | secondary **Open Google's page**, quiet **Copy address** |
+
+- **Any order works and none is locked.** A card whose button was used shows "Opened" (`caption`,
+  `muted`) and never "Done": the window can't know what happened in the browser. Only card 2 has a
+  result.
+- **Sign in with browser** is the primary button in the bottom bar, where it stays in sight at 640×480.
+  It is disabled until there is a client; its accessible description and the `caption` left of the
+  buttons then read "First choose the client file." (left out below 760 px, where the description
+  stays).
+- The addresses are fixed in the program (ARCHITECTURE §5, Personal mode's steps 1 and 4) and opened
+  through the portal as §7.3's; when that fails: toast "Asya Drive couldn't open a browser. Copy the
+  address instead." The names of Google's buttons are written as Google writes them.
+- Below the cards one quiet link: **For several accounts or an organisation** (below).
+- When another Google account exists, card 1 begins with the quiet button **Use the client of
+  {account}** (with several, a combo box "Use a client you already gave"), and the text "A client made
+  the way described here works only for the account that made it." It fills card 2; the secret stays in
+  the background service.
+
+**The file.** The desktop's chooser, filtered to JSON files with "All files" beside it. The file may
+also be dropped anywhere on the page, and its whole text pasted into either field below counts as the
+file. It is read when it is chosen, at most 64 KiB, once: only the kind of client, its ID, its secret
+and its project's name are taken; every address in it is ignored. The result is one line in card 2,
+announced:
+
+| Result | Line |
+| --- | --- |
+| A desktop client | success icon, "Client {the first 12 characters}… is ready." · quiet **Change**. Then (`caption`): "Delete the downloaded file once you're signed in: whoever has it has your secret." |
+| A client of another type | That client isn't for a desktop app. Make another one and choose "Desktop app" as its type. |
+| A service account's or an authorized user's file | That file isn't a client's. In Google's page choose the application type "Desktop app"; not a service account or an API key. |
+| No secret in it | That file has no client secret. Make another client and select Download JSON before you close Google's message. |
+| Not such a file, too large, or not readable as text | Asya Drive can't find a client in that file. Its name usually starts with "client_secret". |
+| The system refuses to read it | Asya Drive couldn't read that file. **Show details** |
+
+An error line is `danger` with its icon; what was chosen before stays in use, and the line then ends
+"Asya Drive keeps the client you chose before."
+
+**By hand.** Fields **Client ID** (placeholder `….apps.googleusercontent.com`) and **Client secret**
+(typed text hidden, with an icon button **Show**), checked `checkDelay` after typing and when the focus
+leaves; an empty field says nothing until **Sign in with browser** is wanted. Spaces around are taken
+off.
+
+| The background service says | Under the ID | Under the secret |
+| --- | --- | --- |
+| empty | Enter the client ID. | Enter the client secret. |
+| the two are mixed up | This is the client secret. The ID ends with .apps.googleusercontent.com. | This is the client ID. The secret is the other value Google shows. |
+| quotation marks around it | Leave out the quotation marks. | Leave out the quotation marks. |
+| not an ID of Google's | A client ID ends with .apps.googleusercontent.com. Copy the whole of it. | |
+| partly hidden (stars or dots) | | Google hides a part of this secret. In the client's page add a new secret and copy it, or make another client. |
+| characters that don't belong | This has characters no client ID has. Copy it again. | This has characters no client secret has. Copy it again. |
+
+When both are right, the line of a desktop client shows. It means only that their form is right: whether
+Google knows the client shows at the sign-in, and the page never claims more.
+
+**For several accounts or an organisation** opens a dialog (`dialogWidthLarge`) of the same name:
+"This client works for more than one account. It takes more steps, and unless it is only for your
+organisation, Google warns at the sign-in that it hasn't verified the app." Then a numbered list, each entry with the quiet link **Open**:
+
+1. **Make a project.** Give it a name and select Create. It can take a few minutes.
+2. **Switch on the Google Drive API** in that project.
+3. **Describe the app** under Branding: any name, such as "Asya Drive", and your address. Choose
+   "External" as the audience, or "Internal" if only your organisation's members will use it.
+4. **Choose what it may do** under Data Access: add the scope `https://www.googleapis.com/auth/drive`
+   (with **Copy**) and save. Not needed for "Internal". (§18.13 may remove this entry.)
+5. **Publish it** under Audience: select Publish app. Without that every sign-in ends after 7 days.
+   Not needed for "Internal".
+6. **Make the client** under Clients: select Create Client, choose "Desktop app", and download the file.
+
+Foot: "In every page, check that the project at the top is the one you made." Button **Close**. The
+addresses are ARCHITECTURE §5's.
+
+**Keyboard.** Tab goes: expander, card 1's buttons, card 2's (file, expander, fields), card 3's, the
+link, then the bar. Focus starts on **Open Google's page** of card 1, and on **Sign in with browser** when
+there is a client already. Each card is a group, "Task 1 of 3: Make your client". After the file was
+chosen the focus is on **Choose file…** (now **Change**), so the reader hears the result there.
+
+### 18.4 Waiting, and what Google's page says
+
+§7.3's Waiting with this body: "A sign-in page from accounts.google.com opened in your browser. Choose
+the account whose Drive you want. If Google shows a box for Google Drive, tick it. Come back here when
+you're done." For an account that signs in again: "Choose {email}." **Copy sign-in address**, **Open it
+again** and **Cancel** as §7.3 and §15.11.
+
+Under them the quiet expander **What does Google's page say?** is there from the start. It lists in this
+order, most likely first; each row (`rowHeightCompact`, `chevron-right`) is what stands on Google's page
+after "Error":
+
+| Row | Shows |
+| --- | --- |
+| Google hasn't verified this app | the note below, in place |
+| access_denied | "Your account isn't on the project's list" (§18.5) |
+| invalid_client | "Google doesn't know this client" |
+| client_user_mismatch | "This client belongs to another account" |
+| redirect_uri_mismatch, invalid_request | "This client isn't for a desktop app" |
+| org_internal | "This client is for an organisation's members" |
+| admin_policy_enforced | "Your organisation blocked this sign-in" |
+| deleted_client | "This client was deleted" |
+| Something else | the second note below, in place |
+
+- The rows come from the crate's list (`GOOGLES_PAGE`) and this table's order; a code without a row
+  here stands before "Something else" under its own name.
+- A row shows the error page of §18.5 for that meaning **while the attempt goes on**: the page has the
+  secondary button **Back to waiting** in place of **Try again** (Esc too). An answer from the browser
+  meanwhile wins. **Change client…** and a sign-in started anew end the attempt.
+- The unverified note: "That is about the client you made yourself: Google hasn't looked at it. If you
+  made it, go on past the warning with the link in it. If you didn't, close the page."
+- The other note: "Go back in the browser, or select Open it again. If Google keeps refusing, make
+  another client; the details Google shows help when you report the problem."
+- These rows are the user's word, so no details text exists; **Show details** is left out.
+
+The keyring pages, the browser's reply page and Success are §7.3's. On the reply page "Microsoft said:"
+is "Google said:".
+
+### 18.5 Every error at the sign-in
+
+Same layout as §7.3. The rows of §7.3 for the password store, the keyring, time, being offline, waiting,
+unreadable answers, local failures, already added, different account and the two limits are the same with
+Google's names (§18.9). "Try again" starts the browser again with the same client. **Change client…**
+returns to §18.3 with the focus on card 2 (in a dialog, to the fields of §18.7). Every page has **Show
+details** when there are details.
+
+| `code` | Circle, icon | Title | Body | Actions |
+| --- | --- | --- | --- | --- |
+| `declined` | `subtle`, `log-in` | Sign-in was cancelled | On Google's page the access wasn't allowed. Nothing was changed. | **Try again** |
+| `not_a_test_user` (§18.4 only) | `warningTint`, `shield-alert` | Your account isn't on the project's list | Your project is still in "Testing", where Google lets in only accounts on its list of test users. Select Publish app on the Audience page, or add {the account} there, then sign in. | Open Google's page, **Try again** |
+| `client_not_found` | `warningTint`, `triangle-alert` | Google doesn't know this client | The client ID may not have been copied whole, or its project is gone. Give Asya Drive the client again. | Try again, **Change client…** |
+| `client_secret_wrong` | `warningTint`, `triangle-alert` | The client secret is wrong | Google knows the client and doesn't accept its secret. Add a new secret in the client's page and enter it, or choose the file of another client. | Open Google's page, **Change client…** |
+| `client_deleted` | `warningTint`, `triangle-alert` | This client was deleted | Google also deletes clients that weren't used for six months. It can be restored in the Clients page for 30 days; otherwise make another. | Open Google's page, **Change client…** |
+| `client_missing` | `warningTint`, `triangle-alert` | Asya Drive doesn't have your client any more | Your password store has no client for this account. If it is still in the Clients page, add a new secret there and enter it, or choose the file of another client. | Open Google's page, **Change client…** |
+| `client_type_wrong` | `warningTint`, `triangle-alert` | This client isn't for a desktop app | Its type can't be changed. Make another client and choose "Desktop app" as its application type. | Open Google's page, **Change client…** |
+| `client_of_organisation` | `warningTint`, `shield-alert` | This client is for an organisation's members | Its project is "Internal", and this account isn't a member. Sign in with the organisation's account, or make a client of your own. | Try again, **Change client…** |
+| `client_of_another_account` | `warningTint`, `triangle-alert` | This client belongs to another account | A client made for personal use works only for the account that made it. Sign in with that account, or make one with this account. | Try again, **Change client…** |
+| `blocked_by_policy` | `warningTint`, `shield-alert` | Your organisation blocked this sign-in | Its rules don't allow this client to use Google Drive. Your administrator can allow it: they need the client ID, which is in the details. | Copy details, **Try again** |
+| `permissions_not_granted` | `warningTint`, `shield-alert` | Asya Drive didn't get access to your Drive | Google's page has a box for Google Drive, and it wasn't ticked. Try again and tick it. | **Try again** |
+| `different_account` (signing in again) | `warningTint`, `triangle-alert` | That's a different account | §7.3's sentence. | **Try again** |
+| `provider_error` | `dangerTint`, `circle-alert` | Sign-in didn't work | Google answered with an error. The details below say what it was. | Copy details, **Try again** |
+| `sign_in_again`, `sign_in_expired`, `client_secret_replaced_or_gone` | | | none at the sign-in; they come from a saved one (§18.6) | |
+
+**Open Google's page** opens the page the sentence names: Audience for the first, Clients for the
+others, and card 1's page for `client_type_wrong`. The secret is never in details; the client ID is,
+as it is no secret.
+
+**`api_not_enabled`: the account exists, one switch is missing.** The sign-in worked, so the account is
+added as "Setup not finished" and the flow shows this before the Folder step, without a new number:
+
+- Circle `warningTint`, icon `triangle-alert`. Title **Switch on the Google Drive API**. Body: "You're
+  signed in as {email}. Google only waits for the switch in your project{ {project}}. Select Enable on
+  its page; it can take a few minutes until it works."
+- **Open Google's page**, **Check again**; the first is the primary button until it was used, then the
+  second. Caption with a small spinner: "Asya Drive also checks by itself." It does so every 20 seconds
+  while the page shows, and more seldom, as after any error of the service, when it doesn't.
+- When it works the Folder step opens. **Cancel setup** removes the account as §7.1 says; leaving or
+  closing keeps it, and **Continue setup** returns here.
+
+**When Google has said that the sign-in will end** (`will_end`), the Folder step has an info banner under
+the address: §18.6's sentence for a sign-in that ends. It holds nobody up.
+
+### 18.6 A Google account that needs something
+
+The states of §5.2 with these rows, for the account page, and in the dialog **Sign in to {account}**.
+With a folder every detail ends "Your files are safe." and **Open folder** comes first; without one the
+titles "Sign in to keep syncing" read "You're signed out". Circle and icon as the matching rows of §18.5;
+`log-in` for the first four.
+
+| Reason | Title | Detail | Buttons |
+| --- | --- | --- | --- |
+| `ended` (`sign_in_again`) | Sign in to keep syncing | Google ended the sign-in for {email}. That happens when the access is taken back, after a new password, or when it wasn't used for six months. | **Sign in** |
+| `expired`, `time_limit` | Sign in to keep syncing | You allowed the access for a limited time, and that is over. Sign in to allow it again. | **Sign in** |
+| `expired`, `testing_or_time_limit` | Sign in to keep syncing | The sign-in for {email} was good for 7 days. Either your project is in "Testing", or you allowed the access for a week. If it is the project, select Publish app on its Audience page first; the next sign-in then lasts. | Open Google's page, **Sign in** |
+| `expired`, `testing_or_taken_back` | Sign in to keep syncing | The sign-in for {email} ended after about a week. Either your project is in "Testing", where that always happens: select Publish app on its Audience page first. Or the access was taken back, by a new password for example. | Open Google's page, **Sign in** |
+| `account_mismatch`, `missing`, `permissions_not_granted`, `blocked_by_policy` | as §5.2, `permissions_not_granted` with §18.5's words | without Microsoft's approval wording | as §5.2 |
+| `client_secret_replaced_or_gone` | Google refuses your client | It worked before: its secret was replaced or switched off, or the client was deleted. If it is still in the Clients page, enter its new secret; otherwise make another client. | Open Google's page, **Change client…** |
+| `client_deleted` | This client was deleted | §18.5's sentence. | Open Google's page, **Change client…** |
+| other refusals of the client | §18.5's title | §18.5's sentence | §18.5's, with **Change client…** |
+| `api_not_enabled` (a state that waits, not signed out) | The Google Drive API is off | Google switched it off for your project{ {project}}, or it was never on. Switch it on, and syncing goes on by itself. | Open Google's page, **Check again** |
+
+- There is no built-in client at Google, so **Sign in with the built-in ID** never shows there.
+- **Signing in again** uses the saved client: no file is asked for. Google's page is given {email};
+  another account is refused with nothing stored (§2).
+- **A sign-in that will end** has an info banner from the start, which stays until it is another
+  sign-in: "This sign-in ends on {d MMM}. " and then for `time_limit` "You allowed the access until
+  then." or for `testing_or_time_limit` "Your project may be in "Testing": select Publish app on its
+  Audience page, then sign in once more." · **Open Google's page** (only for the second), **Sign in**. With two days left it
+  is a warning, still not a notification: that comes when it has ended (§11.1's row "Signed out"). In
+  §5.3's order it stands after "little space".
+- **A service this version doesn't work with** (`provider_not_offered`: Google is switched off, or an older
+  version was installed again), for an account of any service. Circle `warningTint`, icon
+  `cloud-exclamation-point`, title "This version of Asya Drive can't sync {service}", detail "The account,
+  its sign-in and your files are kept as they are, for a version of Asya Drive that can." Only **Open
+  folder**: checking, signing in or finishing the setup would give the same answer. At a sign-in the same
+  title without **Try again**; for a new account "Update Asya Drive, or add an account of another
+  service." In the Storage card: "This version of Asya Drive doesn't work with {service}."
+- `api_not_enabled` stands with `drive_not_found` in §5.6's order; sidebar "Needs attention".
+
+### 18.7 Settings › Accounts for Google
+
+- **Advanced → Google client**: the ID, middle-elided with the full one as tooltip, and **Change…**.
+  There is no "Built-in". The words **How to make one** open §18.3's three tasks read-only.
+- **Change…** (dialog, `dialogWidthWide`), title **Change the Google client of {account}**. Body: "Choose
+  the file of a client, or enter its ID and secret." **Choose file…**, then the two fields of §18.3, the
+  ID filled in, the secret empty with the focus. Caption, by what is in the ID field:
+  - the same ID: "Only the secret changes. You don't have to sign in again." Primary **Save**.
+  - another ID: "You'll sign in again with it, as {email}. Until that works, Asya Drive keeps using the
+    current client." Primary **Save and sign in**.
+- **Save** tests the new secret with Google at once ("Checking with Google…", both buttons busy). Good:
+  the dialog closes, toast "New secret saved", the account goes on. `client_secret_replaced_or_gone`:
+  "Google doesn't accept this secret. The old one is still saved." under the field. If the sign-in itself has
+  ended (`sign_in_again`, `sign_in_expired`) the secret is right and saved, and the dialog goes on to
+  the browser. Offline or waiting: "Asya Drive couldn't check it with Google, so nothing was changed.
+  {reason}" with **Save** again.
+- A tip in the help: "A client can have two secrets at once. Add the new one, save it here, then switch
+  the old one off."
+- **Sign out** says for Google, after §9.4's body: "Its client secret is deleted from this computer
+  too. To add the account again you need the client's file or a new secret. Asya Drive stays on
+  [Google's page of connected apps] until you remove it there; that also signs out your other
+  computers that use this client."
+- The entry in the password store is labelled "Asya Drive: Google Drive sign-in for {email}".
+
+### 18.8 What is different in a Google account
+
+**Proposed folder**: `~/Google Drive`, then " (2)" as §7.4. **Identity line**: "{email} · Google Drive";
+with two providers OneDrive's reads "{email} · OneDrive, personal account" or "…, work or school
+account". What Asya Drive reads of a Google account doesn't tell a personal one from an organisation's, so
+nothing is said of it.
+
+**What the user sees, and where.** Groups are §10.6's; **Open on Google Drive** (quiet, in a row) opens
+the item, or its folder where the name is the matter, at an address the background service builds from
+the checked id. It is no exception to "Asya Drive opens no file": it is a page in the browser.
+
+| What | Where | Words |
+| --- | --- | --- |
+| **Documents** (Docs, Sheets, Slides, Forms and others only Google opens) | Good to know, group `documents`, rows with **Open on Google Drive**; and once a news banner (§5.3) | {n} Google documents open in the browser. "They have no file to download, so this folder holds a link to each. You can move and rename a link. If you delete one, Asya Drive asks before the document goes to the trash on Google Drive." |
+| **A document whose link was deleted here** | To fix, `link_deleted`, until answered; one notification for all of them (M6) | {n} links to Google documents were deleted here. "The documents are still on Google Drive. Nothing of them is on this computer, so Asya Drive asks before it moves them to the trash there, where they stay for 30 days." Rows: **Bring back link** and **Move document to trash**; for all: **Bring back all links** (the default) and **Move all to trash…**, which asks once more with the number |
+| **A link whose document is in the trash** | To fix, `link_in_trash`, until the document is back or the link is deleted | {n} links open documents that are in the trash on Google Drive. "Google deletes them there for good after 30 days. Restore a document to keep it: that also restores its folder, with everything that went to the trash with it. If you don't need it any more, delete the link." Rows: **Restore document**; for all: **Restore all**; and **Open Google Drive's trash**. While the account only downloads there is no **Restore** button; the way is Google Drive's trash. When Google refuses (`not_restored`): "Google Drive didn't restore this document. Open its trash and restore it there.", without **Restore document** in that row |
+| **A copy of a link** | Good to know, `link_copy` | {n} links are copies. "They open the same document as the first link. Renaming, moving or deleting a copy changes nothing on Google Drive." When the document is gone: "The document this link opens is no longer on Google Drive." |
+| Encrypted files | Good to know, `encrypted` | {n} encrypted files open only in the browser. "Your organisation encrypts them, and only Google's website can open them. This folder holds a link to each." |
+| **An item in several folders** | Good to know, `several_folders` | {n} items are in several folders on Google Drive. "Each is shown in one folder here. An edit counts in all of them. To move or delete one, use Google Drive; if you do it here, Asya Drive puts it back." |
+| **Equal names in one folder** | To fix, `rename_there`; every one of them is listed, none is chosen | §10.6's title. Reason: "{n} items in this folder have this name. Linux allows only one. Rename them on Google Drive." For a document and a file: "The link to a document of the same name is called this too. Rename one of them." |
+| **Names Linux refuses** | To fix, `rename_there` | "The name has a /, which separates folders on Linux." · "The name is empty." · "Linux uses this name for folders." (`.`, `..`) · "The name has a character no file can have." (NUL) · "The name is too long for Linux.", each with "Rename it on Google Drive." |
+| **The trash for 30 days** | wherever a removal at Google is named | "the trash on Google Drive, where they stay for 30 days"; never "trash" alone, see §18.9 |
+| **A change overtaken in the same moment** | To fix, `overtaken`, until **Got it**; banner of §5.3 as the conflicts' | {n} files changed in two places at the same moment. "Your version from this computer is in place. The other one is in the file's version history on Google Drive, which usually keeps it for 30 days." Rows: **Open on Google Drive** |
+| The same, when Google's history can't say | Good to know, `maybe_overtaken`, until **Got it** | {n} files may have changed at the same moment. "Your version is in place. If something is missing in one, look at its version history on Google Drive." |
+| A new file went to the trash with its folder | To fix, `took_along`, until **Got it** | {n} files went to the trash with their folder. "Someone added them while the folder was being deleted. They are in the trash on Google Drive for 30 days; restore them there if you need them." Button **Open Google Drive's trash** |
+| The folder could be taken out again | activity only | "Kept: something new was in it" |
+| Something left My Drive but still exists | To fix, `left_drive`, button **Leave them here** | {n} files are no longer in your Google Drive. "Your copies stay here and no longer sync. Delete them if you don't need them." Rows: "It still exists on Google Drive, but not among your files there.", or for one Google doesn't show at all (`gone`): "It was deleted there for good, or you no longer have access to it." |
+| Files the owner doesn't let others download | Good to know, `not_offered` | {n} files can't be downloaded. "Their owners don't allow it. You can open them on Google Drive." |
+| Taken for malware or spam | To fix, `refused` (§10.6) | in the row, as §10.6 with "Google says it holds malware or spam" |
+| Downloaded by too many | Waiting, `try_later` | {n} files can't be downloaded now. "Google Drive doesn't give them at the moment, usually because too many people downloaded them lately. Asya Drive tries again {at {time} \| by itself}." |
+| Shortcuts | Good to know, `not_supported` | {n} shortcuts aren't synced. "Asya Drive doesn't follow shortcuts. What they point to isn't affected." |
+| A folder whose contents are hidden | Good to know, `hidden_contents` | {n} folders don't show what's in them. "You don't have access to their contents. Asya Drive leaves these folders alone." |
+| **Shared with me, shared drives** | under the tree of Choose folders only (§19.5) | never a group: there can be thousands, and nobody missed them |
+
+- **A document is counted as a file, not by size**: "0 bytes" would look like a loss.
+- **Editing a link's own text never changes the document, and nothing written there is lost**: what the user
+  wrote is kept beside it as a conflict copy and uploaded as an ordinary file, and Asya Drive makes the link
+  again (ARCHITECTURE §5). It is told as every conflict copy is.
+- A deleted link counts for the safety limits only when its document is to go to the trash. **Move all to
+  trash** is an answer already and doesn't stop at the limit a second time.
+- `overtaken` and `took_along` give one notification, as conflicts do: "{n} files changed in two
+  places at the same moment", "Both versions exist. One is in the version history on Google Drive." and
+  "{n} files went to the trash with their folder", "They can be restored on Google Drive for 30
+  days.", each with **Review** (M6).
+- Renames and moves that were overtaken by a later one say nothing: the later one is what both see.
+
+**The Storage card.** Google's figure counts more than Drive, so:
+
+| Case | What shows |
+| --- | --- |
+| always, under the bar (`caption`, `muted`) | "Google counts Drive, Gmail and Photos together. {drive} of it is in Drive." (the second sentence when known) |
+| almost full | Your Google storage is almost full: {free} left. |
+| full | Your Google storage is full. Free up space in Drive, Gmail or Photos, or get more from Google, to add files. |
+| over the limit | Your Google storage is {over} over its limit. (then as above) |
+| from almost full on, and 100 MB or more in Drive's trash | one more `caption`: "{trash} is in the trash on Google Drive. Emptying it there frees the space." |
+| no limit | Google doesn't report a storage limit for this account. |
+
+The banner of a full drive (§5.3): "Your Google storage is full, so {n} files wait to be uploaded. They're
+safe on this computer, and downloads go on. Free up space in Drive, Gmail or Photos (the trash on Google
+Drive counts too) or get more from Google." The space a download needs is Drive's own sum of files, never
+this figure.
+
+### 18.9 The provider's names in the texts
+
+**The rule.** A text about an account takes four words from its provider, in one place in the window's
+Rust side (`Service`) and one in the background service for notifications. A
+sentence with "OneDrive", "Microsoft" or "recycle bin" written into it is a mistake unless the list
+below has it. A provider the window doesn't know is "your cloud drive", "the service" and "its trash".
+
+In the window that place is `app/src/accounts/service.rs` (2026-12-29); the tests look for the three words
+in everything an account of another service shows, reads out and copies.
+
+| Word | OneDrive | Google Drive | Stands for |
+| --- | --- | --- | --- |
+| {service} | OneDrive | Google Drive | the files, the website, the account's drive: "Your {service} folder is missing", "Nothing was deleted on {service}" |
+| {company} | Microsoft | Google | who answers, waits, signs in: "Can't reach {company}", "{company} ended the sign-in", "Waiting for {company}" |
+| {bin} | the OneDrive recycle bin | the trash on Google Drive | where a deletion there ends |
+| {storage} | OneDrive | Google storage | "Your {storage} is almost full" |
+
+- "Your OneDrive" becomes "your {service}": "Listing what's in your Google Drive."
+- **"Trash" needs its place in a Google account**, as both sides have one: "the trash on this computer",
+  "the trash on Google Drive". In OneDrive accounts "trash" and "recycle bin" stay as they are.
+- Buttons: **Move to recycle bin** is **Move to trash on Google Drive**. The activity's "Moved to recycle
+  bin" is "Trashed on Google Drive".
+- The sidebar's second line stays without the provider (§15.11: it was cut); the accessible name of a row
+  says it, "{name}, {service}, {state}", and leaves it out when the name is just that.
+- The conflict page's "OneDrive version" is "{service} version".
+- **Texts for no account or several** (welcome, General and Sync in Settings, About, the desktop file, the
+  first notification of a kind) say "OneDrive or Google Drive" once where a name helps and "your drive" or
+  "the cloud" after that. Until a Google account can be added, they name OneDrive only. Settings › Sync: "…or your drive suddenly looks empty"; "on this computer and in
+  the cloud".
+- Codes and D-Bus names do not follow the rule; nobody reads them.
+
+**The exceptions: these stay as they are, and show only for a OneDrive account.**
+
+1. The sign-in's own things: "login.microsoftonline.com", Microsoft Entra and its settings, `AADSTS`
+   numbers, the administrator's request and its address, "Your organisation has to approve Asya Drive".
+2. "Personal, work or school account", and "personal account" and "work or school account" anywhere.
+3. The built-in client ID: Asya Drive has one at Microsoft only.
+4. "This account has no OneDrive yet" and "Your OneDrive was replaced" with its dialog. (Google's
+   counterpart, another root folder for the same account, takes the same page with {service}.)
+5. Names OneDrive forbids: the groups' and reasons' sentences on characters, reserved names, spaces,
+   capitals, 255 and 400 characters. Google takes such names, so a Google account never has them.
+6. Live Photos, OneNote notebooks, files OneDrive sends differently (`as_served`), "checked out".
+7. The limits: 250 GB a file at OneDrive; at Google 5 TB, "Google Drive takes files up to 5 TB."
+8. How long things are kept: "up to 30 days" and an organisation's own time at OneDrive; "30 days" at
+   Google.
+
+And these only for Google: §18.3 to §18.8.
+
+### 18.10 Names and logos of Google and Microsoft
+
+Checked at the companies' own pages on 2026-12-29: [Google Drive
+branding](https://developers.google.com/workspace/drive/api/guides/branding), [Google
+sign-in branding](https://developers.google.com/identity/branding-guidelines), [Microsoft's trademark
+guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks) and [Google's rules for an
+app's name](https://support.google.com/cloud/answer/15544987).
+
+- **Names in plain text, whole and unchanged**: "Google Drive" ("Always refer to Google Drive in full name")
+  and "OneDrive", never "GDrive", "Drive" alone, or a name joined to ours. They say which service is meant
+  and are no part of the app's name, icon or title. The guide suggests "Asya Drive" as the name of the
+  user's own project.
+- **No logo, no product icon, no brand colour.** Microsoft forbids its logos and icons without a licence.
+  Google would allow the Drive logo on a button or beside a file, but one service with a logo and one
+  without looks like a mistake, so neither has one.
+- **No "Sign in with Google" button.** Google's page has rules for that button and does not say whether an
+  app that asks only for access to Drive needs it. Our button reads **Sign in with browser** for both.
+- **The line in About**, and in the store listings, since both companies ask for one: "Google Drive is a
+  trademark of Google LLC. Microsoft and OneDrive are trademarks of the Microsoft group of companies. Asya
+  Drive is not made or endorsed by either." The words follow their examples and are ours.
+- **Microsoft allows its names only in the description** of an app ("truthfully state whether your app is
+  compatible"), and lists the screenshots among what must be free of its brand assets. So the store's
+  screenshots show the word OneDrive no more than the interface needs.
+
+### 18.11 What the interface needs from the background service
+
+Names are indicative. Today `BeginSignIn` takes a provider and one client ID, and no secret.
+
+| Kind | Name | Caller | Carries |
+| --- | --- | --- | --- |
+| property | `Providers` | any | two entries |
+| method | `ReadClientFile(fd)` | own | reads the file (at most 64 KiB, regular) and keeps a **draft** bound to the connection: `{draft?, client_id?, project?, problem?: not_desktop\|other_file\|no_secret\|not_a_client\|unreadable, details?}` |
+| method | `CheckClient(client_id, secret_fd)` | own | the same for typed values, the secret through a pipe or memfd: `{draft?, id_problem?, secret_problem?}` with the values of `InvalidClientId` and `InvalidClientSecret`; an empty secret checks the ID alone |
+| method | `UseClientOf(account)` | own | a draft from a saved client; the secret is not given out |
+| method | `DropClient(draft)` | own | when the flow is left; also when the connection ends |
+| method | `BeginSignInWithClient(provider, draft)` | own | a sign-in id |
+| method | `SetClient(account, draft)` | own | the same ID: tested, then saved; another: a sign-in id. The old one stays until the new one works. Ends with `saved` or an error of §18.5 to §18.7 |
+| method | `GooglePage(account?, draft?, page: new_client\|enable_api\|clients\|audience\|branding\|data_access\|new_project)` | own | the fixed address, with the project where Google takes it; the window opens it |
+| signal | `SignInProgress`'s errors | own | the codes of §18.5; `GOOGLES_PAGE` as a constant of `crates/ipc`, so the window has no copy of its own |
+| state | `api_not_enabled` | any | an account without its root folder yet; checked every 20 seconds while `ReportView` says the page shows |
+| values | `reason: expired` with `expiry`, `client_refused` with `client_problem`; `sign_in_ends` with its `expiry`; the project's name in `AccountProblem` | any; the last own | §18.6 |
+| values | `AccountStorage`: `used_in_drive`, `used_in_trash` | any | §18.8 |
+| groups | `documents`, `link_deleted`, `link_in_trash`, `link_copy`, `encrypted`, `several_folders`, `overtaken`, `maybe_overtaken`, `took_along`, `left_drive`, `not_offered`, `hidden_contents`; the reasons `slash`, `empty`, `dots`, `nul`, `too_long`, `same_name` with its count; `news` for `documents`; dismissing for those with **Got it** | any, own | §18.8 |
+| method | `WebPage(account, item)` | own | the address built from the checked id, Google Drive's trash without one; the window opens it |
+| method | `DismissNotices(account, group, until)` | own | §10.5 |
+| method | `AnswerDeletedLinks(account, items, bring_back\|trash)` | own | for one, some or all, at most 10,000 at a time; for how many it was taken |
+| method | `RestoreDocuments(account, items)` | own | the same, out of Google Drive's trash |
+| rule | the engine puts back what was moved or deleted here of an item in several folders, asks before it trashes a document whose link was deleted (`link_deleted`, with an answer for one, some or all), restores a document from Google's trash when asked (`link_in_trash`, for one, some or all), renames and moves it with its link, and makes an edited link again | | §18.8 |
+
+A daemon that gives the account's kind as unknown for Google is right.
+
+### 18.12 Decided while building the window's side (2026-12-29)
+
+- **The choice exists only where there is one.** Until the background service offers two services,
+  nothing names a second: no page of two rows, no step number, no **Back**, one name in the welcome text
+  and no line about trademarks. A service this window is too old for has a row that says so and can't be
+  chosen.
+- **Back keeps the client.** From the page of the three tasks **Back** and Esc lead to the choice of the
+  service; the client is there again on return and is dropped only when the flow is left.
+- **The steps are numbered as many as there are.** Three, as the folders are chosen in the
+  setup (§19.6).
+- **Where the client's secret is.** In the chosen file, which the window opens and doesn't read; or in the
+  field, until the field is emptied or leaves the screen. What the window makes of the field's text is a
+  file in memory without a name, handed to the background service as a descriptor, and closed when the
+  call has ended. No property, view, log, error or argument on the bus has it.
+- **The field stays a password field when Show is used.** The text is drawn in a line under it, which a
+  screen reader is not told of. So nothing of it can be copied. Once the field is empty, undo doesn't
+  bring the secret back.
+- **A secret in the wrong field goes nowhere.** Only what is an ID from its start to its end counts as one;
+  quotation marks around it are left out. Everything else in the ID's field is not sent and not kept, and
+  it is taken out of the field at once: it may be a secret of an older form, alone or beside the ID. The
+  line under the field says what was wrong. The one text that stays is the start of an ID, for somebody who
+  types it. A whole file pasted into either field empties both.
+- **A client the background service has lost empties the fields** too, so Enter doesn't ask for a secret
+  that seems to be there.
+- **A single service this window doesn't know** shows the page of the choice, whose row says why nothing can
+  be added; the welcome page names it as the background service does.
+- **An empty field speaks up when the sign-in is wanted**, also when that was while the other text was
+  still being checked. Enter waits for the check and then goes on by itself.
+- **Another file that can't be used changes nothing** about the client before it; typing in the fields does
+  away with one that was typed, not with one that came from a file.
+- **The background service forgets clients when it restarts.** The page then says "Asya Drive doesn't have
+  this client any more. Choose its file again, or enter it again."
+- **What Google's page says** shows the page of §18.5 without details and without **Report a problem**, and
+  with **Back to waiting**: the primary button where **Try again** was, otherwise a third one.
+- **Only these of Google's addresses are opened**: the sign-in page, the pages of `GooglePage` (the one of
+  connected apps too), a file or folder on Google Drive, and its trash (`WebPage`), each checked for its host
+  and its path.
+- **A button for all documents means those that are there now** (§18.8). The window reads the whole group, then
+  asks for it. One that joins later is asked about by itself. Meanwhile the buttons of that group are busy.
+- **Move all to trash…** asks "Move {n} documents to the trash on Google Drive?", "They stay there for 30 days.
+  After that Google deletes them for good.", with the focus on **Cancel**. Whoever left the page before the
+  number was known isn't asked. **Move document to trash** for one asks nothing: the document can be restored for
+  30 days.
+- **What was taken is said**, with the number the background service gives: "{n} links come back with the next
+  sync.", "{n} documents go to the trash on Google Drive with the next sync.", "Asya Drive asks Google Drive to
+  restore {n} documents with the next sync." For none: "Nothing was changed: these documents don't wait for an
+  answer any more."
+- **While changes only come from Google Drive** no button changes anything there: links can be brought back, and
+  nothing goes to the trash or is restored.
+- **Several buttons of a row stand under its text**, one stands beside it where there is room. They are stops for
+  Tab in the current row only, as every row's.
+- **Google's client ID in Settings** is cut in the middle, with the whole as a tooltip: its start and its
+  end tell which it is.
+- **The box for a new secret stays while Google is asked.** Refused, its line says so under the field. When
+  the secret was right and only the sign-in had ended, a toast says "New secret saved" and the dialog
+  becomes **Sign in to {account}**: what is left, and what **Try again** repeats, needs no client.
+
+### 18.13 To be seen on a real account
+
+- Everything Google's pages show: the buttons' names, where the project stands, whether the enable page
+  keeps or takes the project, how a refusal looks and whether its code is readable, the warning's own words,
+  whether a box for Drive appears when it is the only access asked for.
+- Whether Data Access is needed (task 4 of the longer way). If not, it leaves.
+- **The form of the downloaded file.** What §18.3 reads (a group `installed` or `web` with `client_id`,
+  `client_secret`, `project_id`) is known from use, not from a page that was read. The first real one,
+  with its values replaced, becomes a fixture. If the form is another the fields by hand still work.
+- **That a link file opens the document in the browser.** It is a small `.html` page (ARCHITECTURE §5), since
+  GNOME Files has no handling of its own for `.desktop` links. To be tried from GNOME Files and Dolphin,
+  with Firefox and a Chromium browser.
+- The Folder step, the three cards and the longer dialog at 640×480 with text at 1.5; the whole way with
+  the keyboard alone and once with Orca, by someone who has not read this section.
+
+## 19. Selective sync, completed (2026-12-29)
+
+§8 has the page, §7.5 the step in the setup, §17.3 the milestone. They were checked against
+`crates/ipc`: what they say of `ListRemoteFolders`, `FolderTreeSummary`, `Selection` and `SetSelection` is
+what is there. This section adds what they left open, and holds where they differ.
+
+### 19.1 Decisions
+
+- **A new Apply replaces the one still in its 8 seconds** (§19.4): each carries the whole choice, so
+  nothing of the first is lost, and nothing has to be applied early.
+- **Closing the window inside the 8 seconds applies the choice** (§19.4): the user pressed **Apply**,
+  everything removed is in the trash and in the cloud, and a choice that vanishes with the window looks
+  broken. A crash, a stopped service and a sign-out still cancel.
+- **Unchecking is never stopped by the safety limits**: it is the user's own choice, already shown with its
+  numbers (ARCHITECTURE §6).
+- **New folders sync, and the page says so** (§19.5): the one surprise of storing what is left out.
+- **What can't come down stands in the tree with its reason** (§19.5), as notebooks do: it would look
+  forgotten otherwise.
+- **No search field**: typing jumps within the open folders (§8.6). A search over the whole drive would need
+  a list of its own, and is not needed for a choice made mostly at the top.
+- **A size is always the whole folder's**, also for a partly checked one: the summary has what comes.
+
+### 19.2 The boxes
+
+The window keeps the excluded folders as the user has them now (`Selection` and the clicks since), and the
+parents of every folder it has shown.
+
+| Box | When |
+| --- | --- |
+| Unchecked | the folder or one above it is excluded |
+| Partly | neither is, and an excluded folder is known below it: by the window's own parents, or `partly` from the background service for what was never opened |
+| Checked | otherwise |
+
+- **Unchecking** adds the folder and takes out every one below it. For those the window doesn't know where
+  they are, `ApplySelection` drops an excluded folder that is below another one; so does `Selection`'s next
+  answer.
+- **Checking** a folder under no excluded one, or a partly checked one, takes out all below it. Those never
+  shown are not known to the window: it sends the folder in `include` (§19.7), and the background service
+  takes them out.
+- **Checking inside an excluded folder** takes the excluded one out and puts in the other subfolders on the
+  way down (§8.2). All of them have to be known, so while a folder on the way is still loading, the box is
+  busy and the change happens when it is there. If loading fails, nothing changes: "Couldn't load all the
+  folders this needs, so nothing was changed. Try again."
+- `partly` is about what is stored; once the user clicked that folder or one above it, the clicks count.
+- The list keeps to 10,000 (§8.2). It is checked before a click takes effect.
+- "Files outside folders": the check box is fixed and its row says why as tooltip and description, "Files
+  that aren't in a folder always sync."
+
+### 19.3 Large and slow trees
+
+- An opened folder is asked for in pages of 500. Up to 5,000 it is shown when it is whole, sorted without
+  regard to capitals; what takes longer than 300 ms shows "Loading…", with a count from 1,000 on
+  ("Loading… 2,500 folders").
+- At most four such calls run at a time, those the user opened last first. Closing a folder drops what is
+  still to be asked for it. Asterisk opens at most the first 50 of the siblings.
+- Only the rows in sight exist as items. A folder that was closed keeps its contents until `revision`
+  moves.
+- **When the tree changes** the open folders are read again, at most every 2 seconds, and replaced in one
+  go: the row with the focus keeps its place on the screen (by its id), and choices stay. If it is gone, the
+  focus goes to the next row, then the previous, then its parent.
+- No answer within 10 seconds is §8.5's row with **Try again**; the rest of the tree stays usable.
+- **A narrow tree** (2026-12-29): under a width of `flowWidth` (scaled) the caption of a row stands under
+  its name, since beside it there is no room for both, and the indent per level shrinks until the names
+  have `treeNameLeast`. A row is never wider than the card.
+- Folders deeper than fits: beyond 8 levels the indent stops growing, and the tooltip has the whole path. So
+  the name never gets narrower than about a third of the row at 640×480.
+
+### 19.4 Applying, and the 8 seconds
+
+1. **Apply** sends the whole choice with `undoGrace` and goes back to the account page. Apply has no
+   confirmation, however much is removed: the summary said it, and Undo is there.
+2. The toast: "Removing {n} folders from this computer · Undo"; with additions as well, "Removing {n} folders
+   and downloading {size} · Undo". Only additions: as §8.5, at once and without Undo. Nothing is moved,
+   removed or stopped before the time is over; the additions of a mixed choice wait too.
+3. **Undo** takes back the whole choice: toast "Nothing was changed." without an action. Reopening the page
+   shows the choice of before.
+4. **Opening the page within the time** shows the waiting choice, and the toast stays above the bar. Another
+   Apply replaces it, with a new toast and new 8 seconds; Undo then returns to what is stored, not to the
+   first Apply. Back leaves the first one running.
+5. **Another toast** with Undo applies this change, as everywhere (§4.5).
+6. **The window closes properly**: it commits the change before it leaves, waiting for the answer as it does
+   for a name (§15.11). When the connection just ends, the service stops or the account signs out, the
+   change is cancelled, and the next page has the old choice.
+7. If the change can't be kept (`failed`), the toast says "Your folder choice couldn't be saved. Nothing was
+   removed." with **Choose folders** as its action.
+
+After that there is no Undo, and none is needed: checking the folder again downloads it, or the trash has it.
+
+**What happens to a folder that is unchecked while it holds something not uploaded yet.** The summary
+says it before (§8.4). Then, in this order:
+
+| What is in the folder | What happens |
+| --- | --- |
+| Files as they are on the service | to the trash on this computer |
+| New files, and changes waiting to be uploaded | uploaded first, then to the trash. New changes made meanwhile too |
+| The same in an account that only downloads (2026-12-29) | nothing is uploaded: they stay where they are and no longer sync. The summary says so (`two_way` of the preview) |
+| A file being used by a program | it waits until it is closed (§10.6, `in_use`), then as above |
+| A conflict nobody has reviewed | both copies are uploaded, and it leaves the list of conflicts with a row in the activity |
+| Uploads that can't be made now: offline, signed out, paused, storage full | the whole folder waits. Folder card: "{n} folders are waiting to be removed from this computer." and why, when one reason holds: "…until you're back online.", "…until you resume.", "…until there is space on {service}." |
+| Files that will never have a copy there: ignored files, names it doesn't take, refused ones | they stay with the folders they are in, under "Files that can't sync" (`only_here`) |
+| Links | they stay as well, among what is good to know (`links`): there is nothing to fix about them |
+| The trash can't be used | everything waits (the banner of §5.3) |
+
+- While uploads work, one file that waits holds back only the folders it is in, not the other files: what is
+  safely on the service goes first, from the bottom up.
+- **Checking a waiting folder again** ends the wait. Only what already went is downloaded.
+- While it waits the folder stays usable, and its row in the tree has the `caption` "Waiting to be removed",
+  which is also part of the row's description.
+- The activity has one row per folder that went: "Removed from this computer (in the trash)"; one that stayed
+  in part: "Partly removed; {n} files stayed", which opens their group.
+- **Apply is disabled** with one line above the bar while the folder itself has a problem ("Your folder has
+  to be there before folders can be removed from it.") or a safety stop is open ("Answer the question about
+  deleted files first." · **Review**). Paused, offline and signed out don't disable it.
+
+### 19.5 New folders, and folders that can't come down
+
+- The page's body gains a sentence: "New folders sync by themselves, unless they are in an unchecked one."
+- An excluded folder that is renamed or moved on the service stays excluded. A folder moved **into** an
+  excluded one leaves this computer as if it had been unchecked, without the toast, since it was done
+  elsewhere; one moved out of it comes.
+- A folder made here with the name of an unchecked one isn't uploaded (`like_unsynced`).
+- When a new folder doesn't fit on the disk, "Not enough disk space" shows with **Choose folders…**.
+
+**Rows without a check box** (§8.1's shared folders and notebooks), and what they say after the name:
+
+| What | Caption |
+| --- | --- |
+| A name Linux refuses | The name has a / · rename it on {service}; or "is too long", "can't be used on Linux" |
+| The same name as its neighbour | Same name as another item · rename one on {service} |
+| A folder whose contents are hidden (Google, `hidden`) | You don't have access to what's in it |
+| A file its owner doesn't let others download (Google, `not_offered`) | in "Files that can't sync" only, as the tree has no files: "Its owner doesn't allow downloading it. You can open it on Google Drive." |
+| A shortcut to a folder (Google) | Shortcut · Asya Drive doesn't sync these |
+| Too many levels down | Too deep for this computer · move it higher up on {service} |
+
+Space says the caption to a screen reader again and changes nothing. In a folder with such rows a parent's
+box counts only the others. Such a folder may be excluded already (its name was changed later): then it has
+its box, so the choice can be seen, and the caption.
+
+For a Google account the caption under the tree reads: "Only My Drive is here. "Shared with me" and shared
+drives don't sync." The unlisted rest is in "Files that can't sync".
+
+### 19.6 The same choice in the setup
+
+- §7.5's page is this tree, with an empty choice of its own that nothing stores before **Start syncing**:
+  the window sends it with `FinishSetup`. **Back** and **Changed** keep it; closing the window loses it, and
+  **Continue setup** starts with everything checked.
+- **No Undo and no 8 seconds**: nothing is on this computer yet to remove.
+- The first line is "Downloads {size} · {free} free on this disk". **When it doesn't fit**, Start syncing is
+  disabled with §8.4's error, for a folder that is new or empty. For one that holds files it is a warning and
+  Start syncing works, as §7.4 has it: how much is there already isn't known.
+- An unchecked folder that is in the chosen folder already: one line, "{n} of the unchecked folders are in
+  this folder already. They stay as they are and aren't uploaded." The background service counts them; without
+  the count the line is left out.
+- **Setting up again** (§5.6): the folders that aren't on this computer start unchecked, with §5.6's line
+  and under the conditions named there. How that goes is in §19.8.
+- On a Google account that waits for the Google Drive API this step can't be reached (§18.5).
+
+**Keyboard and screen reader**, beyond §8.6 and §8.7:
+
+- Space toggles a partly checked folder to checked, then to unchecked. After a toggle the reader says the new
+  state at once ("Photos, not checked") and the summary once it has stood still for 500 ms, not at every
+  click.
+- A row's description also has "in {parent}" from the second level on and its place, "3 of 14": Qt Quick has
+  no property for a level. "Loading…" and error rows are rows of the tree and can be reached; Enter on
+  "Couldn't load this folder" tries again.
+- Ctrl+Enter does nothing while Apply is disabled; the reader hears why (the line above the bar).
+- When the page opens the focus is on the first folder, not on the fixed first row; Up reaches that one.
+- After Apply the focus is on the account page's first control, and F6 reaches the toast.
+- With high contrast the dash and the check mark keep their fill, and rows without a box are told apart by
+  icon and caption, not by their dimmed text alone. `muted` on `surface` passes AA (§3.1).
+
+### 19.7 What it needs from the background service
+
+| Kind | Name | Caller | Carries |
+| --- | --- | --- | --- |
+| key | `subfolders[].partly` | own | as §8.8: an excluded folder is somewhere below it |
+| key | `subfolders[].leaving` | own | it is unchecked and waits to be removed |
+| method | `ListRemoteOthers` (planned as the key `others` of `ListRemoteFolders`; a method, as it has its own paging) | own | §8.8's, with the kinds `name` (and which: `slash`, `too_long`, `other`), `same_name`, `hidden_contents`, `shortcut`, `too_deep` |
+| method | `PreviewSelection(account, excluded, include, check_token)` | own | §8.8's, for an account without a folder too, with the check token of the one chosen; `space` (`fits`, `tight`, `too_small`) in place of `fits` and `tight`; `unuploaded` and `local_only` are absent when the folders could not be looked through in time; `two_way`, without which nothing is uploaded first; an `id` for what was shown; `present_unchecked` for §19.6 |
+| method | `ApplySelection(account, excluded, include, grace)` | own | the whole choice; `include`: folders below which nothing stays excluded. It replaces a waiting one of the same account and connection. The errors `UnknownFolder`, `Busy`. The answer is a record: `result` is `applied`, `waiting` (with `change`), or why not now: `folder_problem`, `safety_stop`, `setting_up`, `drive_replaced` |
+| method | `FinishSetup` | own | takes `excluded` today; no change |
+| method | `PendingSelection(account)` | own | the waiting choice, for the page opened within the 8 seconds |
+| members | `HoldPendingChange`, `ReleasePendingChange`, `CommitPendingChange`, `CancelPendingChange`, `PendingChangeFinished` | own | §4.5; in `crates/ipc` since 2026-12-29 |
+| values | `AccountStatus`: `folders_leaving` and `leaving_waits_for: offline\|paused\|quota\|signed_out\|trash` | any | the Folder card's line |
+| groups | `only_here`, `like_unsynced`; the activity's `removed_here` with the number of files that stayed | any, own | §10.6, §19.4 |
+
+`SetSelection` stores a choice at once, with no time for Undo, so the window doesn't call it: it uses
+`FinishSetup` in the setup and `ApplySelection` after it.
+
+### 19.8 Decided while building the window's side (2026-12-29)
+
+- **What the choice does is asked 300 ms after the last click**, and only the newest question's answer
+  counts, an error too. A background service that is busy is asked again every second. Until the answer
+  the line says "Working out the sizes…", and **Apply** can be pressed.
+- **A folder that is newly left out always gets the 8 seconds**, whatever the answer about the choice said:
+  its files may have come since. When that answer named no folder that goes, or there was none, the toast
+  says "Your folder choice takes effect in a moment" with **Undo**.
+- **A folder of which only a part is read keeps its dash** while something in the rest may be left out.
+  Checking it waits for the rest, as a box inside an unchecked folder does. **Clear** waits for the whole top
+  level too, with "Loading all your folders to clear them…" over the tree.
+- **Start syncing waits until the folders were seen.** When they can't be loaded it works all the same, and
+  the line over the bar says what that does: "If you start syncing now, everything in your OneDrive is
+  downloaded. You can choose folders later." **Try again** stands in the tree's place. When some folders are
+  left out because they aren't on this computer, the line says so.
+- **A folder that is slow is the row's matter**: the row offers **Try again** after 10 seconds, long before
+  the window says that the background service doesn't answer.
+- **Names first, sizes when they are known.** A size nobody knows yet is "…", for a screen reader "size not
+  known yet", never "0 bytes". `FolderTreeChanged` has the open folders read again when the tree's number is
+  another or a size is missing. A signal that comes while a folder is being read makes another reading after
+  it, since the answer may be of before; several close together make one.
+- **Apply that can't say yet how a folder stands** (`Busy`): "Asya Drive is still finding out how these
+  folders stand, so nothing was changed. Try again in a moment." with **Try again**. The choice stays.
+- **A folder of the choice that is gone from the drive** leaves the choice, and the line says so before
+  anything is applied.
+- **A choice made elsewhere meanwhile** (the command line, a second window) shows at once to somebody who
+  chose nothing here. Otherwise the choice here stays, with "The folders were changed somewhere else." and
+  **Show them**.
+- **Leaving the page with a choice that isn't applied asks**: "Discard your folder changes?" with **Keep
+  editing** and **Discard**. So does anything else that leads away from it, a notification too. In the setup
+  nothing asks: the way back keeps the choice.
+- **The toast with Undo goes when the background service says how the change ended**, not by a clock of its
+  own. While the pointer or the focus is on it the change is held. When **Undo** comes too late the toast
+  says so. When nothing is heard within the longest hold and 10 seconds, it leaves and the page is read again.
+- **A background service that goes away with a choice on its way or waiting**: "Asya Drive can't tell whether
+  your folder choice was saved." with **Choose folders**. One not applied yet stays on the page.
+- **Quit Asya Drive** makes a waiting choice first, as closing the window does.
+- **Applying a choice for another account** makes the one that waits: there is one toast.
+- **The page scrolls as one** when the tree has less than `treeMinRows` rows of room; the bar and the line
+  about what stands in the way stay in sight.
+- **Setting up again starts with the folders that aren't there unchecked** (`absent_folders`). The background
+  service gives each with the ids of the folders above it, so those show the dash at once, before anything
+  below them is read, and checking one brings back all that is missing in it.
+  - While they can't be told, the folder is looked at again after `Changed` and with `FolderTreeChanged`.
+  - What the user clicked is never overwritten. When the answer comes later than a click, a line says "Some of
+    the checked folders aren't on this computer and would be downloaded." with **Uncheck them**, which
+    unchecks those beside what the user left out.
+  - With `absent_more`: "Asya Drive couldn't find all the folders that aren't on this computer. Those that are
+    still checked are downloaded."
+  - Another folder chosen on the step before has its own folders missing, or none. What only the first one did
+    not have is checked again, unless the user turned it.
+- **Files that stay behind in a folder** are in the activity's row with their number. It opens the page "Files
+  that can't sync" with their group open and the focus on it: `stays_here`, `only_here` or `not_compared`, the
+  first there is. When there is none any more, it shows the folder in the file manager.
+- **An account's card in Settings has Choose folders…** too, under its path.
+- **A screen reader's own cursor holds no toast**: only the keyboard focus or the pointer does, as Qt says
+  nothing of the cursor. Ctrl+Z works from anywhere on the page.

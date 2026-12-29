@@ -7,10 +7,13 @@ fix it in the same change.
 
 1. **Never lose a file.** A sync client that deletes the wrong thing is worse than none. Every rule
    below gives way to this one.
-2. **Linux, and only Linux** (the owner's decision, 2026-12-15). Windows and macOS have their
-   providers' own clients; Linux has no official client. Asya Drive is built for Linux alone, and
-   for all of it: any distribution, any desktop (GNOME, KDE Plasma, Xfce, Cinnamon, tiling window
-   managers) and sessions without a desktop (§8, "Secrets", says what those need).
+2. **Linux, Windows and macOS** (the owner's decision, 2026-12-29; until then Linux only). The first
+   release has all three. Linux, which has no official client, is built first and for all of it: any
+   distribution, any desktop (GNOME, KDE Plasma, Xfce, Cinnamon, tiling window managers) and sessions
+   without a desktop (§8, "Secrets", says what those need). Where this file speaks of Linux's own means
+   (D-Bus, the Secret Service, inotify, portals), that is how it is done on Linux; what takes their place
+   on Windows and macOS is decided part by part and written down here before it is built (ROADMAP,
+   "Windows and macOS").
 3. **The same product on every desktop.** The app draws its own controls; nothing depends on KDE,
    GNOME or any desktop's style. Only freedesktop standards and portals are used.
 4. **Native, light and quiet.** It runs in the background all day: low memory, no CPU at rest,
@@ -36,10 +39,10 @@ and the CLI never touch the state database or a provider: everything goes throug
 Cargo.toml                 workspace
 crates/
   drive-model/             plain types: Account, Item (file/folder), ItemId, Revision, Hash… (no I/O)
-  auth/                    provider-neutral sign-in pieces, when Google Drive needs them (phase 2; §5, "The sign-in code")
+  auth/                    what every provider's sign-in shares: PKCE, the loopback listener, device codes, token requests, the session, the HTTPS client (§5, "The sign-in code")
   remote/                  the Remote trait every provider implements (§5)
-  onedrive/                Microsoft Graph drive client and Microsoft sign-in (code + PKCE, loopback redirect, device code, refresh)
-  gdrive/                  Google Drive API v3 client (phase 2)
+  onedrive/                Microsoft Graph drive client, and what is Microsoft's of the sign-in (addresses, tenants, `AADSTS` codes, identity, SharePoint's token)
+  gdrive/                  Google Drive API v3 client (G1 to G3)
   local/                   the only code that touches the user's files: checking a sync root, scanning, hashing, writing, moving, trashing (§6)
   watch/                   inotify over a whole sync folder: tells the engine where to look again, never what happened (§6)
   state/                   SQLite, one file per account: the remote tree and its delta link, selective-sync exclusions, sync roots and the base (§6)
@@ -347,7 +350,7 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     name people and tenants; `AccountChanged` is sent when the answer changes.
   - `ListAccounts` fails with `Failed` like every other call when the core could not start: an
     empty list would say "no accounts".
-  - Not built yet: `Quitting` (with `Quit`, M6) and the Flatpak handshake (`Hello`, `Prove`).
+  - Not built yet: the Flatpak handshake (`Hello`, `Prove`).
 - **The folder tree on the interface** (M2, decided 2026-12-22). Signatures in the member table of
   `crates/ipc/src/lib.rs`, records in `types.rs`; still `Daemon1`.
 
@@ -375,8 +378,8 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     client to ask again; the status comes from memory and always answers. After a change of the
     selection while the tree is not settled, which can last hours (offline, the feed's rest),
     `FolderTreeSummary` leaves out what is kept until it can be worked out again.
-  - `SetSelection` only stores the choice. It has no grace and no pending change yet: nothing is
-    synced, so nothing can be removed by it. M5 adds both before any folder follows it (§6).
+  - `SetSelection` only stores the choice, at once and with no question: it is for an account without a
+    folder. Once there is one, folders are chosen with `ApplySelection` ("Choosing folders" below).
 - **The folder tree in M2** (`crates/core`: `tree`, `feed`, `folders`, `databases`; 2026-12-22).
   - **One loop per account** opens the account's state database at once, so the tree can be read
     offline and signed out, and asks Microsoft only through a session whose identity check passed.
@@ -407,7 +410,11 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     tree and excluded folders are removed from the database once that file is written: a daemon
     that starts with the old drive again still needs them. A drive with a folder stays.
   - **Totals** come from the store's outline, worked out in the background once per revision and
-    kept. While a listing is under way the sums would be of a mixture, so the last ones are shown,
+    kept. `ListRemoteFolders` waits 0.3 s for them at the most (2026-12-29): in a very large drive, or on
+    a slow disk, it answers with the names and without `contents`, and `FolderTreeChanged` follows when the
+    sums are there: one signal, however many folders were opened meanwhile. It can overtake the answer, so
+    one that comes during the call means: ask again after the answer. When the sums cannot be worked out
+    there is none, and the sizes stay unknown until somebody asks again. `FolderTreeSummary` waits for them. While a listing is under way the sums would be of a mixture, so the last ones are shown,
     and none before the first listing is whole or after a start in the middle of a change
     (`contents` is left out). They are Asya Drive's own
     sums of the files it lists, not the folder sizes the provider states.
@@ -418,10 +425,234 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     after damage is shown as `database` and tried again with the doubling wait.
   - **Removing an account** writes the database's deletion into the account file in the same write
     that removes the record; the file is deleted after the loop has let go of it, and again at the
-    next start if the daemon stopped in between. Only databases queued like this are deleted: one
-    without an account is left where it is, as the account file may have been set aside. A sign-out
+    next start if the daemon stopped in between. A database or
+    journal that belongs to no account and is not queued stays, as the account file may have been set
+    aside, be lost, or be an older one from a backup, and the right one be put back. It is deleted when no file
+    set aside is kept any more, nothing of it was written for 30 days, and it was found without an account
+    on a first day and on 30 different days after that (2026-12-29; looked at at the start and once a day;
+    the days are in `unknown-databases.json` beside the account file). The days are counted by looks: a clock that
+    jumps ahead is one more, and a month in a drawer none. They begin again when the account was known in
+    between, while a file set aside is kept, and when the note cannot be read. What is in use, or has its name and
+    proves not to be Asya Drive's, stays with its journals. A sign-out
     that is refused takes its mark out of the account file again, and tries until that is written:
     the next start would otherwise finish it.
+- **The interface in M3** (syncing, decided 2026-12-22, built 2026-12-29, both ways since the same day). Signatures in the
+  member table of `crates/ipc/src/lib.rs`, records in `types/syncing.rs`; still `Daemon1`.
+
+  | Member | Callers | What |
+  | --- | --- | --- |
+  | `ProposedSyncRoot(account)` | own | a free path for a folder, such as `/home/ada/OneDrive` |
+  | `CheckSyncRoot(account, path)` | own | whether a folder can be used, what it holds, the space, and a check token; in a setup that has to be finished again also the drive's folders that are not in it, each with the ids of the folders above it (`absent_folders`) |
+  | `FinishSetup(account, check_token, excluded)` | own | makes the checked folder the account's and starts syncing both ways; also after its record was lost |
+  | `SyncBothWays(account)` | own | the user agreed that changes here reach the drive, for an account that only downloaded |
+  | `LocateSyncRoot(account, path)`, `UseSyncRoot(account, check_token)` | own | finds a moved folder again, or takes another in its place |
+  | `DownloadAgain(account)`, `ContinueWithFolder(account, files, more)` | own | a new folder at the old path; go on with one that lost its marker and holds the number of files the user was told |
+  | `PrepareAdoptDrive(account)`, `AdoptReplacedDrive(account, drive_token)` | own | sync the folder with the drive that replaced the old one |
+  | `AdoptDriveInFolder(account, check_token)` | own | the same in another checked folder, when the account's is not where it was |
+  | `SyncRootStatus(account)`, `SyncProgress(account)`, `Activity(account, before, limit)` | any | disk and trash; what is on its way; what was done |
+  | `SyncIssues(account)`, `RetrySyncIssues(account, group)` | any | counts of what does not sync, by group, and whether that is known; try it again (`NotSyncing` while nothing syncs the account) |
+  | `SyncIssueItems(account, group, section, after_id, limit)`, `DismissSyncIssues(account, group)` | own | the files of a group; its news were seen |
+  | `DismissTrashNotices(account, until)` | own | the user has read of the files changed as they went to the trash |
+  | `DismissNotices(account, group, until)` | own | the same for any group that is only news |
+  | `AnswerDeletedLinks(account, items, answer)` | own | `bring_back` or `trash` for these documents, whose links were deleted here; for how many it was taken: 0 when none of them waits, `NotSyncing` when nobody could take it |
+  | `RestoreDocuments(account, items)` | own | takes these documents out of Google's trash; for how many it was taken, and `NotSyncing`, as above; `OnlyDownloads` for an account that changes nothing there |
+  | `WebPage(account, item)` | own | the address of a file that does not sync, or of Google's trash without one |
+  | `SafetyStops(account)` | any | what waits for a decision, with the answers there are; one that is answered until that is carried out |
+  | `SafetyStopFiles(account, stop, offset, limit, sort)`, `ResolveSafetyStop(account, stop, choice)` | own | the files it is about, and the answer |
+  | `Pause(account)`, `Resume(account)` | any | stop syncing, over restarts too, and go on |
+  | `OpenSyncRoot(account, activation_token)`, `ShowInFolder(account, path, activation_token)` | any | in the file manager |
+  | `SyncProgressChanged`, `ActivityChanged`, `SyncIssuesChanged` | signals to all | the account's id only |
+
+  - **Own** is what binds, rebinds or decides about files, and what names files that may be only on
+    OneDrive. DESIGN's tables (§5.4, §7.8, §10.5) have the reasons.
+  - **Both ways is a word of the user's** (`two_way` in the account file, `SyncRootStatus`). A deletion made
+    here then reaches the drive, which nobody may learn afterwards. Only `FinishSetup`, whose question
+    says so, and `SyncBothWays` give that word; other folders, drives and restarts keep what there was. A
+    file that does not say counts as "no": the account only downloads. When the word is given the
+    engine merges both sides first and deletes nothing (§6). There is no call that takes it back.
+  - **A safety stop names the side the files disappeared from** (`local` or `remote`) and what can be done:
+    `bring_back` or `apply_deletions`; for an account that only downloads `keep_here` in place of the
+    first, and for a drive that looks empty `bring_back` alone, once the engine has
+    merged both sides since the user agreed to both ways (before that there is no answer but to wait). Any
+    other answer is `not_offered`.
+    How long the recycle bin keeps things is told for personal accounts (30 days); an organisation sets its
+    own number, which the account may not read.
+  - **A path from a caller is never used twice.** A check opens the folder and gives a token for what it
+    found (file system, inode, birth time); the step that follows takes the token, never a path, and
+    answers `changed` with a new check when the folder is another one by then. A token is good for one
+    use, for one account, on the connection that asked; a connection has 16 at most, and they end with it.
+    `ShowInFolder` takes a path inside the folder and follows no link out of it.
+  - **`DismissNotices` and `DismissTrashNotices` take a time**, the newest `since` that was shown, so a file that came after
+    the list was read is still told of. The core takes no later time than that of the newest notice it
+    has in that group. It holds at once, also while no engine runs; if the daemon ends before an engine knew it, the
+    notices are shown once more.
+  - **Bounds** are those of the folder tree: pages of 500 at most, ids and texts checked before the core
+    sees them. The daemon builds the commands it shows (`flatpak override`, the one for a trash) only
+    for a path that needs no quoting inside `'…'`, and never runs them.
+- **Choosing folders and changes that wait** (M5, 2026-12-29, written, not built yet). Records in
+  `types/selection.rs`; in the core `pending.rs` (the waiting, for any change), `tree/choice.rs` (what a choice
+  means in the tree), `syncing/selection.rs` (preview and choice) and `syncing/leaving.rs` (the folders on their
+  way out).
+
+  | Member | Callers | What |
+  | --- | --- | --- |
+  | `PreviewSelection(account, excluded, include, check_token)` | own | what a choice would download and remove, what is new or changed and uploaded first, what stays, whether the account uploads at all (`two_way`), the space, and an `id` for all of that |
+  | `ApplySelection(account, excluded, include, grace)` | own | makes the choice after `grace` seconds, 60 at most, or at once for 0; answers a record |
+  | `PendingSelection(account)` | own | the choice of this connection that still waits |
+  | `HoldPendingChange`, `ReleasePendingChange`, `CommitPendingChange`, `CancelPendingChange` `(change)` | own | the time stands still, goes on, ends now, or the change is dropped |
+  | `PendingChangeFinished` | signal to its maker alone | what became of the change |
+  | `ListRemoteOthers` | own | what is in a folder of the drive and has no check box, with the reason |
+
+  - **A waiting change belongs to a connection** and lives in memory only. It is dropped when the connection
+    ends, the account signs out (also when that fails), the daemon stops or crashes: whoever could have
+    pressed Undo is gone. A hold lasts 60 seconds at most, so a window that hangs holds nothing for ever.
+  - **Everything is asked again when the time is over.** Folders that were moved on the drive are followed by
+    their id, deleted ones passed over; one the drive only did not list is not taken for deleted: the change ends
+    as failed, to be made again in a moment. A choice is not made when another connection stored one meanwhile, or
+    when a safety stop or a folder problem came up; the change then ends as failed and nothing was written.
+  - **The answers "not now" are values, not errors**, since an error on D-Bus carries only a text. Paused,
+    offline and signed out are no reason to refuse: the choice is stored and the folders wait, which
+    `AccountStatus` says (`folders_leaving`, `leaving_waits_for`).
+  - **A folder is leaving as long as the base has an item for it.** So nothing is stored about it, and a restart
+    goes on by itself. When it has left, the activity says `removed_here`, with the number of files that stayed.
+  - **A preview holds nobody up.** What was synced and what the drive has are read in one state of the
+    database, beside the engine and the change feed, which go on writing, and with a connection of the previews'
+    own: a big folder holds up neither the account's display nor anybody's setup or choice. A newer preview of the
+    same connection and account ends the older one, and so does its Apply; the older one answers `Failed`. A file whose newer version has not come down is counted as one that stays, as the engine
+    leaves it here; a new one as one that goes up first, unless the drive cannot hold its name or refused it, or the user may not read it. One whose time alone
+    changed is compared by its content, after everything is counted and in the time that is left; without time it
+    counts by its time. In an
+    account that only downloads everything new or changed stays (`two_way` is false).
+  - **The preview's `id`** covers the account, the choice, the places of the folders that go and the files that go
+    up or stay, not the bytes, which change with every download. The command line's `--yes` has to name it: agreed to
+    unseen, a choice could be about any files.
+- **Deciding about conflicts** (M5, 2026-12-29, written, not built yet). Records in `types/conflicts.rs`; in the
+  core `syncing/conflicts.rs`. What the engine does with a decision is in §6, "Conflicts".
+
+  | Member | Callers | What |
+  | --- | --- | --- |
+  | `Conflicts(account, before, limit)` | own | the conflicts that are not reviewed, the newest first, older than the id `before` (0: from the newest): both versions, the generation, what can be kept (`offers`), what is on its way (`under_way`), why the last try did nothing (`trouble`); `next`, how many more there are in the range of this page whose files aren't found (`not_found`), and what a decision waits for (`waits_for`) |
+  | `KeepConflictVersion(account, conflict, generation, keep, grace)` | own | keeps only `remote` or `local`, after `grace` seconds as a waiting change; answers a record |
+  | `ReviewConflict(account, conflict, grace)` | own | keeps both |
+  | `ReviewConflicts(account, conflicts, grace)` | own | the same for all of these, 1 to 10,000 |
+  | `ConflictsChanged` | signal to all | the account's id only: ask for the list again |
+
+  - **Nothing is done for a state the user did not see.** The generation is compared when they say so, when the
+    grace is over, and by the engine before it touches a file. A difference ends the change as `changed`, and an
+    account that only downloads by then as `not_offered`, each with a text; both are answers of the first call too.
+  - **A decision is for one database and one folder.** A conflict's key is a number of the state database, and
+    another one counts anew. When either is another one after the grace, the change ends as `changed`.
+  - **Nor is one marked that was not shown.** The list leaves out a conflict of which a file isn't where it was,
+    as when it was moved while the account is paused, and says how many those are. "This one and every older one"
+    would have marked them too, and the user would never have heard of them. So the caller of `ReviewConflicts`
+    names the conflicts it has shown: that needs no look at the disk, which may hang, and it holds whatever the
+    reason was for not showing one. An answer with the number of the unseen would only tell of it afterwards.
+  - **Too late is not done.** Both files are looked at off the runtime, one look per folder at a time, for
+    10 seconds at most, and without the database's lock. The look claims its caller right before it writes:
+    whoever was told `Busy` can rely on it that nothing follows once the disk answers. After the claim only the
+    write in the database is waited for.
+  - **What is refused changes nothing**, also not an older decision of the same caller that still waits. One that
+    is made at once has the older one stand aside meanwhile, and cancels it only when it was made itself; the
+    same holds for a choice of folders.
+  - **The last word holds.** The changes of an account are made one at a time: an older one that is being made is
+    finished before a newer one writes. Waiting for that ends as `Busy` after 10 seconds, with nothing written.
+  - **It needs no engine.** Paused, offline and signed out are no reason to refuse: the decision is stored and
+    `waits_for` says for what. A safety stop, a folder problem, a replaced drive and a setup refuse it as values;
+    keeping both touches no file, so only a setup refuses that.
+  - **All** leaves out a conflict of which one version is already on its way to be kept: that word stands. Said of
+    that one alone, "both" takes the word back, unless the engine has begun; then it answers `under_way`,
+    as does another choice: no file changed, but the word before is being done.
+  - `AccountStatus` has the counts, `conflicts` (not reviewed) and `conflicts_reviewed`. They are read from the
+    database, so also while paused and after a restart. A conflict whose file the engine has to find again is
+    counted, and until then the list says only that there is one more. A decision takes the mark "reviewed" away:
+    who wants one version hasn't settled for both, and sees it when that can't be done.
+- **Syncing in M3** (`crates/core`: `syncing`; 2026-12-29).
+  - **One engine per account with a folder.** It runs only while the folder is bound, the account is
+    signed in with its identity checked, not paused, its drive the one the folder was synced with, and
+    its record not lost. When one of these ends, the engine is stopped. Whatever changes the folder, the
+    drive or the database first holds the account: the engine has ended before anything changes, and none
+    starts until the change is through. An engine that does not end within 10 seconds, as on a disk that
+    does not answer, makes the call `Busy`; nothing has changed then, and the same check token is good for
+    another try. The folders are touched before a call takes its turn, each
+    look with a limit of time, and a folder that is still being looked at is not looked at a second time:
+    a disk that hangs costs one thread for each folder and not one for each call. So does every other
+    call that touches a sync folder. **Such a disk holds up its own account only.** A setup of another
+    account goes on when the mount table shows that the two folders are on two disks of this computer, or one on
+    such a disk and one on a share (NFS, SMB) of another computer, as no sync folder reaches into another file
+    system. Everything else may be a view of the same files, such as mergerfs, an overlay, or a share of this
+    computer's own; there the call is `Busy` and says that nobody can tell
+    whether the folders overlap. The user can also leave a folder whose disk hangs for one on another
+    file system, although its engine has not ended: that one was told to end and knows nothing of the new
+    folder, which is bound once it has. The folder of an account that was removed is taken until its engine ended.
+  - **The user's word is written first.** A setup writes the folder and the choice of folders into the
+    account file as "binding", then marks the folder and binds it in the state database, then writes
+    "bound". Each step can be repeated, so a daemon that stopped anywhere in between finishes it at its
+    next start; the engine starts only when the last one is written. If the first cannot be written,
+    nothing happened.
+  - **Folders that are not there** (2026-12-29). When a setup has to be finished again, the record of what was
+    left out is lost, and `CheckSyncRoot` names the drive's folders that are not in the chosen folder: the
+    topmost ones by their ids, at most 10,000, with `absent_more` when there may be others. Each comes with
+    the ids of the folders it is in (`above`, from the top down, without the drive's own), so that the window
+    can mark those without reading the tree for each. All ids together have room for 8 MiB, as a tree can be
+    deep; what does not fit is left out, and `absent_more` says so. They start
+    unchecked in the window; the CLI only says it, as it leaves nothing out that nobody named, and says so too
+    when nothing can be told.
+    - An unchecked folder is one the user would not get, so nothing is told unless the folder is the account's
+      of before (the same folder with its own marker, no copy), was in step with the last choice of folders
+      (`in_step` in the account file: `last_sync` is carried over to another folder, this is not, and it goes
+      when folders are chosen that come back), the drive's tree is whole and at rest, and at least one of its
+      folders is there.
+    - A single folder counts as present when it is new on the drive or was changed there since then, with a day
+      for clocks that differ, or has no time; when its name is only written otherwise (capitals, composed
+      letters, spaces and dots at the ends, another character for a forbidden one); when a link or a file has
+      the name, or several folders have it; when its path would be too long; on another disk; in a folder that
+      cannot be read; and when it was not reached within three seconds.
+    - The time of a folder is at OneDrive the later of the service's and the device's
+      (`lastModifiedDateTime`, `fileSystemInfo`), as a folder copied to the drive can bring an old one along. At
+      Google it is `modifiedTime`, which a device can set.
+    - What slips through: a folder that was renamed or moved on one side only while Asya Drive did not run, or
+      deleted here, and at Google one that was copied there with an old time. It is named although
+      nobody left it out. Nothing is lost, as it stays on the drive, and the page says that it can be so.
+    - Only names are read, and only in folders that are in both places.
+  - **Nothing here is deleted by a change of folders.** Signing out, taking another folder or drive, and
+    downloading again leave every file where it is; a folder taken anew is merged. That promise is written
+    into the folder's record with the user's word (`merge`), so a base of an earlier time, which the state
+    database may still have of the very same folder, is never used after it. Only the folder found at
+    another place (`LocateSyncRoot`: `Same`) goes on with what is known. A replaced drive is
+    bound only to the folder the account had, by its identity on the disk and not by its path: another
+    folder there, or the empty one of a disk that is not mounted, is refused. The user can name the folder
+    then: it is checked like at a setup and merged (`AdoptDriveInFolder`). `ContinueWithFolder` takes
+    the number of files the user was told (`LocateSyncRoot` counts them), and counts again before it writes the
+    marker: what disappeared meanwhile would count as deleted by the user, so with another number nothing
+    is done and the answer is `changed`, with the new count. The same number is
+    no proof that they are the same files: one that is gone and one that came look alike, and the safety limit and the
+    recycle bin are behind it. A count ends at 100,000 and says nothing of the files after that, so for
+    such a folder nothing is done either unless `more` says that the user was told so and agreed; the CLI
+    sends it only for a person at a terminal. A copy of a folder, its marker included, gets a marker of its own. Each pair of
+    a folder and a drive has a journal of its own, named by a hash of the marker's number and the drive's
+    id, so what an engine began in one is never finished in another, nor for the drive that replaced
+    the first. The name follows from the account file, which gets both in one write; a new marker for a
+    replaced drive would be on the disk before the file knows of it. The journals of former folders are
+    deleted once the new one is bound, the last with the account. Before that the new one takes over what the
+    user has still to be told (`carry_over`); a journal that cannot be taken over stays and is tried again
+    at the next start.
+  - **A folder that moved stays the same folder.** `LocateSyncRoot` knows it by its identity on the disk and its
+    marker, and the state database then only gets the new path (`Store::move_root`): what is known of its
+    files holds, so nothing is merged or transferred again. Anything that differs is bound anew and merged.
+  - **An engine is told what came while it started.** Between its start and its being there a change of the
+    drive's tree or a wish to look has nobody to go to; it is remembered and told once.
+  - **The change feed** has the state database's `feed_turn` around each page, and reads at once when
+    the engine asks for it, also from the start of a full listing. The waits Microsoft gave hold for it
+    like for everything else. It wakes the engine, which then looks at the whole folder, only when a page
+    or an answer brought something, when the tree became settled or stopped being so, and at the end of
+    a round the engine asked for. The tree's revision does not tell: every page raises it, an empty one
+    too.
+  - **What the drive's tree holds back** is told by the engine as well as by the core; it is shown once,
+    with its folder and reason. Since when is kept in the account file, so it is news once and not after
+    every start. `RetrySyncIssues` has the same least time between two tries as `CheckNow`.
+  - **What is never synced** is worked out when the daemon starts: the home folder, the XDG folders, the
+    folders on `PATH` of the daemon and of the user's systemd (asked with a limit of 2 seconds), the trash.
+    In a Flatpak the `HOST_XDG_*` variables name the user's folders, as `XDG_*` name the app's own.
 - **The command line** (`cli/`, `asya-drive-cli`, M2, 2026-12-22) checks the owner of the daemon's name
   exactly as the window does and holds no state. `accounts` and `folders [ACCOUNT] [PATH] [--depth
   N]`, both with `--json`; the account may be left out when there is one. Text escapes names as the
@@ -429,6 +660,142 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
   unchanged. Notes and errors go to standard error. Exit status: 0 done, 1 failed, 2 usage, 3 the
   daemon cannot be reached or is not ours, 4 no such account or folder, 5 nothing read yet; they
   never change meaning. It asks again after `Busy` for about ten seconds. No shell completions yet.
+  - M3 (2026-12-29) adds `setup`, `status`, `issues`, `pause` and `resume`, each with `--json`. `setup`
+    shows what it found and asks; without a terminal it needs `--yes`. `--exclude PATH` leaves folders
+    out; set up again after its record was lost, it says which folders of the drive are not in the folder.
+    `issues --dismiss` ends the notices of files changed as they went to the trash, those it has
+    just listed and no later ones; the same for every other group that is only news (`DismissNotices`).
+  - `documents` (2026-12-29) shows the Google documents whose links were deleted here and those in Google's
+    trash, and answers for all of them or for some (`--only PATH`). Only `--trash` asks; with `--yes` it needs
+    the id of the list that was shown (`--list`). `web-page` prints an address.
+  - The decisions are here too (2026-12-29), as a machine without a desktop has no window: `review` for a
+    safety stop, `locate` for a folder that is gone, moved or another one, `use-new-drive` for a replaced
+    drive. Each says what the answer means beside the question. Without a terminal the choice has to be on
+    the command line besides `--yes`, and an answer to a safety stop needs its id (`--stop`), so that a
+    script can only agree to the files that were looked at. In the same way `locate --same-folder` needs the
+    number of files in the folder (`--files`), as what is missing there counts as deleted; a folder with more
+    files than are counted takes no `--yes` at all, and is agreed to at a terminal. And `use-new-drive`
+    the id of the drive (`--drive`, `DriveAdoption.drive`: a hash with the account's random id in it, so the
+    same in every answer and of no use to find the drive). `locate FOLDER` with a replaced drive says that it is
+    another drive before the question, and needs `--new-drive` besides `--yes`. `sync-anyway`, `settings` and `quit` are the
+    rest of M6; `quit` never starts a daemon to stop it.
+  - Accounts are added here too (2026-12-29, `cli/src/signin.rs`): `add [SERVICE]` and `sign-in [ACCOUNT]`. The
+    address is always printed, and where a browser on another device ended can be pasted at the prompt,
+    never given as an argument, which the shell's history would keep. For Google `add` leads through making
+    the client; a script names its file (`--client`), its ID (`--client-id`, with the secret read from the
+    input, on a terminal without showing it) or an account that has one (`--client-of`). There is no option
+    for the secret: every program can read another's arguments.
+  - `add` and `sign-in` take `--device-code` for OneDrive (2026-12-29, not built yet). `BeginDeviceSignIn(provider,
+    client_id)` and `ReauthenticateWithDeviceCode(account, client_id)` start it, own-only; nothing in the
+    window, the tray or a notification does. The step `device_code` tells the caller alone the checked address,
+    the code and until when it is good. The CLI warns that the code is for its user alone, and says for each
+    end what to do next: a refused sign-in names the way through the browser. Ctrl+C, or the caller leaving the
+    bus, ends the asking for tokens, so a code entered afterwards gives them to nobody.
+- **Google accounts in the core** (2026-12-29, written, not built yet; the reasons for the sign-in are in §5, "Google
+  sign-in", what the user sees in DESIGN §18). `crates/core/src/provider/` is the one place that knows which
+  provider an account is of; the rest asks an `Identity`, a `ClientId`, a `Session` or a `Drive`.
+  - **It is one switch.** `Core::new` offers OneDrive only: `Providers` does not name Google, and every call
+    about it is refused. `Core::with_google` switches it on, one line in the daemon's `service.rs`, and the
+    daemon does so since a Google account also syncs (2026-12-29).
+  - **It syncs as an account at OneDrive does**: the same setup, consent to both ways, host, journal and
+    decisions, with the engine's `GoogleDrive` in the place of `OneDrive`. An account that was made before
+    has no folder yet and goes on from there.
+  - **An answer about documents names them.** `IssueItem::item` is the id on the drive, and
+    `AnswerDeletedLinks` and `RestoreDocuments` take the ids the user saw, 10,000 at most. The engine takes them
+    only for those it asks about at that moment, so an answer reaches no document that came later. Without an
+    engine (paused, signed out, a setup to finish) and while the folder can't be used nobody can say what waits,
+    so they answer with `NotSyncing`, and never with 0. The same holds while the engine can't read its journal.
+    `RetrySyncIssues` does the same without an engine.
+  - **"Not known" is never 0** (2026-12-29). An engine has the issues of its journal in its first view (§6,
+    "The first view has them"). Before one has run since the daemon started, and while its journal can't be
+    read, `SyncIssues` says `known: false`, and `files_to_fix`, `files_to_review` and `files_waiting` are
+    absent; the command line says that it isn't known. What an engine told of stays known after it ended, as
+    when the account is paused.
+  - **A safety stop is what an account shows from the engine's first view on**, before "Offline" and every
+    other state but a problem with the folder or the state database, which would keep an answer from being
+    carried out. It has the same number after a restart, and `settings.json` keeps the number that was told
+    last, so the desktop shows it once. An answer takes that number out: it is only in memory, so should a
+    restart of the daemon or only of the engine lose it, the question is told again.
+  - **An answered stop asks nobody** (2026-12-29). The engine keeps it until the answer is carried out, which
+    can take as long as the drive can't be reached. `SafetyStops` gives it with `answered` and without
+    choices, so that a window that shows it can say so; the account's state, the tray and the notifications
+    are those of an account without a stop. Folders and versions can be chosen meanwhile, and wait for
+    `stop_answer` where nothing else holds them. After "apply deletions" on the drive, files in a folder that
+    is left out meanwhile stay on the drive, as a folder that is left out always does. A second answer gets
+    `Changed`: the first one holds.
+  - **Without a drive there is no stop yet.** When the daemon starts offline, the
+    account reads "Offline" until the drive is reached: no engine starts before the provider has confirmed
+    whose sign-in the password store holds, so that nothing is ever synced with somebody else's.
+  - **What the tree and the engine both tell of is one item**, known by its id and group: the place is the
+    tree's, the reason the engine's, which knows what is wrong with a name (`slash`, `same_name` with the
+    number, …). What others only share with the account is told of nowhere.
+  - **`WebPage` gives an address, it opens nothing**, as `GooglePage` does. It is built from the id of an item
+    that is told of now, checked as Google's ids are, and never from a link that Google sent. Where the name
+    is the matter it is the folder's.
+  - **Six groups of "To fix" are no files that can't sync** (2026-12-29; `link_deleted`, `link_in_trash`,
+    `left_drive`, `overtaken`, `took_along`, `changed_in_trash`): they ask for an answer or tell what
+    happened, and nothing in them waits to sync. The account's status counts them in `files_to_review`,
+    never in `files_to_fix`, and each has a notification of its own, once for the newest file in it, over
+    restarts too (`settings.json`), when the count has stood still for a minute. The four that only tell what
+    happened come at most once a day, as files can join for hours; the two that ask (`link_deleted`,
+    `link_in_trash`) each time.
+  - **Members,** all own-only: `ReadClientFile(h)` and `CheckClient(s, h)` take the client, its secret only
+    ever through the descriptor; `UseClientOf(account)` takes the one an account has. Each answers with the id
+    of a draft, which the daemon keeps in memory for that connection alone, at most eight, until a
+    sign-in with it succeeded (it stays after a failure, for another try), it is dropped (`DropClient`) or its
+    caller leaves the bus.
+    `BeginSignInWithClient(provider, draft)` and `SetClient(account, draft)` start a sign-in;
+    `SubmitSignInAddress(id, address)` goes on with a pasted address, at Microsoft too;
+    `GooglePage(account, draft, page)` gives the address of a page, built from fixed parts and a project's id
+    that has the form of one. The descriptor of the file has to be a regular file; of a pipe the daemon
+    reads at most 1 KiB, for at most five seconds.
+  - **Another secret for the same client** is tried with the saved sign-in before anything is stored. Google
+    takes it: it is saved, and the attempt ends in `saved`. Google says that the sign-in itself has ended: the
+    secret is right, so it is saved and the browser opens. Any other answer, or none, changes nothing.
+  - **The Google Drive API can be off.** The sign-in is good then, so the account is added without a
+    drive, with the problem `api_not_enabled`, and looked at again every 20 seconds while a window shows it,
+    else as seldom as after any failure. Until its drive is known, its folders and a sync folder are refused.
+  - **A change of client cut short** needs no trying: the item in the password store names its client, so
+    nothing is ever sent as another client than the one a token was given to. The account goes on with the
+    client the item is of; so does **Sign in again** when it is signed out, and another account that takes its
+    client over.
+  - **An account whose provider is off** (an older daemon, or one without `Core::with_google`) stays in the file
+    and in the password store as it is. It says `provider_not_offered`, and nothing is read or sent.
+  - The account file (format 5) has the client's id, the project's id and when the sign-in began and will end.
+    It never has the secret.
+- **The daemon's life on the desktop** (M6, 2026-12-29, `crates/core/src/life/`, on `crates/desktop`, §8).
+  The window and the CLI only show and change it; records in `crates/ipc/src/types/life.rs`.
+  - Members: `Settings`, `SetStartAtLogin`, `SetShowTray`, `SetAppearance`, `SetPauseOnMetered`,
+    `SyncAnyway` for any program of the user; `TakeRequestedPage` and `Quit` own-only. Signals:
+    `SettingsChanged`, `PageRequested`, `Quitting`. The state `metered`, and `metered_files` and
+    `metered_bytes` in `SyncProgress`.
+  - The settings are in `settings.json` beside the account file, written the same way. A file of a newer
+    version is left alone, and the usual settings hold; one that cannot be read never keeps the daemon
+    from starting.
+  - Each part is a task that runs only where the desktop has what it needs. Without a session bus, a tray, a
+    notification server, `NetworkManager` or logind that part is absent, and syncing is the same.
+  - **Start at login** is turned on once, with the first account that has a folder, and never again by
+    itself: not after the user said on or off, and not when the settings could not be read, as they may have
+    said it there. Changes of systemd's unit take turns and only the last wish is carried out; the portal
+    may ask the user for minutes, so there a new request does not wait for an open one. A request nobody heard an answer to leaves `on` absent, "not known", over
+    restarts too and never a certain "off", until the desktop says what it is.
+  - **Notifications**: what needs the user has to stand for five seconds first (files to fix: a minute),
+    is told once, is replaced in place while it is on the screen and taken away when it is settled. What the
+    window shows already is not told. Pressing one stores a page, `PageRequested` tells an open window, and a
+    window that starts asks with `TakeRequestedPage`; it is given once, and dropped when no window came up. While there is no page for conflicts
+    their notification opens the activity.
+  - **Metered**: files over 10 MB wait (`Settings::large_files_wait` of the engine, §6). `SyncAnyway` holds
+    for one account until everything is in step, or the network is not known to be metered any more. Going
+    from one metered network straight to another is not noticed: neither `NetworkManager`'s state nor the
+    portal says which network it speaks of.
+  - **Network and sleep**: a network that is back, and a computer that wakes up, have every account ask its
+    drive at once. "Offline" is a hint: it never keeps anything from trying.
+  - **Quit** answers first; the daemon stops after `Quitting` was sent, with success, so that systemd does
+    not start it again. The next call to its name does.
+  - **Save diagnostics** (2026-12-29; `crates/core/src/diagnostics/`, §10 "Diagnostics"): `PrepareDiagnostics`
+    gives the texts of the report, `SaveDiagnostics` writes the archive of those very texts into the descriptor
+    of the file the user chose, which has to be a regular file. A report belongs to the connection that
+    prepared it: its last two are kept, eight in all, until it leaves the bus.
 - **How the daemon checks its callers** (built with M1, 2026-12-15; `crates/ipc`,
   `CallerPolicy`). Each method call is judged before its arguments are used (zbus decodes them
   as it dispatches; the method reads none before the check, and they are bounded by the bus's
@@ -527,7 +894,8 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     deletion, so a crash never leaves half an account or one the user removed. A change of client
     id writes the new id with the old one among `other_client_ids` before the new token is stored;
     if the daemon stops in between, or the store is cut short (cancelled, no answer), the stored
-    token may be for either. A list (2026-12-22), because a second change may be cut short before
+    token may be for either. The ids stay known as long as a prompt of the store's that was left open may
+    still be accepted and put such a sign-in in the place of a newer one (2026-12-29). A list (2026-12-22), because a second change may be cut short before
     the first is settled, and the token may then be for any of the three; at 16 a further change
     is refused. The next check tries the current id and, when Microsoft's answer stops the session
     (any of the reasons above but another account's sign-in), each of the others, and keeps the
@@ -645,15 +1013,22 @@ and quota. The engine knows nothing provider-specific.
     which signs us in to the attacker's account, not to the user's. Its consequence would be the
     user's files uploaded to someone else's OneDrive. So: **no file is uploaded for an account
     before the user has seen and confirmed "Signed in as {email}"** in the folder step (DESIGN
-    §7.4), which is mandatory; the daemon enforces it when sync comes (M3): an account whose
-    confirmation is not recorded in the account file syncs nothing, and the confirmation is
-    recorded only through the window's or CLI's own call, after the identity check of that
-    session.
+    §7.4), which is mandatory. The daemon enforces the order (2026-12-29): an account has no folder, and so syncs
+    nothing, before `FinishSetup`, and nothing goes up before the user's word is in the account file
+    (`two_way`), which only `FinishSetup` and `SyncBothWays` write; a file that doesn't say counts as "no".
+    Both are for our own programs alone (§4), and each shows the address before it asks: the window in
+    the folder step, the CLI as the first line and in the question itself, also in every other command that
+    has a folder synced (`locate`, `use-new-drive`, `choose`); with `--yes` it is still printed before
+    anything is set up, beside JSON on the error output. The daemon cannot know that a program showed the
+    address, or that somebody read it: that is the window's and the CLI's part, and with `--yes` nobody
+    confirms it. So a script names whom it means: `--as ADDRESS`, which these commands take, refuses an account
+    that is signed in as anybody else before anything is looked at. The word stays good afterwards because the account cannot become somebody
+    else's: a sign-in as another one is refused, and another drive of the same person is asked about.
   - Without a browser on the machine (the CLI): first a flow that keeps PKCE (the CLI prints the
     sign-in address, the user signs in on another device and pastes the final redirect address
     back), then the device code flow. Device codes are what phishing campaigns abuse and many
     tenants block them, so the CLI only starts one itself and prints the verification address only
-    after checking its host is Microsoft's.
+    after checking that it is one of Microsoft's known ones (§4, "The command line": `--device-code`).
   - Authorisation codes, verifiers and tokens are never logged.
   - When an organisation requires administrator consent, the request the user can copy holds an
     address the daemon builds from fixed parts (`https://login.microsoftonline.com/{tenant}/adminconsent?client_id={id}`,
@@ -698,19 +1073,155 @@ and quota. The engine knows nothing provider-specific.
 - Throttling: obey `Retry-After` on `429`/`503`; back off, never hammer.
 - No push (webhooks need a public server); delta is polled, faster while local changes are pending.
 
-**Google Drive (phase 2), Drive API v3**
-- Changes: `changes.getStartPageToken` and `changes.list`.
-- Uploads: resumable uploads. Hashes: `md5Checksum` / `sha256Checksum` for binary files.
-- Google Docs, Sheets and Slides have no file content: they appear as small link files that open
-  in the browser (optionally exported copies). A link file is a `.desktop` entry of `Type=Link`
-  with only `URL=` (never `Exec`), not executable, its URL built by us from a validated file id,
-  never copied from metadata.
+**Google Drive, Drive API v3** (`crates/gdrive`; written 2026-12-29 from Google's pages as read that
+day; G2 and G3 in ROADMAP).
+- **The drive** is My Drive, known by the id of its root folder. Shared drives and what others share
+  without its being added to My Drive are left out: such items are `Outside`, with the reason, and
+  never look deleted.
+- **First listing and changes are one sequence.** A change log token
+  ([`changes.getStartPageToken`](https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/getStartPageToken))
+  is taken before the first page of
+  [`files.list`](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list), and
+  the changes since it ([`changes.list`](https://developers.google.com/workspace/drive/api/reference/rest/v3/changes/list))
+  follow the last page; only their end completes the sequence. The cursor stored between pages
+  carries both tokens. A listing's page tokens last hours and the log's
+  [do not expire](https://developers.google.com/workspace/drive/api/guides/manage-changes), but either
+  refused (`400`, `404`, `410`) means a new full listing, never an empty drive; so does a damaged
+  cursor. `incompleteSearch` refuses the page. An item that is known and not listed is asked for by
+  its id: Google says that results may differ while items come and go.
+- **Gone** needs `404` with the reason `notFound`, then the root read and found to be ours, then the
+  same `404` again. It means deleted for good *or* no longer shared:
+  [Google has one answer for both](https://developers.google.com/workspace/drive/api/guides/about-changes).
+  The trash is told apart (`trashed`, and `explicitlyTrashed` for the item itself).
+- **What Google allows and Linux does not** is reported as a type, never repaired silently: several
+  items of one name in a folder, names with `/` and other names Linux refuses, old items in
+  several folders (one item, so it is never moved or trashed from one of them), files that may not
+  be fetched (no permission, taken for malware, fetched too often). `acknowledgeAbuse` is never sent.
+- **Google Docs, Sheets and Slides** and every other type of Google's own have no file content: they
+  appear as small link files that open in the browser. A file encrypted on the client is treated the
+  same. **A link file is a small HTML page** (changed 2026-12-29; it was a `.desktop` entry of
+  `Type=Link`): GNOME Files does nothing of its own for `.desktop` files (`nautilus-mime-actions.c`) and
+  hands them to whatever opens their type, usually a text editor, while KDE opens them in the browser.
+  An HTML file opens in the browser on both, also on a computer without Asya Drive.
+  - **The page** goes to the document at once (`http-equiv="refresh"`) and has a link with the
+    document's name for a browser that does not. No script, nothing loaded
+    (`Content-Security-Policy: default-src 'none'`), no referrer. The name is escaped. The address is
+    built by us from a validated file id, never copied from metadata, and is only ever `https` at
+    `docs.google.com` or `drive.google.com`. The file is not executable.
+  - **Its name** is the document's with `.html` behind it, whatever the document is called: "a.html"
+    becomes "a.html.html" and does not meet a file "a.html". A document "Plan" and a file "Plan.html" in
+    one folder do meet; that is reported like two items of one name, and neither is written over the
+    other. Names that differ only in case, the ending's too, are different files here. A document's name
+    has to leave room for the ending: more than 250 bytes are reported as too long.
+  - **The same document gives the same bytes**, so nothing changes from one sync to the next. The name
+    is in the page, so a renamed document gets a new file, and the old one goes.
+  - **Which files are ours** `read_link_file` says, strictly: it takes id and name from the page, makes the
+    page again and compares every byte. *Ours*: never uploaded as a file. *Edited*: it has our mark and
+    is not such a page. *Other*: everything else, one made by hand too. The last two are files of the
+    user's. A later version with another page has to go on reading this one.
+  - **What the engine has to do:** ask the state database first: a path recorded as an ordinary file of
+    the drive, or as the link file of a document, is that. Then the content:
+    1. Write over or remove a link file only when it is *ours* with the id of the document recorded for
+       that path, checked right before.
+    2. *Ours*, renamed or moved: the document is renamed (`document_name`) or moved. Without the ending
+       it is not passed on, and the link file gets its name back.
+    3. *Ours*, at a path with no record: when the document has no link file left at its recorded path,
+       this one is it, moved, and rule 2 applies, however it got there (a copy and a removal, a file
+       brought back from the desktop's trash). When Asya Drive put the document into Google's trash,
+       it is restored first. Otherwise it is a copy, or another account's: it stays where it is, is
+       not uploaded, is reported, and its path is recorded with the id for rule 5.
+    4. Recorded as a link file and no longer *ours*: the user's content is kept under a conflict name
+       and uploaded as the ordinary file it now is, and the document's link file is made again.
+    5. **A link file that is gone does not trash the document by itself** (2026-12-29). A deleted file's
+       content may still be on this computer, a link file never held any: moved to the desktop,
+       converted by an editor or removed by a script, it would cost the whole document 30 days later.
+       So with no other page of that id in the folder (rule 3), the deletion is held and asked about:
+       trash the document at Google, or make the link file again. Without an answer the document
+       stays, and the link file stays away. A folder that is deleted with link files in it waits at
+       Google in the same way, for as long as such a question is open for something in it.
+- **Downloads** (`alt=media`, with ranges) always give the content of *now*, and Google does not say
+  with the bytes which version it is. Size and MD5 of the whole decide, also over several answers
+  and a restart. Without an MD5 the revision (`headRevisionId`) has to be the same before the first
+  byte and after the last. MD5 finds damage; it is no protection against forgery and not used as
+  one. It comes from the RustCrypto crate `md-5` (MIT or Apache-2.0), as `sha2` does.
+- **Writing.** New folders and files get an id fetched beforehand
+  ([`files.generateIds`](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/generateIds)) and
+  stored before the request, so a repeated creation is a `409` and never a second item. Files up to
+  1 MiB go in one request, larger ones through a
+  [resumable session](https://developers.google.com/workspace/drive/api/guides/manage-uploads#resumable)
+  in parts of 8 MiB, continued only while the local file still begins with what was sent. The
+  session's address is a credential: it is stored like OneDrive's, only at `googleapis.com`, and no
+  token is sent with it. A session that takes nothing of what is sent (`308` without progress) ends
+  with an error after four tries; any error in it that is not known, a `403` too, means a new one, at
+  most three times in a row for one content (`MAX_RESTARTS`): then the file is reported and tried
+  again much later, since the whole file goes up each time.
+  Nothing is deleted for good, and a folder goes to the trash only when the search shows nothing in
+  it, since Google would take everything in it along. A folder with
+  [limited access](https://developers.google.com/workspace/drive/api/guides/limited-expansive-access)
+  (`canListChildren` is `false`) is listed as if it were empty: its contents count as not known, it is
+  never trashed, and nothing is put into it. Names are compared as they are on the disk, a document's
+  with its `.html`.
+- **The race that remains.** Drive v3 documents no `If-Match`. Each write is a look (name, folder,
+  content against what was known; the name free, the folder there) and at once one short request; the
+  last part of an upload is at most 256 KiB for that reason. A change made elsewhere during that one
+  request is overtaken: a rename or a move by the later one, content by ours, or it goes to the
+  trash with the item. None of it is lost: the trash keeps it 30 days and the
+  [history](https://developers.google.com/workspace/drive/api/guides/manage-revisions) typically 30 days, and
+  both can be noticed (the answer to a trash request shows what was trashed; `overtaken` whose
+  content is under ours, or that Google's history cannot say), which the engine has to do and tell the
+  user. Two items of one name can also arise in it; both are there, and the next look reports them.
+- **A folder in the trash takes along what nobody saw.** That is not only the race of one request: the
+  look goes through Google's search, which may be behind for longer, and the answer to the trash
+  request names the folder alone. So after every folder that went to the trash, also by an earlier try,
+  `trash` searches for what went with it. Anything takes the folder out again (`NotEmpty`; `TookAlong`
+  with the ids when that is not possible), except, in a folder that was in the trash already, what the
+  caller named as known. That search may be behind
+  as well, and then only the change log shows it. **The engine therefore has to:**
+  1. store, before it calls `trash` for a folder, that it is about to, and keep that until the call
+     ended with an answer; after an error or a restart it calls again with the same arguments, since
+     the check may not have been made;
+  2. name in `trashed_before` the children whose own `trash` was answered with `AlreadyThere`, and
+     those the change log said were in the trash, and no others. One answered with `Done` is in the
+     trash by itself; when it is not any more, somebody took it out again and wants it;
+  3. remember every folder it trashed until the folder is out of the trash or gone (Google empties
+     the trash after 30 days);
+  4. for every `Trashed` item of the feed, in a full listing too, that was not put there itself
+     (`by_itself` is not `Some(true)`), whose folder or a folder above it is one of those, and that is
+     not one of `trashed_before`: `restore` that folder, tell the user, and take the folder and the
+     item as present again. An item the engine trashed with `Done` is no exception: somebody has taken
+     it out since;
+  5. tell the user at once of a `TookAlong`.
+- **Limits:** `403` with `rateLimitExceeded` or `userRateLimitExceeded`, `429` and `503` slow the whole
+  account down, with the [back-off](https://developers.google.com/workspace/drive/api/guides/limits) Google
+  asks for (1, 2, 4 seconds and so on, each with up to one more by chance) and by `Retry-After` where
+  Google sends it (not documented); a daily limit is left to the caller for an hour. The HTTPS client,
+  the account's throttle, the bounded bodies and this back-off (`growing_backoff`; OneDrive's stays
+  random from nothing up) are those of `crates/auth`; only the `403` limits are Google's own.
+  A `403` whose body did not come whole is no answer (2026-12-29): it may be a limit as well as a refusal,
+  so it is asked again and never taken for "not allowed". The same holds for OneDrive's `403`, `409` and
+  `400`, whose meaning is in Graph's code. When a write's or an upload's refusal never comes whole, the
+  drive is asked once more, and the answer is an error of that item alone, not "offline".
+  At most four reads, four downloads and two writes at a time.
+- **Checked live: nothing yet.** Google does not document, and the live tests of `crates/gdrive` or a
+  look by hand have to show: how a refused page token is answered; whether the log lists what is in
+  a trashed or restored folder (the code does not count on it); whether a rename moves
+  `modifiedTime`, and whether a document's follows an edit at once; how soon a new item is found by its
+  name or in its folder, how long a trashed one still is, and how late the log is; whether the search is
+  exact (the answer is compared again here); what `removeParents` does when the item is in another
+  folder by then; whether a session's address works without a token and takes `fields`, and what it
+  answers after its end; what `trashed: false` does to a folder that is in the trash only through one above it; whether `alt=media` ever redirects (Google's own example follows redirects;
+  here one would fail every download); the type a new file gets; whether quick successive versions of
+  ordinary files are merged in the history (documented for Google's editors only); which reason the
+  limit of 750 GB a day has (as `userRateLimitExceeded` it would be waited for by the second, not by the
+  hour); whether `SERVICE_DISABLED` and `ACCESS_TOKEN_SCOPE_INSUFFICIENT` come in `error.details`, as
+  Google's newer APIs have them; the reasons
+  `cannotDownloadAbusiveFile`, `cannotDownloadFile`, `downloadQuotaExceeded` and `accessNotConfigured`,
+  known from public reports only.
 - Scope: full `drive` access is a *restricted scope* (Google's verification and a yearly security
   assessment for a public app); `drive.file` is not restricted but only sees files the app created
-  or the user picked. A decision for the owner (ROADMAP). Google's device flow allows only narrow
-  scopes, so headless Google sign-in is decided with it.
-- Google's installed-app clients come with a `client_secret` that Google documents as not
-  confidential; how that meets the "no client secret" rule is decided before phase 2 (ROADMAP).
+  or the user picked. With the user's own client id it is full `drive` ("Google sign-in" below, with
+  the client secret and machines without a browser); for a client id of ours the decision is open
+  (ROADMAP).
 
 **The built-in OneDrive client id** (registered 2026-12-15 by the owner): `ad35f57e-d23f-4a68-a1fb-42d6b1c559c8`,
 a Microsoft Entra app registration for all Microsoft account users (personal, work and school), with
@@ -728,25 +1239,80 @@ Microsoft's consent rule for unverified multi-tenant apps (ROADMAP).
 
 **The user's own client id** (decided 2026-12-15): an advanced setting per account lets the user
 sign in with an app registration of their own instead of the built-in one, the way rclone does.
-Only the client id is configurable; the authority, token and API endpoints stay the provider's
-fixed `https` addresses.
+Only the client id is configurable, and for Google the client secret that belongs to it; the
+authority, token and API endpoints stay the provider's fixed `https` addresses.
 It works around tenants that require administrator consent for our app and Google's limits on
-unverified apps, and costs the project nothing. A Google app the user creates for this must be
-published ("In production", unverified is enough): one left in "Testing" gets refresh tokens that
-expire after seven days; the settings page says so.
+unverified apps, and costs the project nothing. A stored sign-in works with the client id it was given
+to alone, so for Google that id is in the same item of the Secret Service as the token and the secret
+(§8); with another one the user signs in again.
+
+For Google the user makes the client themselves. The steps, as Google's pages describe them (read
+2026-12-29, not yet followed by hand; the window's and the CLI's text is made from them):
+
+- **For one Google Account, "Personal mode"** (offered first:
+  [quick setup](https://support.google.com/cloud/answer/15544987),
+  [what it is](https://support.google.com/cloud/answer/15549945)). Google asks for no verification, shows
+  no warning about an unverified app, and the sign-in does not end after 7 days.
+  1. Open <https://console.cloud.google.com/auth/overview/personal>, signed in with the account whose Drive
+     is to be synced.
+  2. Choose or make a Personal mode project, choose the application type "Desktop app", accept the terms
+     and continue.
+  3. Copy the client ID and the client secret from "OAuth client created". The secret is shown this
+     once.
+  4. Switch on the Google Drive API for the same project:
+     <https://console.cloud.google.com/apis/enableflow;apiid=drive.googleapis.com>, or Menu > APIs &
+     Services > Library > Google Drive API > Enable.
+
+  The client works for the account that made it alone, and the project cannot be changed to another
+  kind later. In an organisation the administrators may have to allow it.
+- **For several accounts, an ordinary project:**
+  1. [Make a project](https://developers.google.com/workspace/guides/create-project): Menu > IAM & Admin >
+     Create a Project (<https://console.cloud.google.com/projectcreate>); a name, a location where one is
+     asked for, Create. It takes up to a few minutes.
+  2. [Enable the Google Drive API](https://developers.google.com/workspace/guides/enable-apis) in it, with
+     the link of step 4 above (Google's page gives the same one) or by hand.
+  3. [Set up the consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent):
+     Menu > Google Auth platform > Branding (<https://console.developers.google.com/auth/branding>) > Get
+     Started; an app name and a support address, Next; the audience "External" ("Internal" for the
+     members of one's own organisation alone), Next; a contact address, Next; agree to the policy,
+     Continue, Create. For an "External" app Google's page goes on with Data Access > Add or Remove
+     Scopes, where `https://www.googleapis.com/auth/drive` is chosen and saved. It does not say what
+     happens without; a look by hand has to show whether this can be left out for an unverified app.
+  4. Audience (<https://console.developers.google.com/auth/audience>) > **Publish app**. "In production" and
+     unverified is enough
+     [for fewer than 100 users](https://support.google.com/cloud/answer/13464323). In
+     "Testing" only accounts on the list of test users can sign in, and each sign-in ends after 7 days.
+     An "Internal" project has no such status.
+  5. [Make the client](https://developers.google.com/workspace/guides/create-credentials): Menu > Google
+     Auth platform > Clients (<https://console.developers.google.com/auth/clients>) > Create Client >
+     application type "Desktop app"; a name, Create; copy its ID and secret.
+
+  At sign-in Google warns that it did not verify the app; the user goes on past it.
+- Google [deletes a client](https://support.google.com/cloud/answer/15549257) that was not used for six
+  months, after a mail 30 days ahead, and it can be restored for 30 days. A client can have two secrets
+  at once, so one can be replaced without a gap.
 
 **Transport:** all traffic is HTTPS through `rustls` with the system's root store
 (`rustls-platform-verifier`, so corporate proxies with their own root work), with no switch that
 turns verification off. `Authorization` is never sent after a redirect to another host (download
 URLs live on other hosts). The only plain HTTP is the loopback sign-in listener.
 
-**The sign-in code** (`crates/onedrive`, decided 2026-12-15 with M1):
-- **Where it lives.** Microsoft sign-in is in `crates/onedrive` with the Graph client, not in a
-  separate `auth/` crate: everything in it is Microsoft's (the authority, the `AADSTS` codes, the
-  ID token's `tid`, the device code hosts). The parts that are not (PKCE, the loopback listener,
-  the secret types) move to `crates/auth` when Google Drive needs them; until then a crate with
-  one user would only add an interface to keep stable. The crate has no Qt, D-Bus or Secret
-  Service: the daemon opens the browser, stores the refresh token and compares identities.
+**The sign-in code** (`crates/auth` and `crates/onedrive`, decided 2026-12-15 with M1, split 2026-12-29):
+- **Where it lives.** `crates/auth` has what every provider shares: PKCE, `state` and `nonce`, the
+  loopback listener with its pages, the device code flow, token requests, the reading of an ID
+  token's claims, the secret types, the HTTPS client with its waits, and the session. A provider's
+  own part stays with its client: `crates/onedrive` has Microsoft's authority, scopes, `AADSTS`
+  codes, device code addresses, the checks of `tid`, `oid`, issuer and audience, and SharePoint's
+  token. The seam: what a provider refuses is data to `crates/auth` (the trait `Refusal`), so it
+  decides nothing by a provider's codes but OAuth's own; the session asks a `Provider` how to refresh
+  and whether an answer is for its account; and its errors become the provider crate's own, with
+  the codes and texts they had. The safe way is the only one the seam offers (2026-12-29): a
+  sign-in's tokens come out only when the answer had a refresh token and an ID token with the
+  `nonce` that was sent; a provider crate gets an error's body only after what the request carried
+  was taken out of it (every field but the client id, the grant type, the scopes and the redirect
+  counts as a secret, so a new one does too); and it has to say what a refresh without an ID token
+  means and which of its codes are temporary. Neither crate has Qt, D-Bus or Secret Service: the daemon opens the
+  browser, stores the refresh token and compares identities.
 - **Scopes:** `openid profile offline_access User.Read Files.ReadWrite.All`. `openid` gives the
   ID token, whose `tid` tells a personal account (Microsoft's consumer tenant
   `9188040d-6c67-4c5b-b112-36a304b66dad`) from a work or school one and gives the organisation's
@@ -778,7 +1344,7 @@ URLs live on other hosts). The only plain HTTP is the loopback sign-in listener.
   only to pick the error row; the token endpoint's structured `error_codes` are used where they
   exist. Organisation approval: `90094`, `90095`, `900941`, and never for a personal account (no
   organisation to approve anything); blocked by policy: `50097`, `50105`, `53000`–`53004`,
-  `530003`, `530032`. `65001` ("not consented") is not an administrator's matter: a user who may
+  `53011`, `530003`, `530032`, `530034`, `530035`; a device code that ran out: `70019`. `65001` ("not consented") is not an administrator's matter: a user who may
   consent is asked again by signing in, so at a refresh it is "sign in again" and elsewhere
   Microsoft's error as it is (corrected 2026-12-15 after review). The tenant id and organisation
   name are never taken from text: on a first sign-in Microsoft gives neither; at a refresh the
@@ -788,15 +1354,19 @@ URLs live on other hosts). The only plain HTTP is the loopback sign-in listener.
   there is one. The secrets a token request sent (the authorisation code, the PKCE verifier, the
   device code, the refresh token) are taken out of that answer where it is parsed, plain or
   encoded, before its text is cut (decided 2026-12-22): an answer may quote them, and nothing
-  outside `crates/onedrive` knows the first three to look for.
+  outside `crates/auth` knows the first three to look for. The same goes for a client secret.
 - **Device codes:** the verification address is accepted only as exactly one of Microsoft's
   known addresses, host and path: `https://microsoft.com/devicelogin` and `/link` (with or
   without `www.`), `https://login.microsoftonline.com/common/oauth2/deviceauth` and the same on
   `login.microsoft.com`; no user name, port, query or fragment (tightened 2026-12-15 after the
   security review: the address is shown for the user to type, and any other path on a Microsoft
-  host could be an open redirect). Microsoft's `message` text is never shown. A poll that cannot
-  connect (nothing was sent) is skipped and polling goes on until the code expires; errors of
-  the device code request itself are classified on their own.
+  host could be an open redirect). Microsoft's `message` text is never shown. A poll that fails
+  for a moment (no answer, throttled, `408`, `5xx`, `temporarily_unavailable`, `server_error`) does
+  not end the sign-in: polling goes on, 5 seconds slower each time (at most 60) and not before the
+  provider said (RFC 8628 §3.5; 2026-12-29). The code's lifetime ends it all, also a poll that hangs
+  or waits, with 10 seconds of grace for an answer on its way. Cancelling ends it at once. The user
+  code is not in any `Debug` output of the sign-in crates. Errors of the device code request itself
+  are classified on their own.
 - **Identity, canonical form:** personal user ids and personal drive ids lowercase and padded
   to 16 digits (Graph returns the same personal id in either case and sometimes without its
   leading zero); work user ids (GUIDs) lowercase; work drive ids (`b!…`) kept exactly. A work
@@ -816,8 +1386,17 @@ URLs live on other hosts). The only plain HTTP is the loopback sign-in listener.
   short lifetimes), refreshes once on `401` (concurrent `401`s share one refresh), and hands each
   rotated refresh token to the caller before using it. The tokens of a sign-in carry the client
   that got them, so a session cannot be built with another client; a stored refresh token is
-  used only with the client id stored with it (otherwise "sign in again"). Every refresh's ID
-  token must name the session's account (tenant, and `oid` when both sides have one); one that
+  used only with the client id stored with it (otherwise "sign in again"). **A request to the token
+  endpoint runs in a task of its own** and goes on when its caller gives up (2026-12-29): the new
+  refresh token is only in the answer. Microsoft
+  [does not revoke the old one](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)
+  when it gives another, but with a provider whose refresh tokens work once the sign-in would be lost. After
+  the session itself is dropped the request has another minute, and its rotated token is stored only
+  if the account still exists. **A session that replaces another one takes over from it**
+  (`Session::take_over`, 2026-12-29): the old one asks nothing more, its request under way is waited for, and
+  the new one goes on with the newest refresh token when the stored one was replaced already. The daemon keeps
+  each account's last session for this, also between two of its tasks, until the account is signed out. A refresh's ID
+  token, when there is one (OpenID Connect Core §12.2 lets it be missing), must name the session's account (tenant, and `oid` when both sides have one); one that
   names another account is refused (`AccountMismatch`) and its tokens are not used or stored.
   For a personal account the ID token can only show the consumer tenant, so the daemon reads the
   identity from Graph and compares it with the stored one on every start, before any sync. A
@@ -842,7 +1421,9 @@ URLs live on other hosts). The only plain HTTP is the loopback sign-in listener.
   exchange; rustls 0.23.48 deprecated its *ring* provider for lacking it) and
   `rustls-platform-verifier`; redirects are not followed; proxies come from the environment.
 - **Test addresses, never in a shipped program:** the fake server's addresses can be given only
-  through a `test-endpoints` feature that this crate's own dev-dependency enables. Cargo does not
+  through a `test-endpoints` feature that `crates/onedrive`'s own dev-dependency enables, and with it
+  the feature of the same name in `crates/auth`, without which no client can be built that speaks
+  plain HTTP. Cargo does not
   carry dev-dependency features into normal builds; test builds of the whole workspace do unify
   them (once the daemon depends on this crate, its test binaries have the feature too, which ships
   nothing). CI fails when a normal build of `asya-drived` or `asya-drive` enables it (`cargo tree`), and
@@ -853,6 +1434,108 @@ URLs live on other hosts). The only plain HTTP is the loopback sign-in listener.
   redacted `Debug`), copied in at their exact size with the string they came from wiped; request bodies and the `Authorization` header are handed to the HTTP client
   in buffers wiped when it drops them; response bodies are read into zeroising buffers capped at
   1 MiB. Buffers inside hyper and rustls are beyond our reach.
+- **Google sign-in** (decided and written 2026-12-29 from Google's pages as read that day; not built;
+  `src/signin.rs` and `src/session.rs` of `crates/gdrive`, on `crates/auth`):
+  - **Flow:** Google's [flow for desktop apps](https://developers.google.com/identity/protocols/oauth2/native-app): the system browser, a
+    loopback redirect and PKCE `S256`; authorisation at `https://accounts.google.com/o/oauth2/v2/auth`,
+    tokens at `https://oauth2.googleapis.com/token`. The redirect is `http://127.0.0.1:{port}` on a
+    free port, as Google recommends for a client of the type "Desktop app"
+    ([still supported there](https://developers.google.com/identity/protocols/oauth2/resources/loopback-migration)), so nothing listens on `::1`.
+  - **What is asked:** `openid email` and `https://www.googleapis.com/auth/drive`, with
+    `access_type=offline` and `prompt=select_account consent` (for an account that signs in again
+    `consent` with its address as `login_hint`): Google gives a refresh token the first
+    time alone unless it asks for consent again
+    ([OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)). A `nonce` is
+    sent and has to come back in the ID token, whose `iss` and `aud` are checked too. The account is
+    the ID token's `sub`, never its e-mail address, which can change. At a new sign-in of an account
+    `NewSignIn::ensure_same_account` compares it with the stored one before anything is stored
+    (`another_account`), since the user can pick any account on Google's page.
+  - **Scope:** the full `drive`, a [restricted scope](https://developers.google.com/workspace/drive/api/guides/api-specific-auth):
+    a sync folder has to see files that Asya Drive did not make. It works for a client id of the user's own, behind
+    Google's warning about an app it did not verify. For a client id of ours it needs Google's
+    verification (ROADMAP, phase 2).
+  - **Fewer scopes than asked:** the user can leave Drive out on Google's page, so `scope` of the
+    answer is compared exactly; without `drive` the sign-in is refused (`PermissionsNotGranted`).
+  - **The form of both is checked before anything is sent**, and a wrong one says what it is: the two
+    fields mixed up, quotation marks around it, a part of an ID, a secret copied from the console's list, where most of it is
+    hidden. Google documents the end of a client ID (`.apps.googleusercontent.com`) and nothing about
+    secrets, so a secret is not refused for its beginning.
+  - **Refusals.** Each of Google's codes that the user can do something about is an error of its own,
+    told by the code and never by the words beside it:
+
+    | Google's code | Where | Error (`code()`) | For the user |
+    | --- | --- | --- | --- |
+    | `access_denied` | redirect | `declined` | they said no on Google's page |
+    | `access_denied` | Google's page | none (`not_a_test_user`) | the project is in "Testing": publish it, or add the account to its test users |
+    | `invalid_client` | page, redirect | `client_not_found` | no such client ID: copy it again |
+    | `invalid_client` | code exchange | `client_secret_wrong` | copy the secret again or make a new one |
+    | `invalid_client` | refresh | `client_secret_replaced_or_gone` | it worked before: the secret was replaced or disabled (enter the new one), or the client is gone (make another) |
+    | `deleted_client` | any | `client_deleted` | restore the client or make another |
+    | `redirect_uri_mismatch` | any | `client_type_wrong` | make a client of the type "Desktop app" |
+    | `unauthorized_client` | redirect, code exchange | `client_type_wrong` | the same; from RFC 6749, not on Google's pages, and at a refresh `provider_error` |
+    | `invalid_request` | page | `client_type_wrong` | the same, most likely: our request is always the same, the client is not |
+    | `org_internal` | page, redirect | `client_of_organisation` | the project is for the members of an organisation |
+    | `client_user_mismatch` | page, redirect | `client_of_another_account` | a Personal mode project of another account |
+    | `admin_policy_enforced` | any | `blocked_by_policy` | the administrators have to allow it |
+    | `invalid_grant` | refresh | `sign_in_again`, or `sign_in_expired` (below) | sign in again |
+    | `accessNotConfigured` | Drive API | `api_not_enabled` | enable the Google Drive API; the session goes on by itself then |
+
+    **Most of these Google shows on its own page and sends the browser nowhere**, so Asya Drive hears
+    nothing and waits. While it waits, the window offers what the codes on that page mean
+    (`GOOGLES_PAGE`). That `access_denied` there means a missing test user is known from reports, not
+    from Google's pages, and `invalid_client` is documented for a wrong secret alone, which is not in that
+    address.
+  - **The client secret:** a desktop client of Google's comes with one. Google's reference calls it optional
+    in both token requests and does not count on an installed app keeping it. The user enters it with
+    their client id, and Asya Drive sends it to the token endpoint in both requests, never in an address. It is the user's, so it is
+    treated as the refresh token is: in the Secret Service only, in the same item as the token (§8), a `ClientSecret` in memory, taken out
+    of Google's errors, never in a file or a log. Asya Drive ships none. Whether Google really takes the requests
+    without it is for a live test; until then it is asked for.
+  - **Refreshing:** Google's sample of a refresh answer has no ID token, and its pages don't say whether
+    one always comes, so one that is missing is taken and one that names another `sub` ends the
+    session. They name no temporary refusals of the token endpoint either; `rate_limit_exceeded`
+    (`403`, in the field `error_code`) is documented for device codes alone, and is treated as
+    temporary wherever it comes. `iss` is `https://accounts.google.com` or `accounts.google.com`.
+    The live tests have to show what really comes.
+  - **Refresh tokens** are not rotated in general: an answer without one keeps the old one, and one
+    that has another is handled as Microsoft's rotation is. They [end](https://developers.google.com/identity/protocols/oauth2#expiration)
+    when the user takes the access back, after six months without use, when an account has more than
+    100 for one client id, by an organisation's session rules (`invalid_grant` with `error_subtype`
+    `invalid_rapt`), and **after 7 days for a project whose publishing status is "Testing"**. Google's
+    answer is `invalid_grant` for all of them, so the time of the sign-in is stored with the account,
+    and where two causes look the same the user is told both (`sign_in_expired` with an `Expiry`):
+
+    | What is known | `Expiry` | What the user is told |
+    | --- | --- | --- |
+    | Google said at the sign-in when it ends (`refresh_token_expires_in`), not about 7 days later | `TimeLimit` | the access was given for a limited time |
+    | Google said that it ends after about 7 days | `TestingOrTimeLimit` | the project is in "Testing" (publish it), or the access was given for a week |
+    | Google said nothing, and the token is refused 7 to 14 days after the sign-in | `TestingOrTakenBack` | the project is in "Testing", or the access was taken back |
+    | anything else | none: `sign_in_again` | sign in again |
+
+    Google documents `refresh_token_expires_in` for access given for a limited time alone; that it also
+    comes for "Testing" is known from reports. `SignInTime::will_end` gives the first two right after
+    the sign-in, so the window can say it beforehand.
+  - **Signing out revokes nothing at Google:** [revoking](https://developers.google.com/identity/protocols/oauth2/native-app#tokenrevoke) ends every token of
+    the whole project for that user, so it would sign out the user's other computers. As with Microsoft
+    the key is deleted here, and the page for taking the access back at Google is named.
+  - **Machines without a browser:** Google's [device flow](https://developers.google.com/identity/protocols/oauth2/limited-input-device) allows only
+    a fixed list of scopes, and of Drive's just `drive.appdata` and `drive.file` (looked up again on 2026-12-29;
+    Google's page is of 2026-11-19), so there is none for a whole Drive, and Google no longer supports copying a
+    code by hand. The CLI prints the sign-in address and the user opens it on another device; its
+    last page, on `127.0.0.1`, cannot load there, and the user pastes that page's address into the
+    CLI, which checks the `state` as the listener does and exchanges the code with its PKCE verifier. Over SSH, forwarding
+    the port to the listener works too. The entry point is `BrowserAttempt::pasted_redirect` in
+    `crates/auth` (2026-12-29): the address goes through the listener's own parser as the request that
+    browser would have sent (host, port, path, `state`, one code or one error), a wrong one changes
+    nothing and may be pasted again, and the listener stays open beside it. Any provider's
+    browser sign-in has it.
+  - **Checked live: nothing yet.** `tests/live/signing_in.rs` of `crates/gdrive`, or a look by hand, has
+    to show: whether the token requests are taken without the client secret; whether a refresh always has
+    an ID token, and which `iss`; what a wrong secret and an ended token really answer; whether
+    `refresh_token_expires_in` comes for a project in "Testing"; what Google's page shows for a wrong
+    client ID, a wrong client type, an account that is no test user or not the Personal mode project's
+    own, and whether any of these comes back in the redirect; whether Personal mode gives the full
+    `drive`; whether the project chosen in the first step is still chosen when the API is enabled.
 
 **Reading the drive** (`crates/onedrive`, decided 2026-12-15 with M2). Graph's contract as read
 that day from Microsoft's pages: [driveItem: delta](https://learn.microsoft.com/graph/api/driveitem-delta),
@@ -1255,7 +1938,9 @@ read that day: driveItem
   files, [#935](https://github.com/OneDrive/onedrive-api-docs/issues/935)). The engine records it as
   synced: **the returned item is the remote side of the base, the file that was sent (its size and
   hash) is the local side**, and nothing is transferred until one side differs from what is recorded
-  for it. The base therefore holds two contents for such a file. Treated as a failure it would end in
+  for it. The base therefore holds two contents for such a file, and says that it is one
+  (`BaseItem::altered`): an edit of it is a newer version, where an edit of a file OneDrive *serves*
+  otherwise becomes a file of its own. Treated as a failure it would end in
   a new conflict copy with every cycle. It is said only of the version the upload itself made: from
   the server's own answer, or from the item read again while it still has a tag of that answer. Other
   content found by reading again is somebody's later edit, and is `Changed` or `NameTaken`. Where no
@@ -1296,18 +1981,31 @@ read that day: driveItem
     to them.
   - **How:** the account's refresh token, asked for `https://{host}/MyFiles.Write`.
     [Microsoft's page](https://learn.microsoft.com/entra/identity-platform/refresh-tokens) says one is
-    not tied to a resource. The answer takes the same path as any refresh: under the same lock, the ID
-    token must name the account, and a rotated refresh token is handed over before it is used. The
+    not tied to a resource. The answer takes the same path as any refresh: the ID token must name the
+    account, and a rotated refresh token is handed over before it is used. The requests for tokens of one
+    account go one after the other, whatever they are for, so that each has the newest refresh token.
+    Whoever has a token that is still good does not wait for them (2026-12-29): a slow answer for SharePoint
+    does not hold up Graph. One that is due to be renewed, or that was refused, waits. The
     access token is in memory only, renewed before it expires and once after a `401`, and gone when
-    the session stops. The request that makes the file gets its token before the look at the drive; after
-    a `401` it looks again.
+    the session stops. A new session gets its token before anything of the file is read, and the request
+    that makes the file before the look at the drive; after a `401` it looks again.
   - **Refused:** `Error::UploadPermission` says what is in the way: not agreed to, an administrator's
-    approval, not in the app registration, or blocked by the organisation. It never ends the sign-in; an
+    approval, not in the app registration, or blocked by the organisation, which is also said when it has
+    no SharePoint (AADSTS500011, 500014, 650052). It never ends the sign-in; an
     answer that could mean the whole sign-in ended (`invalid_grant`) is settled by a refresh for Graph. It is
     remembered for an hour or until `refresh_now`. Files up to 250 MB still go through Graph in one
-    request (`NoSession`); a larger one returns the error, unless its address had a `tempauth` that only
-    aged: a new session opens again (`NoSession`). Which refusal Microsoft gives for a permission that is
-    not registered is not documented; it may be the one for "not agreed to".
+    request (`NoSession`), after one look at the drive and no wait; a larger one returns the error. Which
+    refusal Microsoft gives for a permission that is not registered is not documented; it may be the one
+    for "not agreed to".
+  - **SharePoint does not take the token** (2026-12-29). A `403` to it is not the last word: Graph let the
+    account make the session, and its permission can do more, so small files go through Graph, whose own
+    `403` counts, and a larger one returns `UploadPermission` (`Blocked`, with the status). It may be about
+    one place, so it is not remembered. A `401` to two tokens is the same error for a new session, and is
+    remembered for the host when no request of that session was accepted.
+  - **When a new session is worth a try** a large file gets `NoSession` instead of the error, which would keep
+    it on the old address: when a `tempauth` opened before and only aged, and when a session from before a
+    restart answers `401` to two tokens. A new session that opens no better then gives the error, so a file
+    never fails again and again without a reason.
   - The sign-in does not ask for the permission yet (ROADMAP, M4).
 - **Names** (`check_name`, `path_fits`): what OneDrive refuses and Linux allows, from Microsoft's
   [restrictions page](https://support.microsoft.com/office/restrictions-and-limitations-in-onedrive-and-sharepoint-64883a5d-228e-48f5-b3d2-eb39e07630fa),
@@ -1365,7 +2063,9 @@ read that day: driveItem
 - **Excluding a folder** (selective sync) removes only local items whose remote copy matches,
   checked by hash right before trashing; anything that exists only on this computer (skipped
   names, links, failed uploads) stays where it is and is reported. Unuploaded changes are uploaded
-  first.
+  first, and so are files that were never synced (2026-12-29); only what the provider will never take
+  stays. What the user deletes here in an excluded folder deletes nothing on the provider, also when the
+  folder is chosen again before the engine saw it ("The plan", below).
 - **Undo windows:** a change the user can undo (for example excluding folders, resolving a conflict,
   removing a pattern, restoring the default safety limits) is held by the daemon until its grace
   period ends; it is cancelled, never committed, when the connection that made it drops, the daemon
@@ -1386,7 +2086,7 @@ read that day: driveItem
   except setuid, setgid and sticky, which are always cleared; a new file is created 0666 and a new
   folder 0777, both masked by the umask, never executable; a new sync root itself is created 0700.
   Temporary files are named in a pattern no synced name can take (it is always skipped, and a remote
-  name matching it cannot sync); they are recorded in the state database, and only recorded ones
+  name matching it cannot sync); they are recorded in the engine's journal, and only recorded ones
   whose identity still matches are ever unlinked: they are ours, never the user's.
 - **Ignoring is never a deletion:** a newly skipped pattern takes the matching items out of the
   base on both sides and deletes nothing anywhere; removing a pattern makes them sync again. Items
@@ -1394,11 +2094,43 @@ read that day: driveItem
   copy, and only real differences become conflicts.
   Patterns are at most 1,024 bytes each and 1,000 in all, match in linear time (`globset`) and are
   written through a TOML serialiser.
+- **A question is open until its answer was carried out** (2026-12-29). What a stop asked about is written down
+  (`asked`, in the engine's journal) before anything else is done, for both sides, also while only the stop of one
+  is shown. The planner gets it (`Options::asked`), and none of it is deleted without an answer: a day that
+  passed, a smaller number, a restart and an answer that was lost change nothing about that.
+  - It is over for a file when that would not be deleted any more and nothing of the answer is left to do for it
+    (`Plan::still_asked`), in a cycle that saw both sides whole and had no question for the drive. The answer ends
+    with it: a file that came back and is deleted again is a new deletion. When it is over for all of them the
+    count of the last 24 hours begins anew, and only where the user answered. An answer that can be carried out
+    in part, as when the trash does not take one file, leaves the rest open. Files that went after the stop was
+    shown are asked about by a stop of their own.
+  - What was decided about a file ends as soon as a plan sees it on both sides (`Plan::came_back`), also while
+    another folder cannot be looked at. If it goes again before the question is over, it is asked about again.
+  - **A damaged journal** loses no question. When it was set aside as a whole, or a line of a question cannot be
+    read, the journal says that the questions are unknown (`questions_unknown`): every file of the base counts as
+    asked about, on both sides, so that any deletion is a question, however few there are. The first plan that is
+    certain shows what is left, and only then the mark goes, in one transaction with what is left. Every new
+    journal begins with the mark, so one that was deleted by hand is treated like a damaged one. At a first start
+    the base has no file, so nothing can have been asked about, and the mark goes at once: the base tells the two
+    apart, not the journal.
+  - When changes only come from the drive from now on, the questions about deletions there end: none of them can be
+    done. What is missing here when it goes both ways again comes back.
+  - An answer that comes while a plan is being made makes that plan out of date: nothing of it is done, and
+    another is made. So does one for a document whose page was deleted here; if the plan is under way already, the
+    document is looked up once more right before it goes.
+  - **Other choices in the meantime** are taken, and the later word holds. "Keep only this" needs both versions as
+    the user saw them, on the drive too, so for a file that is deleted there it is refused as changed; one that came
+    back is not under the earlier answer any more. In a folder that is left out after "bring them back", the files
+    go up into it first and then leave this computer, as everything that is only here does; in one left out after
+    "delete them on OneDrive too", what is missing here is no deletion any more and stays on the drive.
+  - **What is deleted without a question:** what is below the limits and in no open question; the uploaded copy
+    of a conflict the user decided; what is in a folder the user left out, which stays on the drive; and
+    temporary files of ours. A document goes only by an answer.
 - **Approvals name what was shown:** a safety stop's file set is frozen when it is raised, and it
   carries an id that changes only when that set or the limits change; approving it covers only the
   listed items, and deletions that arrive later wait for the next cycle and are checked against
-  the limits again. A conflict carries a generation (local identity, size, mtime, remote
-  eTag), checked again when its Undo window ends.
+  the limits again. A conflict carries a generation, compared when the user chooses, when the Undo window
+  ends and right before each step ("Conflicts", below).
 - **Symlink-safe file operations:** every operation is relative to an open fd of the sync root
   (`openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, `renameat2`, `unlinkat`); temporary
   files are created with `O_CREAT | O_EXCL | O_NOFOLLOW`. A folder swapped for a symbolic link
@@ -1424,7 +2156,8 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
 (`crates/sync/tests/cases.txt`) has the plan for every pair of changes; these are the rules behind it.
 
 - **What is one item.** On the drive the id decides. Here a file's **place** comes before its identity,
-  so an editor that saves by renaming and keeps the old file as a backup has edited the file; a
+  so an editor that saves by renaming and keeps the old file as a backup has edited the file. A
+  synced file that was moved over another is a move, and the other one was deleted. A
   folder's **identity** comes before its place. What is left on both sides at one place becomes one
   item, by content for files. Without birth times nothing is taken for a move.
 - **A change wins over a deletion:** an edit, a rename or a move brings the item back on the other
@@ -1442,7 +2175,11 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
   the item. Whatever cannot be told (two items synced with one file, or without birth times a
   file whose number is elsewhere while the drive has not answered) is forgotten, not deleted. Of
   hard links whose names are gone, each item takes a name nobody has, and only what is left over was
-  deleted.
+  deleted. An entry here with the deleted item's identity must be another item of the base by the time of
+  the deletion: another hard link, or without birth times a renamed file, which is uploaded first. While
+  there is one that is no item, such as a file renamed to what the drive cannot hold, the item stays on
+  the drive. When something new needs that item's name there, which would wait for ever (`a` renamed to
+  `A`), the item is forgotten and the two are compared as new.
 - **The limits count deleted files,** not moves and not folders, on each side by itself:
   - what this plan deletes, and what it would once the drive or a hash answers. Those are asked about
     first, so a mass deletion cannot pass bit by bit;
@@ -1451,7 +2188,7 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
     A day holds the whole of such an event, a night and its morning too; a longer one would add up
     ordinary tidying until it stops people.
     The share is taken of the files there were before those deletions. The user's answer to a stop
-    begins the count anew;
+    begins the count of its side anew, once it was carried out;
   - copies that leave because somebody moved them on the drive into a folder that is not synced here.
     A folder the **user** excluded does not count: that was the choice itself.
 
@@ -1459,7 +2196,40 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
   approved, and only "bring back" is offered.
 - **Excluded folders** give up only what is in them **here**. A file or folder the user moved out of one
   is moved out on the drive too, with its edits (in download-only it stays and is reported), and one
-  that was moved out on the drive is followed here.
+  that was moved out on the drive is followed here. Only the folder in the base tells what was moved
+  out from what is still inside, so (2026-12-29) the folder leaves the base **after** all of it has its
+  new place there. What cannot follow (download-only, a name the drive cannot hold or that is taken)
+  leaves the base before the folder, and is a new file here from then on; its old copy stays on the drive.
+  An item whose folder the base does not have is never trashed for being in an excluded one.
+- **New things in an excluded folder go up first** (2026-12-29), into the folder on the drive that is left out
+  here, and only when the base has them does the copy here go, with the same check of its hash as any other. A
+  name that is taken there gets the conflict name. What only waits (offline, no space, locked, open in a program)
+  keeps the folder. What the drive will not take as it is stays: a name, a link, a page the user changed, a file it
+  refused (`Options::refused`, from the engine's issues and only for the version that was refused). Then the folder
+  leaves the base in one step with all that stays in it (`Forget` with `remove`), and what stays is reported until the
+  user moves it or chooses the folder again. The engine tells the end once, with the number of files that stayed
+  (`Done::RemovedHere`). In download-only nothing goes up, and what is new stays.
+- **What went missing in an excluded folder is no deletion** (2026-12-29). While no engine runs, nobody sees the
+  difference between a folder that was taken away by its exclusion and one that is gone: a folder left out, deleted
+  here and chosen again would be deleted on the drive. So the state database notes each folder that comes back,
+  in the transaction that stores the choice (`returned_folder`, with the tree's revision). Before it plans, the engine
+  looks at everything, and the base forgets what is missing in the folders that came back and in those that are left
+  out (`not_deleted`): in them by the base, or by the drive as it is now. Then the note goes. In a scan that was not
+  whole nothing counts as missing, and the note stays; a folder chosen again after the scan began waits for the next
+  one. Missing files come again, and nobody is asked about a missing page of a Google document. The price: a
+  deletion made shortly before the folder was left out, and not seen by then, is not carried out either.
+  The limit: only the folder in the base, or on the drive as it is now, says that something was in such a
+  folder. What the base has elsewhere, was moved here into the folder while no engine ran and was deleted there,
+  is missing at its old place like any deleted file, and goes to the drive's bin, under the limits. A case pins that.
+  What the user moved **out** of a folder the base forgot stays where they put it, and is moved there on the drive.
+- **An excluded file the drive gives no hash of** (2026-12-29) cannot be compared, so it stays. Many drives give the
+  hash a little later: the engine looks again (`Options::awaits_hashes`) for more than five cycles and at least ten
+  minutes, both (`wait.rs`: cycles can follow each other within a second), and only then the file is told, with a reason of its own (`NoHash`), as it isn't true that it is only here. It goes once a hash comes.
+  A file that joins, as with a second folder, begins the wait anew for all of them, once. Only a cycle counts
+  before which the change feed was read, and that did not end because the drive couldn't be reached; of the time
+  between two of them at most two minutes do. Meanwhile the feed is asked for once a minute.
+- **In download-only** what stays of an excluded folder is told by name in every cycle too, as a group of its own
+  (`stays_here`), since no upload is going to change it.
 - **Content.** A missing hash is unknown: both versions are fetched and compared, and only a
   difference makes a conflict copy. A file that is unreadable or being written waits. Files the drive
   serves otherwise than it describes (§5, `AsServed`) have two hashes in the base; the local file is
@@ -1498,8 +2268,9 @@ that takes the three trees and gives a plan. The executor is M3's and M4's. The 
 - **Tests:** a simulation with a small disk and drive (a feed that leaves things out, moves during a
   listing, new ids, a lost database, disks without birth times, hard links, unreadable and too deep
   folders, refused steps, crashes at every point of a step) runs the steps in any order they allow. It
-  checks after each that no content is lost, that nothing is deleted that the other side still has and
-  that the base is a tree, counts the deletions for itself, and sees at the end that both sides agree
+  checks after each that no content is lost, that nothing is deleted that the other side still has, that
+  only what was in an excluded folder goes with it, that nothing the user deleted in an excluded folder is
+  deleted on the drive, and that the base is a tree, counts the deletions for itself, and sees at the end that both sides agree
   or that every difference was reported. Faults planted on purpose show that it notices them. It runs as a property test and as a fuzz target.
 - **Measured** (2026-12-22, release build, 500,000 items, a busy desktop): a plan takes 0.7 to 1.9 s and
   60 to 230 MiB besides the trees; the trees themselves take 380 to 680 MiB. They are only held while
@@ -1514,20 +2285,83 @@ knows no Qt and no D-Bus; the daemon hosts it through `crates/core`.
   of writes below is the order of the code and a root has one cycle at a time. Requests to the drive
   run on the daemon's runtime and report back by message. Every wait of the thread is a wait for a
   message, and every request is given up when it should stop; a scan and a hash look for that between
-  two items. After a stop everything it owned is back or recorded. Of a plan's steps only downloads (four)
-  and questions to the drive run beside each other; what changes the folder is done one after the other.
+  two items. After a stop everything it owned is back or recorded. Of a plan's steps only what waits for
+  the drive (four at a time) runs beside each other; what changes the folder is done one after the other.
 - **The cycle:** the tree is settled (else wait for the feed) → open the root → finish what a crash
   left → answer the drive's open questions → scan → plan → answer the plan's questions and plan again
   → stops are shown → steps → close the root. A cycle that did something is followed by another, until
   one plans nothing. One that only found checks failing waits 1 s, then twice as long, at most a
   minute. The next comes with new changes of the feed, a report of the watcher, a request, or an hour
-  later. Every cycle scans the whole folder: for M3, where nothing here is urgent, that is enough.
+  later.
+- **What is scanned** (M4, 2026-12-29). A cycle looks only at the places the watcher reported, on top of what
+  the last one found, when that is certain to be enough: every folder is watched, the last cycle found
+  everything the base has and changed nothing here, and each place is a file changed in its place or something
+  new. Everything else gets a scan of the whole folder: something gone, moved or saved by renaming, an
+  overflow, a watcher that ended or cannot watch, a cycle that failed, a request, the hour. Only a whole scan
+  proves that something is gone (`SyncRoot::absent`), so nothing is ever deleted on the drive without one.
+- **The drive is behind a trait** (`Drive`, `drive.rs`), in no provider's words (2026-12-29): hashes and tags are texts
+  that are only stored and compared. Its own matter is how content is hashed (`Drive::Hash`), what a download under
+  way remembers (`Drive::Partial`), which names it takes and which it takes for one, whether it is told the id of
+  something new (`new_id`), and how a folder goes without taking along what nobody saw (`recycle`). `one_drive.rs` is
+  OneDrive's side, `google_drive.rs` Google Drive's; `crates/onedrive` and `crates/gdrive` know nothing of the engine.
+  Texts for the user name the service through `Drive::service`.
+- **Conflicts** (2026-12-29, `conflicts.rs`). A conflict whose two versions are both here is a record in the
+  state database (`conflict_pair`): the drive's item, its file and the copy with this computer's version, and the
+  copy's own item once it is uploaded (its *twin*).
+  - It is written **before** the copy gets its name: after a crash nobody could say any more that the two belong
+    together. It follows both files over renames, moves, an editor that saves a new file, a restart and a rebinding,
+    and ends by itself when a whole scan finds one of them gone. Two items that want one name, a page of a Google
+    document, and a version that an upload to Google overtook are no pairs: there is no second version here to choose.
+  - Its **generation** is a SHA-256 of what the user was shown: of both files here the identity, size and time; of
+    the drive's item and of the twin the folder, name, cTag (at Google the content's revision), hash, size and time.
+    Those tell every change of content or place. OneDrive's eTag and Google's `version` do not count: they also move
+    with a share or a comment, and by themselves (Google counts "even those not visible to the user"), and would ask
+    the user again for no reason they can see. Only a file with neither cTag nor hash has them in it. The requests
+    keep their own conditions (§5). A copy without a twin
+    never has the generation of one with it, so a word for an uploaded copy doesn't cover a file that is nowhere
+    else. It is compared when the user asks (`keep_version`: the disk is looked at without holding the database,
+    and what the database says is compared once more in the transaction that writes the word), and by the engine right before the first step; a file
+    whose time says nothing of a change is hashed then too. Any difference changes nothing: both stay, with the note
+    `Changed`.
+  - Until a step has begun the user can choose otherwise, or keep both, also while the engine compares. Each
+    thing the engine writes for an order names its version and generation, so it never touches a newer one: that
+    is done instead. A pair of which a file is gone ends in the same way only with the order it was read with.
+    Once a step has begun, another choice or "keep both" is answered with `UnderWay` and changes nothing:
+    `Changed` would send the user looking for a change in the files that isn't there.
+  - **Keeping the drive's version:** the order is recorded as begun → the copy goes to the trash → that is recorded →
+    the ordinary plan recycles the twin.
+  - **Keeping this computer's version:** begun → the drive's version goes to the trash here → the copy gets its place
+    (`RENAME_NOREPLACE`) → that is recorded, and in the same transaction the base learns whose file it is → the
+    ordinary plan uploads it as a new version of the same item, so history, links and sharing stay → only when the
+    drive has it is the twin recycled.
+  - So nothing goes from the drive before the step here succeeded. A trash that refuses changes nothing (`TrashRefused`).
+    When something else took the place in between, the base forgets the item, and the drive's version comes again. When
+    somebody changed the twin on the drive meanwhile, it comes back and both stay.
+  - **An upload whose answer was lost** may have made a twin nobody here knows of, or a newer version of it. While
+    there is a record of such an upload of either file, nothing is done: the drive is asked, and as the user did not
+    see what it says, they are asked again. One that arrives still later cannot claim the kept file, which is the
+    original's in the base by then: it comes down as a file of its own. Else the first item would count as deleted
+    here, and go to the recycle bin with its history and its links.
+  - When the item changes there **between the step here and the upload**, both are kept as ever, and that is a new
+    conflict with a record of its own. The old twin goes once the drive has the new copy, and nobody is told that a
+    version was kept.
+  - What the user wants waits for the drive's newer version as long as for a missing hash, counted in the same way
+    (a move here may be held up for a minute by a program, and being offline ends nothing), then it is given up with `Changed`: a
+    name this computer cannot have would hold it up for ever. The same at once when the base has forgotten the twin.
+    A file a program has open is waited for, and told as such (`in_use`).
+  - When changes come only from the drive for a while, the twin goes once they go both ways again. When the
+    folder is left out before the twin is gone, the twin stays on the drive, like all that is in such a folder, and
+    comes again when the folder is chosen again. Chosen again before the engine saw it leave, nothing has changed,
+    and the twin is recycled as ever.
+  - The twin is deleted as something the user named (`Decision`), so it raises no safety stop; every other deletion
+    counts as always. In download-only only a copy that was never uploaded can be let go.
 - **The change feed stays the core's.** Both use the one `Store`; the feed waits while the engine asks
   the drive about items (`Database::feed_turn`), or its answers would be out of date.
 
 **The order of writes.** Each line is on the disk before the next begins. A crash after any of them
 leaves the old or the new state. The journal is a small SQLite file of the engine's own, one for each
-root, beside the account's database; one that cannot be read is set aside, which costs a download:
+root, beside the account's database; one that cannot be read is set aside (the last one is kept), a line
+that cannot be read goes alone, and either costs a download:
 
 | # | Written | A crash after it |
 | --- | --- | --- |
@@ -1547,10 +2381,177 @@ recorded; cut short in between, the next plan finds both sides agreeing (or the 
 A removal is counted in the transaction that records it (`Store::recent_deletions`) when the plan says
 so, also when a crash came in between; every answer to a stop begins the count anew. A place that would
 make the base's folders a loop is not recorded, and the item is forgotten: the next plan finds it again.
-An interim name and its mark are in the base before the move. When the database or the journal cannot
-be written the cycle ends at once.
+An interim name and its mark are in the base before the move. The mark of a removal is taken back only when
+it is certain that nothing was moved: after an error with something else at the path, or when nobody can look,
+it stays. When the database or the journal cannot be written the cycle ends at once, whatever else ends it too.
 
-**While Asya Drive only downloads (M3)** nothing on the drive is ever changed, and what was done here
+**A change of the drive** (M4, 2026-12-29; `send.rs`) has its own order. Its records are in the state database,
+not in the journal: what was changed goes into the drive's tree and into the base in one transaction
+(`Store::record_own_step`), so no crash leaves the one without the other, and the address of an upload is a
+secret that no other file holds.
+
+| # | Written | A crash after it |
+| --- | --- | --- |
+| 1 | the marker's round, then the database's | as above; what was deleted here and not yet there comes again |
+| 2 | what the plan says comes before: the item forgotten or adopted, a name for a moment, the mark of a removal | the next plan has the same step |
+| 3 | for whatever makes something new, a folder or a file's content: a record of what is asked for and which file or folder here it is (`under_way.rs`, `Store::keep_upload`); for an upload its session too, before any content is sent and after each part | the drive is asked what became of it; an upload goes on in its session |
+| 4 | – the request – | done or not; see below |
+| 5 | the drive's tree, the base and the end of the record, together | done |
+
+- **A lost answer is looked up, not repeated blindly.** Whether the program ended or the connection did, the
+  change was made or not. For whatever makes something new there is a record, also for a small file that needs
+  no session and for a folder, and before the next plan its fate is found out: the feed has told, or the drive is
+  asked. What was made goes into the base as it was sent, so a rename, an edit or a deletion made meanwhile
+  is that, and no second item comes down. A file deleted here after its answer was lost therefore goes to the recycle
+  bin; only when the program was killed in between, and nothing that is missing counts as deleted, does it come back
+  once. When the drive cannot say, or its feed kept moving while it was asked, nothing of that file or folder is made
+  under another name until it can (`Worker::may_be_there`). A drive that takes ids for new items (Google) gets one
+  that is in the record before the request: then the item is asked for by its id, wherever it is by now, and a
+  request for the same place uses the same id, so one that arrives late cannot make a second. What was not made may
+  still be on its way: the record stays for an hour, or while a plan wants the same. A session nobody wants any more goes at once. When a plan has the step
+  again, `crates/onedrive` looks whether the drive has the result already before it makes anything ("Writing to
+  the drive"). So there is one item, never two. Three cases are left, and none loses anything: a file that
+  SharePoint altered while its answer was lost becomes a conflict copy, and so may one that the drive finishes
+  more than an hour later. And on a drive that chooses the ids itself, a file with the same name, size and hash that
+  somebody else put in the same place in that moment, or an empty folder of the same name, is taken for ours
+  (accepted, 2026-12-29): when the user had deleted theirs meanwhile, the other's goes to the recycle bin, where the
+  same content can be restored.
+- **Only what the plan saw is changed.** Each request carries the version the plan was made with. A folder's
+  version does not say that somebody put something into it a moment ago, so it is listed, with every folder in it,
+  before anything is written down, and again by the drive's own side directly before the request
+  (`look_and_recycle` for OneDrive). **What is left** is the time between that answer and the request's arrival. It is
+  short as a rule and **30 seconds at most** (`LOOK_COUNTS`): the provider crate may wait or try again within a request,
+  and one that takes longer is given up for another look, three times. Graph has no request that would close the gap;
+  what comes into the folder in it is in the recycle bin with it. And each item that must be gone here is looked for
+  once more.
+  A deletion marks its items before, and the mark goes only when it is certain that nothing was deleted.
+- **A file is hashed before it is sent,** and the provider crate checks what it reads. A file that changed is
+  not recorded as synced; one that changed after it was sent has the state it was sent in in the base, so the
+  next plan sees the edit.
+- **Our own changes are in the tree at once,** unless a page of the feed has a newer version of the item.
+  The feed is held up while one is recorded, for 10 seconds at most.
+- **"Up to date" is only said when it is true.** While a change waits for the feed, because the drive has another
+  version than the feed told, a name is taken or a folder to delete holds something unknown, and while a program
+  still writes to a changed file, the state stays `Syncing`. After 5 minutes in vain (`TOLD_WITHIN`,
+  `WRITTEN`) it is an issue; so is a change that cannot be made before another one that waits. Whatever the feed
+  tells meanwhile lets the change be tried again, and does not shorten that time: news of other files say nothing of
+  this one.
+- **An edit does not wait for a name.** The new content of a file goes to its item, which is known by its id, also
+  when its rename, its move or the new folder it is in was refused, and while the feed has to tell who has the new
+  name; the base keeps the old place, so the next plan has the move again. Every other step needs the ones before it.
+- **A full disk here** ends only what needs space: no further download is begun, uploads, moves and deletions go
+  on, and then the cycle waits for space.
+- **Large files wait on a metered network** (`Settings::large_files_wait`, a size in bytes, for M6): transfers of that
+  size or more are not begun, in either direction, and one under way stops at once, a download with its part and an
+  upload with its session. What needs such a file first waits with it; everything else goes on. It can change at any
+  time (`Engine::large_files_wait`). `View::large_files` and `large_bytes` say what waits; it is no issue, and the
+  state is not `UpToDate` meanwhile. They are zero while the engine cannot go on for another reason.
+- **What the drive refuses** waits as an issue of that file. A version it no longer has, or a name somebody took,
+  waits for the feed. When it is full, files at least as large as the one refused are not tried in that plan.
+  Files that need the SharePoint permission are tried once an hour; everything else is uploaded.
+
+**What goes to the trash is written down first** (2026-12-29), in the journal, as a notice that nobody has seen
+it there; the notice goes once it was seen there as expected, or certainly never went. So the user is told when
+a change made at the last moment ended in the trash and its name was taken before it could be put back, with its
+name there, and also when a fault or a crash kept Asya Drive from looking. Such an issue (`Group::ChangedInTrash`)
+outlives cycles and restarts. It ends when the file has left the trash or is back, or when the user has read it
+(`Engine::dismiss`, by time: each notice has a later second than all before it, so none is dismissed
+unread). When the user takes another folder, `carry_over` takes the notices into the next journal before the
+old one is deleted. The journal also has how much each thing in the trash holds, for the window.
+
+**Google's own rules** (2026-12-29, written, not built yet). Where a rule was open, the one that is safest for the
+user's files was taken.
+
+- **A document is a page here.** Google's documents have no content to download. Each is a small HTML file that
+  opens it, and the planner sees a file whose name, size and hash are the page's. A page is known by what is in it
+  (`Drive::page_in`), not by its name: small files are read for it once, and a file the base knows is not read again.
+  A page is never uploaded. Renaming or moving it renames or moves the document; without its suffix it
+  gets its name back, since no browser would open it. An edited page goes on as an ordinary file beside a new page. A copy
+  stays where it is and is reported (`Reason::LinkCopy`).
+- **A deleted page does not delete its document.** The user is asked (`Group::LinkDeleted`), because the page
+  looks like a mere shortcut and is the only thing here that stands for the document. Until there is an answer the
+  document stays on the drive, the page is not made again, and only what would trash the document waits: its own
+  deletion and that of the folders it is in. `Engine::answer_links` takes an answer for one, some or all, and only for those that
+  are shown at that moment. The question outlives a restart. The answer does not: what was not carried out is asked again,
+  and so is a deletion the drive refused. An answer given while a cycle runs counts for the next one
+  (`Desk::unplanned`). A scan that was not whole neither asks nor withdraws a question.
+- **A page here has its document on the drive, or the user is told why not.** That holds whenever the engine
+  rests, and the random courses check it. A page that comes back from the desktop's trash brings its document back
+  when it was Asya Drive that put the document into the drive's trash, and before it the folders above it that Asya
+  Drive trashed. Google does not say what becomes of an item that is taken out while its folder stays in the trash;
+  the tests try both, that it stays gone and that it moves to the top. In every other case the page is
+  reported (`Group::LinkInTrash`): a copy of the page, a document or folder that somebody else trashed, a drive that
+  refuses, a root that only downloads. There the user decides (`Engine::restore_documents`), and that
+  takes other people's folders out too, with everything Google trashed along with them. That word holds while a page
+  of the document is here, and only where the drive may be changed. A copy whose document is gone for good says so
+  (`Group::LinkCopy`); a root that only downloads is the one exception, and says nothing of such a copy. While the
+  drive gives no answer about a page that came back there is no plan, for up to three cycles in a row: a plan would
+  make a second folder there.
+- **Deleting goes item by item, the deepest first** (`trash.rs`). Google trashes a folder with all that is in it and does
+  not say what that was. So each item goes alone and its answer is recorded at once; a folder is empty when its turn
+  comes. A long deletion goes in groups of 8 (`send.rs`), and before each one the engine looks whether the items are still
+  gone here, so a folder that is put back keeps what had not gone yet. OneDrive needs none of this: there a deletion is
+  one request. If something new went along all the same, the folder is taken out of the trash again, the drive is listed in full,
+  and the activity says what was put back with it (`Done::Kept`). If it cannot be taken out, the user is told
+  what went along (`Group::TookAlong`) before the engine accepts it.
+- **What was asked of the trash is written down first, and afterwards only looked at.** `begin_trash` records every
+  item before its request (`own_trash`, `'asked'`). When no answer was heard, the next cycle asks what became of the item
+  (`Drive::look_in_trash`) and never repeats the request: an item that is still there goes only when a new
+  plan says so. Something changed in the last moment is taken out again, however late that is seen.
+- **An upload can overtake somebody's.** Google has no request that says "only if nobody changed it". The file is looked at
+  directly before the upload ends, and afterwards its history is asked whether a version came in between
+  (`overtaken.rs`). What has to be asked is written down before the base learns of the upload, so a crash does not lose the
+  question. A version found is reported (`Group::Overtaken`); it is in the file's history on the drive. When the history
+  still lacks our version after 5 minutes, or cannot be read for 24 hours, the user is told that it may have
+  happened (`Group::MaybeOvertaken`), and also when the question was lost. At most 30 versions of one file are asked about. These notices stay until they are read
+  (`Engine::dismiss_group`), and reading them covers no notice that comes later, whatever number the caller gives.
+- **Several items may have one name in a folder.** One that was synced already goes on. Of several new ones none is
+  chosen: all are reported (`NameReason`, same name) and not touched. An item that is missing here is never taken to be
+  another one of the same name: its deletion says nothing of the other, which is downloaded as new.
+- **An item in several folders** is shown in one of them, the one it was in before if it still is there; that is a remark
+  (`Group::SeveralFolders`), as are documents and encrypted files (`Group::is_synced`), and no problem.
+- **What was synced and is no longer in the user's drive** is reported (`Group::LeftDrive`), only when there was something of
+  it here, and until it is read. Google reports an item that was deleted for good and one this account may no longer
+  see in the same words (`removed`). So neither counts as a deletion: the copy here stays, is not uploaded again, and is
+  reported the same way (`Existence::Lost`). It ends when the user deletes the copy. The price is a copy that stays
+  after a real deletion for good; the other way round a file could be lost whose owner only ended the sharing. What was
+  in the drive's trash before counts as deleted, also when the trash is emptied later (`Tree::was_in_trash`), and so
+  does a document, whose page holds nothing. Only when it is trashed and gone for good between two looks at the change
+  feed is that not known, and the copy stays. After a sign-out nothing is known of a lost file: when the same folder is
+  chosen again, the copy is a file as any other that only this computer has, and is uploaded. Shortcuts, files the owner does not offer for download, and folders whose content
+  is hidden are not synced and say why.
+- **An upload that Google ends again and again** is begun anew at most `MAX_RESTARTS` times in a row. The count is kept
+  with its session, over restarts of the program; after that it waits an hour and longer before it is tried again.
+- **The `Drive` trait has no default answers.** Every provider and every fake writes each of them, so that a rule like
+  these cannot be missing without anybody noticing.
+
+**The journal stays a file of its own** (decided 2026-12-29), and no table of the state database. The two
+protect each other: when the state database is lost and made anew, the journal, which goes by the number in the
+root's marker, still knows of a file of the user's that an exchange left under a temporary name; when the journal
+is lost, what line 5 wrote keeps that file from being taken for an older version. A common transaction would bring
+nothing, since every act that is repeated after a crash ends the same. It is deleted with its root
+(`remove_journal`).
+
+**A temporary file is never the end of a user's file.** One that could get neither into the trash nor a name of
+its own stays, is tried again with every cycle, and is reported with where it is. So is one that no line of the
+journal knows, as after the journal was lost; it is not removed, for it can hold the user's version.
+
+**After a cycle that did not finish** nothing missing here counts as deleted
+(`Scan::prove_nothing`), nor when the scan was not whole; the cycle that looked at everything ends that, and
+another follows at once. An item that is in the base, exists on the drive and was never listed has the drive
+listed in full (`Store::list_in_full`), once in a run of the engine. If the list leaves it out again, it stays as
+it is and is reported.
+
+**One file does not hold up the rest** (2026-12-29). A plan is through when nothing is asked, nothing is stopped,
+and every step left only waits for its time (a file refused or in use, no usable trash) or for such a step. Then a
+resync is over, though that file may never come. A file of which both versions were to be kept is forgotten by
+the base first, so that both are kept whenever it does come. After a resync in which the drive may be behind, an
+item it was asked for by its id and does not have is forgotten too: it is a new file here, not one to delete.
+
+**Part of a download keeps no folder.** The planner is not told of the temporary files the journal has, and
+they are removed before the folder they are in goes to the trash.
+
+**While an account only downloads** (its user has not agreed to more, §4) nothing on the drive is ever changed, and what was done here
 stays:
 
 | Here | On the drive | What happens |
@@ -1567,30 +2568,62 @@ stays:
 | renamed or moved | renamed or moved | follows the drive |
 | renamed or moved | deleted | stays, no longer synced |
 
-Deletions made here in M3 are in the base as such. **M4 must not take them for new ones:** a base made
-while only downloading is merged afresh when two-way sync begins.
+Deletions made here meanwhile are in the base as such. **When changes begin to go both ways**
+(`Settings::two_way`, `sync_root.two_way`) they are not taken for deletions: with a whole scan, the base forgets
+what is not here, and what has another synced file in its place. So it comes again, what was edited or made here
+is uploaded, and nothing is deleted on either side. The same happens when it is turned off and on again.
 
 **Checks.** `LocalAsScanned`, `LocalFree` and `LocalHoldsOnly` are made by the calls of `crates/local`,
-with the state the scan saw or an earlier step left. `RemoteAsSeen` for a file's content is the
+with the state the scan saw or an earlier step left. A change of the drive is made only from the version the
+plan saw, by the drive itself. For what changes this computer, `RemoteAsSeen` for a file's content is the
 download's own proof; for names and folders it is what the feed last told, read right before: these steps
 change only this computer, so a newer name costs one more move and never a file. `RemoteGone` is a
 request to the drive, right before the trash. A step whose kind of check the engine does not know is not
 done.
 
 **What waits and what fails.** Offline, throttled and Microsoft's errors end the cycle, keep what was
-downloaded, and wait: the time asked for, else 5 s doubling to 5 minutes. A full disk ends it and is looked
-at again each minute. A file in use, or one that OneDrive is not ready to give (`try_later`: an hour,
-doubling to a day), waits alone. When the drive no longer has a version its feed listed, the feed is asked
+downloaded, and wait: the time asked for, else 5 s doubling to 5 minutes. A full disk ends it, once
+everything that needs no space here is done, and is looked at again each minute. A file in use, or one that OneDrive is not ready to give (`try_later`: an hour,
+doubling to a day), waits alone; a time further off than a day was written while the clock was ahead, and has come. When the drive no longer has a version its feed listed, the feed is asked
 for and has 5 minutes to tell; asked for in vain again, the file is reported and waits like one that failed.
+The drive is then listed in full too, once for each such version (2026-12-29, found by a random course): a
+personal drive tells of a deleted folder and not of what was in it, so of a file that was moved into the
+folder just before nothing else ever says that it is gone, and an edit of it here would wait for good. What
+the listing leaves out is asked for by its id, as always. The listings count as the feed's failures do, so
+a drive that never tells is not listed without end. Of such a file that nobody touches here nothing would
+ever ask, and it would stay on this computer for good: so the drive is listed in full **once a week**
+(`LISTED_EVERY`), when nothing else is left to do. The time of the last one is in the journal. Not more often,
+as it takes hundreds of requests on a large drive, and nothing is lost meanwhile: what stays too long is a
+copy of a file that was deleted.
 A file refused, or started again `MAX_RESTARTS` times, is reported and not asked for again before it changes
-there. Without a usable trash the steps that need one wait, and the others go on.
+there. The count is in the journal with what was fetched, so a restart of the program does not begin it anew.
+A file served otherwise than described is kept, and reported as long as it is so. Without a usable trash the steps that need one wait, and the others go on.
 
 **A stop keeps its number** while everything it shows would still be deleted; what comes later is
-not in it. An answer names that number, holds for the files it shows, and is kept until a plan is
-empty. It is not stored: after a restart the user is asked again about what is left.
+not in it. An answer names that number and holds for the files it shows, each until it is gone from the plan or
+the base. It is not stored: after a restart the user is asked again about what is left, and nothing of it is
+deleted before. After a crash in the middle of deleting on the drive nobody is asked: the cycle was not finished, so
+what is missing here counts as not deleted (`forget_missing`), and what was not deleted there yet comes back here.
+The user deletes it again if they still want that.
 
-**Kept over restarts,** beside the database: the journal of temporary files, and the issues with the
-time each began and is tried again.
+**An answered stop stays in the view** until it was carried out, with `Stop::answered`, for that can take as long as
+the drive cannot be reached. The state is then what the engine does or waits for, never `SafetyStop`. The first
+answer holds and a second one is refused (`Answered::Changed`): a late click must not delete what the user
+wanted to keep, and of what is being deleted some may be in the trash already, where it can be taken out. What comes
+back as a question, after a restart or for other files, is not answered.
+
+**Kept over restarts,** beside the database: the journal of temporary files, the issues with the
+time each began and is tried again, the safety stop that is shown, with its number and its files, and everything the
+user was asked about that is still open.
+
+**The first view has them** (2026-12-29). The first cycle can take minutes, and does not end before the drive can
+be reached; without them the user would read that every file syncs and nobody asks them anything. So they are
+read before an engine shows its first view. `View::issues_known` says whether that worked: an empty list means
+"none" only then. They may be out of date, as when a file was mended while Asya Drive was off, and stay until a
+cycle has looked again. The stop is without the files the base no longer has, and can be answered at once; the
+answer holds for its files alone, as always, and the next plan does only what is still to be done of it. One about deletions on the drive is not shown when changes no
+longer go there. What waits to be fetched or sent is not known before both sides were compared: until then the
+state says that, and never "Up to date".
 
 ### Where a sync root may be
 
@@ -1836,8 +2869,8 @@ remote tree as the provider last described it (item id, parent id, name, kind, s
 hash, `eTag`, `cTag`, modified time, and whether it exists) with the drive's delta link, the
 selective-sync exclusions, the sync roots (each with its folder's identity, the number in its
 marker file, the UUID of its disk and the round, which `Store::record_round` moves on by one at a
-time and no other way) and the base with each local file's identity. M3 and M4 add the plan journal, the
-temporary files and the upload sessions to it.
+time and no other way), the base with each local file's identity, and the upload sessions
+under way (`upload_session`); the temporary files are in the engine's journal ("The engine").
 
 - **Version 1 changes in place until the first release** (decided 2026-12-22), with its pinned
   fingerprint: nobody has a database to keep, and migrations between versions that nobody ever ran
@@ -1873,9 +2906,10 @@ temporary files and the upload sessions to it.
   it is now in itself, however deep, in the same transaction, and refuses (`InvalidBase`). Only the
   item written can close a loop, so none is ever stored, and a walk of the base needs no bound. The
   engine that meets the refusal forgets the item, which makes it new and never deleted.
-- **An upload session's address is a secret** (whoever has it can write the file) and gets a table
-  of its own when the executor is built, not a column of the base: a row lives from the session's
-  start until the upload ends or the session expires, and is then deleted. `secure_delete` is on,
+- **An upload session's address is a secret** (whoever has it can write the file) and has a table
+  of its own (`upload_session`), not a column of the base. The same table has the engine's record of every
+  change that makes something new, with a session or without ("The engine"): a row lives from before the
+  request until it is known what became of it, and the session in it only while a plan has that upload. `secure_delete` is on,
   so the database file does not keep it; the write-ahead log does until its next checkpoint, in a
   folder only the user can read. It is redacted in every log and error, like a delta link.
 
@@ -2181,7 +3215,7 @@ temporary files and the upload sessions to it.
   with another birth time is another file.
 - **The boundary with the provider:** `asya-drive-state` has its own types (`DeltaPage`,
   `DeltaItem`, `RemoteEntry`, `Tombstone`, `ItemKind`, `ResyncKind`) and does not depend on
-  `asya-drive-onedrive`, nor the provider on it: the database serves Google Drive in phase 2 with
+  `asya-drive-onedrive`, nor the provider on it: the database serves Google Drive too (G2) with
   the same tables, and the provider crate stays free of SQLite. The engine (`crates/sync`) maps
   one to the other, field by field, and the mapping cannot fail: the provider's ids and links
   are checked against the same limits (1 to 512 bytes of visible ASCII; links up to 16 KiB), and
@@ -2234,9 +3268,29 @@ Everything goes through freedesktop standards, and through the portal when runni
   file stays (§6), so another user of a shared disk cannot collect our deleted files.
 - On a metered network large transfers pause (a setting); after resume from sleep the engine asks
   for the delta and scans.
-- **Secrets, the only store** (the owner's rule): refresh tokens live in the Secret Service and
-  nowhere else. Not the Secret portal either: it keeps an encrypted keyring file in the app's data
+- **Secrets, the only store** (the owner's rule): refresh tokens, and the client secret of a user's own
+  Google client, live in the Secret Service and nowhere else. Not the Secret portal either: it keeps an encrypted keyring file in the app's data
   folder, and "never in files" holds without exceptions.
+  - **A client secret, its client id and its refresh token are one item** (2026-12-29, `SignInSecrets` in
+    `crates/secrets`): the Secret Service cannot change two items at once, so with two a crash in between
+    would leave a new token beside an old secret, or a secret whose account is gone. As one they are
+    stored, replaced and deleted together, and an older copy that a crash leaves behind is whole. The
+    item is a first line that names the form, then the provider, the client id, the secret and the token,
+    a line each; without a client secret (OneDrive) it is the token alone, as before.
+    - **The item says what its secrets belong to.** They come out only for the client and provider that
+      the account names; an item of another one (a crash between storing a new sign-in and writing the
+      account file), or of a form we don't know, is an error and nothing of it is ever sent. The user
+      signs in again. **That new sign-in replaces an item of an unknown form** (2026-12-29), which a later
+      Asya Drive may have made before the user went back to this one: otherwise the account would stay signed
+      out for ever. The price is what the later version kept there, perhaps a client secret, which the user
+      then has to enter again. Nothing else replaces it, a rotated token least of all.
+    - **A rotated token never takes the client secret away.** The store takes a `SignInSecrets`, not a
+      token, so the compiler refuses a bare one; and it does not put a token alone in the place of an
+      item with a client (`OtherClient`), as far as it can read that item. Google shows a secret
+      only once.
+    - **A rotation reads, changes and stores** (`read`, `with_refresh_token`, `store_without_prompt`) in one
+      go under the account's secret lock, as entering a new client secret does (`with_client_secret`).
+      Changing a copy from when the session was made would bring an old secret back.
   - **The trade-off, accepted:** in Flatpak, `--talk-name=org.freedesktop.secrets` lets the app
     reach the whole unlocked keyring, not only its own items, where the Secret portal would isolate
     it. The code searches only items with our schema attribute, talks to the Secret Service over an
@@ -2474,6 +3528,9 @@ Everything goes through freedesktop standards, and through the portal when runni
     reading only, through the descriptor, and compared by device and inode. For a link, a pipe, a
     device or an unreadable file, the folder it is in is opened.
   - **No battery saver**: DESIGN asks for none.
+  - **Wired** into the daemon by `crates/core/src/life/` (2026-12-29, §4). A portal that quits with a
+    question of ours ends the wait for it, as its successor knows nothing of it; and a service that starts
+    anew is asked at once, without the waits its predecessor had earned.
   - **Tests** run fakes of every service on private buses (`crates/desktop/tests`): restarts, late
     and missing services, silence, wrong types, strangers' signals, floods.
 
@@ -2580,13 +3637,33 @@ A notification when something needs the user; silence otherwise.
   `org.freedesktop.FileManager1.ShowItems`, `xdg-open` is used on a sync root only and never
   through a shell, and single files are not opened.
 - **Diagnostics:** "Save diagnostics" writes an archive the user can attach to a bug report, built
-  from an allow-list of fields: version, distribution, desktop, settings and recent logs. Account
-  e-mail addresses and display names, sync root paths, file and folder names are replaced by
-  placeholders unless the user ticks a box; item, tenant and drive ids, host names, the device
+  from an allow-list of fields: version, distribution, desktop, settings, accounts and recent logs. It is
+  put together from single facts (2026-12-29), never by taking things out of a dump: values of closed
+  lists, numbers, and yes or no; accounts are numbered, storage is in whole GB. No time of day is in it, with the names or without:
+  facts have "minutes ago", and a line of the log says how long before the newest line it was logged, because
+  what a bug needs is the time between two lines.
+  - *The log.* The daemon keeps its newest lines in memory, in their parts (`crates/log`, `recent`): `info` and up of
+    our crates, `warn` and up of others, whatever `ASYA_DRIVE_LOG` says; at most 2,000 lines and 1 MiB. In the
+    report a line has its time, level, target and message, and of its fields only the listed ones; the others
+    are named as left out, so a new field stays out until somebody lists it. A library's message is left
+    out always. This holds because our messages are fixed sentences: a test (`crates/log/tests/messages.rs`)
+    reads the sources and refuses a message with anything but a constant in it. The same test holds the list of
+    all that is logged under the names a report shows as words (`reason`, `code` and the like), so a new one
+    needs somebody to say that it can't be a name of the user's.
+  - *The final pass* goes over each text the user let in with the names, not over the whole report. It knows
+    the ids in the account file (the user's own Google project by its ID and its number too), the home folder, the
+    computer's name and the network in its host name, and otherwise goes by shape. It
+    takes out too much rather than too little; a host name that looks like a file name, without a port or `://`,
+    is not recognised.
+  - *The archive* is a tar file in a gzip file, stored without compression and written by `archive.rs`: a few
+    text files of at most 512 KiB each need no compression crates.
+
+  Account e-mail addresses and display names, sync root paths, file and folder names are left out unless
+  the user ticks a box; item, tenant and drive ids, host names, the device
   name and the user's name in `/home/<user>` paths are always replaced. Free-text server messages,
   skipped-file patterns and conflict copy names count as names. Never included: environment
   variables, the machine id, the state database (it holds pre-authenticated upload URLs) and
-  anything from the keyring. After redaction by field, a final pass removes anything shaped like a
+  anything from the keyring. The final pass removes anything shaped like a
   token (`eyJ…`), `code=`/`state=` values, `tempauth` and SharePoint or OneDrive content URLs; a
   test plants a fake token in every source and checks the archive. The archive is shown to the
   user before it is saved; nothing is ever sent by the app.

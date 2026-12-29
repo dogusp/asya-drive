@@ -22,6 +22,16 @@ The app must look and behave the same on every Linux desktop, so it draws its ow
   where it applies; each from `Theme` tokens.
 - `Accessible.role`, `Accessible.name` (and `description` where it helps); keyboard operable;
   minimum pointer target 32 px desktop, 44 px for touch.
+- A control on a button template (`T.AbstractButton`, `T.Button`…) that sets `Accessible.checkable`,
+  `checked` or `pressed` sets the template's own property too. While a screen reader runs, Qt writes
+  the template's value over the attached one, so a bare `Accessible.checked` reads out "off" for on. The
+  template also turns itself with a press: bind `checked` again in `onToggled`. A QML test has Qt write
+  so with `TestSupport.setAccessibility(true)`, and runs once without it and once with it.
+- No property has a name of the form `onSomething`: QML takes it for a signal handler, says nothing, and
+  the property keeps its default.
+- A box that is partly checked says so with `Accessible.checkStateMixed`, and is not `checked` then.
+- A row of a tree derives from `T.Control`, which writes no state of its own over `Accessible`; the tree
+  is one stop for Tab. Qt has no property for a row's level: its description says what it is in.
 - Works in light and dark; text contrast WCAG AA or better.
 - Text controls default to `Text.PlainText`: names and messages come from remote content and must
   never be read as HTML (ARCHITECTURE §10).

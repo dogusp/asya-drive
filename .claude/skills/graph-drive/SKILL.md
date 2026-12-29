@@ -95,7 +95,8 @@ caller as `Throttled`, never slept on.
   Microsoft's hosts only. The one exception: a work drive's `*.sharepoint.com` address without
   `tempauth`, or after its `401`, gets that host's own token (`src/sharepoint.rs`, `Graph::session_key`;
   `MyFiles.Write`, from the same refresh token, in memory only). Never Graph's token, never another host.
-  `Error::UploadPermission` never ends the session. Every request to a session goes through
+  `Error::UploadPermission` never ends the session. A `403` to that token is `NoSession` or `UploadPermission`,
+  never `NoPermission`. Every request to a session goes through
   `ask_session`, but the one that makes the file. Tests: `tests/sharepoint.rs`.
 - The request that makes a file goes out through `http::send_once`, right after a look at the item and
   with the queue's permit held since before it. Never put a wait or a retry between the two. A rename's
@@ -118,6 +119,6 @@ caller as `Throttled`, never slept on.
 `429`/`503`: wait `Retry-After`, back off with jitter, cap concurrency per account; `401`: refresh
 once, then ask the user to sign in again; typed errors, never raw JSON to the user.
 
-## Google Drive (phase 2)
+## Google Drive (first release)
 Drive API v3: `changes.getStartPageToken` / `changes.list`, resumable uploads, `md5Checksum`;
 Google Docs, Sheets and Slides have no content and appear as link files.

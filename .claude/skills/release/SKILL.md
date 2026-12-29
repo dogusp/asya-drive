@@ -64,7 +64,7 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
     lists for the asset), not Fedora's package; PyYAML comes from Fedora (`python3-pyyaml`).
     A finding is fixed, or disabled with `# shellcheck disable=SCxxxx` and a reason on the line
     above it in the script.
-  - `shellcheck` on the scripts of `packaging/`.
+  - `shellcheck` on the scripts of `packaging/` and `tools/desktop-tests/`.
 - `packages` (`packages.yml`, also called by the release workflow): `packaging/run.sh` for Fedora,
   openSUSE, Debian 13, Ubuntu 26.04 and the Flatpak, side by side: built offline from one set of
   sources, linted, installed, upgraded and removed in containers. It keeps no package: only the

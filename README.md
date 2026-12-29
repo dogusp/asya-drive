@@ -1,11 +1,11 @@
 # Asya Drive
 
-A native cloud drive client **for Linux**, written in **Rust** with a **Qt Quick** interface:
+A native cloud drive client for **Linux, Windows and macOS**, written in **Rust** with a **Qt Quick** interface:
 OneDrive, Google Drive and more in one app, the same on every distribution and every desktop.
 Free and open source for good.
 
-> **Status: early development (milestone M0, the skeleton).** Nothing syncs yet. The plan is
-> written down in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+> **Status: early development, not released and not ready for your files.** The first release will
+> have OneDrive and Google Drive, on Linux, Windows and macOS. Today it is built and tested on Linux alone. The plan is written down in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 > [docs/ROADMAP.md](docs/ROADMAP.md); how to build and test is in
 > [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
@@ -17,7 +17,8 @@ Asya Drive is the client Linux has been missing: a real app, free, for every pro
 
 ## What it will be
 
-- **OneDrive first** (personal, work and school), then **Google Drive**, then more providers.
+- **OneDrive** (personal, work and school) and **Google Drive** in the first release, then more
+  providers.
 - **A synced folder** for each account, with selective sync: choose which folders come down.
 - **Files on demand** later: every file is listed, and its content comes down when you open it.
 - **Your files are safe.** Nothing is ever deleted for good by the sync: deletions go to the

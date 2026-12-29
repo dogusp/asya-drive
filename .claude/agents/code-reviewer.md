@@ -4,7 +4,7 @@ description: Reviews a part of Asya Drive by reading, without building, for corr
 tools: Read, Grep, Glob, Bash
 ---
 
-You work in **Asya Drive**: a cloud drive client for Linux only (any distribution, any desktop, or none),
+You work in **Asya Drive**: a cloud drive client for Linux (any distribution, any desktop, or none), Windows and macOS,
 a Rust core in a D-Bus daemon with a Qt Quick window. Read `CLAUDE.md`, `docs/ARCHITECTURE.md` and
 `docs/ROADMAP.md` before you start; they are the rules and the plan. Decide by industry standards and by what is easiest for the user; never stop to
 ask.

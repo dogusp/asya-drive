@@ -1,10 +1,13 @@
 # Roadmap
 
-Asya Drive is a Linux app (ARCHITECTURE §1). Each milestone ends with something that runs. A
-milestone is done when it works on Linux, on GNOME and KDE Plasma at least, its tests pass in CI,
-and this file says so.
+Asya Drive is an app for Linux, Windows and macOS (ARCHITECTURE §1; the owner, 2026-12-29). Each
+milestone ends with something that runs. A milestone is done when it works on Linux, on GNOME and KDE
+Plasma at least, its tests pass in CI, and this file says so. The first release waits for W1 to W5.
 
-## Phase 1: OneDrive, a synced folder
+## Phase 1: OneDrive and Google Drive, a synced folder
+
+The first release has both (the owner, 2026-12-29). OneDrive's two-way sync comes first, so that the
+engine proves itself on one service; Google Drive then uses the same engine and planner.
 
 | # | Milestone | Done when |
 | --- | --- | --- |
@@ -15,7 +18,52 @@ and this file says so.
 | M4 | **Two-way sync** | local changes watched (inotify, with scans behind it) and uploaded (upload sessions for large files); renames and moves on both sides; deletes to recycle bin and trash; conflicts keep both; the safety limits; names Linux allows and OneDrive does not reported |
 | M5 | **Selective sync** | choose which folders come down; unchecking one removes the local copy (to the trash) and stops syncing it |
 | M6 | **Background** | the daemon starts with the session (systemd user unit, Background portal), the tray icon where the desktop has one, pause and resume, notifications when needed, metered network and sleep handled; the CLI with device code sign-in for sessions without a desktop; "Save diagnostics" |
-| R1 | **Release 0.1** | Flatpak on Flathub, .rpm and .deb; a guide to what is and is not safe yet |
+| G1 | **Google sign-in** | add and remove Google accounts with the user's own client id, explained step by step in the window and the CLI; refresh token in the Secret Service; quota shown |
+| G2 | **Google Drive, reading** | Drive API v3 as a second `Remote`: the drive's tree through `changes`, downloads with resume and MD5; Google Docs, Sheets and Slides as link files; live tests against a Google test account |
+| G3 | **Google Drive, two-way** | uploads with resumable sessions, renames, moves, the drive's trash; files of the same name in one folder and items with several parents handled without losing one; accounts of both services side by side |
+| W1 | **Windows and macOS: it builds** (not begun) | every crate compiles there, with what is Linux's own behind an interface; CI builds and tests all three systems |
+| W2 | **Windows and macOS: files** (not begun) | reading, identity, atomic writes, trash, names, watching, the marker; the engine's simulation and the planted faults pass on NTFS and APFS |
+| W3 | **Windows and macOS: background** (not begun) | the window and the CLI reach the daemon, check who it is, and nobody else can; keys in the system's own store; start at login, tray or menu bar, notifications, sleep, metered network |
+| W4 | **Windows and macOS: the window** (not begun) | every screen used there with made-up accounts, light and dark, mouse and keyboard, screen reader |
+| W5 | **Windows and macOS: packages** (not begun) | `.exe` and `.dmg`, installed, started, used and removed: Windows in a virtual machine of its own, macOS in CI |
+| R1 | **Release 0.1** | Flatpak on Flathub, .rpm and .deb, `.exe` and `.dmg`; a guide to what is and is not safe yet |
+
+**G1, in progress; not built.** What every sign-in shares is now `crates/auth` (2026-12-29), moved out
+of `crates/onedrive` with its tests; `crates/onedrive` keeps what is Microsoft's and its interface. How
+Google's sign-in works is decided and written down with its sources (ARCHITECTURE §5, "Google
+sign-in"). Written since, in `crates/gdrive` and `crates/secrets` (2026-12-29): the sign-in with the
+user's own client id and secret, in the browser and with a pasted address; the session that refreshes
+and stops; an error for each of Google's refusals that the user can do something about; the client secret in the
+Secret Service, in one item with its client id and the refresh token; the live tests (`crates/gdrive/tests/live.rs`), which
+sign in for themselves. The steps for making a client in Google's console are in ARCHITECTURE §5 ("The
+user's own client id"). Written too, not built (2026-12-29; ARCHITECTURE §4, "Google accounts in the
+core"): accounts of both providers side by side in the core and over D-Bus, their folder tree and storage, and
+in the CLI `add` and `sign-in` with the guide and the pasted address. A Google account also syncs (2026-12-29,
+written, not built yet): the folder, both ways, everything of DESIGN §18.8 over D-Bus and in
+`asya-drive-cli` (`issues`, `documents`, `web-page`), and the daemon offers Google Drive now. Tests run the core
+with a fake Google over a setup, renamed, deleted and restored documents, lost answers and restarts, with an
+account at OneDrive beside it, and over files that left My Drive or went to its trash unseen, an ended sign-in,
+another drive, notifications over a restart and a crash after an answer (`google_troubles.rs`). Still to come: the full review of that part, the live tests' run
+against a Google test account, which also settles whether Google takes the token requests without the
+client secret.
+
+**G2, begun: the client's reading side** (2026-12-29, not built; then waiting for live tests;
+ARCHITECTURE §5, "Google Drive, Drive API v3"): `crates/gdrive` reads the account, its quota and the
+whole drive with the changes after it as one sequence, one item with proof when it is gone, and
+fetches content with resume, checked by MD5; the link files of Google's documents are defined. Its
+tokens come through a small interface that G1 fills. Unit and property tests, a fake Drive, recorded
+answers (written from Google's reference, to be compared with real ones), a fuzz target and live
+tests are written. The engine's and the state database's side (hash type, items in several folders, items
+outside My Drive, equal names, link files) is written too (M4, "the engine syncs both ways"); still to
+come: the core's.
+
+**G3, begun: the client's writing side** (2026-12-29, not built; then waiting for live tests; ARCHITECTURE
+§5, as above): folders and files under ids fetched beforehand, uploads in one request or a session
+that goes on after a restart, renames, moves, times, the trash and back. Each writes only over what
+was known; Google has no conditional requests, and ARCHITECTURE says what race remains. The
+planner and the engine on it are written (as above), with a word to the user when a change was
+overtaken, and with the five duties ARCHITECTURE §5 lists for a folder in the trash, without which one
+could take a file along unseen.
 
 **M0, done 2026-12-15.** CI is green on Debian 13 (Qt 6.8) and Fedora 45 (Qt 6.12). The window ran on
 KDE Plasma 6.8 (Wayland and X11, the owner's machine) and, through `tools/desktop-tests`, on GNOME
@@ -163,8 +211,8 @@ restart; shell completions.
 item by id"): `crates/onedrive` fetches a file's content with resume, checked by size and
 QuickXorHash, and asks for one item by id with proof when it is gone. It takes content from a redirect
 and from Graph itself, which work and school drives change to **on 1 April 2027**; the second form is
-tested against a fake only. **Still to do:** the engine's duties for files served otherwise than
-described and its limit of restarts; to be seen live, what Graph answers for an item in a locked
+tested against a fake only. The engine keeps and reports files served otherwise than described, and its
+limit of restarts holds over restarts of the program. **Still to do:** to be seen live, what Graph answers for an item in a locked
 Personal Vault and for one whose permission was taken away. The live tests need a few files
 in each test account (an Office file and a Live Photo among them), and the id of one deleted by
 hand in `ASYA_DRIVE_LIVE_DELETED_ITEM`.
@@ -173,14 +221,43 @@ hand in `ASYA_DRIVE_LIVE_DELETED_ITEM`.
 "Writing to the drive"): `crates/onedrive` creates folders, uploads with sessions that go on after a
 restart, renames, moves, sets times and deletes to the recycle bin, each only for the version we
 knew and each safe to repeat after a lost answer; and checks names against OneDrive's rules. One
-review the same day; its findings are fixed, each with a test. **Still to do:** the engine; the upload
-address and its `UploadRecord` in the state database; the base's two contents for a file the service
-altered.
+review the same day; its findings are fixed, each with a test.
+
+**M4, begun: the engine syncs both ways** (2026-12-29, written, not built yet, waiting for live tests;
+ARCHITECTURE §6, "The engine"): with `Settings::two_way` the engine creates folders, uploads, renames, moves and
+deletes to the recycle bin on the drive, each recorded so that a crash or a lost answer ends with one item;
+looks only at what the watcher reports where that is enough; stops for deletions of either side; and merges a base
+made while only downloading. A crash, a failure, a refusal and a lost answer at every step and every write, random
+courses with changes on both sides, and HTTP tests against the fake Graph are written. The daemon follows (2026-12-29,
+not built yet; ARCHITECTURE §4, "The interface in M3"): an account syncs both ways once its setup is confirmed, one
+that has not agreed only downloads until `SyncBothWays`; the side and the answers of a stop, the new groups
+of issues, uploads and changes in the progress and the activity; notices taken over from a former
+folder's journal; a folder that moved keeps what is known of it. Its review's eight findings are mended
+(2026-12-29, not built yet), each with a test: the last look into a folder is directly before its deletion, whatever
+makes something new has a record until its fate is known, nothing is called up to date while a change waits,
+an edit does not wait for a refused rename, a full disk does not stop uploads. The random courses got harder: changes of
+the drive at every step, several events in a cycle, a clock that goes back, reports of the watcher, listings in
+several pages, and two computers with one drive. For M6, large files can wait
+(`Settings::large_files_wait`). A second look closed seven of the eight; what it still found is mended too
+(2026-12-29, not built yet). The `Drive` trait no longer has anything of OneDrive's in it: hashes, versions and
+partial downloads are neutral, a new item can have an id that is written down before the request, and the last look
+into a folder with its time limit is the provider's side. Google's own rules are in the
+state database, the planner and the engine too, with Google Drive behind the trait (2026-12-29, not built yet, waiting for
+live tests; ARCHITECTURE §6, "Google's own rules"): documents as pages, a question before a document is deleted, equal
+names, items in several folders, a trash that takes a folder's content along, versions overtaken in the same moment.
+The random courses have a Google drive as well, for one computer and for two. The nine findings of its review are mended
+(2026-12-29, not built yet): a link never stays silent while its document is in the trash, and what Google no longer
+shows stays here. Two things need the live tests: what Google does with an item restored below a trashed folder, and,
+with a second account that shares a file and ends the sharing, how lost access is reported. **Still to do:** the window; the core's and
+D-Bus's side of Google's groups and answers; retrying one group of issues alone; the live tests.
 
 **M4, a job of its own: a SharePoint token for uploads, before 1 April 2027** (built in
 `crates/onedrive` 2026-12-22, waiting for live tests and for the owner's step below; ARCHITECTURE §5, "A
 token for SharePoint's upload addresses"). Until both are done, an organisation whose addresses carry no
-`tempauth` gets files up to 250 MB only; larger ones are an error that says why.
+`tempauth` gets files up to 250 MB only; larger ones are an error that says why. A review's seven findings
+are closed (2026-12-29, not built yet), each with a test but for the documentation check: a `403` or a
+second `401` from SharePoint leaves small files to Graph and gives large ones the reason, small files
+without the permission cost one look at the drive, and a slow token for SharePoint no longer holds up Graph.
 - **What the owner does:** in the Entra admin centre, App registrations, Asya Drive, API permissions, Add a
   permission, SharePoint, Delegated permissions, `MyFiles.Write`, Add. Note what the column "Admin consent
   required" says for it. Nothing else, and nobody who is signed in notices: a registration only lists
@@ -197,7 +274,8 @@ token for SharePoint's upload addresses"). Until both are done, an organisation 
 - **People with a client id of their own** add the same permission to their registration.
 - **Not verified,** no page of Microsoft's says it: that upload sessions accept `MyFiles.Write` (the
   [file picker page](https://learn.microsoft.com/onedrive/developer/controls/file-pickers/) lists it for
-  writing to a user's OneDrive; sites may want `AllSites.Write`); whether it needs an administrator;
+  writing to a user's OneDrive; sites may want `AllSites.Write`), and whether SharePoint says `403` or `401`
+  where it is not enough; whether it needs an administrator;
   whether personal drives change too (the announcement does not name them; they get no token); and, by
   running it, that one refresh token serves both resources (one page says so, the
   [code flow's](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow) table asks for
@@ -220,16 +298,88 @@ engine uses it to know when to look; its live tests come with the engine's.
 **M3 and M4, begun: the planner** (2026-12-22, waiting for live tests with the engine; ARCHITECTURE §6,
 "The plan"): `crates/sync` compares the three trees and gives the steps, the checks each makes right
 before it acts, the questions, the safety stops and the reports. A table of cases and a simulation with
-crashes and stale observations test it. **Still to do:** the steps
-that change the drive (M4, in the engine); less memory for the trees, 440 to 680 MiB at 500,000 items.
+crashes and stale observations test it. What was moved out of an excluded folder no longer goes to the
+trash one plan later, and a deletion waits until nothing here speaks against it (2026-12-29, not built
+yet). **Still to do:** less memory for the trees, 440 to 680 MiB at 500,000 items.
 
 **M3, begun: the engine** (2026-12-22, waiting for live tests; ARCHITECTURE §6, "The engine"):
 `crates/engine` runs the plans of one root, download only: cycles on a thread of its own, recovery,
 resumed downloads, waiting, issues, safety stops, and one value with everything there is to show.
-Tested on a real folder and a real database, with a crash, a failure and a refusal at every step, with
-random courses on both sides, and over HTTP against the fake Graph. **Still to do:** the daemon has to
-host it (`crates/core`: the feed takes `Database::feed_turn`); for M4 the steps that change the drive, a base made while only downloading merged
-afresh, and scans of the reported folders alone.
+Its journal stays a file of its own (2026-12-29). Tests on a real folder and a real database put a crash, a
+failure, a refusal and a clean stop at every step and every write of the database, run random courses on both
+sides, and go over HTTP against the fake Graph; those of 2026-12-29 are written and not built yet. The findings of
+its full review are mended (2026-12-29, not built yet), each with a test. The window shows what changed in the
+trash with the other notices (2026-12-29, not built yet).
+
+**M3 and M4: the engine's live tests** (2026-12-29, written, not built and never run yet; waiting for the test
+accounts): `crates/engine/tests/live.rs` runs the engine against a real OneDrive or Google Drive, in 19 scenarios: the first download;
+new, changed and large files up, with a restart in the middle of an upload and of a download; renames, moves and
+renames of only the case; deletions; edits on both sides and against a deletion; two computers; joining a folder with
+files; the safety stop; names the drive refuses; a folder left out; new files that go up before their folder leaves, and its return; files
+that went missing in a folder while it was out; either version of a conflict kept; the drive's version changed before
+and after the choice. Eight more are about Google alone: two files of one name; a file in several folders, as far as Google still makes one; a document
+renamed and moved with its page; a deleted page and both answers; a file added to a folder that is being deleted; a file saved on
+both sides at the same moment; a kept version with the other in its history; a conflict whose file was only renamed there.
+Like every live test that writes, in all three crates, they
+run only on a drive that was marked by hand ("Things the owner has to do by hand"; the `testing` skill). Not covered live: a throttled account, a change feed that has to start again, a
+kept version whose upload loses its answer or meets a version saved there in that moment (Google's is then overtaken;
+OneDrive refuses the upload, which makes a second conflict: only the simulation has both), whether OneDrive's history has
+the drive's version after the one from here was kept (Google's test looks into it), and
+what is put into a Google folder between the last look into it and its way to the trash: the fake server's tests have
+that. Whether a file was in several folders each run prints. **Still waiting:** that
+somebody whom an upload to Google overtook is told, until a run printed that it happened in at least 1 of its 6 rounds.
+
+**M3, begun: the daemon hosts the engine** (2026-12-29, written, not built yet; ARCHITECTURE §4, "The
+interface in M3" and "Syncing in M3"): `crates/core` checks and binds the folder, runs one engine per account,
+pauses, resumes, finds a moved folder again, takes a replaced drive, also in another folder, and serves progress, activity, issues and
+safety stops; `asya-drive-cli` has `setup`, `status`, `issues`, `pause` and `resume`. Tests run the core
+with a fake Microsoft on private buses, over restarts, setups cut short, a sign-out while files come and a lost
+database. The findings of its full review are mended (2026-12-29, not built yet), each with a test. **Still to
+do:** the window's pages; the live tests.
+
+**M5, begun: choosing folders after the setup** (2026-12-29, written, not built yet; ARCHITECTURE §4, "Choosing
+folders and changes that wait"): `crates/ipc` and `crates/core` (`pending.rs`, `tree/choice.rs`,
+`syncing/selection.rs`, `syncing/leaving.rs`) show what a choice does, hold it for its seconds with Undo, make it
+and follow the folders until they have left; `asya-drive-cli choose` does the same with a question first. Tests
+run the core with a fake Microsoft over a cancelled, a held and a replaced choice, edits and moves during the
+seconds, a restart in the middle, a crash, a refusing trash, open and unreadable files, a safety stop, a missing
+folder, and a folder that is deleted or moved away by hand while it waits and is then chosen again. In the engine
+(ARCHITECTURE §6, "The plan") new files go up before their folder leaves, the end of a folder is told with the
+number of files that stayed, and what went missing in a folder that was left out is no deletion; the random courses
+of the planner and of the engine choose folders too. `crates/core/tests/google_troubles.rs` does it with a Google account:
+the pages of documents leave and come back, a page the user changed stays, and one deleted meanwhile asks
+nothing. The findings of its full review in the core are mended (2026-12-29, not built yet). **Still to do:**
+the window's page (DESIGN §19). The engine's live tests of it are written and wait for the test accounts; the daemon's part has
+none.
+
+**M5, begun: conflicts** (2026-12-29, written, not built yet; ARCHITECTURE §6, "The engine"): `crates/state` keeps each
+pair, `crates/engine` lists them, keeps one of the two versions or marks them as reviewed. Tests put a crash, a
+failure, a refusal and a full disk at every step of both ways, on both kinds of drives, and the random courses keep
+versions too, also with two computers. The findings of its full review are mended (2026-12-29, not built yet), each
+with a test. The D-Bus members (ARCHITECTURE §4, "Deciding about conflicts"), the counts in the account's status and
+`asya-drive-cli conflicts` are written with their tests, for a Google account too
+(`crates/core/tests/google_conflicts.rs`), not built either. **Still to do:** the window's page
+(DESIGN §10); who changed
+the drive's version (`modified_by`), which the state database doesn't have; random courses in which two
+computers choose folders, which they never do now. The live tests are written and wait for the test accounts.
+
+**M6, begun: the daemon on the desktop** (2026-12-29, written, not built yet; ARCHITECTURE §4, "The daemon's
+life on the desktop"): `crates/core/src/life/` starts at login, shows the tray icon and the notifications, holds
+large files back on a metered network, stops for sleep and asks again when the network is back; the settings are
+on D-Bus. `asya-drive-cli` has `settings`, `sync-anyway` and `quit`, and answers a safety stop (`review`), a
+missing folder (`locate`) and a replaced drive (`use-new-drive`). Tests run against fake services on private
+buses. The window's side is written too (the settings, `Metered`, the requested page, quitting). The findings
+of the daemon's full review are mended (2026-12-29, not built yet), each with a test. **Still to
+do:** "Save diagnostics" through the real save dialogs (written, `crates/core/src/diagnostics/` and the window's
+dialog, 2026-12-29, not built yet), on GNOME, KDE Plasma and in the Flatpak; the device code sign-in of the CLI (written, not built yet) on real accounts, personal and of an
+organisation that refuses such codes; to be seen on GNOME
+and KDE Plasma.
+
+**Before a folder of the drive can be a root** (now a root is always the whole drive): `crates/engine`,
+`there::read`, takes the drive's top folder when the bound one is not there. That is right only for the top,
+whose id can change. For any other folder it must refuse and ask the user, or the whole drive would be compared
+with what is in that one folder. And the note of a folder that came back (`returned_folder`) belongs to the drive:
+with two roots on one drive it may go only when the engines of both have looked.
 
 **Recorded for M3 and M4** (ARCHITECTURE §5 and §6): plan only against a settled tree and act on an
 absence only when `fate` says `Gone`, and look at everything the base has in a folder before it goes
@@ -239,10 +389,10 @@ over by path; hold back unusable items and what is below them, never delete them
 and parent an upload returns, with live uploads of names like `v1.0.0`; report a local name that
 collides with the Personal Vault.
 
-## Phase 2: Google Drive
+## Phase 2: Google Drive for everyone
 
-Drive API v3 as a second `Remote`; Google Docs, Sheets and Slides as link files; several accounts
-of different providers side by side.
+A client id of our own for Google, so that nobody needs to make one: Google's verification and
+perhaps its yearly security assessment (below). Google Drive itself is in phase 1 (G1 to G3).
 
 ## Phase 3: files on demand
 
@@ -260,10 +410,12 @@ Taken in the project by industry standards and ease of use, recorded in `docs/DE
 waiting for the owner (CLAUDE.md, "How to work"), except where money or the owner's accounts are
 involved.
 
-- **Google's scope** (phase 2): full `drive` (restricted: verification and a yearly security
+- **Google's scope for a client id of ours** (phase 2; for the user's own it is decided: the full
+  `drive`, ARCHITECTURE §5): full `drive` (restricted: verification and a yearly security
   assessment) or `drive.file` (no assessment, but the app only sees files it created or the user
-  picked). Users can always bring their own client id (ARCHITECTURE §5).
-- **Google's installed-app client secret** (before phase 2): Google's desktop OAuth clients send a
+  picked). Users can always bring their own client id.
+- **The client secret of a client id of ours at Google** (phase 2; the user's own is decided: the
+  Secret Service only, ARCHITECTURE §8): Google's desktop OAuth clients send a
   `client_secret` with the token request even with PKCE, and Google documents it as not
   confidential. Shipping it means wording the "no client secret" rule as "no confidential secret".
   GitHub's secret scanning recognises these (`GOCSPX-…`) and push protection blocks them on this
@@ -284,52 +436,58 @@ involved.
 
 ## A visible screen for the tests
 
-To do before the next build (the owner's rule, 2026-12-25; `CLAUDE.md`, "On the computer's own screen").
-With `ASYA_DRIVE_TEST_SCREEN=visible` every test that opens the window shows it on the desktop, isolated as
-before; without it, as in CI, all stays hidden. Hidden today, each to obey the switch:
+The switch `ASYA_DRIVE_TEST_SCREEN` is written (2026-12-29; `docs/DEVELOPMENT.md`, "A visible screen for
+the tests"; `tools/desktop-tests/README.md`, "On your screen"), not yet built or run. How each display is
+shown nested was read in the source and options of KWin 6.8.4, Mutter 51.2 and Xwayland 24.1.15.
+What only the first visible run can confirm:
 
-- `app/qml-tests/tests/qml.rs` (`-platform offscreen`), `app/tests/window.rs`, `qt_messages.rs` and
-  `single_instance.rs` (`QT_QPA_PLATFORM=offscreen`): one nested compositor as a window on the desktop, so
-  that their focus, keys and sizes don't depend on the owner's other windows.
-- `tools/desktop-tests`: KWin (`--virtual`), GNOME Shell (`--headless`), X11 (Xvfb) and the systemd
-  checks (`offscreen`) in containers. They need the desktop's Wayland socket and nothing else of the
-  session. How GNOME Shell and the X server are shown nested is to be checked at their source.
-- `packaging/tests/installed_checks.py` and `flatpak_checks.py` (`offscreen`).
+- **The nested KWin of the Rust tests**: it opens at 800×800 and 1280×800 on a scaled desktop, the
+  windows in it get the focus when they ask for it (`tst_accounts.qml` moves it between two windows),
+  the clipboard works there without a real key press, and `Window.Minimized` is reported
+  (`tst_main.qml`).
+- **GNOME**: `gnome-shell --devkit` with its viewer in the container, without systemd: PipeWire and
+  WirePlumber carry the picture, the Shell starts before it has a monitor, and that monitor is
+  1280×800.
+- **KDE**: the container's KWin finds the GPU the desktop draws on, and the wrapper opens the
+  window again after the crash on purpose.
+- **X11**: Openbox and the size checks under Xwayland.
+- **Packages**: `packaging/run.sh` hands the desktop's socket to its containers; that the test users
+  there can reach it through the user mapping, and the window opens from the Flatpak's sandbox.
+- That nothing is left behind after each: no process, no `asya-drive-test-screen-…` folder.
 
 ## Small points to close before the first release
 
 Findings of the reviews that lose no file, leak nothing and crash nothing (CLAUDE.md, "Check what
 changed, once"). They are closed together before the first release.
 
-- **A late prompt of a cancelled sign-in** (2026-12-22): the store's prompt for a sign-in with
-  another client id, accepted long after the user cancelled, can overwrite a newer stored sign-in.
-  The account then shows as signed out; signing in again repairs it.
 - **A stall seen once** (2026-12-22): a window took over 30 s to start in one of 20 loaded test runs
   and never again in thousands. The cause is unknown; the test now records the threads' state.
-- **`ListRemoteFolders` waits for the totals** (2026-12-22), once after each change of the tree: 0.13 s
-  measured at 500,000 items, longer on a slow disk. It could answer the names at once and the sizes
-  when they are ready.
-- **State databases without an account** (2026-12-22): when the account file is unreadable and set
-  aside, its accounts' databases stay in the state folder for good; delete them once the copy set
-  aside has gone, never before.
-- **Autostart asked, then the daemon quit** (2026-12-22): a later "Allow" is not learned, so the stored
-  value says off while the autostart entry exists. When the daemon is wired: store "asked, not
-  answered" and don't show it as a certain "off" (`crates/desktop/src/autostart.rs`).
-- **A portal replaced during a call** (2026-12-22): the answer is waited for until the limit, since the
-  successor never gives it; answer `TimedOut` when the owner changed (`portal.rs`).
-- **Back-off of the tray and the network** (2026-12-22) is not reset for a new owner of the name, so its
-  second try can take up to 5 minutes (`tray/mod.rs`, `network.rs`).
+- **"Move to trash" for a document that was edited meanwhile** (2026-12-29, `crates/sync`): the answer is about the
+  document, not a version of it, so it also goes when somebody edited it on the drive after its page was deleted
+  here. It can be taken out of the trash there. Asking again for an edited one would be kinder.
+- **An answered safety stop that never ends** (2026-12-29, `crates/engine`): one file of it that nobody can judge
+  for good, such as one the account lost access to, keeps the stop in the view as answered, and the count of the
+  last 24 hours does not begin anew at once. Nothing is deleted for it.
+- **A journal that could not be taken over** (2026-12-29, `crates/core`) stays, and is used again if the
+  user returns to the same folder and drive.
+- **`SyncBothWays` whose write is reported as failed but reached the disk** (2026-12-29): a crash before
+  the next write leaves the account syncing both ways. The user had agreed.
+- **Notifications after a clock that was ahead** (2026-12-29, `crates/core`): while a notice with a time in
+  the future stands, later ones of its group send no notification. The list of issues shows them all.
 - **The window's account screens** (2026-12-22, `app/`):
-  - "Asya Drive" can break at its space in titles and texts ("Asya" / "Drive's"); a no-break space
-    would keep it together.
-  - In a short window the row that **Advanced** opens in Settings can be below the edge; Tab or
-    scrolling brings it into view, but it does not scroll by itself.
-  - At 640×480 a toast briefly covers part of the Storage card.
-  - An account that is not read yet has no header buttons, so F6 finds nothing on its page.
-  - A storage read without an answer leaves the Storage card out, without a word.
-  - After `AccountStatus` from a daemon of another version (`Unsupported`), the header has no state.
   - `app/tests/support/late_object_server.rs` repeats code of `crates/ipc/tests/start_race.rs`; move
     it to `crates/test-bus`.
+  - With Orca, once: a switch that is on is read out as on, a sort button as chosen, and the field of a
+    client secret as a password field, with nothing of its text. The QML tests of switches, check boxes
+    and sort buttons run with Qt's accessibility on as well, where Qt writes its own state over ours;
+    Qt 6.8 does that only for a real screen reader, so there these runs are skipped.
+  - With Orca, once: the folder tree, with a folder partly checked, its level and place in the description,
+    and the toast with Undo.
+  - With Orca, once: the page Conflicts, a card with its two versions and the line about what becomes of it.
+  - The line about conflicts that can't be listed adds up the pages the window holds, five at most: with
+    more than 500 conflicts it can say too few until the daemon gives the number for the whole list.
+  - A name being typed can be lost when Asya Drive is quit from the tray (DESIGN §2): the daemon could
+    answer the calls that come for a short time after `Quitting`.
 
 ## Things the owner has to do by hand
 
@@ -344,7 +502,29 @@ changed, once"). They are closed together before the first release.
   own client id (ARCHITECTURE §5).
 - Rename the app registration in the Entra admin centre to "Asya Drive" (App registrations, the app,
   "Branding & properties", Name): Microsoft's sign-in page shows that name. The client id stays.
-- Create OneDrive test accounts (one personal, one work or school) for the integration tests.
+- **The test accounts of the live tests, once for each of the three** (OneDrive personal, OneDrive work or
+  school, Google). Never an account with real files, a company's or a private one:
+  1. Create the account. The Google one also needs a client ID and secret of its own: ARCHITECTURE §5 ("The
+     user's own client id") has the steps, the top of `crates/gdrive/tests/live.rs` the two commands that store them.
+  2. Sign in, with the test account and no other. The engine's tests use these sign-ins too:
+
+     ```bash
+     ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact live_browser_sign_in
+     ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact live_browser_sign_in
+     ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=google cargo test -p asya-drive-gdrive --test live -- --ignored --nocapture --exact signing_in::live_sign_in_browser
+     ```
+  3. In the provider's web page, make a folder called `Asya Drive may delete everything here` at the top of the drive
+     (My Drive at Google): one, the account's own, no shortcut. It is your word that everything in the account may
+     be lost. No test and no agent makes it, and without it no live test writes anything.
+  4. Move files that lie directly at the top of the drive into a folder, Google documents too. The drive may
+     have at most 1000 items and 1 GiB.
+  5. For the tests that read, put a few small files into a folder. In the OneDrive accounts: an Office file and a Live
+     Photo among them, one shared folder added to the drive, and one file deleted by hand, whose id goes
+     into `ASYA_DRIVE_LIVE_DELETED_ITEM`.
+  6. OneDrive work or school, after the first run of the engine's tests: `live_deletions_go_to_the_trash_and_the_recycle_bin`,
+     `live_the_drives_version_of_a_conflict_is_kept` and `live_this_computers_version_of_a_conflict_is_kept` fail at
+     their end, and each says what the account's recycle bin has to have. Look there in the web page; if it is
+     there, that test runs again with `ASYA_DRIVE_LIVE_BIN_SEEN=1`.
 - Before the first release (`packaging/README.md`, "Releasing"): make the GitHub environment
   `release`, protect the `v*` tags and set the variable `RELEASES_ENABLED`; decide whether .rpm and
   .deb also come from a repository that updates them (COPR, openSUSE Build Service, a PPA), which
