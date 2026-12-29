@@ -1,6 +1,9 @@
 //! What the planner is told besides the trees ([`Options`]), and what it answers ([`Plan`]).
 
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _, path::Path, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet, ffi::OsStr, os::unix::ffi::OsStrExt as _, path::Path, path::PathBuf,
+    sync::Arc,
+};
 
 use crate::input::{Hash, Identity, LocalFacts, LocalRef, RemoteId, RemoteRef, Side};
 
@@ -94,9 +97,21 @@ pub struct Options {
     pub resync: Option<Resync>,
     /// The user's answers to safety stops.
     pub decisions: Vec<Decision>,
+    /// What the user was asked about in a safety stop whose answer is not given or not carried out yet:
+    /// where it would be deleted, and its id. None of it is deleted without an answer, however few they
+    /// are by now and however long ago the others were deleted ([`Limits`]).
+    pub asked: Vec<(Side, RemoteId)>,
     /// The most bytes a path below the sync folder may have: what programs can open, less the sync
     /// folder's own path. `new_name` of `crates/local` has the last word.
     pub path_limit: usize,
+    /// What the provider will not take as it is now, whatever is tried: too large, a name it does not
+    /// allow, no permission. In a folder that is no longer synced it stays here and is told, and the
+    /// folder waits for it no longer. Anywhere else this says nothing.
+    pub refused: HashSet<LocalRef>,
+    /// Hashes may still come of files that the remote side lists without one. In a folder that is no longer
+    /// synced such a file waits, and the folder with it; without this it stays for good
+    /// ([`Reason::NoHash`]).
+    pub awaits_hashes: bool,
 }
 
 /// A place below the sync folder.
@@ -306,6 +321,13 @@ pub enum Check {
     /// scan. `SyncRoot::absent` of `crates/local` takes exactly this pair, and `still_absent` looks
     /// again right before the deletion. That a file has taken the file's place is no obstacle
     /// (`Absent::instead`): the planner has seen it, and it is no newer version of this one.
+    ///
+    /// Nor are entries with this identity that are other items: hard links, and without birth times
+    /// whatever got its number. So many of them may be there as the base has *other* items with
+    /// this identity, wherever it has them, counted right before the step (`Missing::links_left` of
+    /// `crates/local`): the plan puts the step after those that record such an item, and has no such
+    /// step while an entry is there that is no item. A link or a special file is none of them: it got
+    /// the number after the item was gone.
     LocalStillAbsent(LocalPath, Identity),
     /// The local file's content, read now, has the hash the remote file was seen with.
     ContentMatches(LocalRef, RemoteRef),
@@ -354,8 +376,9 @@ pub struct BaseUpdate {
     /// *Before* it acts, all of them are marked ([`BaseItem::removing`](crate::BaseItem::removing));
     /// a step that did nothing takes the mark back.
     ///
-    /// An [`Action::Forget`] has it for what an earlier step deleted before a crash; that one's
-    /// marks stay as they are.
+    /// An [`Action::Forget`] has it for what an earlier step deleted before a crash, whose marks stay
+    /// as they are; and, without marks, for what stays here of a folder that is no longer synced and
+    /// leaves the base with it.
     pub remove: Vec<RemoteId>,
     /// Where Asya Drive itself deleted the files among [`remove`](Self::remove): they are added to
     /// what was deleted lately ([`Lately`](crate::Lately)). `None` when the user was asked about
@@ -483,14 +506,16 @@ pub enum Question {
     Exists(RemoteId),
 }
 
-/// Why nothing is done until the user, or time, decides.
+/// Why nothing is done until the user decides, or none of the files would be deleted any more. Time alone
+/// ends none of these: what was asked once stays asked ([`Options::asked`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StopReason {
     /// The sync folder is not there.
     FolderMissing,
     /// The provider's folder suddenly has nothing in it. Deleting is never offered.
     LooksEmpty,
-    /// More files would be deleted than the [`Limits`] allow.
+    /// More files would be deleted than the [`Limits`] allow, or some that the user was asked about
+    /// already.
     TooMany,
 }
 
@@ -533,6 +558,9 @@ pub enum Reason {
     /// It has to do with a folder the user chose not to sync: it is in it and only here, or was
     /// moved out of it here in [`Mode::DownloadOnly`]. It stays.
     InExcluded,
+    /// It is in a folder the user chose not to sync, and the remote side gives no hash of it: nobody can
+    /// say that it is the same there. It stays.
+    NoHash,
     /// It is named like a folder the user chose not to sync.
     LikeExcluded,
     /// It cannot get its place: something is in the way that cannot move, for a reason that is
@@ -544,6 +572,15 @@ pub enum Reason {
     Unreadable,
     /// It was deleted on the other side, but holds things that do not sync, so it stays here.
     HoldsUnsynced,
+    /// The page of a [`link`](crate::RemoteItem::link) was deleted here. The item stays there, and the
+    /// page away, until a [`Decision`] for [`Side::Remote`](crate::Side::Remote) says what is meant.
+    LinkDeleted,
+    /// It is a page that opens an item of the drive, and no item's own: a copy of one, or from
+    /// somewhere else. It stays here and is not uploaded.
+    LinkCopy,
+    /// It was synced, and the remote side does not show it any more: deleted for good, or without access
+    /// for this account ([`Existence::Lost`](crate::Existence::Lost)). It stays here.
+    Lost,
 }
 
 /// Something the user is told about.
@@ -568,6 +605,18 @@ pub struct Plan {
     pub old_root: Option<RemoteId>,
     /// Why there are no steps, when there is something to decide.
     pub stops: Vec<Stop>,
+    /// Nothing may be done now, so there are no steps: because of the [`stops`](Self::stops), or because
+    /// it takes the answers to the [`questions`](Self::questions) to say what the user has to decide. It is
+    /// no sign that an earlier stop is over.
+    pub withheld: bool,
+    /// What of [`Options::asked`] would still be deleted, whatever the user decided, is still to be brought
+    /// back, or cannot be judged now. For the rest the question is over, and so is what was decided: who
+    /// deletes it later does something new.
+    pub still_asked: Vec<(Side, RemoteId)>,
+    /// What of [`Options::asked`] the user decided about and is on both sides now: it has come back, however
+    /// much else of the folder could be looked at, so what was decided is over. The question itself ends only
+    /// with [`still_asked`](Self::still_asked).
+    pub came_back: Vec<(Side, RemoteId)>,
     /// What to find out before the next plan.
     pub questions: Vec<Question>,
     /// The steps, in an order in which they can run one by one. Steps may run at the same time
@@ -585,6 +634,7 @@ impl Plan {
         !self.fresh_base
             && self.old_root.is_none()
             && self.stops.is_empty()
+            && !self.withheld
             && self.questions.is_empty()
             && self.steps.is_empty()
     }

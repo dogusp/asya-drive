@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::{
-    input::{Existence, NONE, Scope, at},
+    input::{Existence, LocalHash, NONE, RemoteKind, Scope, at},
     merge::{Content, Fate, Merge, ROOT, Seen},
     names::{is_conflict_of, with_note},
     plan::{Mode, Question, Reason},
@@ -90,6 +90,8 @@ pub(crate) struct Naming<'m, 'a> {
     asked: HashMap<u32, Vec<u32>>,
     /// The folder looked at now, which looks again by itself.
     current: u32,
+    /// New folders here with the very name and place of one that is no longer synced.
+    leftover: BTreeSet<u32>,
 }
 
 /// The names planning gave: to items whose own was taken, and to conflict copies.
@@ -118,6 +120,7 @@ pub(crate) fn name(merge: &mut Merge<'_>) -> Names {
         folders: HashMap::new(),
         asked,
         current: NONE,
+        leftover: BTreeSet::new(),
     };
     for place in 0..naming.merge.order.len() {
         let folder = naming.merge.order[place];
@@ -130,6 +133,7 @@ pub(crate) fn name(merge: &mut Merge<'_>) -> Names {
         naming.folder(folder);
     }
     naming.name_copies();
+    naming.tell_leftovers();
     Names {
         renamed: naming.renamed,
         copies: naming.copies,
@@ -185,10 +189,33 @@ impl Naming<'_, '_> {
         }
     }
 
+    /// Whether something here in the folder can get another name: also in one that is no longer synced,
+    /// where a new file whose name is taken there gets a conflict name to go up with.
+    fn renames_in(&self, folder: u32) -> bool {
+        let node = &self.merge.nodes[at(folder)];
+        self.local_open(folder)
+            || self.two_way()
+                && self.merge.closed(folder)
+                && node.has_local()
+                && !self.merge.local.partial[at(node.local)]
+    }
+
+    /// Whether the item can get its place here: a new name for what is in the folder already, or all of it.
+    fn can_come_here(&self, node: u32, folder: u32) -> bool {
+        if self.merge.local_parent(node) == folder {
+            self.renames_in(folder)
+        } else {
+            self.local_open(folder)
+        }
+    }
+
     fn remote_open(&self, folder: u32) -> bool {
         let node = &self.merge.nodes[at(folder)];
         match node.r {
-            Seen::Present => !self.merge.closed(folder),
+            // What is in one that is no longer synced goes up before the folder goes from here.
+            Seen::Present => {
+                !self.merge.closed(folder) || matches!(node.fate, Fate::Keep | Fate::Frozen)
+            }
             Seen::Gone | Seen::Never => node.fate == Fate::Keep && !node.no_remote && !node.stay,
             Seen::Ask | Seen::Held => false,
         }
@@ -406,7 +433,7 @@ impl Naming<'_, '_> {
                 return Settled::Done;
             }
         } else if has_remote
-            && (!self.local_there(node) && !self.local_open(folder)
+            && (!self.local_there(node) && !self.can_come_here(node, folder)
                 || self.two_way() && !self.remote_there(node) && !self.remote_open(folder))
         {
             return Settled::Stays(None);
@@ -434,12 +461,28 @@ impl Naming<'_, '_> {
             && let Some((holder, other)) = names.there.get(&key)
         {
             let reason = match holder {
+                // Whatever has the name in a folder that is no longer synced keeps it: it does not
+                // come here, so nobody could settle it.
+                Holder::Synced(_) | Holder::Fixed(_) if self.merge.closed(folder) => {
+                    rename = has_local;
+                    None
+                }
                 Holder::Synced(_) if *other == text => {
                     rename = has_local || ours;
                     None
                 }
                 Holder::Synced(_) => Some(Some(Reason::OnlyCase)),
-                Holder::Fixed(holder) => Some(self.taken_there(folder, *holder, other, &text)),
+                Holder::Fixed(holder) => {
+                    let reason = self.taken_there(folder, *holder, other, &text);
+                    if reason == Some(Reason::LikeExcluded)
+                        && is_folder
+                        && !has_remote
+                        && *other == text
+                    {
+                        self.leftover.insert(node);
+                    }
+                    Some(reason)
+                }
                 Holder::Asked(item) => {
                     let id = self.merge.base[at(*item)].id.clone();
                     self.merge.questions.push(Question::Exists(id));
@@ -467,7 +510,7 @@ impl Naming<'_, '_> {
             // The provider's item cannot get the new name too when only this side follows; then an
             // item that is out of the way already would get another one with every plan.
             let settled = !self.two_way() && has_remote && !self.local_there(node);
-            if settled || !self.local_open(folder) {
+            if settled || !self.renames_in(folder) {
                 return Settled::Stays(None);
             }
             let given = self
@@ -628,6 +671,75 @@ impl Naming<'_, '_> {
             }
             number += 1;
         }
+    }
+
+    /// Whether `node` is a folder that is only here, with the very name and place of one that is no longer
+    /// synced.
+    fn is_leftover(&self, node: u32) -> bool {
+        let current = &self.merge.nodes[at(node)];
+        let above = self.merge.nodes[at(current.parent)].remote;
+        let is_only_here = current.folder
+            && current.fate == Fate::Keep
+            && current.has_local()
+            && !current.has_remote();
+        is_only_here && self.like(above, node) != NONE
+    }
+
+    /// A folder with the name and place of one that is no longer synced is what stayed of that one, or
+    /// was made in its place. Nothing in it is uploaded, and each file says so itself.
+    fn tell_leftovers(&mut self) {
+        if !self.two_way() {
+            // No name is looked for on the drive then, so nothing has found them.
+            let folders = self.merge.order.iter().copied();
+            self.leftover = folders.filter(|folder| self.is_leftover(*folder)).collect();
+        }
+        let mut open: Vec<(u32, u32)> = Vec::new();
+        for folder in &self.leftover {
+            let above = self.merge.nodes[at(self.merge.nodes[at(*folder)].parent)].remote;
+            open.push((*folder, self.like(above, *folder)));
+        }
+        while let Some((folder, there)) = open.pop() {
+            for kid in self.merge.kids[at(folder)].clone() {
+                let node = &self.merge.nodes[at(kid)];
+                if node.fate != Fate::Keep || !node.has_local() {
+                    continue;
+                }
+                let like = self.like(there, kid);
+                if node.folder {
+                    open.push((kid, like));
+                } else if self.merge.local.item(node.local).hash != LocalHash::Unreadable {
+                    // It is there too, and nobody knows whether it is the same.
+                    let is_unknown = like != NONE && {
+                        let like = self.merge.remote.item(like);
+                        like.kind == RemoteKind::File && !like.link && like.hash.is_none()
+                    };
+                    let reason = if is_unknown {
+                        Reason::NoHash
+                    } else {
+                        Reason::InExcluded
+                    };
+                    self.merge.report_node(kid, reason);
+                }
+            }
+        }
+    }
+
+    /// What the remote folder `above` has in no synced folder under the very name of `node`; `NONE` when it
+    /// is nothing.
+    fn like(&self, above: u32, node: u32) -> u32 {
+        let remote = self.merge.remote;
+        let Ok(name) = std::str::from_utf8(&self.merge.nodes[at(node)].name) else {
+            return NONE;
+        };
+        if above == NONE {
+            return NONE;
+        }
+        remote
+            .named(above, &self.key(name), self.merge.rules)
+            .find(|item| {
+                remote.scope[at(*item)] == Scope::Excluded && remote.item(*item).name == name
+            })
+            .unwrap_or(NONE)
     }
 
     fn name_copies(&mut self) {

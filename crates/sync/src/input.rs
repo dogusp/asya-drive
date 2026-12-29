@@ -187,6 +187,10 @@ pub struct BaseItem {
     /// is what was served, and differs from [`hash`](Self::hash). The local file is only ever
     /// compared with this one, and the remote file with the other.
     pub local_hash: Option<Hash>,
+    /// The provider changed the file itself when it took it in (`SharePoint` writes into Office files):
+    /// what is here was sent from here and is the older form of what the provider has, not something
+    /// it serves otherwise. An edit of it is a newer version of that.
+    pub altered: bool,
     /// A name given for a moment, when a plan was cut short in the middle of a swap.
     pub interim: Option<Interim>,
     /// The side Asya Drive itself began to delete it on, written down before
@@ -200,6 +204,9 @@ impl BaseItem {
     /// Whether the provider serves this file otherwise than it describes it: then its description
     /// proves nothing about the copy here.
     pub(crate) fn served_otherwise(&self) -> bool {
+        if self.altered {
+            return false;
+        }
         match (&self.hash, &self.local_hash) {
             (Some(there), Some(here)) => there != here,
             _ => self.size.is_some_and(|size| size != self.local.size),
@@ -308,10 +315,18 @@ pub enum Existence {
     /// Nothing may be concluded, and asking does not help: it exists but cannot be used, or its
     /// absence is only presumed yet.
     Waiting,
+    /// The provider does not show it any more, and does not say whether it was deleted or only this
+    /// account's access to it was taken away. What is still here stays, no longer synced, and is
+    /// reported ([`Reason::Lost`](crate::Reason::Lost)); what is gone here too is gone.
+    Lost,
 }
 
 /// A remote item.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own about the item"
+)]
 pub struct RemoteItem {
     /// Its id.
     pub id: RemoteId,
@@ -335,6 +350,13 @@ pub struct RemoteItem {
     pub excluded: bool,
     /// A pattern skips it. Everything below it counts as skipped too.
     pub skipped: bool,
+    /// It has no content of its own (a Google document): what is here is a page that opens it, made
+    /// from its id and its name, whose size and hash are given for the item. That page is never
+    /// uploaded, and its absence alone never deletes the item, all of which would be lost with it.
+    pub link: bool,
+    /// The provider has it in several folders at once. It is one item, so it is neither moved nor
+    /// deleted from here: what was done to it, or to a folder that is such an item, is put back.
+    pub pinned: bool,
 }
 
 /// A remote item of a [`RemoteTree`].
@@ -359,6 +381,8 @@ pub struct RemoteTree {
     /// Joined to the root through present folders.
     pub(crate) reachable: Vec<bool>,
     pub(crate) scope: Vec<Scope>,
+    /// Another synced item of its folder has the very same name.
+    pub(crate) twin: Vec<bool>,
     /// The present items by folder, then by their hashed clash keys, then by name and id.
     children: Vec<u32>,
     first: Vec<u32>,
@@ -426,6 +450,8 @@ impl RemoteTree {
             existence: Existence::Present,
             excluded: false,
             skipped: false,
+            link: false,
+            pinned: false,
         });
         items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         if let Some(pair) = items.windows(2).find(|pair| pair[0].id == pair[1].id) {
@@ -458,6 +484,7 @@ impl RemoteTree {
         let mut tree = Self {
             reachable: vec![false; items.len()],
             scope: vec![Scope::Synced; items.len()],
+            twin: vec![false; items.len()],
             order: Vec::with_capacity(children.len()),
             items,
             root,
@@ -467,6 +494,9 @@ impl RemoteTree {
             keys,
         };
         tree.walk();
+        if rules.names_repeat() {
+            tree.find_twins();
+        }
         Ok(tree)
     }
 
@@ -500,6 +530,23 @@ impl RemoteTree {
                 if self.items[at(*child)].kind == RemoteKind::Folder {
                     folder = *child;
                     break;
+                }
+            }
+        }
+    }
+
+    /// Finds the items that share their folder and their name. They lie side by side there.
+    fn find_twins(&mut self) {
+        for folder in 0..self.items.len() {
+            let inside = &self.children[at(self.first[folder])..at(self.first[folder + 1])];
+            for same in inside.chunk_by(|a, b| self.items[at(*a)].name == self.items[at(*b)].name) {
+                let synced = |item: &&u32| {
+                    self.scope[at(**item)] == Scope::Synced && self.reachable[at(**item)]
+                };
+                if same.iter().filter(synced).count() > 1 {
+                    for item in same.iter().filter(synced) {
+                        self.twin[at(*item)] = true;
+                    }
                 }
             }
         }
@@ -594,6 +641,9 @@ pub struct LocalItem {
     /// as skipped too, and need not be scanned. A synced item that is moved into a skipped folder
     /// has therefore left the sync folder, and is deleted on the other side, into its recycle bin.
     pub skipped: bool,
+    /// It is, byte for byte, a page of ours that opens the item with this id
+    /// ([`RemoteItem::link`]). Only for a provider that has such items.
+    pub page: Option<RemoteId>,
 }
 
 /// An entry of a [`LocalTree`].
@@ -648,6 +698,7 @@ impl LocalTree {
                     },
                     hash: LocalHash::Unknown,
                     skipped: false,
+                    page: None,
                 }],
                 parent: vec![NONE],
                 partial: vec![false],
@@ -673,6 +724,12 @@ impl LocalTree {
             complete: false,
             ..Self::scan(nobody).tree
         }
+    }
+
+    /// Whether what is not in it is not there: the sync folder is, and all of it was read.
+    #[must_use]
+    pub fn proves_absence(&self) -> bool {
+        self.present && self.complete
     }
 
     /// The entry `item` stands for.

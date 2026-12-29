@@ -1,0 +1,291 @@
+# The cases that only a drive like Google's has (ARCHITECTURE §5 and §6), written as in cases.txt. Its
+# folders can hold several items of one name, and capitals make another name. "!doc" is a document,
+# whose file here is only a page that opens it; "!page:1" is such a page for the item 1, byte for byte.
+
+== a document comes as its page
+there 1 Plan.html=p !doc
+> download 1 to Plan.html
+
+== nothing changed
+base 1 Plan.html=p !doc !page:1
+
+== a document renamed there
+base 1 Plan.html=p !doc !page:1
+there 1 New.html=n !doc
+> move here Plan.html to New.html
+> replace New.html with 1
+
+== a page renamed here
+base 1 Plan.html=p !doc !page:1
+here 1 New.html=p !page:1
+> move there 1 to ./New.html
+
+== the page of a document that was renamed from here still has the old name in it
+base 1 New.html=p !doc !page:1
+there 1 New.html=n !doc
+> replace New.html with 1
+
+== an older page of the document is put back here
+base 1 New.html=n !doc !page:1
+here 51 New.html=p !page:1
+> replace New.html with 1
+
+== a page renamed to a name no page has
+base 1 Plan.html=p !doc !page:1
+here 1 Plan.txt=p !page:1
+> move here Plan.txt to Plan.html
+
+== a page moved into a folder that is no longer synced, to a name no page has
+base 1 E.html=p !doc !page:1 | 2 a/ | 3 a/a/
+there 1 E.html=p !doc | 2 a/ !excluded | 3 a/a/
+here 1 a/a/e=p !page:1 | 2 a/ | 3 a/a/
+> move here a/a/e to a/a/E.html
+> move there 1 to /3/E.html
+
+== a page moved here
+base 1 Plan.html=p !doc !page:1 | 2 d/
+here 1 d/Plan.html=p !page:1 | 2 d/
+> move there 1 to /2/Plan.html
+
+== a page edited here
+base 1 Plan.html=p !doc !page:1
+here 1 Plan.html=mine
+> keep both 1 and Plan.html as Plan (conflict, laptop, 2026-12-22).html, forget 1 first
+
+== a page replaced here by another file
+base 1 Plan.html=p !doc !page:1
+here 51 Plan.html=mine
+> keep both 1 and Plan.html as Plan (conflict, laptop, 2026-12-22).html, forget 1 first
+
+== a page edited here while a program still has it open
+base 1 Plan.html=p !doc !page:1
+here 1 Plan.html=mine !open
+
+== a page deleted here is asked about
+base 1 Plan.html=p !doc !page:1
+here
+> tell LinkDeleted  (1)
+
+== and also when the document was renamed there meanwhile
+base 1 Plan.html=p !doc !page:1
+there 1 New.html=n !doc
+here
+> tell LinkDeleted  (1)
+
+== a folder deleted here waits for the page in it, the other files do not
+base 2 d/ | 1 d/Plan.html=p !doc !page:1 | 3 d/a=x
+here
+> recycle 3 +0
+> tell LinkDeleted  (1)
+
+== a copy of a page stays and is no file of the drive's
+base 1 Plan.html=p !doc !page:1
+here 1 Plan.html=p !page:1 | 51 Copy.html=p !page:1
+> tell LinkCopy Copy.html
+
+== a page of a document that is not in the drive
+here 51 Other.html=o !page:77
+> tell LinkCopy Other.html
+
+== a page in a new folder does not take the folder there
+here 50 d/ | 51 d/Other.html=o !page:77
+> tell LinkCopy d/Other.html
+
+== a document deleted there takes its page with it
+base 1 Plan.html=p !doc !page:1
+there 1 Plan.html=p !doc !deleted
+> trash Plan.html +0 Deleted
+
+== and also when the page was moved
+base 1 Plan.html=p !doc !page:1
+there 1 Plan.html=p !doc !deleted
+here 1 Moved.html=p !page:1
+> trash Moved.html +0 Deleted
+
+== a document deleted there whose page was edited here
+base 1 Plan.html=p !doc !page:1
+there 1 Plan.html=p !doc !deleted
+here 1 Plan.html=mine
+> upload Plan.html to Plan.html, was 1
+
+== the drive does not have the document any more, and only the page tells that it was one
+base 1 Plan.html=p !page:1
+there 1 Plan.html=p !deleted
+here 1 Plan.html=p !page:1
+> trash Plan.html +0 Deleted
+
+== a new document and a file of its name here
+there 1 Plan.html=p !doc
+here 51 Plan.html=mine
+> keep both 1 and Plan.html as Plan (conflict, laptop, 2026-12-22).html
+
+== a new document and another document's page in its place
+there 1 Plan.html=p !doc
+here 51 Plan.html=o !page:77
+> tell TakenHere  (1)
+> tell LinkCopy Plan.html
+
+== the first sync with the pages already here
+there 1 Plan.html=p !doc
+here 51 Plan.html=p !page:1
+> record Plan.html = 1
+
+== an ordinary file there that holds a page
+there 1 Plan.html=o
+here 51 Plan.html=o !page:77
+> record Plan.html = 1
+
+== an ordinary file that was synced stays one, whatever it holds
+base 1 Plan.html=o !page:77
+here 1 New.html=o !page:77
+> move there 1 to ./New.html
+
+== two new items of one name: none is chosen
+there 1 a=x | 2 a=y
+> tell SameName  (1)
+> tell SameName  (2)
+
+== two folders of one name, and what is in them
+there 1 d/ | 2 d/ | 3 d/a=x
+> tell SameName  (1)
+> tell SameName  (2)
+
+== one more of a name that is synced: that one goes on
+base 1 a=x
+there 1 a=new | 2 a=y
+> replace a with 1
+> tell SameName  (1)
+> tell SameName  (2)
+
+== renamed there to a name another item has
+base 1 a=x | 2 b=y
+there 1 a=x | 2 a=y
+> tell SameName  (1)
+> tell SameName  (2)
+
+== a new file here with a name two items there have
+there 1 a=x | 2 a=y
+here 51 a=z
+> tell SameName  (1)
+> tell SameName  (2)
+> tell TakenThere a
+
+== a document and a file whose names meet here
+there 1 Plan.html=p !doc | 2 Plan.html=y
+> tell SameName  (1)
+> tell SameName  (2)
+
+== an item in several folders is not moved from here
+base 1 a=x !pinned | 2 d/
+here 1 d/a=x | 2 d/
+> move here d/a to a
+
+== it is renamed, which counts in all of them
+base 1 a=x !pinned
+here 1 b=x
+> move there 1 to ./b
+
+== it is edited
+base 1 a=x !pinned
+here 1 a=new
+> update 1 from a
+
+== it comes back when it is deleted here
+base 1 a=x !pinned
+here
+> forget 1
+> download 1 to a
+
+== and so does what was in such a folder
+base 1 d/ !pinned | 2 d/a=x
+here
+> forget 1
+> forget 2
+> make here d for 1
+> download 2 to d/a
+
+== what is in such a folder can be deleted by itself
+base 1 d/ !pinned | 2 d/a=x
+here 1 d/
+> recycle 2 +0
+
+== a folder that holds one goes on as far as it can
+base 1 d/ | 2 d/a=x !pinned | 3 d/b=y
+here
+> forget 2
+> make here d for 1
+> download 2 to d/a
+> recycle 3 +0
+
+== another item with the name of one that Asya Drive has trashed is its neighbour
+base 1 a=x !removing-there
+there 1 a=x !deleted | 2 a=x
+here
+> forget 1, and count it
+> download 2 to a
+
+== the same when somebody trashed the one that was deleted here too
+base 1 a=x
+there 1 a=x !deleted | 2 a=x
+here
+> forget 1
+> download 2 to a
+
+== the same of two documents, of which nobody is asked about the other
+base 1 Plan.html=p !doc !page:1
+there 1 Plan.html=p !doc !deleted | 2 Plan.html=q !doc
+here
+> forget 1
+> download 2 to Plan.html
+
+== the same of what is in a folder that has a neighbour
+base 1 d/ | 2 d/a=x
+there 1 d/ !deleted | 2 d/a=x !deleted | 3 d/ | 4 d/a=x
+here
+> forget 2
+> make here d for 3
+> download 4 to d/a
+> forget 1
+
+== what is here goes on with the item that has its place
+base 1 a=x
+there 1 a=x !deleted | 2 a=x
+> record a = 2, was 1
+
+== a file the drive does not show any more stays here
+base 1 a=x
+there 1 a=x !lost
+> tell Lost a (1)
+
+== also when it was edited here
+base 1 a=x
+there 1 a=x !lost
+here 1 a=new
+> tell Lost a (1)
+
+== and when its folder was deleted there
+base 1 d/ | 2 d/a=x
+there 1 d/ !deleted | 2 d/a=x !lost
+> tell Lost d/a (2)
+
+== one the drive does not show any more and that is gone here is over
+base 1 a=x
+there 1 a=x !lost
+here
+> forget 1
+
+== a folder is excluded with a new file of whose name there are two there
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x | 4 d/mine=p | 5 d/mine=q
+here 1 d/ | 2 d/a=x | 53 d/mine=z
+> move here d/mine to d/mine (conflict, laptop, 2026-12-22)
+> upload d/mine (conflict, laptop, 2026-12-22) to 1/mine (conflict, laptop, 2026-12-22)
+> trash d/a +0 Excluded
+
+== a folder is excluded with a page that is nobody's
+base 1 d/
+there 1 d/ !excluded
+here 1 d/ | 53 d/copy.html=z !page:77
+> forget 1
+> tell HoldsUnsynced d (1)
+> tell LinkCopy d/copy.html

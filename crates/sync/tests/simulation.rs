@@ -1,7 +1,16 @@
 //! Random courses of events on both sides ([`asya_drive_sync::simulation`]): nothing is lost and
 //! both sides come to rest, and the same courses find every fault planted on purpose.
 
-#![allow(clippy::panic, reason = "a panic is how a test fails")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a panic is how a test fails"
+)]
+
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use asya_drive_sync::simulation::{Bug, Seen, run};
 use proptest::prelude::*;
@@ -34,11 +43,33 @@ fn course_of(seed: u64, length: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Does `work` for each seed, on all processors, and gives the answers in the seeds' order.
+fn for_each<T: Send>(seeds: &[u64], work: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicUsize::new(0);
+    let answers = Mutex::new(Vec::with_capacity(seeds.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let answer = work(*seed);
+                    answers.lock().unwrap().push((*seed, answer));
+                }
+            });
+        }
+    });
+    let mut answers = answers.into_inner().unwrap();
+    answers.sort_by_key(|(seed, _)| seeds.iter().position(|known| known == seed));
+    answers.into_iter().map(|(_, answer)| answer).collect()
+}
+
 #[test]
 fn the_courses_reach_everything() {
     let mut all = Seen::default();
-    for seed in 1..=400 {
-        let seen = run(&course(seed), Bug::None).unwrap_or_else(|error| panic!("{seed}: {error}"));
+    let seeds: Vec<u64> = (1..=2400).collect();
+    for seen in for_each(&seeds, |seed| {
+        run(&course(seed), Bug::None).unwrap_or_else(|error| panic!("{seed}: {error}"))
+    }) {
         all.plans += seen.plans;
         all.steps += seen.steps;
         all.refused += seen.refused;
@@ -49,6 +80,8 @@ fn the_courses_reach_everything() {
         all.trashed += seen.trashed;
         all.recycled += seen.recycled;
         all.interim += seen.interim;
+        all.spared += seen.spared;
+        all.forgotten += seen.forgotten;
     }
     println!("{all:?}");
     for (what, count) in [
@@ -60,6 +93,8 @@ fn the_courses_reach_everything() {
         ("trashed", all.trashed),
         ("recycled", all.recycled),
         ("interim", all.interim),
+        ("spared", all.spared),
+        ("forgotten", all.forgotten),
     ] {
         assert!(count > 20, "{what}: {count}");
     }
@@ -68,29 +103,33 @@ fn the_courses_reach_everything() {
 /// Far more happens in these, and an earlier engine did not come to an end in the first two.
 #[test]
 fn long_courses_end_too() {
-    for seed in [1_031_471, 2_399_485].into_iter().chain(1..=100) {
+    let seeds: Vec<u64> = [1_031_471, 2_399_485].into_iter().chain(1..=100).collect();
+    for_each(&seeds, |seed| {
         for length in [1200, 3000] {
             if let Err(error) = run(&course_of(seed, length), Bug::None) {
                 panic!("{seed}: {error}");
             }
         }
-    }
+    });
 }
 
 #[test]
 fn every_planted_fault_is_found() {
     // Each with the course that finds it now; when the engine changes, another one may have to.
     for (bug, known) in [
-        (Bug::NoChecks, 10),
-        (Bug::TrustOmissions, 17),
+        (Bug::NoChecks, 11),
+        (Bug::TrustOmissions, 10),
         (Bug::TrustPartialScans, 67),
         (Bug::FoldersUnseen, 32),
         (Bug::OverwriteConflicts, 2),
         (Bug::MissingHashIsEqual, 2),
         (Bug::ForgetsLate, 968),
-        (Bug::DeletesUnmarked, 12021),
+        (Bug::DeletesUnmarked, 11488),
         (Bug::NoStops, 3),
         (Bug::DeletionsForgotten, 54),
+        (Bug::QuestionsForgotten, 3),
+        (Bug::MovedOutForgotten, 1810),
+        (Bug::LeftOutIsDeleted, 385),
     ] {
         // Only a course that is fine without the fault shows anything.
         let found = std::iter::once(known).chain(1..=40_000).find(|seed| {

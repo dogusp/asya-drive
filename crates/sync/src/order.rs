@@ -15,7 +15,8 @@ use std::{
 
 use crate::{
     input::{
-        Identity, LocalFacts, LocalRef, NONE, RemoteId, RemoteRef, Side, Timestamp, at, index,
+        Identity, LocalFacts, LocalKind, LocalRef, NONE, RemoteId, RemoteRef, Side, Timestamp, at,
+        index,
     },
     merge::{Content, Fate, Merge, ROOT, Seen},
     names::with_note,
@@ -83,24 +84,78 @@ struct Order<'m, 'a> {
     forgotten: HashMap<(Option<&'a RemoteId>, &'a str), u32>,
     /// The same by the file or folder it was synced with.
     forgotten_here: HashMap<Identity, u32>,
+    lookup: &'m Lookup,
+    /// What was moved out of a folder that is no longer synced and leaves the base with it, by the
+    /// step that forgets it. It takes no other part.
+    released: HashMap<u32, u32>,
+    /// The steps that record who an entry here is.
+    recorded: HashMap<u32, u32>,
+    /// What is to be deleted there, and has a name something else needs.
+    wanted: HashSet<u32>,
+}
+
+/// What is looked up more than once, the same for every round of [`steps`].
+struct Lookup {
+    /// By folder that is excluded on the remote side: what the base has directly in it.
+    synced_in: HashMap<u32, Vec<u32>>,
+    /// For what is to be deleted on the remote side: the entries here with the identity it was synced
+    /// with.
+    namesakes: HashMap<Identity, Vec<u32>>,
+}
+
+impl Lookup {
+    fn new(merge: &Merge<'_>) -> Self {
+        let mut synced_in: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut namesakes: HashMap<Identity, Vec<u32>> = HashMap::new();
+        for node in &merge.order {
+            let known = &merge.nodes[at(*node)];
+            let Some(base) = merge.base.get(at(known.base)) else {
+                continue;
+            };
+            if merge.is_excluded(known.home) {
+                synced_in.entry(known.home).or_default().push(*node);
+            }
+            if known.fate == Fate::DeleteRemote {
+                namesakes.entry(base.local.identity).or_default();
+            }
+        }
+        if !namesakes.is_empty() {
+            for (entry, known) in (0..).zip(&merge.local.items).skip(1) {
+                // Never the item itself: it got the number after that one was gone.
+                if matches!(known.kind, LocalKind::Link | LocalKind::Special) {
+                    continue;
+                }
+                if let Some(found) = namesakes.get_mut(&known.facts.identity) {
+                    found.push(entry);
+                }
+            }
+        }
+        Self {
+            synced_in,
+            namesakes,
+        }
+    }
 }
 
 /// The steps, and the nodes that cannot get their place because of what is in their way.
 pub(crate) fn steps(merge: &Merge<'_>, names: &Names) -> (Vec<Step>, Vec<u32>) {
     // An item that one side would move and the other cannot would be moved with every plan. It
     // stays instead, which can keep others where they are.
+    let lookup = Lookup::new(merge);
     let mut barred = HashSet::new();
     let mut round = 0;
     loop {
         round += 1;
         let half: Vec<u32> = {
-            let order = ordered(merge, names, &barred);
+            let order = ordered(merge, names, &lookup, &barred);
             let left_out = |node: &u32| {
-                if round <= ROUNDS {
-                    order.is_half_done(*node)
-                } else {
-                    order.wants(Side::Local, *node) && order.wants(Side::Remote, *node)
-                }
+                let wants = |side| order.wants(side, *node);
+                order.is_left_behind(*node)
+                    || if round <= ROUNDS {
+                        order.is_half_done(*node)
+                    } else {
+                        wants(Side::Remote) && (wants(Side::Local) || merge.moved_out(*node))
+                    }
             };
             let half: Vec<u32> = merge.order.iter().copied().filter(left_out).collect();
             if half.is_empty() {
@@ -124,6 +179,7 @@ const ROUNDS: usize = 16;
 fn ordered<'m, 'a>(
     merge: &'m Merge<'a>,
     names: &'m Names,
+    lookup: &'m Lookup,
     barred: &'m HashSet<u32>,
 ) -> Order<'m, 'a> {
     let count = merge.nodes.len();
@@ -137,12 +193,17 @@ fn ordered<'m, 'a>(
         placed: HashMap::new(),
         forgotten: HashMap::new(),
         forgotten_here: HashMap::new(),
+        lookup,
+        released: HashMap::new(),
+        recorded: HashMap::new(),
+        wanted: HashSet::new(),
     };
     for item in &merge.dropped {
         let step = order.forget(*item, Vec::new());
         order.forgets(*item, step);
     }
     order.forget_rest(false);
+    order.release();
     for node in &merge.order {
         order.local.pending[at(*node)] = order.wants(Side::Local, *node);
         order.remote.pending[at(*node)] = order.wants(Side::Remote, *node);
@@ -158,6 +219,7 @@ fn ordered<'m, 'a>(
         }
     }
     order.forget_rest(true);
+    order.give_way();
     order
 }
 
@@ -245,6 +307,7 @@ impl<'a> Order<'_, 'a> {
             || known.fate != Fate::Keep
             || known.stay
             || self.barred.contains(&node)
+            || self.released.contains_key(&node)
             || side == Side::Remote && self.merge.options.mode == Mode::DownloadOnly
         {
             return false;
@@ -288,11 +351,14 @@ impl<'a> Order<'_, 'a> {
                 match done {
                     Ok(()) => queue.extend(waiters.remove(&node).unwrap_or_default()),
                     Err(Blocked::By(other, by_name)) => {
-                        // Its deletion is only wanted now, so nothing else starts it.
-                        if removes(side, self.merge.nodes[at(other)].fate)
-                            && !waiting.contains_key(&other)
-                        {
-                            queue.push_back(other);
+                        if removes(side, self.merge.nodes[at(other)].fate) {
+                            if side == Side::Remote {
+                                self.wanted.insert(other);
+                            }
+                            // Its deletion is only wanted now, so nothing else starts it.
+                            if !waiting.contains_key(&other) {
+                                queue.push_back(other);
+                            }
                         }
                         waiting.insert(node, (other, by_name));
                         waiters.entry(other).or_default().push(node);
@@ -346,6 +412,10 @@ impl<'a> Order<'_, 'a> {
     fn settle(&mut self, side: Side, node: u32) -> Result<(), Blocked> {
         let known = &self.merge.nodes[at(node)];
         let folder = known.parent;
+        if self.released.contains_key(&folder) {
+            // On the other side it is not where the user has it here.
+            return Err(Blocked::Never);
+        }
         if !self.has(side, folder) && !self.state(side).made[at(folder)] {
             return Err(if self.state(side).pending[at(folder)] {
                 Blocked::By(folder, false)
@@ -528,6 +598,14 @@ impl<'a> Order<'_, 'a> {
         after.dedup();
         after.shrink_to_fit();
         let step = index(self.steps.len());
+        if base.facts
+            && let Action::Record { local, .. }
+            | Action::Upload { local, .. }
+            | Action::CreateRemoteFolder { local, .. }
+            | Action::Update { local, .. } = &action
+        {
+            self.recorded.insert(local.0, step);
+        }
         self.steps.push(Step {
             action,
             id,
@@ -903,6 +981,127 @@ impl<'a> Order<'_, 'a> {
         true
     }
 
+    /// What was moved out of a folder that is no longer synced, and does not follow on the drive in
+    /// this plan: its name cannot be held there, or only this computer follows. While the base has
+    /// that folder, it is an item that was moved. Without the folder nothing would tell it from what
+    /// is still in there, and has to go. So it leaves the base first, and is a new file from then on.
+    /// So does what the base has in it, from the bottom, for the same reason.
+    fn release(&mut self) {
+        let merge = self.merge;
+        let lookup = self.lookup;
+        let inside = |node: &u32| lookup.synced_in.get(node).into_iter().flatten().copied();
+        let stays = |node: &u32| {
+            let known = &merge.nodes[at(*node)];
+            let stays = known.fate != Fate::Keep || known.stay || self.barred.contains(node);
+            // Where its folder is not known, nothing tells whose move it was.
+            known.home == NONE || stays && merge.leaves(known.home)
+        };
+        let mut found: Vec<u32> = merge
+            .order
+            .iter()
+            .copied()
+            .filter(|node| merge.moved_out(*node) && stays(node))
+            .collect();
+        let mut seen: HashSet<u32> = found.iter().copied().collect();
+        let mut next = 0;
+        while let Some(folder) = found.get(next).copied() {
+            next += 1;
+            found.extend(
+                inside(&folder).filter(|item| merge.moved_out(*item) && seen.insert(*item)),
+            );
+        }
+        for node in found.iter().rev() {
+            let after = inside(node)
+                .filter_map(|item| self.released.get(&item).copied())
+                .collect();
+            let base = merge.nodes[at(*node)].base;
+            let step = self.forget(base, after);
+            self.forgets(base, step);
+            self.released.insert(*node, step);
+        }
+    }
+
+    /// The step after which the base no longer has the item in the folder it was in.
+    fn left_home(&self, node: u32) -> Option<u32> {
+        let home = self.merge.nodes[at(node)].home;
+        let placed = self.placed.get(&node);
+        self.released.get(&node).copied().or_else(|| {
+            placed
+                .filter(|(folder, _)| *folder != home)
+                .map(|(_, step)| *step)
+        })
+    }
+
+    /// Whether an item that was moved out would lose its folder in the base without having a new one.
+    fn is_left_behind(&self, node: u32) -> bool {
+        self.merge.moved_out(node)
+            && self.merge.leaves(self.merge.nodes[at(node)].home)
+            && self.left_home(node).is_none()
+    }
+
+    /// The steps after which the base may lose a folder that is no longer synced: by then it has
+    /// everything that was moved out of it elsewhere, or not at all. `None` while it does not.
+    fn emptied(&self, folder: u32) -> Option<Vec<u32>> {
+        let mut after = Vec::new();
+        for item in self.lookup.synced_in.get(&folder).into_iter().flatten() {
+            match self.left_home(*item) {
+                Some(step) => after.push(step),
+                None if self.merge.moved_out(*item) => return None,
+                None => {}
+            }
+        }
+        Some(after)
+    }
+
+    /// The steps after which every entry here that has the identity of `node` is known to be another
+    /// item: another hard link, or without birth times a renamed file or a new one with the same
+    /// number. `None` while there is one of which nobody knows that, for example because it does not
+    /// sync: then nothing proves that `node` was deleted here
+    /// ([`Check::LocalStillAbsent`](crate::Check::LocalStillAbsent)).
+    fn proven(&self, node: u32) -> Option<Vec<u32>> {
+        let merge = self.merge;
+        let identity = &merge
+            .base
+            .get(at(merge.nodes[at(node)].base))?
+            .local
+            .identity;
+        let mut after = Vec::new();
+        for entry in self.lookup.namesakes.get(identity).into_iter().flatten() {
+            let other = merge.local_node[at(*entry)];
+            let is_known = merge.nodes.get(at(other)).is_some_and(|known| {
+                let base = merge.base.get(at(known.base));
+                base.is_some_and(|base| base.local.identity == *identity)
+                    && matches!(known.fate, Fate::Keep | Fate::Frozen)
+                    // Another file takes its place, and the base has that one then.
+                    && !matches!(known.content, Content::Replace | Content::KeepBoth)
+                    && !self.released.contains_key(&other)
+            });
+            if !is_known {
+                after.push(*self.recorded.get(entry)?);
+            }
+        }
+        Some(after)
+    }
+
+    /// Something needs the name there of an item whose deletion here cannot be proven, and may be
+    /// that very item: a folder without birth times whose name got a capital. Each would wait for
+    /// the other for ever. So once nothing else is left to do the item is forgotten instead, and both
+    /// are new.
+    fn give_way(&mut self) {
+        if !self.steps.is_empty() || !self.merge.questions.is_empty() {
+            return;
+        }
+        let merge = self.merge;
+        let wanted = self.wanted.iter().copied();
+        let mut found: Vec<u32> = wanted.filter(|node| !self.remote.gone[at(*node)]).collect();
+        found.sort_unstable();
+        for node in found {
+            let base = merge.nodes[at(node)].base;
+            let step = self.forget(base, Vec::new());
+            self.forgets(base, step);
+        }
+    }
+
     /// Everything a deletion would take along, when all of it is to go.
     fn unit(&self, side: Side, node: u32) -> Result<Unit, Blocked> {
         let merge = self.merge;
@@ -912,6 +1111,15 @@ impl<'a> Order<'_, 'a> {
         let mut open = vec![node];
         while let Some(folder) = open.pop() {
             let known = &merge.nodes[at(folder)];
+            if self.released.contains_key(&folder) {
+                return Err(Blocked::Never);
+            }
+            let after = match fate {
+                Fate::Evict => self.emptied(folder),
+                Fate::DeleteRemote => self.proven(folder),
+                _ => Some(Vec::new()),
+            };
+            unit.after.extend(after.ok_or(Blocked::Never)?);
             let inside: Vec<u32> = match side {
                 Side::Local => merge
                     .local
@@ -1095,7 +1303,12 @@ impl<'a> Order<'_, 'a> {
     fn content(&mut self, node: u32) {
         let known = &self.merge.nodes[at(node)];
         let (l, r) = (known.has_local(), known.has_remote());
-        if node == ROOT || known.fate != Fate::Keep && known.content != Content::Update {
+        if node == ROOT
+            || known.fate != Fate::Keep
+                && known.content != Content::Update
+                && !(known.folder && known.content == Content::Record)
+            || self.released.contains_key(&node)
+        {
             return;
         }
         if l && r {
@@ -1116,7 +1329,11 @@ impl<'a> Order<'_, 'a> {
                 facts: true,
                 ..BaseUpdate::default()
             };
-            self.push(action, self.id(node), after, base);
+            let is_placed = base.place.is_some();
+            let step = self.push(action, self.id(node), after, base);
+            if is_placed {
+                self.placed.insert(node, (known.parent, step));
+            }
         } else if !known.folder && l && self.remote.made[at(node)] {
             let Some(parent) = self.remote_folder(known.parent) else {
                 return;
@@ -1259,7 +1476,7 @@ impl<'a> Order<'_, 'a> {
                 known.base
             };
             let leaves = matches!(known.fate, Fate::Leave | Fate::Forget);
-            if base != NONE && leaves && known.folder == folders {
+            if base != NONE && leaves && known.folder == folders && !self.goes_with(*node) {
                 if known.fate == Fate::Forget
                     && let Some(side) = merge.was_deleted(*node)
                 {
@@ -1273,14 +1490,61 @@ impl<'a> Order<'_, 'a> {
                     self.forgets(base, step);
                     continue;
                 }
-                let after = merge.kids[at(*node)]
-                    .iter()
-                    .map(|kid| self.local.last[at(*kid)])
-                    .filter(|step| *step != NONE)
-                    .collect();
-                let step = self.forget(base, after);
-                self.forgets(base, step);
+                self.forget_whole(*node, base);
             }
         }
+    }
+
+    /// Forgets the item `base` of `node`, and in the same step what leaves the base with it.
+    fn forget_whole(&mut self, node: u32, base: u32) {
+        let merge = self.merge;
+        let mut whole = vec![node];
+        let mut next = 0;
+        while let Some(folder) = whole.get(next).copied() {
+            next += 1;
+            let kids = merge.kids[at(folder)].iter().copied();
+            whole.extend(kids.filter(|kid| self.goes_with(*kid)));
+        }
+        let mut after = Vec::new();
+        for folder in &whole {
+            // `steps` looks at those again.
+            let Some(steps) = self.emptied(*folder) else {
+                return;
+            };
+            after.extend(steps);
+            let kids = merge.kids[at(*folder)].iter();
+            let last = kids.map(|kid| self.local.last[at(*kid)]);
+            after.extend(last.filter(|step| *step != NONE));
+        }
+        let id = merge.base[at(base)].id.clone();
+        let bases = whole[1..].iter().map(|node| merge.nodes[at(*node)].base);
+        let others: Vec<u32> = bases.collect();
+        let update = BaseUpdate {
+            forget: Some(id.clone()),
+            remove: others
+                .iter()
+                .map(|other| merge.base[at(*other)].id.clone())
+                .collect(),
+            ..BaseUpdate::default()
+        };
+        let step = self.push(Action::Forget, Some(id), after, update);
+        for base in std::iter::once(base).chain(others) {
+            self.forgets(base, step);
+        }
+    }
+
+    /// Whether what stays here of a folder that is no longer synced leaves the base with the folder it
+    /// is in, in one step: were it to go first, a crash after that would leave something in there that
+    /// looks new.
+    fn goes_with(&self, node: u32) -> bool {
+        let merge = self.merge;
+        let known = &merge.nodes[at(node)];
+        let folder = &merge.nodes[at(known.parent)];
+        known.base != NONE
+            && known.fate == Fate::Leave
+            && merge.closed(node)
+            && merge.closed(known.parent)
+            && folder.fate == Fate::Leave
+            && folder.base != NONE
     }
 }

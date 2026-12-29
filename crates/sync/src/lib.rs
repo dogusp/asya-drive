@@ -24,6 +24,8 @@
 //! [`BaseUpdate::forget`], [`BaseUpdate::adopt`], the name an [`Interim`] renaming gives, and the
 //! mark [`BaseItem::removing`] on everything a deletion takes away.
 
+use std::collections::HashSet;
+
 mod input;
 mod merge;
 mod names;
@@ -61,6 +63,41 @@ pub fn plan(
     options: &Options,
     rules: &dyn NameRules,
 ) -> Plan {
+    plan_with(base, remote, local, options, rules, false)
+}
+
+/// What the base has and is not here, though nobody deleted it by that: it went missing in a folder
+/// the user had left out, where they were told that nothing on the drive is deleted by it. Those are
+/// the folders that are left out now, as `remote` says, and the `returned` ones, which were and have
+/// been chosen again since the base was last compared with a whole scan. An item counts as in such a
+/// folder when the base has it there or the drive has it there now.
+///
+/// The base has to forget them before the next [`plan`] is made: what is still on the drive then comes
+/// again, if its folder is synced. `local` has to come from a scan that began after the folders
+/// returned; of one that proves nothing missing this says nothing either, and they stay `returned`.
+#[must_use]
+pub fn not_deleted<S: std::hash::BuildHasher>(
+    base: &Base,
+    remote: &RemoteTree,
+    local: &LocalTree,
+    returned: &HashSet<RemoteId, S>,
+    resync: Option<Resync>,
+    rules: &dyn NameRules,
+) -> Vec<RemoteId> {
+    merge::not_deleted(base, remote, local, returned, resync, rules)
+}
+
+/// [`plan`]. `careless` is for the simulation only: it brings back the rule of an earlier planner,
+/// by which a folder that is no longer synced left the base without a look at what was moved out of
+/// it, and what had no folder there any more counted as still in it.
+pub(crate) fn plan_with(
+    base: &Base,
+    remote: &RemoteTree,
+    local: &LocalTree,
+    options: &Options,
+    rules: &dyn NameRules,
+    careless: bool,
+) -> Plan {
     if !local.present {
         return Plan {
             stops: vec![Stop {
@@ -69,6 +106,7 @@ pub fn plan(
                 files: Vec::new(),
                 synced: files(&base.items),
             }],
+            withheld: true,
             ..Plan::default()
         };
     }
@@ -82,8 +120,10 @@ pub fn plan(
     } else {
         base.lately
     };
-    let mut merge = Merge::new(base, fresh_base, remote, local, options, rules);
+    let mut merge = Merge::new(base, fresh_base, remote, local, options, rules, careless);
     let (stops, withheld) = safety(&mut merge, lately);
+    let still_asked = still_asked(&merge);
+    let came_back = came_back(&merge);
     let names = naming::name(&mut merge);
     let ordered = if withheld {
         Vec::new()
@@ -112,6 +152,9 @@ pub fn plan(
         fresh_base,
         old_root,
         stops,
+        withheld,
+        still_asked,
+        came_back,
         questions,
         steps: ordered,
         reports,
@@ -122,8 +165,45 @@ fn files(items: &[BaseItem]) -> usize {
     items.iter().filter(|item| item.kind == Kind::File).count()
 }
 
+/// What the user was asked about and is not done with ([`Plan::still_asked`]).
+fn still_asked(merge: &Merge<'_>) -> Vec<(Side, RemoteId)> {
+    if merge.options.asked.is_empty() {
+        return Vec::new();
+    }
+    let open = merge.nodes.iter().filter(|node| {
+        node.base != NONE && (node.fate == Fate::Frozen || merge.deletes(node).is_some())
+    });
+    // What comes back leaves the base first.
+    let open = open
+        .map(|node| node.base)
+        .chain(merge.dropped.iter().copied());
+    let ids: HashSet<&RemoteId> = open.map(|base| &merge.base[at(base)].id).collect();
+    let asked = merge.options.asked.iter();
+    asked.filter(|(_, id)| ids.contains(id)).cloned().collect()
+}
+
+/// What the user was asked about, decided, and is on both sides again ([`Plan::came_back`]).
+fn came_back(merge: &Merge<'_>) -> Vec<(Side, RemoteId)> {
+    let decided = merge.options.decisions.iter();
+    let decided: Vec<_> = decided
+        .filter(|decided| merge.is_asked(decided.side, &decided.id))
+        .collect();
+    if decided.is_empty() {
+        return Vec::new();
+    }
+    // One that somebody moved, there, into a folder that is not synced goes from here all the same.
+    let back = merge.nodes.iter().filter(|node| {
+        node.base != NONE && node.fate == Fate::Keep && node.has_local() && node.has_remote()
+    });
+    let ids: HashSet<&RemoteId> = back.map(|node| &merge.base[at(node.base)].id).collect();
+    let back = decided.iter().filter(|decided| ids.contains(&decided.id));
+    back.map(|decided| (decided.side, decided.id.clone()))
+        .collect()
+}
+
 /// The safety limits: the stops, and whether nothing may be done now. Deletions not proven yet and
-/// those of the last hours count too, or a mass deletion in many parts would pass below the limits.
+/// those of the last hours count too, or a mass deletion in many parts would pass below the limits. A file
+/// the user was asked about is never deleted without an answer, whatever the limits say by now.
 fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
     let synced = files(merge.base);
     // What there was before those deletions.
@@ -155,7 +235,8 @@ fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
         }
         let reason = if side == Side::Local && empty && !pending.is_empty() {
             StopReason::LooksEmpty
-        } else if !pending.is_empty() && merge.options.limits.exceeded(done + pending.len(), before)
+        } else if pending.iter().any(|id| merge.is_asked(side, id))
+            || !pending.is_empty() && merge.options.limits.exceeded(done + pending.len(), before)
         {
             StopReason::TooMany
         } else {

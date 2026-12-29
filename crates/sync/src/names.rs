@@ -20,6 +20,20 @@ pub trait NameRules {
     /// The key two names share when the provider may take them for one: names that differ only in
     /// upper and lower case, or in how a letter is composed.
     fn clash_key(&self, name: &str) -> String;
+
+    /// Whether a folder of the provider can hold several items of one name, as Google Drive's can.
+    /// Linux cannot, and nobody may choose for the user: none of them is synced, unless it was before
+    /// ([`Reason::SameName`](crate::Reason::SameName)).
+    fn names_repeat(&self) -> bool {
+        false
+    }
+
+    /// Whether a link file ([`RemoteItem::link`](crate::RemoteItem::link)) can have this local name.
+    /// A renaming to any other is not passed on.
+    fn fits_link(&self, name: &[u8]) -> bool {
+        let _ = name;
+        true
+    }
 }
 
 /// `stem` cut so that `stem` and `rest` together have at most `most` bytes.

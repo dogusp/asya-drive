@@ -15,7 +15,7 @@
 //! every other one must be on the disk or in the drive at any moment, not merely in a trash.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt::Write as _,
 };
 
@@ -23,7 +23,7 @@ use crate::{
     Action, Base, BaseItem, Binding, Check, Choice, Decision, Existence, Hash, Identity, Interim,
     Kind, Lately, Limits, LocalFacts, LocalHash, LocalItem, LocalKind, LocalPath, LocalRef,
     LocalTree, Mode, NameRules, Options, Plan, Question, RemoteFolder, RemoteId, RemoteItem,
-    RemoteKind, RemoteRef, RemoteTree, Resync, Side, Step, StopReason, Timestamp, Why, plan,
+    RemoteKind, RemoteRef, RemoteTree, Resync, Side, Step, StopReason, Timestamp, Why, plan_with,
 };
 
 /// A fault put into the engine on purpose, to show that the simulation notices it.
@@ -51,6 +51,13 @@ pub enum Bug {
     NoStops,
     /// The safety limits see one plan only.
     DeletionsForgotten,
+    /// What the user was asked about, and did not answer, is a plan like any other the next time.
+    QuestionsForgotten,
+    /// A folder that is no longer synced leaves the base without a look at what was moved out of it,
+    /// and what has no folder there any more counts as still in it.
+    MovedOutForgotten,
+    /// What went missing here while its folder was left out counts as deleted.
+    LeftOutIsDeleted,
 }
 
 /// What a run did, to see that the runs reach everything.
@@ -67,6 +74,10 @@ pub struct Seen {
     pub trashed: usize,
     pub recycled: usize,
     pub interim: usize,
+    /// Files deleted here in a folder that was left out then.
+    pub spared: usize,
+    /// Items that were missing, and came again because nobody had deleted them.
+    pub forgotten: usize,
 }
 
 /// The bytes a run is read from; zeros after their end.
@@ -183,9 +194,16 @@ struct Engine {
     resync: Option<Resync>,
     hashes: BTreeMap<usize, (LocalFacts, Content)>,
     decisions: Vec<Decision>,
+    /// What the user was asked about since nothing was left to do.
+    asked: Vec<(Side, RemoteId)>,
+    /// An answer was given since then.
+    answered: bool,
     /// What it deleted lately: in which cycle, where, how many files.
     lately: Vec<(usize, Side, usize)>,
     excluded: BTreeSet<String>,
+    /// The folders that were excluded and are not any more, and when that was, until the engine has
+    /// seen to them.
+    returned: BTreeMap<String, u64>,
     skip: bool,
 }
 
@@ -201,6 +219,10 @@ struct World<'b> {
     engine: Engine,
     contents: Content,
     let_go: BTreeSet<Content>,
+    /// Those a user deleted here only in a folder that was left out: the drive has to keep them.
+    spared: BTreeSet<Content>,
+    /// The engine has looked at the disk, and is not done with what it planned then.
+    busy: bool,
     mode: Mode,
     odd: bool,
     /// Personal drives name only the folder that was deleted.
@@ -220,6 +242,7 @@ struct World<'b> {
     /// And what it knew of the drive.
     planned_with: BTreeMap<String, RemoteItem>,
     planned_disk: Disk,
+    planned_base: BTreeMap<RemoteId, BaseItem>,
     cycles: usize,
     /// Which of the steps that may run now runs next.
     order: u64,
@@ -601,8 +624,7 @@ impl World<'_> {
             }
             (5, Some(id)) => {
                 let path = self.disk.path(id);
-                let gone = self.disk.remove(id);
-                self.let_go.extend(&gone);
+                let gone = self.delete_here(id);
                 format!("disk: delete {path} with {gone:?}")
             }
             (6 | 7, Some(id)) if !self.disk.inside(folder, id) => {
@@ -613,8 +635,7 @@ impl World<'_> {
                     if self.disk.is_folder(other) || self.disk.is_folder(id) {
                         return;
                     }
-                    let gone = self.disk.remove(other);
-                    self.let_go.extend(gone);
+                    self.delete_here(other);
                 }
                 if let Some(entry) = self.disk.entries.get_mut(&id) {
                     entry.parent = folder;
@@ -671,6 +692,163 @@ impl World<'_> {
             _ => return,
         };
         self.note(&line);
+    }
+
+    /// The user deletes something here. What the drive has of it is let go too, unless this happens in a
+    /// folder that is left out: there nobody means the drive by it.
+    fn delete_here(&mut self, id: usize) -> Vec<Content> {
+        for entry in self.disk.below(id).into_iter().chain([id]) {
+            let Some(content) = self.disk.entries[&entry].content else {
+                continue;
+            };
+            if self.is_spared(entry, content) {
+                self.spared.insert(content);
+                self.done.spared += 1;
+            } else {
+                self.let_go.insert(content);
+            }
+        }
+        self.disk.remove(id)
+    }
+
+    /// Whether a file is here in a folder that is left out, synced in there, and as the drive has it.
+    fn is_spared(&self, entry: usize, content: Content) -> bool {
+        let is_left_out = |id: &str| self.engine.excluded.iter().any(|other| is_same(other, id));
+        let mut above = entry;
+        while above != 0
+            && !self
+                .synced_as(above)
+                .any(|item| is_left_out(item.id.as_str()))
+        {
+            above = self.disk.entries[&above].parent;
+        }
+        above != 0
+            && self.synced_as(entry).any(|item| {
+                let id = item.id.as_str();
+                let has_it = self.drive.items.get(id);
+                let mut folder = &item.parent;
+                // The base is a tree.
+                while !is_left_out(folder.as_str())
+                    && let Some(known) = self.engine.base.get(folder)
+                {
+                    folder = &known.parent;
+                }
+                // What the engine moves out of the folder now, since the drive did, may be deleted
+                // here before it has moved: nothing tells that from a moment later.
+                let mut there = id;
+                while !is_left_out(there)
+                    && let Some(known) = self.drive.items.get(there)
+                {
+                    there = &known.parent;
+                }
+                has_it.is_some_and(|known| known.content == content)
+                    && is_left_out(folder.as_str())
+                    && (!self.busy || is_left_out(there))
+            })
+    }
+
+    /// The user no longer syncs a folder, or syncs it again.
+    fn choose(&mut self, id: &str) {
+        if self.engine.excluded.remove(id) {
+            let now = self.drive.tick();
+            self.engine.returned.insert(id.to_owned(), now);
+        } else {
+            self.engine.excluded.insert(id.to_owned());
+        }
+    }
+
+    /// While the engine is paused a folder is left out, a part of it is deleted or moved here, and it is
+    /// chosen again; perhaps not at once, or only for another one.
+    fn change_a_choice(&mut self) -> Result<(), String> {
+        let folders: Vec<String> = self
+            .engine
+            .base
+            .values()
+            .filter(|item| item.kind == Kind::Folder)
+            .map(|item| item.id.as_str().to_owned())
+            .filter(|id| self.drive.is_folder(id) && !self.engine.excluded.contains(id))
+            .collect();
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let folder = folders[self.script.below(folders.len())].clone();
+        self.choose(&folder);
+        self.note(&format!("left out {folder}"));
+        for _ in 0..=self.script.below(3) {
+            let known = self.engine.base.get(&RemoteId::new(&folder));
+            let inode = known.map(|item| item.local.identity.inode);
+            let mut entries = self.disk.entries.iter();
+            let here = entries.find(|(id, entry)| **id != 0 && Some(entry.inode as u64) == inode);
+            if let Some(here) = here.map(|(id, _)| *id)
+                && self.script.one_in(2)
+            {
+                let mut inside = self.disk.below(here);
+                inside.push(here);
+                let picked = inside[self.script.below(inside.len())];
+                let path = self.disk.path(picked);
+                let gone = self.delete_here(picked);
+                self.note(&format!("disk: delete {path} with {gone:?}, left out"));
+            } else {
+                self.users(2);
+            }
+            if self.script.one_in(6) {
+                self.cycle()?;
+            }
+            if self.script.one_in(3) {
+                // Undone, or changed once more.
+                self.choose(&folder);
+                self.note(&format!("chosen or left out {folder}"));
+            }
+        }
+        if self.engine.excluded.contains(&folder) && !self.script.one_in(4) {
+            self.choose(&folder);
+            self.note(&format!("chosen again {folder}"));
+        }
+        Ok(())
+    }
+
+    /// Forgets what is missing in folders that are left out, or were; whether the plan may be made: not
+    /// when a folder was chosen again after the disk was looked at.
+    fn forget_missing(
+        &mut self,
+        remote: &RemoteTree,
+        local: &LocalTree,
+        seen: &BTreeMap<String, u64>,
+    ) -> Result<bool, String> {
+        if self.bug == Bug::LeftOutIsDeleted {
+            self.engine.returned.clear();
+            return Ok(true);
+        }
+        let base = Base::new(
+            self.engine.binding.clone(),
+            self.engine.base.values().cloned().collect(),
+        )
+        .map_err(|error| error.to_string())?;
+        let returned: HashSet<RemoteId> = seen.keys().map(|id| RemoteId::new(id)).collect();
+        let resync = self.engine.resync;
+        let missing = crate::not_deleted(&base, remote, local, &returned, resync, &Names);
+        if !missing.is_empty() {
+            self.note(&format!("engine: missing, not deleted: {missing:?}"));
+        }
+        self.done.forgotten += missing.len();
+        for id in &missing {
+            self.engine.base.remove(id);
+        }
+        let known = |id: &String, when: &u64| seen.get(id) == Some(when);
+        let is_known = self
+            .engine
+            .returned
+            .iter()
+            .all(|(id, when)| known(id, when));
+        if local.complete {
+            // A crash before this only has it done again.
+            if !self.quiet && !seen.is_empty() && self.script.one_in(8) {
+                self.done.crashes += 1;
+                return Ok(false);
+            }
+            self.engine.returned.retain(|id, when| !known(id, when));
+        }
+        Ok(is_known || !local.complete)
     }
 
     /// One change by somebody at the drive.
@@ -746,9 +924,7 @@ impl World<'_> {
                 format!("drive: swap {id} {other}")
             }
             (9, Some(id)) if self.odd && self.drive.is_folder(&id) => {
-                if !self.engine.excluded.remove(&id) {
-                    self.engine.excluded.insert(id.clone());
-                }
+                self.choose(&id);
                 format!("exclude or include {id}")
             }
             _ => return,
@@ -790,6 +966,8 @@ impl World<'_> {
             existence: Existence::Present,
             excluded: false,
             skipped: false,
+            link: false,
+            pinned: false,
         }
     }
 
@@ -940,6 +1118,7 @@ impl World<'_> {
                         place,
                         LocalItem {
                             skipped: self.engine.skip && entry.name.ends_with('~'),
+                            page: None,
                             name: entry.name.into_bytes().into(),
                             kind: if entry.link {
                                 LocalKind::Link
@@ -1068,19 +1247,39 @@ impl World<'_> {
         ))
     }
 
-    #[allow(clippy::too_many_lines, reason = "one plan from its input to its end")]
     fn cycle(&mut self) -> Result<bool, String> {
+        let is_through = self.one_cycle();
+        self.busy = false;
+        is_through
+    }
+
+    #[allow(clippy::too_many_lines, reason = "one plan from its input to its end")]
+    fn one_cycle(&mut self) -> Result<bool, String> {
         self.cycles += 1;
         let recent = self.cycles.saturating_sub(WINDOW);
         self.engine.lately.retain(|(cycle, ..)| *cycle > recent);
         self.deleted.retain(|(cycle, ..)| *cycle > recent);
         self.read_drive();
         self.users(1);
+        let returned = self.engine.returned.clone();
         let (local, files) = self.scan()?;
+        self.busy = true;
+        if !self.quiet && self.odd && self.script.one_in(16) {
+            // A choice between the look at the disk and the one at the drive.
+            let folders: Vec<String> = self.engine.excluded.iter().cloned().collect();
+            if let Some(folder) = folders.first() {
+                self.choose(folder);
+                self.note(&format!("chosen again {folder}, late"));
+            }
+        }
         self.planned_disk.clone_from(&self.disk);
         let remote = self.remote_tree();
+        if !self.forget_missing(&remote, &local, &returned)? {
+            return Ok(false);
+        }
         self.planned.clone_from(&self.engine.excluded);
         self.planned_with.clone_from(&self.engine.seen);
+        self.planned_base.clone_from(&self.engine.base);
         self.users(2);
         let base = Base::new(
             self.engine.binding.clone(),
@@ -1111,10 +1310,19 @@ impl World<'_> {
             date: "2026-12-22".to_owned(),
             resync: self.engine.resync,
             decisions: self.engine.decisions.clone(),
+            asked: if self.bug == Bug::QuestionsForgotten {
+                Vec::new()
+            } else {
+                self.engine.asked.clone()
+            },
             path_limit: 4000,
+            refused: HashSet::new(),
+            awaits_hashes: false,
         };
-        let plan = plan(&base, &remote, &local, &options, &Names);
-        if plan != crate::plan(&base, &remote, &local, &options, &Names) {
+        let careless = self.bug == Bug::MovedOutForgotten;
+        let make = || plan_with(&base, &remote, &local, &options, &Names, careless);
+        let plan = make();
+        if plan != make() {
             return Err("the same input gave two plans".to_owned());
         }
         self.done.plans += 1;
@@ -1174,7 +1382,7 @@ impl World<'_> {
             self.engine.binding.remote_root = root;
         }
         self.answer(&plan, &local, &files);
-        if plan.stops.is_empty() {
+        if !plan.withheld {
             self.count_deletions(&plan)?;
             self.execute(&plan, &remote, &local, &files)?;
         } else if !plan.steps.is_empty() {
@@ -1186,6 +1394,11 @@ impl World<'_> {
         }
         if plan.is_empty() {
             self.engine.decisions.clear();
+            self.engine.asked.clear();
+            if std::mem::take(&mut self.engine.answered) {
+                self.engine.lately.clear();
+                self.deleted.clear();
+            }
             let told: Vec<String> = plan
                 .reports
                 .iter()
@@ -1220,16 +1433,23 @@ impl World<'_> {
     }
 
     fn answer(&mut self, plan: &Plan, local: &LocalTree, files: &[usize]) {
+        // For longer than a deletion counts, now and then.
+        let is_away = !self.quiet && (self.cycles / (WINDOW + 2)) % 3 == 1;
         for stop in &plan.stops {
             self.done.stops += 1;
+            let files = stop.files.iter().map(|id| (stop.side, id.clone()));
+            self.engine.asked.extend(files);
+            if is_away {
+                self.note("user: no answer yet");
+                continue;
+            }
             let choice = if stop.reason == StopReason::LooksEmpty || self.script.one_in(2) {
                 Choice::BringBack
             } else {
                 Choice::Delete
             };
             self.note(&format!("user: {choice:?}"));
-            self.engine.lately.clear();
-            self.deleted.clear();
+            self.engine.answered = true;
             for id in &stop.files {
                 self.engine
                     .decisions
@@ -1274,6 +1494,8 @@ impl World<'_> {
                             existence: Existence::NotFound,
                             excluded: false,
                             skipped: false,
+                            link: false,
+                            pinned: false,
                         };
                         self.engine
                             .seen
@@ -1310,6 +1532,15 @@ impl World<'_> {
                 .filter(|(other, _)| *other == side)
                 .flat_map(|(_, files)| files)
                 .collect();
+            let is_asked = |id: &&RemoteId| {
+                let mut asked = self.engine.asked.iter();
+                asked.any(|(other, asked)| (*other, asked) == (side, *id))
+            };
+            if let Some(id) = now.iter().find(is_asked) {
+                return Err(format!(
+                    "{id:?} is deleted while the user is asked about it"
+                ));
+            }
             let deleted = now.union(&lately(side)).count();
             if !now.is_empty() && (deleted > 6 || deleted * 100 > before * 60) {
                 return Err(format!(
@@ -1478,10 +1709,18 @@ impl World<'_> {
             }
             // The call itself makes certain of it.
             Check::RemoteNameFree => true,
-            Check::LocalStillAbsent(path, identity) => self
-                .disk
-                .find(&path.path())
-                .is_none_or(|found| self.disk.facts(found).identity != *identity),
+            Check::LocalStillAbsent(path, identity) => {
+                let is_it = |facts: &LocalFacts| facts.identity == *identity;
+                let told = run.local.items.iter().skip(1);
+                let told = told
+                    .filter(|entry| entry.kind != LocalKind::Link && is_it(&entry.facts))
+                    .count();
+                // The item itself is one of them.
+                let items = self.engine.base.values();
+                let items = items.filter(|item| is_it(&item.local)).count();
+                let found = self.disk.find(&path.path());
+                told < items.max(1) && found.is_none_or(|found| !is_it(&self.disk.facts(found)))
+            }
             Check::ContentMatches(entry, item) => {
                 let id = run.files[entry.0 as usize];
                 let here = self.disk.entries.get(&id).and_then(|entry| entry.content);
@@ -1745,7 +1984,12 @@ impl World<'_> {
                 if !self.drive.items.contains_key(&id) {
                     return End::Refused;
                 }
-                if self.drive.items[&id].content != content {
+                let old = self.drive.items[&id].content;
+                if old != content {
+                    if self.spared.contains(&old) {
+                        // The user put another file in the place of the one they deleted.
+                        self.let_go.insert(old);
+                    }
                     self.drive.change(&id, true, |item| item.content = content);
                     run.etags.insert(id.clone(), self.drive.items[&id].etag);
                 }
@@ -1837,6 +2081,15 @@ impl World<'_> {
         let ids = &step.base.remove;
         match &step.action {
             Action::TrashLocal {
+                why: Why::Excluded,
+                local,
+                ..
+            } => {
+                if !self.may_leave(run.files[local.0 as usize]) {
+                    self.fault = Some("what was moved out of an excluded folder goes to the trash");
+                }
+            }
+            Action::TrashLocal {
                 why: Why::Deleted, ..
             } => {
                 if ids
@@ -1879,6 +2132,109 @@ impl World<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Whether something here was in a folder that is no longer synced, or was moved into one on the
+    /// drive, when the plan was made: only that may go from here without having been deleted there.
+    fn may_leave(&self, entry: usize) -> bool {
+        let base = &self.planned_base;
+        // An excluded folder that took the place of the one that was synced has another id.
+        let replaced: BTreeSet<&str> = self
+            .planned
+            .iter()
+            .filter(|id| !base.values().any(|item| is_same(item.id.as_str(), id)))
+            .filter_map(|id| Some(self.planned_with.get(id)?.name.as_str()))
+            .collect();
+        let allowed: BTreeSet<usize> = base
+            .values()
+            .filter(|item| {
+                self.is_chosen_itself(item.id.as_str())
+                    || item.kind == Kind::Folder && replaced.contains(item.name.as_str())
+                    || self.was_moved_in(item)
+            })
+            .flat_map(|item| self.places_here(&item.id, base.len()))
+            .collect();
+        let mut above = entry;
+        while above != 0 {
+            if allowed.contains(&above) {
+                return true;
+            }
+            match self.planned_disk.entries.get(&above) {
+                Some(known) => above = known.parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether this very folder was excluded when the plan was made.
+    fn is_chosen_itself(&self, id: &str) -> bool {
+        self.planned.iter().any(|other| is_same(other, id))
+    }
+
+    /// Whether the drive had an item in an excluded folder when the plan was made, as far as the
+    /// engine knew; `None` when it did not know the way from the root to it.
+    fn was_excluded(&self, id: &str) -> Option<bool> {
+        let mut is_excluded = false;
+        let mut above = id;
+        for _ in 0..=self.planned_with.len() {
+            if is_same(above, &self.drive.root) {
+                return Some(is_excluded);
+            }
+            is_excluded |= self.is_chosen_itself(above);
+            let mut known = self.planned_with.iter();
+            let (_, known) = known
+                .find(|(id, item)| item.existence == Existence::Present && is_same(id, above))?;
+            above = known.parent.as_ref()?.as_str();
+        }
+        None
+    }
+
+    /// Whether somebody moved an item on the drive from a synced folder into an excluded one. A
+    /// folder the base does not have proves nothing.
+    fn was_moved_in(&self, item: &BaseItem) -> bool {
+        let now = self.planned_with.get(item.id.as_str());
+        let has_moved = now
+            .and_then(|now| now.parent.as_ref())
+            .is_some_and(|parent| !is_same(parent.as_str(), item.parent.as_str()));
+        if !has_moved || self.was_excluded(item.id.as_str()) != Some(true) {
+            return false;
+        }
+        // Where its folder is not there any more, the one that was in tells.
+        let mut above = item.parent.as_str();
+        for _ in 0..=self.planned_base.len() {
+            if let Some(is_excluded) = self.was_excluded(above) {
+                return !is_excluded;
+            }
+            match self.planned_base.get(&RemoteId::new(above)) {
+                Some(folder) => above = folder.parent.as_str(),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Where an item of the base was here when the plan was made: what is the very file or folder,
+    /// and what has its place.
+    fn places_here(&self, id: &RemoteId, left: usize) -> Vec<usize> {
+        let disk = &self.planned_disk;
+        let Some(item) = self.planned_base.get(id) else {
+            // The root, or a folder nobody knows any more.
+            let is_root = is_same(id.as_str(), &self.drive.root);
+            return if is_root { vec![0] } else { Vec::new() };
+        };
+        let entries = disk.entries.keys().copied();
+        let mut found: Vec<usize> = entries
+            .filter(|entry| disk.facts(*entry).identity == item.local.identity)
+            .collect();
+        if left > 0 {
+            let interim = item.interim.as_ref().map(|interim| interim.name.as_str());
+            for folder in self.places_here(&item.parent, left - 1) {
+                let names = std::iter::once(item.name.as_str()).chain(interim);
+                found.extend(names.filter_map(|name| disk.child(folder, name)));
+            }
+        }
+        found
     }
 
     fn came_back(&mut self, id: &RemoteId) {
@@ -1953,6 +2309,7 @@ impl World<'_> {
             local,
             local_hash: here
                 .or_else(|| before.as_ref().and_then(|before| before.local_hash.clone())),
+            altered: false,
             interim,
             removing: None,
         };
@@ -1978,20 +2335,6 @@ impl World<'_> {
         self.engine.cursor = None;
         self.engine.resync = Some(Resync::UploadDifferences);
         self.note("drive: every id is new");
-    }
-
-    /// Whether an item or a folder it is in was reported.
-    fn known_missing(&self, id: &str) -> bool {
-        let mut above = id;
-        loop {
-            if self.reported.contains(above) {
-                return true;
-            }
-            match self.drive.items.get(above) {
-                Some(item) => above = &item.parent,
-                None => return false,
-            }
-        }
     }
 
     /// Whether an item takes no part, for itself or for a folder it is in.
@@ -2059,14 +2402,28 @@ impl World<'_> {
         false
     }
 
-    /// Whether an item may be synced with something in a folder here that was told.
+    /// Whether something here that was told, itself or with a folder it is in, is the item or has
+    /// its place.
     fn is_with_told(&self, id: &str) -> bool {
-        let name = &self.drive.items[id].name;
+        let there = &self.drive.items[id];
+        let path = self.drive.path(id);
+        // The folder the item is in, wherever that is here.
+        let is_folder = |entry: usize| {
+            let mut items = self.synced_as(entry);
+            entry == 0 && there.parent == self.drive.root
+                || items.any(|item| is_same(item.id.as_str(), &there.parent))
+        };
         self.disk.entries.iter().any(|(entry, known)| {
-            self.was_told(*entry)
-                && (known.name == *name
+            *entry != 0
+                && self.was_told(*entry)
+                && (known.name == there.name
+                    && (self.disk.path(*entry) == path || is_folder(known.parent))
                     || self.synced_as(*entry).any(|item| {
-                        item.id.as_str() == id || !self.drive.items.contains_key(item.id.as_str())
+                        // What was synced with it may be back there under another id.
+                        let is_replaced = !self.drive.items.contains_key(item.id.as_str())
+                            && item.name == there.name
+                            && is_same(item.parent.as_str(), &there.parent);
+                        is_same(item.id.as_str(), id) || is_replaced
                     }))
         })
     }
@@ -2109,7 +2466,7 @@ impl World<'_> {
                 if item.kind == RemoteKind::File
                     && !self.let_go.contains(&item.content)
                     && !here.values().any(|other| *other == Some(item.content))
-                    && !self.known_missing(id)
+                    && !self.is_in_told(id)
                     && !self.is_out(id)
                     && !self.is_with_told(id)
                     // Nothing is deleted while a folder cannot be read, so it is not missed.
@@ -2122,6 +2479,7 @@ impl World<'_> {
             return Ok(());
         }
         if self.odd {
+            self.compare_left_out()?;
             return self.compare_odd();
         }
         if here != there {
@@ -2137,6 +2495,26 @@ impl World<'_> {
 }
 
 impl World<'_> {
+    /// With nothing that cannot be synced anywhere, a folder that is left out is gone from here, with
+    /// everything that was put into it.
+    fn compare_left_out(&self) -> Result<(), String> {
+        if !self.reported.is_empty() || !self.reported_here.is_empty() {
+            return Ok(());
+        }
+        let is_left = |entry: &&usize| {
+            let mut items = self.synced_as(**entry);
+            items.any(|item| self.engine.excluded.contains(item.id.as_str()))
+        };
+        let mut entries = self.disk.entries.keys().filter(|entry| **entry != 0);
+        match entries.find(is_left) {
+            Some(entry) => Err(format!(
+                "{} is left out, and nobody said why it is still here",
+                self.disk.path(*entry)
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// With names one side cannot hold, links and folders that do not sync: whatever is not the
     /// same on both sides was reported, itself or a folder it is in.
     fn compare_odd(&self) -> Result<(), String> {
@@ -2185,7 +2563,7 @@ impl World<'_> {
                 || base_of(*entry).any(|item| {
                     let id = item.id.as_str();
                     self.drive.items.get(id).is_some_and(|there| {
-                        self.known_missing(id)
+                        self.is_in_told(id)
                             || self.drive.path(id) == path
                                 && (known.content.is_none() || known.content == Some(there.content))
                     })
@@ -2210,7 +2588,7 @@ impl World<'_> {
                 true
             };
             let out = self.is_with_told(id)
-                || self.known_missing(id)
+                || self.is_in_told(id)
                 || self.is_out(id)
                 || self.reported.iter().any(is_below)
                 || self
@@ -2218,20 +2596,31 @@ impl World<'_> {
                     .items
                     .keys()
                     .any(|other| is_below(other) && self.is_with_told(other));
-            let here = self
-                .engine
-                .base
-                .get(&RemoteId::new(id))
-                .is_some_and(|base| {
+            // A folder stays there too while something in it is still here in another place, which
+            // then is no proof that it was deleted.
+            let is_here = |other: &String| {
+                let base = self.engine.base.get(&RemoteId::new(other));
+                base.is_some_and(|base| {
                     let mut entries = self.disk.entries.keys();
-                    entries.any(|entry| self.disk.facts(*entry).identity == base.local.identity)
-                });
+                    entries.any(|entry| {
+                        self.disk.facts(*entry).identity == base.local.identity
+                            && (other == id || self.disk.path(*entry) != self.drive.path(other))
+                    })
+                })
+            };
+            let mut items = self.drive.items.keys();
+            let here = items.any(|other| is_below(other) && is_here(other));
             if !out && !here {
                 return Err(format!("nobody said that {} is only there", item.name));
             }
         }
         Ok(())
     }
+}
+
+/// Whether two ids are those of one item, before and after the drive gave everything a new one.
+fn is_same(a: &str, b: &str) -> bool {
+    stem(a) == stem(b)
 }
 
 /// An id without what it got when the drive gave everything a new one.
@@ -2318,12 +2707,17 @@ pub fn run(bytes: &[u8], bug: Bug) -> Result<Seen, String> {
             resync: None,
             hashes: BTreeMap::new(),
             decisions: Vec::new(),
+            asked: Vec::new(),
+            answered: false,
             lately: Vec::new(),
             excluded: BTreeSet::new(),
+            returned: BTreeMap::new(),
             skip: false,
         },
         contents: 0,
         let_go: BTreeSet::new(),
+        spared: BTreeSet::new(),
+        busy: false,
         mode: if kind & 0b1_1100 == 0b1_1100 {
             Mode::DownloadOnly
         } else {
@@ -2339,6 +2733,7 @@ pub fn run(bytes: &[u8], bug: Bug) -> Result<Seen, String> {
         planned: BTreeSet::new(),
         planned_with: BTreeMap::new(),
         planned_disk: Disk::default(),
+        planned_base: BTreeMap::new(),
         cycles: 0,
         order: bytes.iter().fold(1, |order: u64, byte| {
             order.wrapping_mul(31).wrapping_add(u64::from(*byte))
@@ -2400,10 +2795,13 @@ fn course(world: &mut World<'_>) -> Result<(), String> {
                 world.engine.cursor = None;
                 world.engine.resync = None;
                 world.engine.lately.clear();
+                world.engine.asked.clear();
+                world.engine.answered = false;
                 world.deleted.clear();
                 world.note("engine: a new database");
             }
             45 if world.odd => world.engine.skip = !world.engine.skip,
+            40..=44 if world.odd => world.change_a_choice()?,
             _ => {}
         }
         world.cycle()?;

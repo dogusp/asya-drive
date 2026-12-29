@@ -1,7 +1,10 @@
 //! The first half of planning: which items of the three trees are one item, where each belongs,
 //! and what becomes of it. No order and no steps yet: those are `naming` and `order`.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 use crate::{
     input::{
@@ -146,6 +149,10 @@ pub(crate) struct Merge<'a> {
     /// By node: closed because somebody moved it there on the remote side.
     moved_in: Vec<bool>,
     decisions: HashMap<(Side, &'a RemoteId), Choice>,
+    asked: HashSet<(Side, &'a RemoteId)>,
+    /// What was moved out of a folder that is no longer synced is lost sight of, as it once was
+    /// ([`plan_with`](crate::plan_with)).
+    careless: bool,
 }
 
 /// The base as a tree, with what each item is on either side.
@@ -296,7 +303,8 @@ impl Links {
             split: vec![false; count],
         };
         links.link_remote(base, remote, resync, rules);
-        links.link_local(base, local);
+        links.link_local(base, remote, local);
+        links.settle_absent(base, remote, rules);
         links
     }
 
@@ -336,7 +344,7 @@ impl Links {
                     }
                     Existence::Deleted | Existence::NotFound => Seen::Gone,
                     Existence::Unlisted => Seen::Ask,
-                    Existence::Waiting => Seen::Held,
+                    Existence::Waiting | Existence::Lost => Seen::Held,
                 }
             };
             self.r[item] = state;
@@ -386,6 +394,37 @@ impl Links {
         }
     }
 
+    /// What is missing here says something of its remote side that is known only now.
+    ///
+    /// - Where several items of a folder can have one name, another one with the name of an item that is
+    ///   gone there is its neighbour, and not its next version: that the user deleted the one here
+    ///   must not delete the other there. Nor must it say anything of what is in such a folder.
+    /// - What is lost there and gone here is gone.
+    fn settle_absent(&mut self, base: &[BaseItem], remote: &RemoteTree, rules: &dyn NameRules) {
+        let mut undone = vec![false; base.len()];
+        for place in 0..self.order.len() {
+            let item = at(self.order[place]);
+            let found = remote.find(&base[item].id);
+            let existence = (found != NONE).then(|| remote.item(found).existence);
+            if existence == Some(Existence::Lost) && self.l[item] == Seen::Gone {
+                self.r[item] = Seen::Gone;
+            }
+            if !rules.names_repeat() || self.remote[item] == NONE || self.remote[item] == found {
+                continue;
+            }
+            let folder = self.parent[item];
+            let is_in_undone = folder != NONE && at(folder) < undone.len() && undone[at(folder)];
+            if self.l[item] == Seen::Gone || is_in_undone {
+                undone[item] = true;
+                self.remote[item] = NONE;
+                self.r[item] = match existence {
+                    Some(Existence::Deleted | Existence::NotFound) => Seen::Gone,
+                    _ => Seen::Ask,
+                };
+            }
+        }
+    }
+
     /// The entry at the place the base has for `item`, in the folder that is its folder now.
     fn at_place(&self, base: &[BaseItem], local: &LocalTree, item: usize) -> u32 {
         let folder = match self.parent[item] {
@@ -412,7 +451,7 @@ impl Links {
         clippy::too_many_lines,
         reason = "passes whose order matters, best read together"
     )]
-    fn link_local(&mut self, base: &[BaseItem], local: &LocalTree) {
+    fn link_local(&mut self, base: &[BaseItem], remote: &RemoteTree, local: &LocalTree) {
         let mut claimed = vec![false; local.items.len()];
         let entries = ByIdentity::new(
             (1..index(local.items.len())).map(|entry| (entry, &local.item(entry).facts.identity)),
@@ -461,6 +500,47 @@ impl Links {
                 link(self, &mut claimed, item, place);
             }
         }
+        // A page tells by itself which item it opens, wherever it is and whoever it is by now: copied
+        // and the first one removed, or brought back from the desktop's trash. But a file that was
+        // synced, is at its place and is no page any more, is the user's version of it.
+        let mut pages: HashMap<&RemoteId, Vec<u32>> = HashMap::new();
+        for entry in 1..index(local.items.len()) {
+            if let Some(page) = &local.item(entry).page
+                && is_kind(local.item(entry), Kind::File)
+            {
+                pages.entry(page).or_default().push(entry);
+            }
+        }
+        for item in of_kind(Kind::File) {
+            let Some(found) = pages.get(&base[item].id) else {
+                continue;
+            };
+            let there = match self.remote[item] {
+                NONE => remote.find(&base[item].id),
+                there => there,
+            };
+            if there == NONE || !remote.item(there).link {
+                continue;
+            }
+            let place = self.at_place(base, local, item);
+            let is_itself =
+                |entry: u32| local.item(entry).facts.identity == base[item].local.identity;
+            if place != NONE
+                && !found.contains(&place)
+                && is_itself(place)
+                && is_kind(local.item(place), Kind::File)
+            {
+                continue;
+            }
+            let free = || found.iter().copied().filter(|entry| !claimed[at(*entry)]);
+            let entry = free()
+                .find(|entry| *entry == place)
+                .or_else(|| free().find(|entry| is_itself(*entry)))
+                .or_else(|| free().next());
+            if let Some(entry) = entry {
+                link(self, &mut claimed, item, entry);
+            }
+        }
         // A file at its own place, for the items the remote side has first: when one is gone there,
         // and the file is that of another which is not at its own place, it was moved here. Then
         // the first says nothing about it.
@@ -474,6 +554,7 @@ impl Links {
         for item in present.into_iter().chain(others) {
             let place = self.at_place(base, local, item);
             if place != NONE
+                && self.local[item] == NONE
                 && !claimed[at(place)]
                 && is_kind(local.item(place), Kind::File)
                 && local.item(place).facts.identity == base[item].local.identity
@@ -627,6 +708,70 @@ impl Links {
     }
 }
 
+/// The items of the base that are missing here though nobody deleted them by that: see
+/// [`not_deleted`](crate::not_deleted).
+pub(crate) fn not_deleted<S: std::hash::BuildHasher>(
+    base: &Base,
+    remote: &RemoteTree,
+    local: &LocalTree,
+    returned: &HashSet<RemoteId, S>,
+    resync: Option<Resync>,
+    rules: &dyn NameRules,
+) -> Vec<RemoteId> {
+    if !local.present || !local.complete || base.binding.local_root != local.item(0).facts.identity
+    {
+        return Vec::new();
+    }
+    let items = &base.items;
+    // What the remote side has by now in a folder that came back.
+    let mut is_back = vec![false; remote.items.len()];
+    for item in &remote.order {
+        let above = remote.parent[at(*item)];
+        is_back[at(*item)] =
+            above != NONE && is_back[at(above)] || returned.contains(&remote.item(*item).id);
+    }
+    let is_out = |id: &RemoteId| {
+        let found = remote.find(id);
+        returned.contains(id)
+            || found != NONE
+                && (is_back[at(found)]
+                    || remote.item(found).excluded
+                    || remote.scope[at(found)] == Scope::Excluded)
+    };
+    // And what the base has in one, or in one that is left out now, wherever the remote side moved
+    // it since.
+    let find = |id: &RemoteId| {
+        items
+            .binary_search_by(|item| item.id.cmp(id))
+            .map_or(NONE, index)
+    };
+    let parent: Vec<u32> = items.iter().map(|item| find(&item.parent)).collect();
+    let mut is_in = vec![false; items.len()];
+    for item in base_order(&parent) {
+        let known = &items[at(item)];
+        let folder = parent[at(item)];
+        is_in[at(item)] =
+            folder != NONE && is_in[at(folder)] || is_out(&known.id) || is_out(&known.parent);
+    }
+    if returned.is_empty() && !is_in.contains(&true) {
+        return Vec::new();
+    }
+    let roots = [&base.binding.remote_root, &remote.item(remote.root).id];
+    let links = Links::new(items, roots, remote, local, resync, rules);
+    // The drive may have given everything a new id.
+    for item in &links.order {
+        let (now, folder) = (links.remote[at(*item)], links.parent[at(*item)]);
+        is_in[at(*item)] |=
+            now != NONE && is_back[at(now)] || is_in.get(at(folder)).is_some_and(|is_in| *is_in);
+    }
+    (0..items.len())
+        .filter(|item| is_in[*item] && links.l[*item] == Seen::Gone && !links.dropped[*item])
+        // Asya Drive took that one away itself, which the planner knows.
+        .filter(|item| items[*item].removing != Some(Side::Local))
+        .map(|item| items[item].id.clone())
+        .collect()
+}
+
 /// Whether `entry` is a synced file or folder that has been moved here: some base item for which
 /// `counts` has its identity.
 fn owned(owners: &ByIdentity, entry: &LocalItem, counts: impl Fn(u32) -> bool) -> bool {
@@ -641,6 +786,7 @@ impl<'a> Merge<'a> {
         local: &'a LocalTree,
         options: &'a Options,
         rules: &'a dyn NameRules,
+        careless: bool,
     ) -> Self {
         let items: &[BaseItem] = if fresh { &[] } else { &base.items };
         let roots = [&base.binding.remote_root, &remote.item(remote.root).id];
@@ -671,6 +817,8 @@ impl<'a> Merge<'a> {
                 .iter()
                 .map(|decision| ((decision.side, &decision.id), decision.choice))
                 .collect(),
+            asked: options.asked.iter().map(|(side, id)| (*side, id)).collect(),
+            careless,
         };
         let base_node = merge.make_nodes(&links);
         merge.place(&links, &base_node);
@@ -678,7 +826,11 @@ impl<'a> Merge<'a> {
         merge.judge(&links, &base_node);
         drop(links);
         merge.join();
+        merge.leave_pages();
+        merge.go_up_first();
         merge.settle_folders();
+        merge.wait_with_folders();
+        merge.follow_new_ids();
         merge.compare_contents();
         merge
     }
@@ -773,7 +925,8 @@ impl<'a> Merge<'a> {
     /// Which items are in a folder the user no longer syncs. Here that is only what lies in such a
     /// folder on this computer as well: what the user moved out of it takes part like anything else,
     /// and so does what is in it. Everything here has a base, since nothing else of such a folder
-    /// has a node.
+    /// has a node. An item whose folder the base does not have proves nothing by that: it may as well
+    /// have been moved out.
     fn close(&mut self, links: &Links, base_node: &[u32]) {
         let (local, remote) = (self.local, self.remote);
         self.closed = vec![false; self.nodes.len()];
@@ -784,11 +937,24 @@ impl<'a> Merge<'a> {
             folder => base_node[at(folder)],
         };
         let is_excluded = |item: u32| item != NONE && remote.scope[at(item)] == Scope::Excluded;
-        // Whether somebody moved it there into the excluded folder, from one that is synced.
-        let moved_in = |merge: &Self, node: u32, home: u32| {
-            home != NONE
-                && merge.remote_parent(node) != home
-                && !is_excluded(merge.nodes[at(home)].remote)
+        // Whether somebody moved it there into the excluded folder, from one that is synced. For a
+        // folder that is not there any more, the one it was in tells.
+        let moved_in = |merge: &Self, node: u32, folder: u32| {
+            if folder == NONE || merge.remote_parent(node) == folder {
+                return false;
+            }
+            let mut above = folder;
+            // The base is a tree; were it not, this ends all the same.
+            for _ in 0..merge.base.len() {
+                if above == NONE || merge.nodes[at(above)].has_remote() {
+                    break;
+                }
+                above = home(merge, above);
+            }
+            merge
+                .nodes
+                .get(at(above))
+                .is_some_and(|known| known.has_remote() && !is_excluded(known.remote))
         };
         let mut inside = vec![(false, false); local.items.len()];
         for entry in 1..index(local.items.len()) {
@@ -805,7 +971,7 @@ impl<'a> Merge<'a> {
                 above
             } else {
                 let moved = moved_in(self, node, home);
-                (moved || home == NONE, moved)
+                (moved || self.careless && home == NONE, moved)
             };
             (self.closed[at(node)], self.moved_in[at(node)]) = found;
             if found.0 {
@@ -831,17 +997,26 @@ impl<'a> Merge<'a> {
         let mut out = vec![false; remote.items.len()];
         for item in &remote.order {
             let folder = remote.parent[at(*item)];
+            let twin = remote.twin[at(*item)];
             if self.remote_node[at(*item)] != NONE {
                 if self.closed(self.remote_node[at(*item)]) {
                     self.remote_extra[at(folder)] = true;
+                } else if twin {
+                    // It is synced already and goes on, but the other one waits for a name.
+                    self.report(NONE, *item, Reason::SameName);
                 }
                 continue;
             }
             let known = remote.item(*item);
             let bad = !self.rules.fits_here(&known.name, folder == remote.root);
-            if out[at(folder)] || bad || remote.scope[at(*item)] != Scope::Synced {
-                if bad && !out[at(folder)] && remote.scope[at(*item)] == Scope::Synced {
-                    self.report(NONE, *item, Reason::RemoteName);
+            if out[at(folder)] || bad || twin || remote.scope[at(*item)] != Scope::Synced {
+                if (bad || twin) && !out[at(folder)] && remote.scope[at(*item)] == Scope::Synced {
+                    let reason = if bad {
+                        Reason::RemoteName
+                    } else {
+                        Reason::SameName
+                    };
+                    self.report(NONE, *item, reason);
                 }
                 out[at(*item)] = true;
                 self.remote_extra[at(folder)] = true;
@@ -861,7 +1036,7 @@ impl<'a> Merge<'a> {
             let folder = remote.parent[item];
             let unsure = match remote.items[item].existence {
                 Existence::Present => !remote.reachable[item],
-                Existence::Deleted | Existence::NotFound => false,
+                Existence::Deleted | Existence::NotFound | Existence::Lost => false,
                 Existence::Unlisted | Existence::Waiting => true,
             };
             if unsure && folder != NONE {
@@ -920,6 +1095,31 @@ impl<'a> Merge<'a> {
     /// Whether the user no longer syncs the folder this node is in, or this folder.
     pub(crate) fn closed(&self, node: u32) -> bool {
         self.closed.get(at(node)).is_some_and(|closed| *closed)
+    }
+
+    /// Whether an item of the base is in a folder the user no longer syncs on the remote side, and
+    /// not here: it was moved out of it here, or the folder it is in was.
+    pub(crate) fn moved_out(&self, node: u32) -> bool {
+        !self.careless
+            && !self.closed(node)
+            && self.is_excluded(node)
+            && self.nodes[at(node)].base != NONE
+    }
+
+    /// Whether the remote side has the item in a folder the user no longer syncs, or as one.
+    pub(crate) fn is_excluded(&self, node: u32) -> bool {
+        self.nodes.get(at(node)).is_some_and(|known| {
+            known.has_remote() && self.remote.scope[at(known.remote)] == Scope::Excluded
+        })
+    }
+
+    /// Whether the base is to lose this folder, which the user no longer syncs.
+    pub(crate) fn leaves(&self, folder: u32) -> bool {
+        self.closed(folder)
+            && matches!(
+                self.nodes[at(folder)].fate,
+                Fate::Evict | Fate::Leave | Fate::Forget
+            )
     }
 
     /// Whether it leaves this computer because it was moved, on the remote side, into a folder that
@@ -1033,7 +1233,13 @@ impl<'a> Merge<'a> {
                     .map(|interim| interim.name.as_str())
             };
             // Compared with the base; a name we gave for a moment is no change.
+            let there_now = r.then(|| remote.item(current.remote));
+            // A page is found again by its ending: without it only the page gets its name back.
+            let is_nameless =
+                there_now.is_some_and(|there| there.link) && !self.rules.fits_link(here);
+            let is_pinned = there_now.is_some_and(|there| there.pinned) && known.is_some();
             let renamed_l = l
+                && !is_nameless
                 && known.is_some_and(|known| {
                     here != known.name.as_bytes()
                         && interim(Side::Local).is_none_or(|name| here != name.as_bytes())
@@ -1066,12 +1272,26 @@ impl<'a> Merge<'a> {
                 } else if bad_l && !renamed_r {
                     (stay, reason) = (true, Some(Reason::LocalName));
                 }
-                let usable_l = from_l != NONE && !self.closed(from_l);
+                // What the user moved into a folder that is no longer synced goes there on the remote
+                // side too, before it leaves this computer with that folder.
+                // The base forgot the folder, as it does with one that was left out and went missing, and
+                // the drive has the item where it was: only the user moved it.
+                let is_as_it_was = folder == NONE
+                    && known.is_some_and(|known| {
+                        remote.item(current.remote).parent.as_ref() == Some(&known.parent)
+                    });
+                let usable_l =
+                    from_l != NONE && (!self.closed(from_l) || self.may_go_up(current.local));
                 let moved_out = self.remote.scope[at(current.remote)] == Scope::Excluded;
                 let parent = match (usable_l, from_r != NONE) {
+                    // It is in other folders too, so it is not moved out of this one.
+                    (true, _) if moved_out && is_pinned => {
+                        (stay, reason) = (true, Some(Reason::InExcluded));
+                        from_l
+                    }
                     // The user moved it out of a folder that is no longer synced.
                     (true, _) if moved_out => from_l,
-                    (true, true) if from_r != folder => from_r,
+                    (true, true) if is_pinned || from_r != folder && !is_as_it_was => from_r,
                     (true, true) => from_l,
                     (true, false) => {
                         stay = true;
@@ -1084,9 +1304,13 @@ impl<'a> Merge<'a> {
                         if from_l != NONE {
                             reason = Some(Reason::InExcluded);
                         }
-                        if there { from_r } else { ROOT }
+                        // What was moved out is not in its old folder here, wherever it is.
+                        if there && !moved_out { from_r } else { ROOT }
                     }
                 };
+                // Somebody gave it a place there that another item has as well: it keeps the one it
+                // has here, which is reported already.
+                stay |= known.is_some() && moved_r && remote.twin[at(current.remote)];
                 (parent, name)
             } else if l {
                 stay = from_l == NONE;
@@ -1184,10 +1408,19 @@ impl<'a> Merge<'a> {
             .copied()
     }
 
+    /// Whether the user was asked about deleting `id` on `side` ([`Options::asked`]).
+    pub(crate) fn is_asked(&self, side: Side, id: &RemoteId) -> bool {
+        self.asked.contains(&(side, id))
+    }
+
     /// Whether the content here differs from the base; `None` when only its hash can tell.
     fn local_edited(&self, node: &Node<'_>) -> Option<bool> {
         let known = &self.base[at(node.base)];
         let entry = self.local.item(node.local);
+        if self.is_link(node) {
+            // The name is in the page, so one of an earlier name is another content, and no edit.
+            return Some(!self.is_own_page(node) && entry.facts != known.local);
+        }
         match (&entry.hash, &known.local_hash) {
             (LocalHash::Known(now), Some(before)) => Some(now != before),
             _ if entry.facts == known.local => Some(false),
@@ -1196,9 +1429,40 @@ impl<'a> Merge<'a> {
         }
     }
 
+    /// Whether the item has no content of its own ([`RemoteItem::link`]), as far as is known of what
+    /// is gone.
+    fn is_link(&self, node: &Node<'_>) -> bool {
+        let there = match (node.remote, node.base) {
+            (NONE, NONE) => NONE,
+            (NONE, base) => self.remote.find(&self.base[at(base)].id),
+            (there, _) => there,
+        };
+        there != NONE && self.remote.item(there).link
+    }
+
+    /// Whether what is here is a page that opens this very item.
+    fn is_own_page(&self, node: &Node<'_>) -> bool {
+        let Some(page) = &self.local.item(node.local).page else {
+            return false;
+        };
+        node.remote != NONE && self.remote.item(node.remote).id == *page
+            || node.base != NONE && self.base[at(node.base)].id == *page
+    }
+
+    /// Whether the user deleted something here that the remote side has in several folders, or that
+    /// is in a folder of that kind which was `deleted` with it.
+    fn is_put_back(&self, node: &Node<'_>, deleted: bool) -> bool {
+        self.options.mode == Mode::TwoWay
+            && node.l == Seen::Gone
+            && node.r == Seen::Present
+            && (deleted || self.remote.item(node.remote).pinned)
+    }
+
     /// What becomes of every item with a base, from what each side did to it. A change of
     /// content, name or folder wins over a deletion.
     fn judge(&mut self, links: &Links, base_node: &[u32]) {
+        // By base item: it is put back here, for its own sake or for its folder's.
+        let mut put_back = vec![false; self.base.len()];
         for item in &links.order {
             let node = base_node[at(*item)];
             if node == NONE {
@@ -1206,6 +1470,8 @@ impl<'a> Merge<'a> {
             }
             let mut current = self.nodes[at(node)].clone();
             let folder = links.parent[at(*item)];
+            let with_folder = put_back.get(at(folder)).is_some_and(|folder| *folder);
+            put_back[at(*item)] = self.is_put_back(&current, with_folder);
             if folder != NONE
                 && at(folder) != self.base.len()
                 && let Some(above) = self.nodes.get(at(base_node[at(folder)]))
@@ -1222,16 +1488,19 @@ impl<'a> Merge<'a> {
                 current.edited_r =
                     remote_edited(&self.base[at(*item)], self.remote.item(current.remote));
             }
-            current.fate = if self.brought_back(*item, &mut current) {
-                Fate::Keep
-            } else if self.closed(node) {
+            // In a folder that is no longer synced nothing comes back: that it is gone here is as it
+            // should be.
+            current.fate = if self.closed(node) {
                 self.evict(node, &mut current, unsure)
+            } else if self.brought_back(*item, &mut current, put_back[at(*item)]) {
+                Fate::Keep
             } else if self.options.mode == Mode::DownloadOnly
                 && current.has_remote()
                 && self.remote.scope[at(current.remote)] == Scope::Excluded
             {
                 // Moved out of a folder that is no longer synced: the drive cannot follow, and what
-                // happens there no longer concerns this computer.
+                // happens there no longer concerns this computer. It leaves the base with that
+                // folder (`order`).
                 if current.has_local() && self.local_parent(node) != current.home {
                     self.report_node(node, Reason::InExcluded);
                 }
@@ -1243,10 +1512,10 @@ impl<'a> Merge<'a> {
         }
     }
 
-    /// Whether an item that is absent on one side is kept: the user chose so, or it was Asya Drive
-    /// that deleted it there and it is back on the other. Its base is forgotten at once: from then on
-    /// it is new, and nothing can take it for deleted again.
-    fn brought_back(&mut self, base: u32, node: &mut Node<'_>) -> bool {
+    /// Whether an item that is absent on one side is kept: the user chose so, it was Asya Drive that
+    /// deleted it there and it is back on the other, or it is `put_back` whatever they chose. Its base
+    /// is forgotten at once: from then on it is new, and nothing can take it for deleted again.
+    fn brought_back(&mut self, base: u32, node: &mut Node<'_>, put_back: bool) -> bool {
         let side = match (node.l, node.r) {
             (Seen::Present, Seen::Gone | Seen::Ask) => Side::Local,
             (Seen::Gone, Seen::Present) => Side::Remote,
@@ -1255,7 +1524,7 @@ impl<'a> Merge<'a> {
         let removing = self.base[at(base)].removing;
         let ours = removing.is_some_and(|there| there != side)
             && (node.l, node.r) != (Seen::Present, Seen::Ask);
-        if !ours && self.choice(side, base) != Some(Choice::BringBack) {
+        if !ours && !put_back && self.choice(side, base) != Some(Choice::BringBack) {
             return false;
         }
         match side {
@@ -1269,7 +1538,24 @@ impl<'a> Merge<'a> {
 
     fn fate(&mut self, base: u32, node: &mut Node<'_>, unsure: bool) -> Fate {
         let upload = self.options.resync == Some(Resync::UploadDifferences);
+        let is_link = self.is_link(node);
         match (node.l, node.r) {
+            // A page is worth nothing without what it opens, wherever it was moved. The page tells so itself
+            // where the remote side does not know the item any more.
+            (Seen::Present, Seen::Gone) if is_link && !node.edited_l || self.is_own_page(node) => {
+                Fate::DeleteLocal
+            }
+            // The page was all there was of it here, so the item is not deleted for its sake, nor the
+            // page made again, before the user said which. A folder it is in waits with it.
+            (Seen::Gone, Seen::Present)
+                if is_link && self.choice(Side::Remote, base) != Some(Choice::Delete) =>
+            {
+                if self.options.mode == Mode::TwoWay {
+                    self.report(NONE, node.remote, Reason::LinkDeleted);
+                }
+                Fate::Frozen
+            }
+            (Seen::Gone, Seen::Present) if is_link => Fate::DeleteRemote,
             (Seen::Present | Seen::Gone, Seen::Ask) => {
                 node.doomed = node.has_local();
                 self.questions
@@ -1300,9 +1586,71 @@ impl<'a> Merge<'a> {
                 }
             }
             (Seen::Gone, Seen::Gone) => Fate::Forget,
-            (Seen::Held, _) | (_, Seen::Held) => Fate::Frozen,
+            (Seen::Held, _) | (_, Seen::Held) => {
+                let listed = self.remote.find(&self.base[at(base)].id);
+                if node.l == Seen::Present
+                    && listed != NONE
+                    && self.remote.item(listed).existence == Existence::Lost
+                {
+                    self.report(node.local, listed, Reason::Lost);
+                }
+                Fate::Frozen
+            }
             _ => Fate::Keep,
         }
+    }
+
+    /// Whether changes go to the remote side, and it did not refuse this entry as it is now.
+    fn may_go_up(&self, local: u32) -> bool {
+        self.options.mode == Mode::TwoWay && !self.options.refused.contains(&LocalRef(local))
+    }
+
+    /// Whether an item in a folder the user no longer syncs got a new name or place here, which the
+    /// remote side is to have before the local copy goes. Where the remote side changed it as well, or
+    /// its content cannot go there, the name does not go alone. And where another has its new name the
+    /// copy goes without it: only inside of such a folder a name can be given to it instead.
+    fn is_renamed_first(&self, index: u32, node: &Node<'_>) -> bool {
+        let is_plain = || {
+            !node.edited_r
+                && (!node.edited_l
+                    || !self.is_link(node)
+                        && !self.base[at(node.base)].served_otherwise()
+                        && !matches!(
+                            self.local.item(node.local).hash,
+                            LocalHash::Unreadable | LocalHash::Open
+                        ))
+        };
+        node.moved_l
+            && !node.moved_r
+            && !node.stay
+            && !self.moved_in(index)
+            && !self.remote.item(node.remote).pinned
+            && self.may_go_up(node.local)
+            && (node.folder || is_plain())
+            && self.has_place_there(node)
+    }
+
+    /// Whether an item can certainly get its place on the remote side: in a folder that is no longer
+    /// synced, or a new one in there, or where nothing has its name.
+    fn has_place_there(&self, node: &Node<'_>) -> bool {
+        let mut above = node.parent;
+        while above != ROOT && !self.closed(above) {
+            let folder = &self.nodes[at(above)];
+            if folder.base != NONE || folder.has_remote() {
+                break;
+            }
+            above = folder.parent;
+        }
+        if above != ROOT && self.closed(above) {
+            return true;
+        }
+        let folder = &self.nodes[at(node.parent)];
+        let key = self.rules.clash_key(&String::from_utf8_lossy(&node.name));
+        folder.has_remote()
+            && self
+                .remote
+                .named(folder.remote, &key, self.rules)
+                .all(|other| other == node.remote)
     }
 
     /// An item in a folder the user no longer syncs: its local copy goes when the remote side has
@@ -1312,6 +1660,9 @@ impl<'a> Merge<'a> {
             Seen::Gone => return Fate::Forget,
             Seen::Present => {}
             _ => return Fate::Frozen,
+        }
+        if self.is_renamed_first(index, node) {
+            return Fate::Keep;
         }
         node.stay = true;
         if node.folder {
@@ -1333,6 +1684,10 @@ impl<'a> Merge<'a> {
         };
         if same {
             Fate::Evict
+        } else if self.is_link(node) {
+            // What the user made of a page is nothing the remote side can take for the item.
+            self.report_node(index, Reason::InExcluded);
+            Fate::Leave
         } else if unsure && there.is_some() {
             self.questions.push(Question::Hash(LocalRef(node.local)));
             node.doomed = self.moved_in(index);
@@ -1340,7 +1695,7 @@ impl<'a> Merge<'a> {
         } else if node.edited_l
             && !node.edited_r
             && !self.base[at(node.base)].served_otherwise()
-            && self.options.mode == Mode::TwoWay
+            && self.may_go_up(node.local)
             && !matches!(
                 self.local.item(node.local).hash,
                 LocalHash::Unreadable | LocalHash::Open
@@ -1350,6 +1705,12 @@ impl<'a> Merge<'a> {
             Fate::Frozen
         } else if node.edited_l && self.local.item(node.local).hash == LocalHash::Open {
             Fate::Frozen
+        } else if there.is_none() && self.local.item(node.local).hash != LocalHash::Unreadable {
+            if self.options.awaits_hashes {
+                return Fate::Frozen;
+            }
+            self.report_node(index, Reason::NoHash);
+            Fate::Leave
         } else {
             self.report_node(index, Reason::InExcluded);
             Fate::Leave
@@ -1420,6 +1781,9 @@ impl<'a> Merge<'a> {
             else {
                 return true;
             };
+            if !self.may_unite(found, *kid) {
+                return true;
+            }
             self.unite(found, *kid);
             false
         });
@@ -1452,6 +1816,125 @@ impl<'a> Merge<'a> {
             {
                 self.unite(*left, *right);
             }
+        }
+    }
+
+    /// Whether two items of one place can be one: a page is nobody's but its own item's, unless the
+    /// remote side has it as an ordinary file.
+    fn may_unite(&self, left: u32, right: u32) -> bool {
+        let there = self.remote.item(self.nodes[at(right)].remote);
+        let page = self.local.item(self.nodes[at(left)].local).page.as_ref();
+        page.is_none_or(|page| !there.link || *page == there.id)
+    }
+
+    /// A page that is no item's own stays where it is: as a file it would be of no use to anybody.
+    fn leave_pages(&mut self) {
+        for node in 1..index(self.nodes.len()) {
+            let current = &self.nodes[at(node)];
+            if current.fate == Fate::Keep
+                && current.base == NONE
+                && current.has_local()
+                && !current.has_remote()
+                && self.local.item(current.local).page.is_some()
+            {
+                self.nodes[at(node)].fate = Fate::Leave;
+                self.report_node(node, Reason::LinkCopy);
+            }
+        }
+    }
+
+    /// What is only here in a folder the user no longer syncs goes up first, new folders too, and
+    /// leaves this computer with a later plan, like everything the remote side has. What can never go
+    /// up stays here and is told. After [`join`](Self::join), so each comes after its folder.
+    fn go_up_first(&mut self) {
+        // What is new came after `close`.
+        self.closed.resize(self.nodes.len(), false);
+        self.moved_in.resize(self.nodes.len(), false);
+        for place in 1..self.order.len() {
+            let node = self.order[place];
+            let current = &self.nodes[at(node)];
+            let (folder, local) = (current.parent, current.local);
+            if current.fate != Fate::Keep || !current.has_local() || !self.closed(folder) {
+                continue;
+            }
+            let (is_folder, is_new) = (current.folder, !current.has_remote());
+            let cannot = self.nodes[at(folder)].fate == Fate::Leave
+                || !self.may_go_up(local)
+                || current.stay
+                || !is_folder && self.local.item(local).hash == LocalHash::Unreadable;
+            if !is_new {
+                // Only its folder keeps it from getting its new place there.
+                if self.nodes[at(folder)].fate == Fate::Leave {
+                    self.stays_after_all(node);
+                }
+                continue;
+            }
+            // What is in it goes up, or stays, like itself.
+            self.closed[at(node)] |= is_folder;
+            if cannot {
+                self.nodes[at(node)].fate = Fate::Leave;
+                self.report_node(node, Reason::InExcluded);
+            } else if !is_folder && self.local.item(local).hash == LocalHash::Open {
+                self.nodes[at(node)].fate = Fate::Frozen;
+            } else {
+                self.find_there(node);
+            }
+        }
+    }
+
+    /// An item was moved, here, into a new folder that cannot be made on the remote side.
+    fn stays_after_all(&mut self, node: u32) {
+        let mut current = self.nodes[at(node)].clone();
+        current.stay = true;
+        if self.closed(node) {
+            let unsure = !current.folder && self.local_edited(&current).is_none();
+            current.fate = self.evict(node, &mut current, unsure);
+        } else {
+            self.report_node(node, Reason::InExcluded);
+        }
+        self.nodes[at(node)] = current;
+    }
+
+    /// The remote side may have the very thing already that is new here, though nothing of its folder
+    /// is synced: from an upload whose record was lost, or put there by hand. Then they are one item.
+    /// With anything else of its name there, what is here gets another name (`naming`).
+    fn find_there(&mut self, node: u32) {
+        let (remote, rules) = (self.remote, self.rules);
+        let current = &self.nodes[at(node)];
+        let above = self.nodes[at(current.parent)].remote;
+        if above == NONE || current.base != NONE || current.replaced != NONE {
+            return;
+        }
+        let Ok(name) = std::str::from_utf8(&current.name) else {
+            return;
+        };
+        let key = rules.clash_key(name);
+        let same: Vec<u32> = remote.named(above, &key, rules).collect();
+        let [found] = *same else {
+            return;
+        };
+        let there = remote.item(found);
+        let is_same = there.name == name
+            && !there.link
+            && remote.scope[at(found)] == Scope::Excluded
+            && self.remote_node[at(found)] == NONE
+            && if current.folder {
+                there.kind == RemoteKind::Folder
+            } else {
+                let here = self.local.item(current.local);
+                there.kind == RemoteKind::File
+                    && match (&here.hash, &there.hash) {
+                        (LocalHash::Known(here), Some(there)) => here == there,
+                        (LocalHash::Unknown, Some(_)) => {
+                            there.size.is_none_or(|size| size == here.facts.size)
+                        }
+                        _ => false,
+                    }
+            };
+        if is_same {
+            self.remote_node[at(found)] = node;
+            let current = &mut self.nodes[at(node)];
+            (current.remote, current.r) = (found, Seen::Present);
         }
     }
 
@@ -1500,8 +1983,14 @@ impl<'a> Merge<'a> {
             let bare = current.base == NONE && current.replaced == NONE && !current.has_remote();
             let kids = || self.kids[at(node)].iter().map(|kid| &self.nodes[at(*kid)]);
             let any = |fate: Fate| kids().any(|kid| kid.fate == fate);
+            // Something here that could not be opened, a synced folder maybe, is no new file that needs this
+            // one there.
+            let is_unread = |kid: &Node<'_>| {
+                kid.base == NONE && !kid.folder && kid.has_local() && partial[at(kid.local)]
+            };
+            let holds_kept = kids().any(|kid| kid.fate == Fate::Keep && !is_unread(kid));
             let settled = match fate {
-                Fate::DeleteLocal | Fate::DeleteRemote if any(Fate::Keep) => Fate::Keep,
+                Fate::DeleteLocal | Fate::DeleteRemote if holds_kept => Fate::Keep,
                 Fate::DeleteLocal
                     if partial[at(local)]
                         || kids().any(|kid| kid.fate == Fate::Frozen && kid.l != Seen::Gone) =>
@@ -1517,22 +2006,30 @@ impl<'a> Merge<'a> {
                 }
                 // What is not synced must not go with it, so the folder comes back.
                 Fate::DeleteRemote if self.remote_extra[at(remote)] => Fate::Keep,
+                // Something in it goes up first, or waits.
                 Fate::Evict
                     if partial[at(local)]
+                        || any(Fate::Keep)
                         || kids().any(|kid| kid.fate == Fate::Frozen && kid.has_local()) =>
                 {
                     Fate::Frozen
                 }
-                Fate::Evict
-                    if self.local_extra[at(local)] || any(Fate::Leave) || any(Fate::Keep) =>
-                {
-                    Fate::Leave
+                // Something in it stays. The base loses all of it in one step, once nothing else is
+                // left: what lost its item before its folder did would look new, and go up.
+                Fate::Evict if self.local_extra[at(local)] || any(Fate::Leave) => {
+                    if any(Fate::Evict) {
+                        Fate::Frozen
+                    } else {
+                        Fate::Leave
+                    }
                 }
                 // A new folder that holds only what does not sync is not made on the other side:
-                // one that was deleted there would come back again and again.
+                // one that was deleted there would come back again and again. In one that is no
+                // longer synced it is, while something in it waits to go up.
                 Fate::Keep
                     if bare
                         && !any(Fate::Keep)
+                        && !(self.closed(node) && any(Fate::Frozen))
                         && (partial[at(local)]
                             || self.local_extra[at(local)]
                             || any(Fate::Leave)) =>
@@ -1544,7 +2041,7 @@ impl<'a> Merge<'a> {
             if settled == Fate::Frozen && fate == Fate::DeleteRemote {
                 self.ask_inside(remote);
             }
-            if settled == Fate::Leave && fate != Fate::Keep {
+            if settled == Fate::Leave && !matches!(fate, Fate::Keep | Fate::Leave) {
                 self.report_node(node, Reason::HoldsUnsynced);
             }
             self.nodes[at(node)].fate = settled;
@@ -1552,15 +2049,13 @@ impl<'a> Merge<'a> {
         for place in 1..self.order.len() {
             let node = self.order[place];
             let current = &self.nodes[at(node)];
-            // What is only here, in a folder that is no longer synced, stays here.
+            // What is only here, in a folder that stays without being synced, stays with it.
             if current.fate == Fate::Keep
-                && (self.closed(current.parent)
-                    || current.base == NONE
-                        && current.replaced == NONE
-                        && !current.has_remote()
-                        && current.parent != ROOT
-                        && self.nodes[at(current.parent)].fate == Fate::Leave)
+                && current.base == NONE
+                && current.replaced == NONE
                 && !current.has_remote()
+                && current.parent != ROOT
+                && self.nodes[at(current.parent)].fate == Fate::Leave
             {
                 self.nodes[at(node)].fate = Fate::Leave;
                 self.report_node(node, Reason::InExcluded);
@@ -1569,6 +2064,45 @@ impl<'a> Merge<'a> {
                 && self.options.mode == Mode::DownloadOnly
             {
                 self.nodes[at(node)].fate = Fate::Frozen;
+            }
+        }
+    }
+
+    /// What stays in a folder that is no longer synced leaves the base only with that folder: without
+    /// its item it would look like something new, and go up beside the version the remote side has.
+    fn wait_with_folders(&mut self) {
+        for place in 1..self.order.len() {
+            let node = self.order[place];
+            let current = &self.nodes[at(node)];
+            if current.fate == Fate::Leave
+                && current.base != NONE
+                && self.closed(node)
+                && self.closed(current.parent)
+                && matches!(
+                    self.nodes[at(current.parent)].fate,
+                    Fate::Frozen | Fate::Keep
+                )
+            {
+                self.nodes[at(node)].fate = Fate::Frozen;
+            }
+        }
+    }
+
+    /// A folder that is no longer synced and still waits for something in it may have another id there by
+    /// now. The base has to know it: what goes up in the folder is recorded in the new one, and with
+    /// only the old in the base it would belong nowhere, be forgotten and found again without an end.
+    fn follow_new_ids(&mut self) {
+        for node in 1..index(self.nodes.len()) {
+            let current = &self.nodes[at(node)];
+            if current.folder
+                && current.fate == Fate::Frozen
+                && current.base != NONE
+                && current.l == Seen::Present
+                && current.r == Seen::Present
+                && self.closed(node)
+                && self.base[at(current.base)].id != self.remote.item(current.remote).id
+            {
+                self.nodes[at(node)].content = Content::Record;
             }
         }
     }
@@ -1661,7 +2195,28 @@ impl<'a> Merge<'a> {
             _ => {}
         }
         let upload = self.options.resync == Some(Resync::UploadDifferences);
-        Ok(match (edited_l, edited_r) {
+        if there.link {
+            let is_own = self.is_own_page(node);
+            // The page of another name, or of one the item had.
+            let differs = match (&here.hash, &there.hash) {
+                (LocalHash::Known(here), Some(there)) => here != there,
+                _ => edited_r,
+            };
+            if differs && (is_own || !edited_l) {
+                return Ok(Content::Replace);
+            }
+            if edited_l && !is_own {
+                // It became a file of the user's, which goes on as one beside the page.
+                return Ok(match (edited_r, self.options.mode) {
+                    (false, Mode::DownloadOnly) => Content::Nothing,
+                    _ => Content::KeepBoth,
+                });
+            }
+            if node.base == NONE {
+                return Ok(Content::Record);
+            }
+        }
+        Ok(match (edited_l, edited_r && !there.link) {
             (false, false) => {
                 let known = &self.base[at(node.base)];
                 let stale = known.id != there.id

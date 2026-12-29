@@ -5,7 +5,10 @@
 //! here its inode, so the same number on both sides and in the base is the same item. Content is
 //! its own hash.
 
-use std::{collections::HashMap, fmt::Write as _};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+};
 
 use asya_drive_sync::{
     Action, Base, BaseItem, Binding, Existence, Hash, Identity, Interim, Kind, Limits, LocalFacts,
@@ -18,8 +21,11 @@ use asya_drive_sync::{
 const OTHERS: u32 = 20;
 
 /// Rules like `OneDrive`'s and Linux's, as far as the cases need them.
-#[derive(Debug)]
-pub(crate) struct Rules;
+#[derive(Debug, Default)]
+pub(crate) struct Rules {
+    /// As on Google Drive: names repeat, and capitals make another name.
+    pub(crate) repeat: bool,
+}
 
 impl NameRules for Rules {
     fn fits_there(&self, name: &[u8], folder: bool, at_top: bool) -> bool {
@@ -35,7 +41,19 @@ impl NameRules for Rules {
     }
 
     fn clash_key(&self, name: &str) -> String {
-        name.to_uppercase()
+        if self.repeat {
+            name.to_owned()
+        } else {
+            name.to_uppercase()
+        }
+    }
+
+    fn names_repeat(&self) -> bool {
+        self.repeat
+    }
+
+    fn fits_link(&self, name: &[u8]) -> bool {
+        name.ends_with(b".html")
     }
 }
 
@@ -187,6 +205,7 @@ pub(crate) fn base(text: &str, binding: Binding) -> Base {
                     .map(Hash::new)
                     .or_else(|| hash.clone())
                     .filter(|_| !begun),
+                altered: entry.has("altered"),
                 hash,
                 interim: entry
                     .value("interim-here")
@@ -218,6 +237,11 @@ pub(crate) fn base(text: &str, binding: Binding) -> Base {
 }
 
 pub(crate) fn remote(text: &str, top: &str, with_others: bool) -> RemoteTree {
+    remote_of(text, top, with_others, false)
+}
+
+/// The same; `repeat` for a drive whose folders can hold several items of one name.
+pub(crate) fn remote_of(text: &str, top: &str, with_others: bool, repeat: bool) -> RemoteTree {
     let mut all = entries(text);
     if with_others {
         all.extend(others());
@@ -251,14 +275,42 @@ pub(crate) fn remote(text: &str, top: &str, with_others: bool) -> RemoteTree {
                     flags if flags.iter().any(|flag| flag == "notfound") => Existence::NotFound,
                     flags if flags.iter().any(|flag| flag == "unlisted") => Existence::Unlisted,
                     flags if flags.iter().any(|flag| flag == "waiting") => Existence::Waiting,
+                    flags if flags.iter().any(|flag| flag == "lost") => Existence::Lost,
                     _ => Existence::Present,
                 },
                 excluded: entry.has("excluded"),
                 skipped: entry.has("skipped"),
+                link: entry.has("doc"),
+                pinned: entry.has("pinned"),
             }
         })
         .collect();
-    RemoteTree::new(&RemoteId::new(top), items, &Rules).unwrap()
+    RemoteTree::new(&RemoteId::new(top), items, &Rules { repeat }).unwrap()
+}
+
+/// The entries the drive will not take as they are.
+fn refused(text: &str) -> HashSet<LocalRef> {
+    let mut all = entries(text);
+    all.extend(others());
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut scan = LocalTree::scan(root(1));
+    let mut found = HashSet::new();
+    // The same entries in the same order have the same numbers in every tree.
+    for entry in all.iter().filter(|entry| entry.path != ".") {
+        let item = LocalItem {
+            name: b"entry".to_vec().into(),
+            kind: LocalKind::Folder,
+            facts: facts(entry),
+            hash: LocalHash::Unknown,
+            skipped: false,
+            page: None,
+        };
+        let added = scan.add(LocalRef::ROOT, item).unwrap();
+        if entry.has("refused") {
+            found.insert(added);
+        }
+    }
+    found
 }
 
 pub(crate) fn local(text: &str, top: u64, with_others: bool) -> (LocalTree, Vec<String>) {
@@ -309,6 +361,7 @@ pub(crate) fn local(text: &str, top: u64, with_others: bool) -> (LocalTree, Vec<
                         None => LocalHash::Unknown,
                     },
                     skipped: entry.has("skipped"),
+                    page: entry.value("page").map(RemoteId::new),
                 },
             )
             .unwrap();
@@ -329,7 +382,10 @@ pub(crate) fn options() -> Options {
         date: "2026-12-22".to_owned(),
         resync: None,
         decisions: Vec::new(),
+        asked: Vec::new(),
         path_limit: 4000,
+        refused: HashSet::new(),
+        awaits_hashes: false,
     }
 }
 
@@ -342,6 +398,17 @@ pub(crate) fn binding() -> Binding {
 
 /// The trees of a case. `=` as a side is the base as it is.
 pub(crate) fn planned(before: &str, there: &str, here: &str, options: &Options) -> Vec<String> {
+    planned_by(&Rules::default(), before, there, here, options)
+}
+
+/// The same for the names of `rules`.
+pub(crate) fn planned_by(
+    rules: &Rules,
+    before: &str,
+    there: &str,
+    here: &str,
+    options: &Options,
+) -> Vec<String> {
     let pick = |side: &str| {
         if side == "=" {
             before.to_owned()
@@ -350,10 +417,15 @@ pub(crate) fn planned(before: &str, there: &str, here: &str, options: &Options) 
         }
     };
     let base = base(before, binding());
-    let remote = remote(&pick(there), "root", true);
-    let (local, paths) = local(&pick(here), 1, true);
-    let first = plan(&base, &remote, &local, options, &Rules);
-    let second = plan(&base, &remote, &local, options, &Rules);
+    let remote = remote_of(&pick(there), "root", true, rules.repeat);
+    let here = pick(here);
+    let (local, paths) = local(&here, 1, true);
+    let mut options = options.clone();
+    if here != "missing" {
+        options.refused = refused(&here);
+    }
+    let first = plan(&base, &remote, &local, &options, rules);
+    let second = plan(&base, &remote, &local, &options, rules);
     assert_eq!(first, second, "the same input gave another plan");
     text(&first, &remote, &paths)
 }
@@ -458,6 +530,10 @@ pub(crate) fn text(plan: &Plan, remote: &RemoteTree, paths: &[String]) -> Vec<St
         if step.action == Action::Forget {
             let gone = step.base.forget.as_ref().or(step.base.remove.first());
             write!(line, " {}", gone.unwrap().as_str()).unwrap();
+            if step.base.forget.is_some() && !step.base.remove.is_empty() {
+                let others: Vec<&str> = step.base.remove.iter().map(RemoteId::as_str).collect();
+                write!(line, " with {}", others.join(" ")).unwrap();
+            }
         } else if let Some(old) = &step.base.forget {
             write!(line, ", forget {} first", old.as_str()).unwrap();
         }

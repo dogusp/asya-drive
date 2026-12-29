@@ -21,6 +21,12 @@ there 1 a.txt=drive
 here 1 a.txt=here
 > keep both 1 and a.txt as a (conflict, laptop, 2026-12-22).txt, forget 1 first
 
+== this computer's version of a conflict was kept: the base has the file that is gone for the copy
+base 1 a=x | 2 b=y !inode:1
+here 2 a=y
+> update 1 from a
+> recycle 2 +0
+
 == edited the same way on both sides
 base 1 a=x
 there 1 a=new
@@ -563,16 +569,109 @@ here 1 d/ | 2 d/a=new | 3 d/b=y
 base 1 d/ | 2 d/a=x
 there 1 d/ !excluded | 2 d/a=x
 here 1 d/ | 2 d/a=x | 53 d/mine=z
+> upload d/mine to 1/mine
 > trash d/a +0 Excluded
+
+== a folder is excluded with a new folder only here
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x
+here 1 d/ | 2 d/a=x | 53 d/n/ | 54 d/n/b=z
+> make there 1/n for d/n
+> upload d/n/b to step0/b
+> trash d/a +0 Excluded
+
+== a folder is excluded with a new folder that is there as well
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x | 4 d/n/
+here 1 d/ | 2 d/a=x | 53 d/n/ | 54 d/n/b=z
+> record d/n = 4
+> upload d/n/b to 4/b
+> trash d/a +0 Excluded
+
+== a folder is excluded with a new file that is there as well
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x | 4 d/mine=z
+here 1 d/ | 2 d/a=x | 53 d/mine=z
+> record d/mine = 4
+> trash d/a +0 Excluded
+
+== a folder is excluded with a new file whose name is taken there
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x | 4 d/mine=other
+here 1 d/ | 2 d/a=x | 53 d/mine=z
+> move here d/mine to d/mine (conflict, laptop, 2026-12-22)
+> upload d/mine (conflict, laptop, 2026-12-22) to 1/mine (conflict, laptop, 2026-12-22)
+> trash d/a +0 Excluded
+
+== a folder is excluded with a file the drive refuses
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x
+here 1 d/ | 2 d/a=x | 53 d/mine=z !refused
+> trash d/a +0 Excluded
+> tell InExcluded d/mine
+
+== a folder is excluded, and only what the drive refuses is left
+base 1 d/
+there 1 d/ !excluded | 2 d/a=x
+here 1 d/ | 53 d/mine=z !refused
 > forget 1
 > tell HoldsUnsynced d (1)
 > tell InExcluded d/mine
 
+== a folder is excluded with a new folder the drive refuses
+base 1 d/
+there 1 d/ !excluded
+here 1 d/ | 53 d/n/ !refused | 54 d/n/b=z
+> forget 1
+> tell HoldsUnsynced d (1)
+> tell InExcluded d/n
+> tell InExcluded d/n/b
+
+== a folder is excluded with a new file that cannot be read
+base 1 d/
+there 1 d/ !excluded
+here 1 d/ | 53 d/mine=z !unreadable
+> forget 1
+> tell HoldsUnsynced d (1)
+> tell InExcluded d/mine
+
+== a folder is excluded with a new file that is open
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x
+here 1 d/ | 2 d/a=x | 53 d/mine=z !open
+> trash d/a +0 Excluded
+
+== a folder is excluded with an edit the drive refuses
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x
+here 1 d/ | 2 d/a=new !refused
+> forget 1 with 2
+> tell HoldsUnsynced d (1)
+> tell InExcluded d/a (2)
+
+== a file moved here into a folder that is then excluded
+base 1 d/ | 2 a=x
+there 1 d/ !excluded | 2 a=x
+here 1 d/ | 2 d/a=x
+> move there 2 to /1/a
+
+== a file renamed here in a folder that is then excluded
+base 1 d/ | 2 d/a=x | 3 d/b=y
+there 1 d/ !excluded | 2 d/a=x | 3 d/b=y
+here 1 d/ | 2 d/c=x | 3 d/b=y
+> move there 2 to ./c
+> trash d/b +0 Excluded
+
+== what stays of an excluded folder waits for the rest of it
+base 1 d/ | 2 d/a=x | 3 d/b=y
+there 1 d/ !excluded | 2 d/a=new | 3 d/b=y
+> trash d/b +0 Excluded
+> tell InExcluded d/a (2)
+
 == a folder is excluded with a file edited there
 base 1 d/ | 2 d/a=x
 there 1 d/ !excluded | 2 d/a=new
-> forget 2
-> forget 1
+> forget 1 with 2
 > tell HoldsUnsynced d (1)
 > tell InExcluded d/a (2)
 
@@ -580,8 +679,7 @@ there 1 d/ !excluded | 2 d/a=new
 base 1 d/ | 2 d/a=described !served:served
 there 1 d/ !excluded | 2 d/a=described
 here 1 d/ | 2 d/a=served
-> forget 2
-> forget 1
+> forget 1 with 2
 > tell HoldsUnsynced d (1)
 > tell InExcluded d/a (2)
 
@@ -589,6 +687,13 @@ here 1 d/ | 2 d/a=served
 there 1 d/ !excluded | 2 d/a=x
 here 51 D/ | 52 D/b=y
 > tell LikeExcluded D
+
+== a new folder here has the name of an excluded one
+there 1 d/ !excluded | 2 d/a=x
+here 51 d/ | 52 d/b=y | 53 d/e/ | 54 d/e/c=z
+> tell LikeExcluded d
+> tell InExcluded d/b
+> tell InExcluded d/e/c
 
 == an excluded folder that is not here
 there 1 d/ !excluded | 2 d/a=x
@@ -615,6 +720,23 @@ base 1 a=described !served:served
 there 1 a=described !deleted
 here 1 a=served
 > trash a +0 Deleted
+
+== a file the drive altered as it took it in, edited here
+base 1 a=described !served:sent !altered
+there 1 a=described
+here 1 a=new
+> update 1 from a
+
+== such a file as it was left
+base 1 a=described !served:sent !altered
+there 1 a=described
+here 1 a=sent
+
+== such a file edited on both sides
+base 1 a=described !served:sent !altered
+there 1 a=new there
+here 1 a=new
+> keep both 1 and a as a (conflict, laptop, 2026-12-22), forget 1 first
 
 == a file the drive changed right after it was sent
 base 1 a=sent
@@ -655,6 +777,28 @@ here 1 e/ !no-birth | 2 e/a=x !no-birth
 > make there e for e
 > upload e/a to step0/a
 > recycle 1 +1
+
+== renamed on such a disk to a name the drive cannot hold: nothing proves that it was deleted
+base 1 a=x !no-birth
+here 1 b:b=x !no-birth
+> tell LocalName b:b
+
+== the same in a folder that was deleted
+base 1 d/ !no-birth | 2 d/a=x !no-birth | 3 d/b=y !no-birth
+here 2 c:c=x !no-birth
+> recycle 3 +0
+> tell LocalName c:c
+
+== only a capital changed in a name on such a disk
+base 1 a=x !no-birth
+here 1 A=x !no-birth
+> forget 1
+
+== one of two hard links deleted here, the other renamed to what the drive cannot hold
+base 1 a=x | 2 b=x !inode:1
+here 1 c:c=x
+> recycle 2 +0
+> tell LocalName c:c (1)
 
 == an item Asya Drive was deleting there came back here
 base 1 a=x !removing-there
@@ -756,18 +900,80 @@ here 1 d/ | 2 a=new | 3 d/b=y
 > update 2 from a
 > trash d +1 Excluded
 
+== a file moved out of a folder that is then excluded, to a name the drive cannot hold
+base 1 d/ | 2 d/a=x | 3 d/b=y
+there 1 d/ !excluded | 2 d/a=x | 3 d/b=y
+here 1 d/ | 2 a:b=x | 3 d/b=y
+> forget 2
+> trash d +1 Excluded
+> tell LocalName a:b (2)
+
+== the same, and edited: it is a file of its own from now on
+base 1 d/ | 2 d/a=x | 3 d/b=y
+there 1 d/ !excluded | 2 d/a=x | 3 d/b=y
+here 1 d/ | 2 a:b=new | 3 d/b=y
+> forget 2
+> trash d +1 Excluded
+> tell LocalName a:b (2)
+
+== a file moved out of a folder that is then excluded, where a package has its name
+base 1 d/ | 2 d/a=x | 3 d/b=y
+there 1 d/ !excluded | 2 d/a=x | 3 d/b=y | 4 a=p !other
+here 1 d/ | 2 a=x | 3 d/b=y
+> forget 2
+> trash d +1 Excluded
+> tell TakenThere a (2)
+
+== a file moved out of a folder that is then excluded, into one that does not sync
+base 1 d/ | 2 d/a=x | 3 d/b=y
+there 1 d/ !excluded | 2 d/a=x | 3 d/b=y
+here 1 d/ | 54 x:y/ | 2 x:y/a=x | 3 d/b=y
+> forget 2
+> trash d +1 Excluded
+> tell LocalName x:y
+
+== a folder moved out of a folder that is then excluded, to a name the drive cannot hold
+base 1 d/ | 2 d/e/ | 3 d/e/a=x | 4 d/b=y | 5 d/e/c=z
+there 1 d/ !excluded | 2 d/e/ | 3 d/e/a=x | 4 d/b=y | 5 d/e/c=z
+here 1 d/ | 2 e:x/ | 3 e:x/a=x | 4 d/b=y
+> forget 5
+> forget 3
+> forget 2
+> trash d +1 Excluded
+> tell LocalName e:x (2)
+
+== a file moved out of a folder below one that is then excluded
+base 1 d/ | 2 d/e/ | 3 d/e/a=x | 4 d/e/b=y
+there 1 d/ !excluded | 2 d/e/ | 3 d/e/a=x | 4 d/e/b=y
+here 1 d/ | 2 d/e/ | 3 a:b=x | 4 d/e/b=y
+> forget 3
+> trash d +2 Excluded
+> tell LocalName a:b (3)
+
+== a file moved out of an excluded folder that is in another
+base 1 p/ | 2 p/d/ | 3 p/d/a=x | 4 p/d/b=y
+there 1 p/ | 2 p/d/ !excluded | 3 p/d/a=x | 4 p/d/b=y
+here 1 p/ | 2 p/d/ | 3 p/a=x | 4 p/d/b=y
+> move there 3 to /1/a
+> trash p/d +1 Excluded
+
 == a file moved into a new folder inside an excluded one
 base 1 d/ | 2 d/a=x
 there 1 d/ !excluded | 2 d/a=x
 here 1 d/ | 53 d/n/ | 2 d/n/a=x
-> trash d/n/a +0 Excluded
-> forget 1
-> tell HoldsUnsynced d (1)
-> tell InExcluded d/n
+> make there 1/n for d/n
+> move there 2 to /step0/a
 
 == an excluded folder that was renamed here
 base 1 d/ | 2 d/a=x
 there 1 d/ !excluded | 2 d/a=x
+here 1 e/ | 2 e/a=x
+> move there 1 to ./e
+> trash e/a +0 Excluded
+
+== an excluded folder that was renamed here to a name that is taken there
+base 1 d/ | 2 d/a=x
+there 1 d/ !excluded | 2 d/a=x | 4 e=p !other
 here 1 e/ | 2 e/a=x
 > trash e +1 Excluded
 
@@ -992,3 +1198,42 @@ there 1 a=x !waiting
 here 1 b=x !no-birth
 > forget 1
 > upload b to b
+
+== a file is deleted here, and without birth times a new link elsewhere got its number
+base 1 a=x !no-birth
+here 51 b=l !link !no-birth !inode:1
+> recycle 1 +0
+> tell Link b
+
+== a folder that is no longer synced got another id there, and something in it goes up first
+base 1 d/ | 2 d/a=x
+there 7 d/ !excluded | 2 d/a=x
+here 1 d/ | 2 d/a=x | 51 d/mine=z
+> record d = 7, was 1
+> upload d/mine to 7/mine
+> trash d/a +0 Excluded
+
+== what Asya Drive took from a folder that is no longer synced does not come back
+base 1 d/ | 2 d/a=x !removing-here
+there 1 d/ !excluded | 2 d/a=x
+here 1 d/ | 51 d/mine=z
+> forget 2
+> upload d/mine to 1/mine
+
+== deleted there, and something in it here cannot be opened
+base 1 p/ | 2 p/a=x | 3 p/d/ | 4 p/d/b=y
+there 1 p/ !deleted | 2 p/a=x !deleted | 3 p/d/ !deleted | 4 p/d/b=y !deleted
+here 1 p/ | 2 p/a=x | 90 p/d=z !unreadable !partial
+> trash p/a +0 Deleted
+> tell Unreadable p/d
+
+== new there, beside something here that cannot be opened
+base 1 p/ | 2 p/d/ | 3 p/d/b=y
+there 1 p/ | 2 p/d/ | 3 p/d/b=new | 4 p/new=n | 5 p/d/new=m
+here 1 p/ | 90 p/d=z !unreadable !partial
+> download 4 to p/new
+> tell Unreadable p/d
+
+== a folder that holds only a link is not made there
+here 51 d/ | 52 d/l=l !link
+> tell Link d/l

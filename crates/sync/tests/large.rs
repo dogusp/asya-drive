@@ -84,6 +84,8 @@ fn remote(count: usize) -> RemoteTree {
                 existence: Existence::Present,
                 excluded: false,
                 skipped: false,
+                link: false,
+                pinned: false,
             }
         })
         .collect();
@@ -112,6 +114,7 @@ fn local(count: usize) -> LocalTree {
                         LocalHash::Unknown
                     },
                     skipped: false,
+                    page: None,
                 },
             )
             .unwrap();
@@ -139,6 +142,7 @@ fn base(count: usize) -> Base {
                 ctag: file.then(|| format!("ctag {item:040}").into()),
                 local: facts(item),
                 local_hash: file.then(|| hash(item)),
+                altered: false,
                 interim: None,
                 removing: None,
             }
@@ -174,7 +178,10 @@ fn plans_with_very_many_items() {
         date: "2026-12-22".to_owned(),
         resync: None,
         decisions: Vec::new(),
+        asked: Vec::new(),
         path_limit: 4000,
+        refused: std::collections::HashSet::new(),
+        awaits_hashes: false,
     };
     let (before, _) = memory();
     for (what, based, there, here) in [
