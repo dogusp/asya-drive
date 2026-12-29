@@ -177,7 +177,8 @@ fn all_sources() -> Vec<(String, String)> {
     sources(&root.join("daemon/src"), &mut files);
     for (path, _) in &mut files {
         let inside = Path::new(path.as_str()).strip_prefix(&root).unwrap();
-        *path = inside.to_str().unwrap().to_owned();
+        // As the list has them, on every system.
+        *path = inside.to_str().unwrap().replace('\\', "/");
     }
     files
 }
@@ -280,7 +281,11 @@ const SHOWN: &[(&str, &str, &str)] = &[
     ("crates/state/src/store.rs", "reason", "%reason"),
     ("crates/engine/src/worker.rs", "halt", "?halt"),
     ("crates/watch/src/watcher.rs", "reason", "%stopped"),
-    ("crates/watch/src/worker.rs", "setting", "kind.setting()"),
+    (
+        "crates/watch/src/linux/worker.rs",
+        "setting",
+        "kind.setting()",
+    ),
     ("daemon/src/service.rs", "reason", "?reason"),
 ];
 

@@ -19,6 +19,8 @@ use rustix::{
     io::Errno,
 };
 
+use crate::report::{Limit, LimitKind};
+
 /// Room for about 2,000 events with short names.
 const BUFFER: usize = 64 * 1024;
 
@@ -155,63 +157,28 @@ impl Kernel for Inotify {
     }
 }
 
-/// A limit of the system that keeps a sync folder from being watched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limit {
-    /// Which limit.
-    pub kind: LimitKind,
-    /// Its value now, when it could be read.
-    pub current: Option<u64>,
-    /// How many folders this sync folder holds, itself included: the watches it needs.
-    pub folders: u64,
-    /// A value that is enough for this folder and everything else in use now.
-    pub suggested: u64,
+/// The limit's value now.
+pub(crate) fn current(kind: LimitKind) -> Option<u64> {
+    let path = format!("/proc/sys/{}", kind.setting().replace('.', "/"));
+    fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-/// The two limits inotify has, each per user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LimitKind {
-    /// Watches: one for each folder.
-    Watches,
-    /// Instances: one for each sync folder, and for each program that watches files.
-    Instances,
-}
-
-impl LimitKind {
-    /// The name of the `sysctl` setting to raise.
-    #[must_use]
-    pub fn setting(self) -> &'static str {
-        match self {
-            Self::Watches => "fs.inotify.max_user_watches",
-            Self::Instances => "fs.inotify.max_user_instances",
+/// `granted` is how many watches this folder got before the limit.
+pub(crate) fn limit(kind: LimitKind, current: Option<u64>, folders: u64, granted: u64) -> Limit {
+    let suggested = match kind {
+        LimitKind::Watches => {
+            let others = current.unwrap_or(0).saturating_sub(granted);
+            let needed = others.saturating_add(folders);
+            // The value distributions and editors commonly set, or a quarter to spare.
+            needed.saturating_add(needed / 4).max(524_288)
         }
-    }
-
-    /// The limit's value now.
-    pub(crate) fn current(self) -> Option<u64> {
-        let path = format!("/proc/sys/{}", self.setting().replace('.', "/"));
-        fs::read_to_string(path).ok()?.trim().parse().ok()
-    }
-}
-
-impl Limit {
-    /// `granted` is how many watches this folder got before the limit.
-    pub(crate) fn new(kind: LimitKind, current: Option<u64>, folders: u64, granted: u64) -> Self {
-        let suggested = match kind {
-            LimitKind::Watches => {
-                let others = current.unwrap_or(0).saturating_sub(granted);
-                let needed = others.saturating_add(folders);
-                // The value distributions and editors commonly set, or a quarter to spare.
-                needed.saturating_add(needed / 4).max(524_288)
-            }
-            LimitKind::Instances => current.unwrap_or(0).saturating_mul(2).max(512),
-        };
-        Self {
-            kind,
-            current,
-            folders,
-            suggested: suggested.checked_next_power_of_two().unwrap_or(suggested),
-        }
+        LimitKind::Instances => current.unwrap_or(0).saturating_mul(2).max(512),
+    };
+    Limit {
+        kind,
+        current,
+        folders,
+        suggested: suggested.checked_next_power_of_two().unwrap_or(suggested),
     }
 }
 

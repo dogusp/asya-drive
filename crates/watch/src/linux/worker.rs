@@ -18,7 +18,7 @@ use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -29,16 +29,19 @@ use rustix::{
     io::Errno,
 };
 
+use super::{
+    folders::Folders,
+    kernel::{self, Event, Kernel, Opener, io_error, is_instance_limit, subfolders},
+    look,
+    mounts::Mounts,
+    pending::{Names, Open, Pending, after},
+    root::{self, NotOpened, Root},
+};
 use crate::{
     error::{RootLost, StartError, Stopped},
-    folders::Folders,
-    kernel::{Event, Kernel, Limit, LimitKind, Opener, io_error, is_instance_limit, subfolders},
-    mounts::Mounts,
-    own::Own,
-    pending::{Names, Open, Pending, after},
-    report::{Depth, Mode, OpenFile, Place, Report, Scan, Update},
-    root::{self, NotOpened, Root},
-    watcher::{Kind, Options},
+    options::{Kind, Options},
+    own::{self, Own},
+    report::{Depth, Limit, LimitKind, Mode, OpenFile, Report, Scan, Update},
 };
 
 /// Folders listed in one turn, before events are read again.
@@ -316,7 +319,7 @@ impl Worker {
         self.sweeping = false;
         self.resync = None;
         self.half_move = None;
-        let limit = Limit::new(kind, kind.current(), self.count_folders()?, granted);
+        let limit = kernel::limit(kind, kernel::current(kind), self.count_folders()?, granted);
         tracing::warn!(
             setting = kind.setting(),
             current = limit.current,
@@ -427,7 +430,7 @@ impl Worker {
         if now < timed.next_scan && now < timed.next_retry {
             return Ok(());
         }
-        let raised = timed.limit.kind.current() > timed.limit.current;
+        let raised = kernel::current(timed.limit.kind) > timed.limit.current;
         if raised || now >= timed.next_retry {
             self.start(now)?;
         }
@@ -547,7 +550,7 @@ impl Worker {
         };
         if !known {
             self.set_mode(Mode::Watching {
-                folders: self.folders.len(),
+                folders: Some(self.folders.len()),
                 unreadable,
             });
         }
@@ -1301,7 +1304,7 @@ impl Worker {
                 timed.next_scan = after(now, self.options.timing.timed_scan);
             }
             self.begun = true;
-            self.own().spend_all();
+            own::lock(&self.own).spend_all();
             return Ok(Some(Report {
                 scan: Scan::Everything,
                 open: self.open_files(now).0,
@@ -1338,10 +1341,15 @@ impl Worker {
         }
         let scan = if everything {
             self.begun = true;
-            self.own().spend_all();
+            own::lock(&self.own).spend_all();
             Scan::Everything
         } else {
-            Scan::Places(self.places(places, root.as_fd(), now))
+            Scan::Places(own::marked(
+                &self.own,
+                places,
+                |path| look(&root, path),
+                now,
+            ))
         };
         if matches!(&scan, Scan::Places(places) if places.is_empty()) {
             return Ok(None);
@@ -1388,10 +1396,6 @@ impl Worker {
         (files, left_out)
     }
 
-    fn own(&self) -> MutexGuard<'_, Own> {
-        self.own.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Turns folders and names into paths. One that is no longer watched has none; what became
     /// of it was said about the folder it was in.
     fn collect(
@@ -1414,40 +1418,6 @@ impl Worker {
                 }
             }
         }
-    }
-
-    /// Sorts the places, leaves out what is inside another, and marks what is ours.
-    fn places(
-        &self,
-        mut places: Vec<(PathBuf, Depth)>,
-        root: BorrowedFd<'_>,
-        now: Instant,
-    ) -> Vec<Place> {
-        places.sort_unstable();
-        places.dedup();
-        let mut tree: Option<PathBuf> = None;
-        places.retain(|(path, depth)| {
-            if tree.as_ref().is_some_and(|tree| path.starts_with(tree)) {
-                return false;
-            }
-            if *depth == Depth::Tree {
-                tree = Some(path.clone());
-            }
-            true
-        });
-        // In a statement of its own: the engine must not wait for the disk to announce something.
-        let announced = self.own().spend(&places, now);
-        places
-            .into_iter()
-            .map(|(path, depth)| Place {
-                own: depth == Depth::Entry
-                    && announced
-                        .get(&path)
-                        .is_some_and(|expected| expected.is_at(root, &path)),
-                path,
-                depth,
-            })
-            .collect()
     }
 }
 

@@ -1,6 +1,7 @@
 //! An idle watcher sleeps, and a stopped one leaves nothing behind. In a test program of its
 //! own: it looks at the whole process.
 
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 
 use std::{
@@ -41,7 +42,8 @@ fn an_idle_watcher_sleeps_and_a_stopped_one_is_gone() {
     fs::create_dir_all(dir.path().join("a/b")).unwrap();
     let before = descriptors();
     let folder = File::open(dir.path()).unwrap();
-    let (watcher, mut updates) = Watcher::start(Options::new(dir.path().into()), folder).unwrap();
+    let (watcher, mut updates) = Watcher::start(Options::new(dir.path().into()), &folder).unwrap();
+    drop(folder);
     while !matches!(updates.blocking_next(), Some(Update::Look(report)) if report.scan == Scan::Everything)
     {
     }

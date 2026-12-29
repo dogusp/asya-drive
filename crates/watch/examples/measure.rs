@@ -73,7 +73,7 @@ fn main() {
     let before = memory("VmRSS");
     let start = Instant::now();
     let (watcher, mut updates) =
-        Watcher::start(Options::new(sync.clone()), File::open(&sync).unwrap()).unwrap();
+        Watcher::start(Options::new(sync.clone()), &File::open(&sync).unwrap()).unwrap();
     assert_eq!(report(&mut updates), None);
     // The settle time is a second of it at most.
     println!("everything watched after {:?}", start.elapsed());

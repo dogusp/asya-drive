@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use crate::{error::Stopped, kernel::Limit};
+use crate::error::Stopped;
 
 /// One message of the watcher.
 #[derive(Debug)]
@@ -20,8 +20,8 @@ pub enum Update {
 pub enum Mode {
     /// Every folder that can be read is watched.
     Watching {
-        /// How many folders that is.
-        folders: usize,
+        /// How many folders that is, on Linux; the other systems watch the whole tree as one.
+        folders: Option<usize>,
         /// Folders (relative to the sync folder) that could not be opened, at most 1,000: no
         /// permission. They are watched as soon as they can be.
         unreadable: Vec<PathBuf>,
@@ -29,6 +29,39 @@ pub enum Mode {
     /// A limit of the system was reached: nothing is watched, and a scan of everything is asked
     /// for at an interval.
     Timed(Limit),
+}
+
+/// A limit of the system that keeps a sync folder from being watched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    /// Which limit.
+    pub kind: LimitKind,
+    /// Its value now, when it could be read.
+    pub current: Option<u64>,
+    /// How many folders this sync folder holds, itself included: the watches it needs.
+    pub folders: u64,
+    /// A value that is enough for this folder and everything else in use now.
+    pub suggested: u64,
+}
+
+/// The two limits inotify has, each per user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitKind {
+    /// Watches: one for each folder.
+    Watches,
+    /// Instances: one for each sync folder, and for each program that watches files.
+    Instances,
+}
+
+impl LimitKind {
+    /// The name of the `sysctl` setting to raise.
+    #[must_use]
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Watches => "fs.inotify.max_user_watches",
+            Self::Instances => "fs.inotify.max_user_instances",
+        }
+    }
 }
 
 /// Places to look at again. All paths are relative to the sync folder; the empty path is the

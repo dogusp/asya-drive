@@ -692,9 +692,9 @@ impl<D: Drive> Running<D> {
             kind == Kind::Other
                 && asya_drive_local::Name::from_disk(name).is_ok_and(|name| name.is_ours())
         });
-        let started = std::fs::File::open(&path)
+        let started = asya_drive_portable::open_folder(&path)
             .map_err(asya_drive_watch::StartError::from)
-            .and_then(|folder| Watcher::start(options, folder));
+            .and_then(|folder| Watcher::start(options, &folder));
         match started {
             Ok((watcher, mut updates)) => {
                 self.watching += 1;

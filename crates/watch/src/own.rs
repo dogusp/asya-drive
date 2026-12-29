@@ -10,16 +10,18 @@
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
+    fs::File,
     io,
     ops::Bound,
-    os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-use rustix::{fs::Statx, io::Errno};
-
-use crate::{report::Depth, root};
+use crate::{
+    report::{Depth, Place},
+    sys,
+};
 
 /// How many announcements are kept; the oldest go first.
 const MOST: usize = 10_000;
@@ -29,11 +31,12 @@ const KEPT: Duration = Duration::from_secs(10 * 60);
 /// What a file or folder is, without its name: what the engine's scan compares with its base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
-    inode: u64,
-    born: Option<(i64, u32)>,
+    /// Its number on its disk.
+    pub(crate) file: u128,
+    pub(crate) born: Option<(i64, u32)>,
     /// Size and modification time, for everything but folders: those of a folder change with
     /// what is in it.
-    content: Option<(u64, i64, u32)>,
+    pub(crate) content: Option<(u64, i64, u32)>,
 }
 
 impl Stamp {
@@ -44,20 +47,8 @@ impl Stamp {
     /// # Errors
     ///
     /// When the file cannot be read.
-    pub fn of(file: impl AsFd) -> io::Result<Self> {
-        Ok(Self::from_stat(&root::stat(file.as_fd())?))
-    }
-
-    fn from_stat(stat: &Statx) -> Self {
-        Self {
-            inode: stat.stx_ino,
-            born: root::born(stat),
-            content: (!root::is_folder(stat)).then_some((
-                stat.stx_size,
-                stat.stx_mtime.tv_sec,
-                stat.stx_mtime.tv_nsec,
-            )),
-        }
+    pub fn of(file: &File) -> io::Result<Self> {
+        sys::stamp(file)
     }
 }
 
@@ -165,12 +156,52 @@ impl Own {
     }
 }
 
+/// The announcements, whoever panicked with them.
+pub(crate) fn lock(own: &Mutex<Own>) -> MutexGuard<'_, Own> {
+    own.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sorts the places, leaves out what is inside another, and marks what is ours. `look` says what is at a
+/// path now.
+pub(crate) fn marked(
+    own: &Mutex<Own>,
+    mut places: Vec<(PathBuf, Depth)>,
+    look: impl Fn(&Path) -> io::Result<Option<Stamp>>,
+    now: Instant,
+) -> Vec<Place> {
+    places.sort_unstable();
+    places.dedup();
+    let mut tree: Option<PathBuf> = None;
+    places.retain(|(path, depth)| {
+        if tree.as_ref().is_some_and(|tree| path.starts_with(tree)) {
+            return false;
+        }
+        if *depth == Depth::Tree {
+            tree = Some(path.clone());
+        }
+        true
+    });
+    // In a statement of its own: the engine must not wait for the disk to announce something.
+    let announced = lock(own).spend(&places, now);
+    places
+        .into_iter()
+        .map(|(path, depth)| Place {
+            own: depth == Depth::Entry
+                && announced
+                    .get(&path)
+                    .is_some_and(|expected| expected.is(look(&path))),
+            path,
+            depth,
+        })
+        .collect()
+}
+
 impl Expected {
-    /// Whether `path` is now exactly as announced.
-    pub(crate) fn is_at(&self, from: BorrowedFd<'_>, path: &Path) -> bool {
-        match (self, root::look(from, path)) {
-            (Self::Nothing, Err(Errno::NOENT)) => true,
-            (Self::This(stamp), Ok(stat)) => Stamp::from_stat(&stat) == *stamp,
+    /// Whether what was found at the path is exactly what was announced.
+    pub(crate) fn is(&self, found: io::Result<Option<Stamp>>) -> bool {
+        match (self, found) {
+            (Self::Nothing, Ok(None)) => true,
+            (Self::This(stamp), Ok(Some(found))) => found == *stamp,
             _ => false,
         }
     }
@@ -189,26 +220,28 @@ mod tests {
     #[test]
     fn a_name_is_as_announced_only_while_nothing_about_it_differs() {
         let dir = tempfile::tempdir().unwrap();
-        let root = File::open(dir.path()).unwrap();
-        let doc = Path::new("doc");
-        let temporary = dir.path().join("tmp");
+        let (temporary, doc) = (dir.path().join("tmp"), dir.path().join("doc"));
+        let found = || match File::open(&doc) {
+            Ok(file) => Stamp::of(&file).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
         let mut file = File::create(&temporary).unwrap();
         file.write_all(b"remote").unwrap();
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000))
             .unwrap();
         let expected = Expected::This(Stamp::of(&file).unwrap());
-        assert!(!expected.is_at(root.as_fd(), doc), "not there yet");
-        fs::rename(&temporary, dir.path().join("doc")).unwrap();
-        assert!(expected.is_at(root.as_fd(), doc));
+        drop(file);
+        assert!(Expected::Nothing.is(found()));
+        assert!(!expected.is(found()), "not there yet");
+        fs::rename(&temporary, &doc).unwrap();
+        assert!(expected.is(found()) && !Expected::Nothing.is(found()));
 
         // The user writes the same number of bytes: only the time gives it away.
-        fs::write(dir.path().join("doc"), b"edited").unwrap();
-        assert!(!expected.is_at(root.as_fd(), doc));
-
-        let nothing = Expected::Nothing;
-        assert!(nothing.is_at(root.as_fd(), Path::new("gone")));
-        std::os::unix::fs::symlink("nowhere", dir.path().join("gone")).unwrap();
-        assert!(!nothing.is_at(root.as_fd(), Path::new("gone")));
+        fs::write(&doc, b"edited").unwrap();
+        assert!(!expected.is(found()));
+        let unknown = || Err(io::ErrorKind::PermissionDenied.into());
+        assert!(!expected.is(unknown()) && !Expected::Nothing.is(unknown()));
     }
 
     #[test]
@@ -242,7 +275,7 @@ mod tests {
         for n in 0..=MOST {
             own.announce(format!("{n}").into(), Expected::Nothing, now);
         }
-        assert_eq!(own.expected.len(), MOST);
+        assert_eq!(own.len(), MOST);
         assert!(!own.expected.contains_key(Path::new("0")));
         own.withdraw(Path::new("1"));
         assert!(!own.expected.contains_key(Path::new("1")));

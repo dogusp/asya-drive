@@ -13,8 +13,9 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     Watcher,
-    kernel::{Inotify, subfolders},
+    linux::kernel::{Inotify, subfolders},
     own::{Expected, Stamp},
+    report::Place,
 };
 
 /// What the kernel is made to do wrong.
@@ -251,7 +252,7 @@ impl Rig {
                 && self
                     .announced
                     .get(&place.path)
-                    .is_some_and(|expected| expected.is_at(root.as_fd(), &place.path));
+                    .is_some_and(|expected| expected.is(look(&root, &place.path)));
             assert_eq!(place.own, ours, "{place:?}");
             self.announced.retain(|path, _| {
                 !if place.depth == Depth::Folder {
@@ -309,7 +310,7 @@ impl Rig {
     fn download(&mut self, path: &str) {
         let temporary = self.base.path().join("out/tmp");
         fs::write(&temporary, "remote").unwrap();
-        let stamp = Stamp::of(File::open(&temporary).unwrap()).unwrap();
+        let stamp = Stamp::of(&File::open(&temporary).unwrap()).unwrap();
         self.announce(path, Expected::This(stamp));
         if fs::rename(&temporary, self.path(path)).is_err() {
             self.withdraw(path);
@@ -1123,7 +1124,7 @@ fn a_folder_without_permission_is_named_and_watched_once_it_can_be() {
         .insert(fs::metadata(&shut).unwrap().ino());
     let updates = rig.settle();
     assert!(
-        matches!(&updates[0], Update::Mode(Mode::Watching { folders: 2, unreadable })
+        matches!(&updates[0], Update::Mode(Mode::Watching { folders: Some(2), unreadable })
             if unreadable[..] == [PathBuf::from("a/shut")]),
         "{updates:?}"
     );
@@ -1227,7 +1228,7 @@ fn a_folder_the_disk_does_not_list_to_the_end_is_told_and_tried_again() {
     rig.faults().broken = Some((inode, "lost".into()));
     let updates = rig.run(Duration::from_secs(60));
     assert!(
-        matches!(&updates[0].1, Update::Mode(Mode::Watching { folders: 3, unreadable })
+        matches!(&updates[0].1, Update::Mode(Mode::Watching { folders: Some(3), unreadable })
             if unreadable[..] == [PathBuf::from("a")]),
         "{updates:?}"
     );
@@ -1527,7 +1528,7 @@ fn a_reached_watch_limit_scans_at_an_interval_until_there_is_room() {
     };
     assert_eq!(limit.kind, LimitKind::Watches);
     assert_eq!(limit.folders, 21);
-    assert_eq!(limit.current, LimitKind::Watches.current());
+    assert_eq!(limit.current, kernel::current(LimitKind::Watches));
     assert!(limit.suggested.is_power_of_two() && limit.suggested > 21);
     assert_eq!(report.scan, Scan::Everything);
     assert!(report.more_open, "nobody watches what is being written");
@@ -1547,9 +1548,13 @@ fn a_reached_watch_limit_scans_at_an_interval_until_there_is_room() {
     rig.faults().watches = None;
     let updates = rig.settle();
     assert!(
-        updates
-            .iter()
-            .any(|update| matches!(update, Update::Mode(Mode::Watching { folders: 21, .. }))),
+        updates.iter().any(|update| matches!(
+            update,
+            Update::Mode(Mode::Watching {
+                folders: Some(21),
+                ..
+            })
+        )),
         "{updates:?}"
     );
     rig.check();
@@ -1678,7 +1683,7 @@ fn a_folder_changed_without_a_pause_is_covered_in_the_end() {
     let mut options = Options::new(sync.clone());
     options.timing.settle = Duration::from_millis(50);
     options.timing.longest = Duration::from_millis(200);
-    let (watcher, mut updates) = Watcher::start(options, File::open(&sync).unwrap()).unwrap();
+    let (watcher, mut updates) = Watcher::start(options, &File::open(&sync).unwrap()).unwrap();
 
     let writers: Vec<_> = (0..4_u32)
         .map(|writer| {

@@ -37,18 +37,28 @@
 //! No descriptor inside the folder stays open between two events, so a disk can be unmounted.
 
 mod error;
-mod folders;
-mod kernel;
-mod mounts;
+#[cfg(target_os = "linux")]
+mod linux;
+mod options;
 mod own;
-mod pending;
 mod report;
-mod root;
+#[cfg(not(target_os = "linux"))]
+mod stream;
+/// What the other systems' watcher reckons with is the same everywhere, and tested everywhere.
+#[cfg(all(test, target_os = "linux"))]
+mod stream {
+    mod places;
+    mod records;
+}
 mod watcher;
-mod worker;
+
+#[cfg(target_os = "linux")]
+use linux as sys;
+#[cfg(not(target_os = "linux"))]
+use stream as sys;
 
 pub use error::{RootLost, StartError, Stopped};
-pub use kernel::{Limit, LimitKind};
+pub use options::{Kind, Options, SkipName, Timing};
 pub use own::{Expected, Stamp};
-pub use report::{Depth, Mode, OpenFile, Place, Report, Scan, Update};
-pub use watcher::{Kind, Options, SkipName, Timing, Updates, Watcher};
+pub use report::{Depth, Limit, LimitKind, Mode, OpenFile, Place, Report, Scan, Update};
+pub use watcher::{Updates, Watcher};

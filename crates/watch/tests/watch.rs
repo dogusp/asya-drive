@@ -2,53 +2,19 @@
 
 #![allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 
+mod common;
+
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
-    io::Write,
+    io::Write as _,
     path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use asya_drive_watch::{
-    Depth, Mode, Options, Report, RootLost, Scan, StartError, Stopped, Update, Updates, Watcher,
-};
-
-fn quick(path: &Path) -> Options {
-    let mut options = Options::new(path.to_owned());
-    options.timing.settle = Duration::from_millis(50);
-    options.timing.longest = Duration::from_millis(500);
-    options
-}
-
-fn start(path: &Path) -> (Watcher, Updates) {
-    let (watcher, mut updates) = Watcher::start(quick(path), File::open(path).unwrap()).unwrap();
-    assert!(matches!(
-        updates.blocking_next(),
-        Some(Update::Mode(Mode::Watching { .. }))
-    ));
-    assert!(matches!(
-        updates.blocking_next(),
-        Some(Update::Look(Report {
-            scan: Scan::Everything,
-            ..
-        }))
-    ));
-    (watcher, updates)
-}
-
-fn next_places(updates: &mut Updates) -> Vec<(PathBuf, Depth)> {
-    match updates.blocking_next() {
-        Some(Update::Look(Report {
-            scan: Scan::Places(places),
-            ..
-        })) => places
-            .into_iter()
-            .map(|place| (place.path, place.depth))
-            .collect(),
-        other => panic!("{other:?}"),
-    }
-}
+use asya_drive_portable::open_folder;
+use asya_drive_watch::{Depth, RootLost, Scan, StartError, Stopped, Update, Updates, Watcher};
+use common::{next_places, quick, soon, start};
 
 #[test]
 fn changes_arrive_and_everything_ends_cleanly() {
@@ -62,7 +28,7 @@ fn changes_arrive_and_everything_ends_cleanly() {
     std::thread::sleep(Duration::from_millis(200));
     watcher.stop();
     assert_eq!(next_places(&mut updates), [("b".into(), Depth::Entry)]);
-    assert!(updates.blocking_next().is_none());
+    assert!(soon(&mut updates).is_none());
 
     // Either handle ends it.
     let (watcher, updates) = start(dir.path());
@@ -70,7 +36,7 @@ fn changes_arrive_and_everything_ends_cleanly() {
     watcher.stop();
     let (watcher, mut updates) = start(dir.path());
     drop(watcher);
-    assert!(updates.blocking_next().is_none());
+    assert!(soon(&mut updates).is_none());
 }
 
 #[test]
@@ -79,7 +45,7 @@ fn reports_not_taken_are_merged() {
     let (watcher, mut updates) = start(dir.path());
     for name in ["a", "b", "c", "d"] {
         fs::write(dir.path().join(name), "x").unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(500));
     }
     assert_eq!(next_places(&mut updates).len(), 1);
     assert_eq!(next_places(&mut updates).len(), 3);
@@ -93,11 +59,18 @@ fn a_lost_folder_is_the_last_message() {
     fs::create_dir(&sync).unwrap();
     let (watcher, mut updates) = start(&sync);
     fs::remove_dir(&sync).unwrap();
-    assert!(matches!(
-        updates.blocking_next(),
-        Some(Update::Stopped(Stopped::Root(RootLost::Deleted)))
-    ));
-    assert!(updates.blocking_next().is_none());
+    // Only Linux says what became of it.
+    let reason = if cfg!(target_os = "linux") {
+        RootLost::Deleted
+    } else {
+        RootLost::Missing
+    };
+    let last = soon(&mut updates);
+    assert!(
+        matches!(last, Some(Update::Stopped(Stopped::Root(root))) if root == reason),
+        "{last:?}"
+    );
+    assert!(soon(&mut updates).is_none());
     watcher.stop();
 }
 
@@ -105,7 +78,7 @@ fn a_lost_folder_is_the_last_message() {
 fn another_folder_at_the_path_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();
-    let started = Watcher::start(quick(dir.path()), File::open(other.path()).unwrap());
+    let started = Watcher::start(quick(dir.path()), &open_folder(other.path()).unwrap());
     assert!(matches!(started, Err(StartError::Root(RootLost::Replaced))));
 }
 
@@ -117,11 +90,12 @@ fn a_mistake_inside_ends_with_a_reason() {
         assert_ne!(name, "cursed");
         false
     });
-    let (watcher, mut updates) = Watcher::start(options, File::open(dir.path()).unwrap()).unwrap();
-    updates.blocking_next();
+    let (watcher, mut updates) =
+        Watcher::start(options, &open_folder(dir.path()).unwrap()).unwrap();
+    soon(&mut updates);
     fs::write(dir.path().join("cursed"), "x").unwrap();
     let mut last = None;
-    while let Some(update) = updates.blocking_next() {
+    while let Some(update) = soon(&mut updates) {
         last = Some(update);
     }
     assert!(matches!(last, Some(Update::Stopped(Stopped::Internal))));
@@ -133,102 +107,118 @@ fn stopping_never_hangs_whenever_it_comes() {
     let dir = tempfile::tempdir().unwrap();
     for n in 0..300 {
         let (watcher, mut updates) =
-            Watcher::start(quick(dir.path()), File::open(dir.path()).unwrap()).unwrap();
+            Watcher::start(quick(dir.path()), &open_folder(dir.path()).unwrap()).unwrap();
         if n % 2 == 0 {
-            updates.blocking_next();
+            soon(&mut updates);
         }
         std::thread::sleep(Duration::from_micros(n * 3));
         watcher.stop();
     }
 }
 
-fn mount(target: &Path) {
-    let status = Command::new("mount")
-        .args(["-t", "tmpfs", "none"])
-        .arg(target)
-        .status();
-    assert!(status.unwrap().success());
+/// Takes reports until every path of `wanted` was in one, and fails when that takes too long.
+#[track_caller]
+fn until_told(updates: &mut Updates, wanted: &[&str]) {
+    let began = Instant::now();
+    let mut left: BTreeSet<&Path> = wanted.iter().map(Path::new).collect();
+    while !left.is_empty() {
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "not told: {left:?}"
+        );
+        let Some(Update::Look(report)) = soon(updates) else {
+            panic!("it ended; not told: {left:?}");
+        };
+        let Scan::Places(places) = report.scan else {
+            return;
+        };
+        left.retain(|path| {
+            !places.iter().any(|place| match place.depth {
+                Depth::Tree => path.starts_with(&place.path),
+                Depth::Folder => path.parent() == Some(&place.path),
+                Depth::Entry => *path == place.path,
+            })
+        });
+    }
 }
 
-fn unmount(target: &Path) {
-    // Refused with "busy" if the watcher held anything open in it.
-    assert!(
-        Command::new("umount")
-            .arg(target)
-            .status()
-            .unwrap()
-            .success()
-    );
-}
-
-/// Mounting needs a user namespace, which containers (the CI) refuse. Run it with
-///
-/// ```sh
-/// unshare --user --map-root-user --mount \
-///     cargo test -p asya-drive-watch --test watch -- --ignored
-/// ```
+/// Each change alone, then all of them at once.
 #[test]
-#[ignore = "mounts: run it inside `unshare --user --map-root-user --mount`"]
-fn mounts_come_and_go() {
+fn whatever_changes_is_in_a_report() {
     let dir = tempfile::tempdir().unwrap();
-    let sync = dir.path().join("sync");
-    fs::create_dir(&sync).unwrap();
-    mount(&sync);
-    let inner = sync.join("a/my disk");
-    fs::create_dir_all(&inner).unwrap();
-    let (watcher, mut updates) = start(&sync);
+    let outside = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    fs::write(root.join("a/b/file"), "x").unwrap();
+    fs::write(root.join("a/other"), "x").unwrap();
+    fs::create_dir_all(outside.path().join("came/deep")).unwrap();
+    fs::write(outside.path().join("came/deep/file"), "x").unwrap();
+    let (watcher, mut updates) = start(root);
 
-    let disk = [(PathBuf::from("a/my disk"), Depth::Tree)];
-    mount(&inner);
-    assert_eq!(next_places(&mut updates), disk);
-    // Another mount is not followed, so this is nobody's news.
-    fs::write(inner.join("file"), "x").unwrap();
-    unmount(&inner);
-    assert_eq!(next_places(&mut updates), disk);
-    fs::write(inner.join("file"), "x").unwrap();
-    assert_eq!(
-        next_places(&mut updates),
-        [("a/my disk/file".into(), Depth::Entry)]
-    );
+    let append = |path: &str| {
+        let mut file = File::options().append(true).open(root.join(path)).unwrap();
+        file.write_all(b"more").unwrap();
+    };
+    append("a/b/file");
+    until_told(&mut updates, &["a/b/file"]);
+    fs::rename(root.join("a/b/file"), root.join("a/b/\u{fc} name")).unwrap();
+    until_told(&mut updates, &["a/b/file", "a/b/\u{fc} name"]);
+    fs::rename(root.join("a/b"), root.join("c")).unwrap();
+    until_told(&mut updates, &["a/b", "c", "c/\u{fc} name"]);
+    // In a folder that got another name while it is watched.
+    append("c/\u{fc} name");
+    until_told(&mut updates, &["c/\u{fc} name"]);
+    // A folder that comes with something in it, of which nobody says a word.
+    fs::rename(outside.path().join("came"), root.join("came")).unwrap();
+    until_told(&mut updates, &["came", "came/deep", "came/deep/file"]);
+    append("came/deep/file");
+    until_told(&mut updates, &["came/deep/file"]);
+    fs::remove_dir_all(root.join("came")).unwrap();
+    until_told(&mut updates, &["came"]);
+    let time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let file = File::options()
+        .write(true)
+        .open(root.join("a/other"))
+        .unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    until_told(&mut updates, &["a/other"]);
 
-    // Also while a file is written to without a pause.
-    let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let writer = std::thread::spawn({
-        let writing = writing.clone();
-        let mut log = File::create(sync.join("log")).unwrap();
-        move || {
-            while writing.load(std::sync::atomic::Ordering::Relaxed) {
-                log.write_all(b"line").unwrap();
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    });
-    std::thread::sleep(Duration::from_millis(100));
-    let mounting = std::time::Instant::now();
-    mount(&inner);
-    assert_eq!(next_places(&mut updates), disk);
-    assert!(mounting.elapsed() < Duration::from_secs(1));
-    unmount(&inner);
-    assert_eq!(next_places(&mut updates), disk);
-    writing.store(false, std::sync::atomic::Ordering::Relaxed);
-    writer.join().unwrap();
-    assert_eq!(next_places(&mut updates), [("log".into(), Depth::Entry)]);
+    // A folder made with everything in it, faster than anybody could watch it.
+    let deep: PathBuf = (0..30).map(|n| format!("d{n}")).collect();
+    fs::create_dir_all(root.join("new").join(&deep)).unwrap();
+    fs::write(root.join("new").join(&deep).join("last"), "x").unwrap();
+    let last = PathBuf::from("new").join(&deep).join("last");
+    until_told(&mut updates, &["new", last.to_str().unwrap()]);
 
-    // Something mounted over the sync folder, then its own disk unmounted.
-    mount(&sync);
-    assert!(matches!(
-        updates.blocking_next(),
-        Some(Update::Stopped(Stopped::Root(RootLost::Replaced)))
-    ));
+    // More at once than there is room for: places, or everything.
+    let names: Vec<String> = (0..3_000).map(|n| format!("c/{n}")).collect();
+    for name in &names {
+        fs::write(root.join(name), "x").unwrap();
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    until_told(&mut updates, &names);
     watcher.stop();
-    unmount(&sync);
-    let (watcher, mut updates) = start(&sync);
-    unmount(&sync);
-    assert!(matches!(
-        updates.blocking_next(),
-        Some(Update::Stopped(Stopped::Root(
-            RootLost::Unmounted | RootLost::Replaced
-        )))
-    ));
+}
+
+/// A file somebody writes to is not told as finished.
+#[test]
+fn a_file_being_written_is_open_or_may_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let (watcher, mut updates) = start(dir.path());
+    let mut file = File::create(dir.path().join("log")).unwrap();
+    // On Linux an open file is told only now and then while it is written to, so another change makes
+    // the report.
+    file.write_all(b"line").unwrap();
+    fs::write(dir.path().join("a"), "x").unwrap();
+    let Some(Update::Look(report)) = soon(&mut updates) else {
+        panic!("no report");
+    };
+    let is_named = report
+        .open
+        .iter()
+        .any(|open| open.path == Path::new("log") && !open.settled);
+    assert!(is_named || report.more_open, "{report:?}");
+    drop(file);
     watcher.stop();
 }

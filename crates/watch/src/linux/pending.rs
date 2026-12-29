@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::watcher::Timing;
+use crate::options::Timing;
 
 /// More changed names than this in one folder: look at the whole folder.
 const MOST_NAMES: usize = 1_000;
@@ -481,6 +481,7 @@ mod tests {
             open_longest: Duration::MAX,
             timed_scan: Duration::MAX,
             retry: Duration::MAX,
+            look_at_root: Duration::MAX,
         };
         let mut pending = Pending::with_root(ROOT);
         pending.written(2, OsStr::new("a"), false, &endless, now);

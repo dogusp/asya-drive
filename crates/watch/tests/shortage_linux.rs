@@ -1,6 +1,7 @@
 //! Running out of descriptors is a delay, not an end. In a test program of its own: it lowers
 //! this process's limit.
 
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 
 use std::{

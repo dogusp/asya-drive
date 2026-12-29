@@ -67,6 +67,19 @@ pub fn os_name(bytes: &[u8]) -> Cow<'_, OsStr> {
     }
 }
 
+/// Opens a folder, to ask about it or to hold on to it. (Windows opens one only when it is told that it is
+/// one.)
+///
+/// # Errors
+///
+/// What the system says.
+pub fn open_folder(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    return File::open(path);
+    #[cfg(windows)]
+    return windows::open_folder(path);
+}
+
 /// `name` in `folder`, a path below the sync folder (empty for that itself). Such a path has `/` between
 /// its names on every system: so the databases, the messages and what is shown are the same everywhere,
 /// and Windows takes it as well when it is joined to the sync folder's own path.
@@ -104,6 +117,20 @@ mod tests {
             let error = read_exact_at(&file, &mut part, offset).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "{offset}");
         }
+    }
+
+    #[test]
+    fn a_folder_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            open_folder(dir.path())
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .is_dir()
+        );
+        let error = open_folder(&dir.path().join("none")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
