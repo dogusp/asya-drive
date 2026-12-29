@@ -25,27 +25,35 @@ T.Dialog {
     signal accepting()
 
     // The control that had the focus as it opened, and gets it back. Qt does the same, but before 6.12 only
-    // within the control's own page, which has lost the focus as a whole: the keyboard was nowhere then.
+    // within the control's own page, which has lost the focus as a whole: the keyboard was nowhere then. And with
+    // a tip on the screen Qt goes to what had the focus when the tip came.
     property Item returnTo: null
+    // Nobody had the focus just before Qt gave it to somebody.
+    property bool unclaimed: false
+
+    // Whether the focus is nowhere, or only on what holds the control, as the window does.
+    function nobodyHasIt() {
+        const now = returnTo?.Window.activeFocusItem
+        for (let item = returnTo?.parent; item; item = item.parent) {
+            if (!now || item === now)
+                return true
+        }
+        return false
+    }
 
     onAboutToShow: {
         // Opened again while it still fades out, it knows it already.
         if (!returnTo)
             returnTo = parent.Window.activeFocusItem
+        unclaimed = false
     }
     onClosed: {
         const to = returnTo
+        // Whoever took it meanwhile keeps it.
+        const mine = unclaimed || nobodyHasIt()
         returnTo = null
-        if (!to?.visible || !to.enabled)
-            return
-        // Whoever has it by now keeps it, unless that only holds the control, as the window does.
-        const now = to.Window.activeFocusItem
-        for (let item = to.parent; item; item = item.parent) {
-            if (!now || item === now) {
-                to.forceActiveFocus(Qt.OtherFocusReason)
-                return
-            }
-        }
+        if (mine && to?.visible && to.enabled)
+            to.forceActiveFocus(Qt.OtherFocusReason)
     }
 
     // Scrolls to `item` of the body, which has just appeared.
@@ -122,6 +130,8 @@ T.Dialog {
         implicitHeight: heading.implicitHeight + footer.height + column.implicitHeight
                         + 2 * Theme.space4 + 2 * Theme.space6
         focus: true
+        // It is hidden before Qt gives the focus back.
+        onVisibleChanged: if (!visible) dialog.unclaimed = dialog.nobodyHasIt()
 
         // Text longer than the window scrolls from wherever nothing else takes these keys.
         function scrollKey(key) {

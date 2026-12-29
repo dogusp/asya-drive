@@ -23,6 +23,46 @@ TestCase {
     }
 
     Component {
+        id: dialogComponent
+
+        FocusScope {
+            property alias first: firstButton
+            property alias second: secondButton
+            property alias dialog: theDialog
+            property alias tip: theTip
+
+            width: 400
+            height: 300
+
+            Button {
+                id: firstButton
+                text: "First"
+
+                ToolTip {
+                    id: theTip
+                    delay: 0
+                    text: "A tip"
+                }
+            }
+
+            Button {
+                id: secondButton
+                y: 100
+                text: "Second"
+            }
+
+            Dialog {
+                id: theDialog
+                title: "A question"
+                buttons: Button {
+                    text: "Cancel"
+                    focus: true
+                }
+            }
+        }
+    }
+
+    Component {
         id: labelComponent
 
         Label {}
@@ -649,5 +689,41 @@ TestCase {
         const icon = createTemporaryObject(iconComponent, testCase, { size: Theme.iconStatus })
         compare(icon.width, Theme.iconStatus)
         compare(icon.Accessible.ignored, true)
+    }
+
+    // A tip that shows meanwhile makes Qt remember what had the focus when the tip came.
+    function test_a_dialog_gives_the_focus_back_to_what_opened_it_data() {
+        return [{ tag: "alone", tip: false }, { tag: "with a tip", tip: true }]
+    }
+
+    function test_a_dialog_gives_the_focus_back_to_what_opened_it(data) {
+        const page = createTemporaryObject(dialogComponent, testCase)
+        page.first.forceActiveFocus(Qt.TabFocusReason)
+        if (data.tip) {
+            page.tip.open()
+            tryVerify(() => page.tip.opened)
+        }
+        page.second.forceActiveFocus(Qt.TabFocusReason)
+        page.dialog.open()
+        tryVerify(() => page.dialog.opened)
+        verify(!page.second.activeFocus)
+        page.dialog.close()
+        tryVerify(() => !page.dialog.visible)
+        verify(page.second.activeFocus)
+        page.tip.close()
+        tryVerify(() => !page.tip.visible)
+        verify(page.second.activeFocus)
+    }
+
+    // Who took the focus while it closed wanted it.
+    function test_a_dialog_leaves_the_focus_where_it_was_put_meanwhile() {
+        const page = createTemporaryObject(dialogComponent, testCase)
+        page.second.forceActiveFocus(Qt.TabFocusReason)
+        page.dialog.open()
+        tryVerify(() => page.dialog.opened)
+        page.dialog.close()
+        page.first.forceActiveFocus(Qt.TabFocusReason)
+        tryVerify(() => !page.dialog.visible)
+        verify(page.first.activeFocus)
     }
 }
