@@ -397,6 +397,28 @@ fn what_was_moved_is_never_absent_and_what_has_other_links_can_be() {
     assert_eq!(ask(with(0)), ["file"]);
 }
 
+/// Where the file system tells no birth times, a new link can get the number a deleted file had. What a
+/// number stands for never becomes another kind of thing, so the file is gone all the same.
+#[test]
+fn a_link_with_the_number_of_a_file_is_not_that_file() {
+    let world = World::new();
+    symlink("nowhere", world.path("link")).unwrap();
+    let stat = fs::symlink_metadata(world.path("link")).unwrap();
+    let number = Identity {
+        inode: stat.ino(),
+        ..NOBODY
+    };
+    let (_, scanned) = world.scanned("");
+    let absent = world
+        .root
+        .absent(&scanned, [missing("file", number)])
+        .unwrap();
+    assert_eq!(paths(&absent), ["file"]);
+    // At its very place it could stand for the content, wherever that is now.
+    let absent = world.root.absent(&scanned, [missing("link", number)]);
+    assert_eq!(paths(&absent.unwrap()), NOTHING);
+}
+
 /// Something else has the path: whether that is a deletion is for the planner to say, and what it
 /// needs to see for it is told.
 #[test]

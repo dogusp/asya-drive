@@ -566,8 +566,15 @@ impl<'a> Scanner<'a> {
             )?;
             return Ok(None);
         }
-        step("open a subfolder")?;
-        match self.place.tree.folder(&path) {
+        let opened = match step("open a subfolder") {
+            // Only of a test, which means what the system says of a folder nobody may read.
+            Err(Error::Denied { .. }) => Err(Errno::ACCESS),
+            other => {
+                other?;
+                self.place.tree.folder(&path)
+            }
+        };
+        match opened {
             Ok(fd) => {
                 if let Some(seen) = &mut frame.seen {
                     seen.insert(name.clone());
@@ -856,8 +863,11 @@ impl<'a> Scanner<'a> {
         if !first {
             return Ok(None);
         }
-        let who = stat.identity(self.place.fs_id);
-        frame.told.keys.push(key(&who));
+        // What a number stands for never becomes another kind of thing: a link or a socket that has
+        // the number of a synced file got it after that one was gone.
+        if stat.is_file() {
+            frame.told.keys.push(key(&stat.identity(self.place.fs_id)));
+        }
         let full_len = self.place.outer_len + folder.len() + 1 + name.as_os_str().len();
         let reason = match stat.item(self.place.fs_id) {
             _ if stat.volume != self.place.tree.volume() => SkipReason::OtherFileSystem,

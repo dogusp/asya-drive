@@ -374,6 +374,54 @@ fn a_folder_goes_to_the_trash_as_one_when_all_in_it_may() {
 }
 
 #[test]
+fn a_glance_at_a_file_writes_nothing_to_the_disk_and_sees_another_state() {
+    let world = World::new();
+    let state = world.write("x", "content");
+    let names = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let steps = std::rc::Rc::clone(&names);
+    let hook = move |step: &'static str| {
+        steps.borrow_mut().push(step);
+        Ok(())
+    };
+    let mut read = Vec::new();
+    let glance = || world.root.glance_at_file(&rel("x"), &state, &mut read);
+    at_steps(hook, glance).unwrap().unwrap();
+    assert_eq!(read, b"content");
+    let names = names.borrow();
+    assert!(names.contains(&"read a piece of a file"), "{names:?}");
+    assert!(!names.contains(&"write a file's changes to the disk"));
+
+    // It is written to while it is read, or right after.
+    for at in ["read a piece of a file", "check a file that was read"] {
+        let state = world.write("x", "content");
+        tick();
+        let path = world.path("x");
+        let hook = move |step: &'static str| {
+            if step == at {
+                fs::write(&path, "another")?;
+            }
+            Ok(())
+        };
+        let glance = || {
+            world
+                .root
+                .glance_at_file(&rel("x"), &state, &mut Vec::new())
+        };
+        let result = at_steps(hook, glance).unwrap();
+        assert!(matches!(result, Err(Error::Changed(_))), "{at}: {result:?}");
+    }
+    // The state is an older one, and there is nothing at all.
+    let old = world.state("x");
+    tick();
+    world.write("x", "third");
+    let result = world.root.glance_at_file(&rel("x"), &old, &mut Vec::new());
+    assert!(matches!(result, Err(Error::Changed(_))), "{result:?}");
+    fs::remove_file(world.path("x")).unwrap();
+    let result = world.root.glance_at_file(&rel("x"), &old, &mut Vec::new());
+    assert!(matches!(result, Err(Error::Changed(_))), "{result:?}");
+}
+
+#[test]
 fn a_file_is_hashed_only_when_it_stayed_the_same() {
     let world = World::new();
     let big = "0123456789abcdef".repeat(30_000);

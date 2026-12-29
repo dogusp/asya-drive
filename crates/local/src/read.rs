@@ -142,6 +142,43 @@ impl SyncRoot {
         file.unchanged(self)
     }
 
+    /// Reads the whole file `path`, which must be `expected`, into `sink`, without writing it to the disk
+    /// first: that can take long. So an edit through a memory map can go unnoticed (see the module's
+    /// reason). Only for telling the user something: what was read says nothing certain about the file's
+    /// state, and must not decide what is done to it. For that there is [`hash_file`](Self::hash_file).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Changed`] when it is seen to be another file or another state of it, before or after;
+    /// [`Error::NotFound`], [`Error::NotAFile`], [`Error::NotAFolder`], [`Error::Denied`],
+    /// [`Error::InUse`]; [`Error::Io`], also with the error of `sink`, which can stop it that way.
+    pub fn glance_at_file(
+        &self,
+        path: &RelPath,
+        expected: &FileState,
+        sink: &mut impl Write,
+    ) -> Result<(), Error> {
+        let (folder, name) = path.split().ok_or(Error::NotAFile)?;
+        let dir = self.folder(&folder)?;
+        // Looked at before it is opened: opening a device or a FIFO can do something.
+        self.expect_file(&dir, &name, expected)?;
+        step("open a file")?;
+        let file = File::from(open_regular(&dir, &name)?);
+        let is_it = || {
+            let now = Stat::of(&file).during("read a file")?;
+            Ok::<_, Error>(now.is_file() && now.file(self.fs_id()).is_untouched(expected))
+        };
+        if !is_it()? {
+            return Err(Error::Changed(Unexpected::Other));
+        }
+        let read = copy(&file, expected.size, sink)?;
+        step("check a file that was read")?;
+        if read != expected.size || !is_it()? {
+            return Err(Error::Changed(Unexpected::Edited));
+        }
+        Ok(())
+    }
+
     /// Keeps writers out of the file `name` in `dir`, which must be `identity`.
     pub(crate) fn lease(
         &self,

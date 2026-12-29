@@ -9,6 +9,7 @@
 mod common;
 
 use std::{
+    cell::Cell,
     fs,
     io::Error as IoError,
     os::unix::fs::{MetadataExt as _, PermissionsExt, symlink},
@@ -245,6 +246,58 @@ fn content_that_is_not_what_was_announced_is_refused() {
         assert!(!world.root.discard_temp(&record).unwrap());
     }
     assert_eq!(world.names(), NOTHING);
+}
+
+/// Goes on for so many pieces, and counts what it was given.
+struct Impatient<'a> {
+    pieces: usize,
+    seen: &'a Cell<usize>,
+}
+
+impl ContentCheck for Impatient<'_> {
+    fn update(&mut self, _piece: &[u8]) {
+        self.seen.set(self.seen.get() + 1);
+    }
+
+    fn matches(self) -> bool {
+        panic!("a check that was stopped knows nothing of the content")
+    }
+
+    fn goes_on(&self) -> bool {
+        self.seen.get() < self.pieces
+    }
+}
+
+#[test]
+fn a_check_that_is_stopped_ends_at_once_and_keeps_the_download() {
+    let world = World::new();
+    // Many times what is read at once.
+    let content = "a piece of a large file\n".repeat(100_000);
+    let size = content.len() as u64;
+    let temp = world
+        .root
+        .create_temp(&rel(""), TempName::new().unwrap(), Some(size))
+        .unwrap();
+    temp.write_at(content.as_bytes(), 0).unwrap();
+    let mut record = temp.record().clone();
+    let mut temp = temp;
+    for pieces in [0, 1, 3] {
+        let seen = Cell::new(0);
+        let check = Impatient {
+            pieces,
+            seen: &seen,
+        };
+        assert!(matches!(
+            temp.finish(size, check, None),
+            Err(Error::Stopped)
+        ));
+        assert_eq!(seen.get(), pieces);
+        temp = world.root.resume_temp(&record).unwrap();
+        record = temp.record().clone();
+    }
+    let ready = temp.finish(size, Same::new(&content), None).unwrap();
+    world.root.place(&ready, &name("x")).unwrap();
+    assert_eq!(world.read("x"), content);
 }
 
 #[test]

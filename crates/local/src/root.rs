@@ -70,6 +70,17 @@ impl DiskId {
     pub fn to_bytes(self) -> [u8; 16] {
         self.0
     }
+
+    /// The disk that `path` is on, or would be: that of its deepest folder that is there. `None` where
+    /// the kernel does not say.
+    #[must_use]
+    pub fn at(path: &Path) -> Option<Self> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let folder = (path.ancestors())
+            .find_map(|folder| rustix::fs::open(folder, flags, Mode::empty()).ok())?;
+        let file_system = FileSystem::of(&folder).ok()?;
+        disk_of(&folder, &file_system)
+    }
 }
 
 /// A round from here on was not counted by Asya Drive: one a second would take millions of years. A
@@ -461,7 +472,7 @@ impl SyncRoot {
 }
 
 /// The length of a [`TempName`].
-const TEMP_NAME_LEN: usize = 14 + 32;
+const TEMP_NAME_LEN: usize = crate::name::TEMP_PREFIX.len() + 32;
 
 /// Renames `from` to `to`, replacing nothing.
 pub(crate) fn rename_new(

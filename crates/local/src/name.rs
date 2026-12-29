@@ -13,7 +13,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use crate::error::Error;
 
 /// What the names of our temporary files begin with. No synced item can have such a name.
-const TEMP_PREFIX: &str = ".asya-drive-tmp-";
+pub(crate) const TEMP_PREFIX: &str = ".asya-drive-tmp-";
 /// The file that marks a sync root.
 pub(crate) const MARKER: &str = ".asya-drive-root";
 /// The marker while it is written; also the first of the two files the renames are tried on.

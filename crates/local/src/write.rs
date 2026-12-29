@@ -97,6 +97,11 @@ pub trait ContentCheck {
     fn update(&mut self, piece: &[u8]);
     /// Whether all the pieces together are what was announced.
     fn matches(self) -> bool;
+    /// Asked before each piece: `false` ends the check with [`Error::Stopped`], for a caller that
+    /// cannot wait for the end of a large file.
+    fn goes_on(&self) -> bool {
+        true
+    }
 }
 
 /// For content the provider gives no hash of: only its size is compared.
@@ -682,7 +687,8 @@ impl TempFile {
     /// # Errors
     ///
     /// [`Error::WrongContent`]: discard it and download again. [`Error::Changed`] when somebody
-    /// else wrote to it meanwhile. [`Error::NoSpace`], [`Error::Io`].
+    /// else wrote to it meanwhile. [`Error::Stopped`] when `check` did not want to go on: nothing
+    /// is known of the content then. [`Error::NoSpace`], [`Error::Io`].
     pub fn finish(
         self,
         size: u64,
@@ -694,8 +700,15 @@ impl TempFile {
         if before.size != size {
             return Err(Error::WrongContent);
         }
-        let mut hashing = Hashing(check);
-        if copy(&self.file, size, &mut hashing)? != size || !hashing.0.matches() {
+        let mut hashing = Hashing {
+            check,
+            stopped: false,
+        };
+        let copied = copy(&self.file, size, &mut hashing);
+        if hashing.stopped {
+            return Err(Error::Stopped);
+        }
+        if copied? != size || !hashing.check.matches() {
             return Err(Error::WrongContent);
         }
         if look()?.mtime != before.mtime {
@@ -738,11 +751,19 @@ impl ReadyFile {
     }
 }
 
-struct Hashing<C>(C);
+struct Hashing<C> {
+    check: C,
+    /// The check did not want to go on, which is not a failure of the disk.
+    stopped: bool,
+}
 
 impl<C: ContentCheck> Write for Hashing<C> {
     fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
-        self.0.update(piece);
+        if !self.check.goes_on() {
+            self.stopped = true;
+            return Err(io::Error::other("the check was stopped"));
+        }
+        self.check.update(piece);
         Ok(piece.len())
     }
 

@@ -48,6 +48,8 @@ const LEFT_OVER: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub struct Trash {
     data_home: PathBuf,
+    /// Whether the one at the top of a disk is none.
+    is_home_only: bool,
 }
 
 /// An item in the trash.
@@ -83,6 +85,17 @@ impl Trash {
     pub fn new(data_home: &Path) -> Self {
         Self {
             data_home: data_home.to_owned(),
+            is_home_only: false,
+        }
+    }
+
+    /// Without the trash at the top of the disk, as on one whose top folder is not the user's to write
+    /// to. Tests are on disks of every kind, `/tmp` among them, where everybody can make one.
+    #[must_use]
+    pub fn home_only(self) -> Self {
+        Self {
+            is_home_only: true,
+            ..self
         }
     }
 
@@ -523,6 +536,9 @@ impl SyncRoot {
             && can.is_with(self)?
         {
             return home;
+        }
+        if trash.is_home_only {
+            return Err(Error::Trash(TrashProblem::NoneHere));
         }
         self.can_at_top()
     }

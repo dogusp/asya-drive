@@ -10,7 +10,8 @@
 //!   deletion on the provider's side requires.
 //! - [`SyncRoot::hash_file`] and [`SyncRoot::open_file`] read a file and know whether it stayed the
 //!   same meanwhile. What they give, and what a download was when it was placed, is a [`Synced`]:
-//!   the only state of a file that belongs in the base.
+//!   the only state of a file that belongs in the base. [`SyncRoot::glance_at_file`] only reads one, for
+//!   telling the user something about it.
 //! - [`SyncRoot::create_temp`], [`SyncRoot::place`] and [`SyncRoot::replace`] write a download.
 //! - [`SyncRoot::create_folder`] and [`SyncRoot::rename`] never replace anything.
 //! - [`SyncRoot::trash_file`] and [`SyncRoot::trash_folder`] move to the system's trash. There is

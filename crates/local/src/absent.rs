@@ -74,9 +74,11 @@ pub struct Missing {
     pub path: RelPath,
     /// Its identity in the base.
     pub identity: Identity,
-    /// How many other paths of the base the scan told with this same identity: the file's other
-    /// hard links, still where they were. Nearly always 0. When the scan told the identity more
-    /// often than that, the item was moved, and is not absent.
+    /// How many of the base's *other* items have this same identity, wherever the base has them: the
+    /// file's other hard links, and what was renamed and is recorded under its new name. Nearly
+    /// always 0. It is counted right before the deletion, not when it was planned: until a rename is
+    /// recorded the scan tells the identity once more than the base explains, and the item is not
+    /// absent.
     pub links_left: usize,
 }
 
