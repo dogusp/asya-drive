@@ -25,6 +25,12 @@ rustix = { workspace = true, features = ["fs", "process", "system"] }
 
 [target.'cfg(windows)'.dependencies]
 asya-drive-portable.workspace = true
+# Microsoft's own projection of the Windows Runtime: toasts have no other interface.
+windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+] }
 # Microsoft's own declarations of Windows' calls.
 windows-sys = { version = "0.61.2", features = [
     "Wdk_System_SystemServices",
@@ -50,7 +56,16 @@ windows-sys = { version = "0.61.2", features = [
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2-core-foundation = { version = "0.3.2", features = ["CFError", "CFURL"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL"] }
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSError",
+    "NSSet",
+    "NSString",
+    "NSURL",
+] }
 objc2-io-kit = { version = "0.3.2", features = ["dispatch2", "pwr_mgt"] }
 objc2-service-management = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -58,6 +73,7 @@ objc2-service-management = { version = "0.3.2", default-features = false, featur
     "objc2",
     "objc2-foundation",
 ] }
+objc2-user-notifications = "0.3.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 asya-drive-test-bus.workspace = true

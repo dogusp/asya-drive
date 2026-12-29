@@ -3556,7 +3556,7 @@ nothing to do with what `crates/desktop` asks. `unsafe` stays inside those files
 | Network, metered or not | NetworkManager, portal | the connectivity hint | `nw_path_monitor` |
 | Sleep | logind | suspend and resume notification | `IORegisterForSystemPower` |
 | Tray | StatusNotifierItem | notification area | menu bar |
-| Notifications | portal | toasts | `UNUserNotificationCenter` |
+| Notifications | `org.freedesktop.Notifications`, portal | toasts | `UNUserNotificationCenter` |
 | Title bar (DESIGN §4.6) | our own | our own bar, Windows' three buttons | our own bar, the Mac's three buttons |
 | Folders of our own | XDG | `%LOCALAPPDATA%` | `~/Library` |
 
@@ -3637,6 +3637,15 @@ when it is turned off, so turning a setting off would stop the sync. The file on
 Both systems let the user switch it off in their own settings and keep the entry: that is read, never undone, and
 turning it on here then says that the system does not allow it (Windows does not describe where the Task Manager keeps
 this; what is read there is only believed when it says "off"). An entry for a program that has moved gets its new place.
+
+**Notifications** (`crates/desktop`, 2026-12-30): toasts on Windows, `UNUserNotificationCenter` on a Mac. What both have
+in common is in one place (`board.rs`): the order, what replaces what, at most 64, and that only one that is still on
+the screen, and only a button it has, is answered. Of an error only the number is kept, as its text could hold what
+was to be shown. Those that an earlier daemon left are removed at the start, as nobody hears their answers. Windows
+shows toasts only for a program whose name and icon are in the registry under its id, which the installer writes
+(W5); macOS only for a program in a bundle, and it asks the user once, with the first notification. **To be tried**
+with the packages: that a click in Windows' notification centre reaches the daemon after the banner is gone, and that
+macOS tells a daemon without a window of a click.
 
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the

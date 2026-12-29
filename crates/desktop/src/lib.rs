@@ -21,6 +21,8 @@
 
 pub mod autostart;
 mod availability;
+#[cfg(any(test, not(target_os = "linux")))]
+mod board;
 pub mod browser;
 #[cfg(target_os = "linux")]
 mod bus;
@@ -30,7 +32,6 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod network;
-#[cfg(target_os = "linux")]
 pub mod notifications;
 #[cfg(target_os = "linux")]
 mod portal;
