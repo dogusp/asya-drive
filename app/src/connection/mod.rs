@@ -651,6 +651,7 @@ fn owner_failure(error: &OwnerError) -> ReadFailure {
         OwnerError::SystemdTooOld => Distrust::OldSystemd,
         OwnerError::ManagerNotVouched => Distrust::ManagerNotVouched,
         OwnerError::NoProcessFd => Distrust::NoProcessFd,
+        OwnerError::OutOfSight => Distrust::OutOfSight,
         OwnerError::TimedOut => Distrust::TimedOut,
         OwnerError::SystemBus(source) => Distrust::system_bus(&detail(source)),
         OwnerError::OtherBus => Distrust::OtherBus,
@@ -907,6 +908,12 @@ mod tests {
                 B,
                 "Your session's message bus can't name the program safely (that needs dbus \
                  1.15.8 or dbus-broker 34, and Linux 6.5), so Asya Drive can't check it."
+                    .to_owned(),
+            ),
+            (
+                OwnerError::OutOfSight,
+                B,
+                "It runs in another sandbox than this window, so Asya Drive can't check it."
                     .to_owned(),
             ),
             (

@@ -1048,6 +1048,7 @@ These rules apply to every "What the daemon provides" table below. Names there a
   | `SystemdTooOld` | B | Your systemd is older than version 253, so Asya Drive can't check it. |
   | `ManagerNotVouched` | B | The program answering as your session's systemd isn't the one your system started, so Asya Drive can't trust its answers. |
   | `NoProcessFd` | B | Your session's message bus can't name the program safely (that needs dbus 1.15.8 or dbus-broker 34, and Linux 6.5), so Asya Drive can't check it. |
+  | `OutOfSight` | B | It runs in another sandbox than this window, so Asya Drive can't check it. |
   | `TimedOut` | B | The check didn't finish in time: systemd or the message bus didn't answer. |
   | `SystemBus(error)` | B | Asya Drive couldn't ask the system's message bus: {error} |
   | `Bus(error)`, `Systemd(error)` | B | Asya Drive couldn't check it: {error} |

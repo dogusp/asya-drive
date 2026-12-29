@@ -206,6 +206,10 @@ pub enum OwnerError {
     /// name another process by the time systemd reads it, so it is not used.
     #[error("the session bus gives no pidfd for the owner of the daemon's name")]
     NoProcessFd,
+    /// The owner runs where this program cannot see it: one of the two is in a sandbox of its own, as in
+    /// a Flatpak, where the handshake has to take this check's place (ARCHITECTURE §4).
+    #[error("the owner of the daemon's name runs in another sandbox than this program")]
+    OutOfSight,
     /// No systemd user manager answers on the session bus.
     #[error("no systemd user manager on the session bus")]
     NoSystemd,
@@ -489,7 +493,12 @@ impl Systemd {
             Err(OwnerError::OtherUser { .. }) => return Err(OwnerError::ManagerNotVouched),
             Err(error) => return Err(error),
         };
-        let pid = pidfd_pid(&pidfd).await?.ok_or(OwnerError::NoSystemd)?;
+        let pid = match pidfd_pid(&pidfd).await {
+            Ok(Some(pid)) => pid,
+            // Not one this program could ask about anything.
+            Ok(None) | Err(OwnerError::OutOfSight) => return Err(OwnerError::NoSystemd),
+            Err(error) => return Err(error),
+        };
 
         let system = self.system.connect().await?;
         let system_bus = bus_proxy(&system).await.map_err(OwnerError::SystemBus)?;
@@ -585,7 +594,8 @@ fn owner_process(
 }
 
 /// The process id `pidfd` pins, in our pid namespace, from `/proc/self/fdinfo` (read on a
-/// blocking thread); `None` when the process is gone.
+/// blocking thread); `None` when the process is gone, [`OwnerError::OutOfSight`] when it is not in that
+/// namespace.
 async fn pidfd_pid(pidfd: &zbus::OwnedFd) -> Result<Option<u32>, OwnerError> {
     let fd = pidfd
         .as_fd()
@@ -602,15 +612,17 @@ async fn pidfd_pid(pidfd: &zbus::OwnedFd) -> Result<Option<u32>, OwnerError> {
 }
 
 /// The `Pid:` of a pidfd's fdinfo: `Some` for a live process, `None` for one that is gone
-/// (`-1`).
+/// (`-1`), [`OwnerError::OutOfSight`] for one in another pid namespace (`0`).
 fn parse_fdinfo_pid(text: &str) -> Result<Option<u32>, OwnerError> {
     let value = text
         .lines()
         .find_map(|line| line.strip_prefix("Pid:"))
         .ok_or_else(|| OwnerError::Internal("the bus's ProcessFD is not a pidfd".to_owned()))?
         .trim();
-    if value == "-1" || value == "0" {
-        return Ok(None);
+    match value {
+        "-1" => return Ok(None),
+        "0" => return Err(OwnerError::OutOfSight),
+        _ => {}
     }
     value
         .parse::<u32>()
@@ -807,7 +819,10 @@ mod tests {
         assert_eq!(parse_fdinfo_pid(live).unwrap(), Some(4242));
         // The process is gone (Linux writes -1; 0 when it is in no namespace of ours).
         assert_eq!(parse_fdinfo_pid("Pid:\t-1\nNSpid:\t-1\n").unwrap(), None);
-        assert_eq!(parse_fdinfo_pid("Pid:\t0\n").unwrap(), None);
+        assert!(matches!(
+            parse_fdinfo_pid("Pid:\t0\n"),
+            Err(OwnerError::OutOfSight)
+        ));
         // Not a pidfd, or a value of the wrong shape: the check could not be made.
         for text in ["pos:\t0\nflags:\t02\n", "Pid:\tx\n", "Pid:\t-2\n", ""] {
             assert!(

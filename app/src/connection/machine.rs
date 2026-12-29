@@ -215,6 +215,9 @@ pub enum Distrust {
          dbus-broker 34, and Linux 6.5), so Asya Drive can't check it."
     )]
     NoProcessFd,
+    /// The owner runs in another sandbox than the window.
+    #[error("It runs in another sandbox than this window, so Asya Drive can't check it.")]
+    OutOfSight,
     /// The check did not finish within its bound.
     #[error("The check didn't finish in time: systemd or the message bus didn't answer.")]
     TimedOut,
@@ -297,6 +300,7 @@ impl Distrust {
             | Self::OldSystemd
             | Self::ManagerNotVouched
             | Self::NoProcessFd
+            | Self::OutOfSight
             | Self::TimedOut
             | Self::SystemBus(_)
             | Self::OtherBus
@@ -1372,6 +1376,7 @@ mod tests {
             Just(Distrust::OldSystemd),
             Just(Distrust::ManagerNotVouched),
             Just(Distrust::NoProcessFd),
+            Just(Distrust::OutOfSight),
             Just(Distrust::TimedOut),
             Just(Distrust::OtherBus),
             ".*".prop_map(|path| Distrust::untrusted_file(&path)),
