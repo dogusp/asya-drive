@@ -44,12 +44,20 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Apple's declarations, generated from the headers: whether a folder is an app, and the computer's sleep.
+# Apple's declarations, generated from the headers: whether a folder is an app, the computer's sleep, and whether
+# the user lets us start at login.
 # The network's (`src/macos/network.rs`) are our own: no crate has them yet.
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2-core-foundation = { version = "0.3.2", features = ["CFError", "CFURL"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSURL"] }
 objc2-io-kit = { version = "0.3.2", features = ["dispatch2", "pwr_mgt"] }
+objc2-service-management = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "SMAppService",
+    "objc2",
+    "objc2-foundation",
+] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 asya-drive-test-bus.workspace = true

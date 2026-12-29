@@ -1,5 +1,6 @@
 //! macOS: `open`, which hands everything to the user's programs and to the Finder.
 
+pub(crate) mod autostart;
 pub(crate) mod browser;
 pub(crate) mod files;
 pub(crate) mod network;

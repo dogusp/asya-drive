@@ -3552,7 +3552,7 @@ nothing to do with what `crates/desktop` asks. `unsafe` stays inside those files
 | Refresh tokens | Secret Service | Credential Manager | login keychain |
 | Watching | inotify | `ReadDirectoryChangesW` | FSEvents |
 | Trash | freedesktop trash | Recycle Bin (`IFileOperation`) | Trash (`trashItemAtURL`) |
-| Start at login | systemd user unit, portal | the user's `Run` key | `SMAppService` |
+| Start at login | systemd user unit, portal | the user's `Run` key | a file in `~/Library/LaunchAgents` |
 | Network, metered or not | NetworkManager, portal | the connectivity hint | `nw_path_monitor` |
 | Sleep | logind | suspend and resume notification | `IORegisterForSystemPower` |
 | Tray | StatusNotifierItem | notification area | menu bar |
@@ -3630,6 +3630,13 @@ from Windows 10, version 2004, which is therefore the oldest Windows that Asya D
 network, a hotspot, and one in Low Data Mode count as metered; a login page is not told apart there. Before it sleeps
 Windows waits about two seconds and a Mac up to thirty; we take two and four at most, only while transfers run, and
 the engines get three quarters of that. Nothing ever keeps the computer awake.
+
+**Starting at login** (`crates/desktop`, 2026-12-30): an entry in the user's `Run` key on Windows, a launch agent's file
+on a Mac. The plan was `SMAppService`; it starts a second daemon the moment it is turned on and ends the running one
+when it is turned off, so turning a setting off would stop the sync. The file only says what happens at the next login.
+Both systems let the user switch it off in their own settings and keep the entry: that is read, never undone, and
+turning it on here then says that the system does not allow it (Windows does not describe where the Task Manager keeps
+this; what is read there is only believed when it says "off"). An entry for a program that has moved gets its new place.
 
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the

@@ -1,5 +1,6 @@
 //! Linux: the portals and the services of the freedesktop.org specifications.
 
+pub(crate) mod autostart;
 pub(crate) mod browser;
 pub(crate) mod files;
 pub(crate) mod network;

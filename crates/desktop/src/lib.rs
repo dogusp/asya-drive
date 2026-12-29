@@ -19,7 +19,6 @@
 //! services that run in the background need a Tokio runtime, never wait on the bus for longer than
 //! their call timeout, and stop when their handle is dropped.
 
-#[cfg(target_os = "linux")]
 pub mod autostart;
 mod availability;
 pub mod browser;
