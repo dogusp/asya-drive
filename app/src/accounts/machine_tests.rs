@@ -4910,6 +4910,23 @@ fn a_notification_signs_in_only_what_is_still_signed_out() {
     assert_eq!(daemon.dialog().kind, DialogKind::None);
 }
 
+/// The notification comes with the news, and can be clicked before the window has read them.
+#[test]
+fn a_notification_signs_in_what_was_signed_out_a_moment_ago() {
+    let mut daemon = two_with_folders(AccountState::UpToDate);
+    daemon.accounts[1].state = AccountState::SignedOut;
+    let reads = daemon.machine.handle(Input::AccountChanged(id(2)));
+    daemon.request(RequestedPage {
+        sign_in: Some(true),
+        ..wants(ReportedPage::Account, 2)
+    });
+    assert_eq!(daemon.dialog().kind, DialogKind::None);
+    daemon.take(reads);
+    assert_eq!(daemon.view().current, Some(1));
+    assert_eq!(daemon.dialog().kind, DialogKind::SignIn);
+    assert_eq!(daemon.last(), &Call::SignInAgain(id(2)));
+}
+
 #[test]
 fn a_requested_page_ends_nothing_that_is_under_way() {
     // After a dialog that works on something, it follows.

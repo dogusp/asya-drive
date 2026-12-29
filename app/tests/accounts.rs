@@ -585,7 +585,9 @@ async fn the_files_that_do_not_sync_are_read_page_by_page() {
     say(&daemon, "issues 1 refused fix 2000");
     let mut window = Window::open(&bus, &systemd, Limits::default(), None);
     window
-        .until("the banner", |view| view.banners.rows.len() == 1)
+        .until("the banner", |view| {
+            view.screen == Screen::Account && view.banners.rows.len() == 1
+        })
         .await;
     window.act(Action::ReviewFiles);
     let files = |view: &View| {
@@ -636,7 +638,9 @@ async fn documents_are_answered_for_and_seen_in_the_browser() {
     say(&daemon, "issues 1 link_deleted fix 700");
     let mut window = Window::open(&bus, &systemd, Limits::default(), None);
     window
-        .until("the banner", |view| view.banners.rows.len() == 1)
+        .until("the banner", |view| {
+            view.screen == Screen::Account && view.banners.rows.len() == 1
+        })
         .await;
     window.act(Action::ReviewFiles);
     let view = window
@@ -719,7 +723,9 @@ async fn conflicts_are_decided_and_taken_back() {
     say(&daemon, "conflicts 1 700");
     let mut window = Window::open(&bus, &systemd, Limits::default(), None);
     window
-        .until("the banner", |view| view.banners.rows.len() == 1)
+        .until("the banner", |view| {
+            view.screen == Screen::Account && view.banners.rows.len() == 1
+        })
         .await;
     window.act(Action::ReviewConflicts);
     let view = window

@@ -508,6 +508,19 @@ impl Machine {
             return;
         }
         let page = &requested.page;
+        let reads_state = page.account.as_ref().is_some_and(|id| {
+            [
+                Call::Accounts,
+                Call::Status(id.clone()),
+                Call::Problem(id.clone()),
+            ]
+            .iter()
+            .any(|call| self.reads.contains_key(call))
+        });
+        if page.sign_in == Some(true) && reads_state {
+            // The sign-in ended a moment ago: whether there is one to offer is known in the next.
+            return;
+        }
         if page.sign_in == Some(true)
             && matches!(&self.dialog, Some(Dialog::SignIn { account })
                 if page.account.as_ref() == Some(account))
