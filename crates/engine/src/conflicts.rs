@@ -500,10 +500,10 @@ impl<D: Drive> Worker<D> {
         let (Item::File(previous), Ok(item)) = (previous, ItemId::new(item)) else {
             return Ok(());
         };
-        let original = match root.look(path) {
-            Ok(Some(Item::File(original))) => original.identity,
+        let original = match (root.look(path), new) {
+            (Ok(Some(Item::File(original))), _) => original.identity,
             // The scan finds it where it is now. When it is gone there is no pair, and this one is ended.
-            Ok(None) if let Some(new) = new => new,
+            (Ok(None), Some(new)) => new,
             _ => return Ok(()),
         };
         let listed = self.database.store().tree(self.key.0).item(&item)?;
