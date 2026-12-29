@@ -818,18 +818,18 @@ mod tests {
             ConnectFailed(io::Error::from_raw_os_error(2)),
         );
         let error = zbus::Error::InputOutput(std::sync::Arc::new(io));
+        // The system's own words.
+        let missing = io::Error::from_raw_os_error(2).to_string();
         assert_eq!(
             chain(&error),
-            "I/O error: failed to connect to `unix:path=/run/none`: No such file or directory \
-             (os error 2)"
+            format!("I/O error: failed to connect to `unix:path=/run/none`: {missing}")
         );
         let plain = zbus::Error::InputOutput(std::sync::Arc::new(io::Error::from_raw_os_error(2)));
-        assert_eq!(
-            chain(&plain),
-            "I/O error: No such file or directory (os error 2)"
-        );
+        assert_eq!(chain(&plain), format!("I/O error: {missing}"));
     }
 
+    /// On Windows `zbus` connects to no such address at all.
+    #[cfg(unix)]
     #[tokio::test]
     async fn chain_shows_a_real_zbus_connect_failure_once() {
         let empty =

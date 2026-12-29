@@ -18,8 +18,12 @@ use std::{
     ptr,
 };
 
+use windows_sys::Wdk::{
+    Storage::FileSystem::{FileFsDeviceInformation, NtQueryVolumeInformationFile},
+    System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE},
+};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GENERIC_READ, HANDLE, LocalFree},
+    Foundation::{CloseHandle, GENERIC_READ, HANDLE, LocalFree},
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
         Authorization::{
@@ -32,11 +36,13 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_INFO, FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
-        FileRemoteProtocolInfo, GetFileInformationByHandleEx, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        WRITE_DAC,
+        FILE_ID_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
     },
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
+    System::{
+        IO::IO_STATUS_BLOCK,
+        Threading::{GetCurrentProcess, OpenProcessToken},
+    },
 };
 
 /// `winnt.h`: an entry of an access list that allows something, and one that forbids something.
@@ -83,18 +89,20 @@ pub fn file_id(file: &File) -> io::Result<FileId> {
 /// Whether the file is on another machine, or cannot be told from one that is.
 #[must_use]
 pub fn is_remote(file: &File) -> bool {
-    let mut info = FILE_REMOTE_PROTOCOL_INFO::default();
-    // SAFETY: as in `file_id`.
-    let done = unsafe {
-        GetFileInformationByHandleEx(
+    let mut answer = IO_STATUS_BLOCK::default();
+    let mut device = FILE_FS_DEVICE_INFORMATION::default();
+    // SAFETY: the handle is open while `file` is borrowed, both take what the call gives, and the size is
+    // that of `device`.
+    let status = unsafe {
+        NtQueryVolumeInformationFile(
             file.as_raw_handle(),
-            FileRemoteProtocolInfo,
-            ptr::from_mut(&mut info).cast(),
-            size::<FILE_REMOTE_PROTOCOL_INFO>(),
+            &raw mut answer,
+            ptr::from_mut(&mut device).cast(),
+            size::<FILE_FS_DEVICE_INFORMATION>(),
+            FileFsDeviceInformation,
         )
     };
-    // A file of this machine has no such protocol, and Windows says that in this way.
-    !(done == 0 && last_error_is(ERROR_INVALID_PARAMETER))
+    status != 0 || device.Characteristics & FILE_REMOTE_DEVICE != 0
 }
 
 /// Renames without ever replacing: `false` when something has the name `to`. It returns when the disk
@@ -143,6 +151,13 @@ pub fn open_private_folder(path: &Path) -> io::Result<Option<File>> {
     Ok(Some(folder))
 }
 
+pub(crate) fn open_folder(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
 /// Whether this is a link, a junction, a mount point or a file that a cloud's program keeps away:
 /// anything that is not simply there.
 #[must_use]
@@ -175,10 +190,6 @@ fn check_code(code: u32) -> io::Result<()> {
         Ok(code) => Err(io::Error::from_raw_os_error(code)),
         Err(_) => Err(io::ErrorKind::Other.into()),
     }
-}
-
-fn last_error_is(code: u32) -> bool {
-    io::Error::last_os_error().raw_os_error() == i32::try_from(code).ok()
 }
 
 fn size<T>() -> u32 {
