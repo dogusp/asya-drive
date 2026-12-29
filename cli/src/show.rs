@@ -1,4 +1,4 @@
-//! What is printed. Names, addresses and messages come from Microsoft and from other users of a
+//! What is printed. Names, addresses and messages come from the provider and from other users of a
 //! shared drive: in text they are escaped as in the log ([`asya_drive_log::escape`]), and in JSON
 //! every character a terminal may act on or hide is written as `\uXXXX`, which reads back as the
 //! same name.
@@ -11,6 +11,8 @@ use asya_drive_ipc::types::{
 };
 use asya_drive_log::{escape, must_escape};
 use serde_json::Value;
+
+use crate::service::Service;
 
 /// `value` as JSON text, safe to print.
 pub(crate) fn json(value: &Value) -> String {
@@ -95,8 +97,8 @@ pub(crate) fn path(names: &[String]) -> String {
 }
 
 /// An account's state in a few words.
-pub(crate) fn state(state: AccountState, reason: Option<StatusReason>) -> &'static str {
-    match state {
+pub(crate) fn state(state: AccountState, reason: Option<StatusReason>, service: Service) -> String {
+    service.say(match state {
         AccountState::SetupNotFinished => "setup not finished",
         AccountState::SignedOut => match reason {
             Some(StatusReason::AdminConsentRequired) => {
@@ -105,14 +107,29 @@ pub(crate) fn state(state: AccountState, reason: Option<StatusReason>) -> &'stat
             Some(StatusReason::BlockedByPolicy) => {
                 "signed out: the organisation's policy blocks the sign-in"
             }
+            Some(StatusReason::ClientRefused) => "signed out: <company> refuses your client",
+            Some(StatusReason::Expired) => "signed out: the sign-in was for a limited time",
             _ => "signed out",
         },
         AccountState::KeyringLocked => "waiting for the keyring",
         AccountState::SecretStoreMissing => "no password store",
         AccountState::NoDefaultKeyring => "no default keyring",
-        AccountState::DriveReplaced => "the OneDrive was replaced",
+        AccountState::DriveReplaced => "<your drive> was replaced",
+        AccountState::SafetyStop => "stopped: many files would be deleted",
+        AccountState::DatabaseNewer => "needs a newer Asya Drive",
+        AccountState::Database => "its record on this computer can't be used",
+        AccountState::SetupAgain => "the folder has to be set up again",
+        AccountState::FolderProblem => "the folder can't be used",
+        AccountState::DiskFull => "not enough disk space",
+        AccountState::Waiting => "waiting for <company>",
+        AccountState::Paused => "paused",
+        AccountState::Offline => "offline",
+        AccountState::GettingReady => "getting ready",
+        AccountState::Metered => "waiting for an unmetered network",
+        AccountState::Syncing => "syncing",
+        AccountState::UpToDate => "up to date",
         AccountState::Unknown => "unknown state",
-    }
+    })
 }
 
 /// An account's lines in the list.
@@ -121,23 +138,23 @@ pub(crate) fn account_lines(account: &AccountSummary, reason: Option<StatusReaso
         "{}\n  {}, {}\n  id {}\n",
         escape(&account.name),
         escape(&account.email),
-        state(account.state, reason),
+        state(account.state, reason, Service::of(&account.provider)),
         escape(&account.id),
     )
 }
 
 /// Why the drive cannot be read now, as a sentence.
-pub(crate) fn problem(problem: TreeProblem) -> &'static str {
-    match problem {
-        TreeProblem::Offline => "Microsoft can't be reached.",
-        TreeProblem::Throttled => "Microsoft asked Asya Drive to wait before it asks again.",
-        TreeProblem::Provider => "Microsoft answered with an error.",
-        TreeProblem::DriveNotFound => "Microsoft says this OneDrive isn't there.",
+pub(crate) fn problem(problem: TreeProblem, service: Service) -> String {
+    service.say(match problem {
+        TreeProblem::Offline => "<Company> can't be reached.",
+        TreeProblem::Throttled => "<Company> asked Asya Drive to wait before it asks again.",
+        TreeProblem::Provider => "<Company> answered with an error.",
+        TreeProblem::DriveNotFound => "<Company> says this drive isn't there.",
         TreeProblem::ChangesUnreadable => {
-            "Microsoft's list of changes couldn't be followed several times in a row."
+            "<Company>'s list of changes couldn't be followed several times in a row."
         }
         TreeProblem::ListedTooOften => {
-            "Microsoft's list of changes keeps asking for the whole drive to be read again."
+            "<Company>'s list of changes keeps asking for the whole drive to be read again."
         }
         TreeProblem::Database => {
             "Asya Drive's record of this drive on this computer can't be used; the log of \
@@ -147,12 +164,20 @@ pub(crate) fn problem(problem: TreeProblem) -> &'static str {
             "A newer Asya Drive wrote its record of this drive on this computer; install that \
              version again."
         }
+        TreeProblem::ApiNotEnabled => {
+            "The Google Drive API is off in your project at Google. Switch it on there, and Asya \
+             Drive goes on by itself."
+        }
+        TreeProblem::ProviderNotOffered => {
+            "This version of Asya Drive doesn't work with <drive>. The account and its sign-in are kept \
+             as they are, for a version that does."
+        }
         TreeProblem::NeedsSignIn => "The account is signed out.",
         TreeProblem::KeyringLocked => "The keyring is locked.",
         TreeProblem::NoSecretStore => "No password store can be used.",
         TreeProblem::NoDefaultKeyring => "The password store has no default keyring.",
         TreeProblem::Unknown => "The drive can't be read, for a reason this version doesn't know.",
-    }
+    })
 }
 
 /// What happened to the record of the drive.
@@ -176,7 +201,7 @@ fn notice(notice: TreeNotice) -> &'static str {
 
 /// How far what is shown can be trusted: the lines for standard error, none when all is well.
 /// `now` is in seconds since 1970.
-pub(crate) fn notes(status: &FolderTreeStatus, now: i64) -> Vec<String> {
+pub(crate) fn notes(status: &FolderTreeStatus, service: Service, now: i64) -> Vec<String> {
     let mut notes = Vec::new();
     if !status.complete {
         notes.push(
@@ -187,7 +212,7 @@ pub(crate) fn notes(status: &FolderTreeStatus, now: i64) -> Vec<String> {
         notes.push("Changes are still being read: this may be out of date.".to_owned());
     }
     if let Some(why) = status.problem {
-        let mut note = problem(why).to_owned();
+        let mut note = problem(why, service);
         if let Some(at) = status.retry_at {
             // Writing to a string cannot fail.
             let _ = write!(note, " Asya Drive tries again {}.", wait(at, now));
@@ -200,7 +225,8 @@ pub(crate) fn notes(status: &FolderTreeStatus, now: i64) -> Vec<String> {
     notes
 }
 
-fn wait(at: i64, now: i64) -> String {
+/// When something at `at` is, seen from `now`, both in seconds since 1970.
+pub(crate) fn wait(at: i64, now: i64) -> String {
     let minutes = at.saturating_sub(now).max(0).saturating_add(59) / 60;
     match minutes {
         0 | 1 => "in a minute".to_owned(),
@@ -255,16 +281,28 @@ mod tests {
             up_to_date: true,
             ..FolderTreeStatus::default()
         };
-        assert_eq!(notes(&status, 0), Vec::<String>::new());
+        let onedrive = Service::of("onedrive");
+        assert_eq!(notes(&status, onedrive, 0), Vec::<String>::new());
         status.problem = Some(TreeProblem::Offline);
         status.retry_at = Some(300);
         assert_eq!(
-            notes(&status, 0),
+            notes(&status, onedrive, 0),
             ["Microsoft can't be reached. Asya Drive tries again in 5 minutes."]
+        );
+        let google = notes(&status, Service::of("google"), 0);
+        assert!(google[0].starts_with("Google can't"), "{google:?}");
+        status.problem = Some(TreeProblem::ProviderNotOffered);
+        status.retry_at = None;
+        assert_eq!(
+            notes(&status, Service::of("google"), 0),
+            [
+                "This version of Asya Drive doesn't work with Google Drive. The account and its sign-in \
+                 are kept as they are, for a version that does."
+            ]
         );
         status.complete = false;
         status.notice = Some(TreeNotice::Lost);
-        assert_eq!(notes(&status, 0).len(), 3);
+        assert_eq!(notes(&status, onedrive, 0).len(), 3);
         assert_eq!(wait(-5, 0), "in a minute");
         assert_eq!(wait(6 * 3600, 0), "in 6 hours");
         assert_eq!(wait(i64::MAX, i64::MIN), wait(i64::MAX, 0));

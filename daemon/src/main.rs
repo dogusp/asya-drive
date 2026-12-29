@@ -38,7 +38,11 @@ fn main() -> ExitCode {
         }
     }
 
-    if let Err(problem) = asya_drive_log::init(asya_drive_log::Options::default()) {
+    let logging = asya_drive_log::Options {
+        keep: true,
+        ..asya_drive_log::Options::default()
+    };
+    if let Err(problem) = asya_drive_log::init(logging) {
         // Only possible if something set a logger before `main`; the daemon runs on without
         // its own, and says so where it still can.
         let _ = writeln!(io::stderr().lock(), "asya-drived: {problem}");
@@ -67,7 +71,7 @@ fn main() -> ExitCode {
     let ended = runtime.block_on(service::run());
     end(runtime);
     match ended {
-        Ok(Stop::Terminate | Stop::Interrupt | Stop::BusClosed) => {
+        Ok(Stop::Terminate | Stop::Interrupt | Stop::BusClosed | Stop::Quit) => {
             info!("stopped");
             Status::Success.into()
         }

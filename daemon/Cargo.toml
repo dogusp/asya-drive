@@ -22,6 +22,8 @@ path = "src/main.rs"
 asya-drive-core.workspace = true
 asya-drive-desktop.workspace = true
 asya-drive-ipc.workspace = true
+# The user's own places, which are never synced, and what a Flatpak may reach.
+asya-drive-local = { path = "../crates/local" }
 asya-drive-log.workspace = true
 asya-drive-onedrive.workspace = true
 asya-drive-secrets.workspace = true

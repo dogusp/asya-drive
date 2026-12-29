@@ -9,11 +9,13 @@
 
 use std::time::{Duration, Instant};
 
+use asya_drive_desktop::{Surroundings, tray::TrayBus};
 use asya_drive_ipc::{BUS_NAME, DaemonProxy, Error as IpcError};
 use asya_drive_test_bus::{SilentListener, TestBus, wait_for_owner, wait_until_unowned};
 use asya_drived::{
     exit::Status,
-    service::{Limits, RunError, Setup, Stop, run_on},
+    machine::Here,
+    service::{DesktopSetup, Limits, RunError, Setup, Stop, run_on},
 };
 use tokio::sync::oneshot;
 use zbus::connection::Builder;
@@ -28,9 +30,11 @@ fn setup(limits: Limits) -> (Setup, tempfile::TempDir) {
     let setup = Setup {
         limits,
         state_folder: state.path().join("asya-drive"),
+        here: Here::with_home(&state.path().join("home")),
         callers: asya_drive_ipc::CallerPolicy::trusting([std::env::current_exe().unwrap()]),
         microsoft: std::sync::Arc::new(asya_drive_core::MicrosoftOnline),
         timing: asya_drive_core::Timing::default(),
+        desktop: None,
     };
     (setup, state)
 }
@@ -73,6 +77,51 @@ async fn it_serves_until_stopped_and_then_frees_the_name() {
         .unwrap()
         .unwrap();
     assert_eq!(reason.unwrap(), Stop::Terminate);
+    wait_until_unowned(&client, BUS_NAME, TIMEOUT)
+        .await
+        .unwrap();
+}
+
+/// Quitting is an end like any other: the window hears of it, the name is given up, and the daemon says
+/// that it was asked to. Without a system bus it runs all the same.
+#[tokio::test]
+async fn it_stops_when_it_is_asked_to_quit() {
+    use futures_util::StreamExt as _;
+
+    let bus = TestBus::builder().start_or_fail();
+    let (mut config, state) = setup(Limits::default());
+    config.desktop = Some(DesktopSetup {
+        system: Some(Builder::address("unix:path=/nonexistent/system_bus")),
+        tray: TrayBus::Address(bus.address().to_owned()),
+        // Nothing opens it here.
+        window: state.path().join("asya-drive"),
+        surroundings: Surroundings::Native,
+    });
+    let service = tokio::spawn(run_on(
+        Builder::address(bus.address()),
+        std::future::pending(),
+        config,
+    ));
+    let client = bus.connect().await.unwrap();
+    wait_for_owner(&client, BUS_NAME, TIMEOUT).await.unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "tests the daemon's own interface, on a private bus"
+    )]
+    let daemon = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
+    let settings = daemon.settings().await.unwrap();
+    assert_eq!(settings.metered, None);
+    let mut quitting = daemon.receive_quitting().await.unwrap();
+    daemon.quit().await.unwrap();
+    tokio::time::timeout(TIMEOUT, quitting.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let reason = tokio::time::timeout(TIMEOUT, service)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reason.unwrap(), Stop::Quit);
     wait_until_unowned(&client, BUS_NAME, TIMEOUT)
         .await
         .unwrap();

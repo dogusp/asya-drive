@@ -7,6 +7,7 @@
 //! - [`cli`]: the command line.
 //! - [`exit`]: the exit statuses, which the systemd unit and scripts rely on.
 //! - [`hardening`]: process protections taken at start (ARCHITECTURE §12).
+//! - [`machine`]: this computer, for the sync folders: the folders that are never synced, its name.
 //! - [`service`]: serving the interface until a signal or the end of the session.
 //!
 //! Logging is `asya-drive-log`'s, shared with the window and the command-line tool.
@@ -14,6 +15,7 @@
 pub mod cli;
 pub mod exit;
 pub mod hardening;
+pub mod machine;
 pub mod service;
 
 /// The daemon's version, as in its `Cargo.toml`; the `Version` property reports it.

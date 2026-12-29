@@ -1,0 +1,1247 @@
+//! What is said about syncing, in DESIGN's words (§5.6, §7.4, §10.5), shortened where a terminal has
+//! no button to name. Nothing here is escaped but what comes from outside, which always is.
+
+use asya_drive_ipc::types::{
+    AccountState, AccountStatus, FolderCheck, FolderCheckResult, FolderProblem, FolderRefusal,
+    IssueGroup, IssueItem, IssueReason, IssueSection, LeavingWait, Phase, Space, SyncProgress,
+    SyncRootStatus, TrashProblem, TreeNotice, TreeProblem,
+};
+use asya_drive_log::escape;
+
+use crate::{
+    reasons,
+    service::{Service, capitalised},
+    show::{problem, size, state, wait},
+};
+
+/// What syncing both ways means, for [`Service::say`]: said before every question that agrees to it.
+pub(crate) const BOTH_WAYS: &str = "Changes go both ways: what you add, change or delete in this \
+     folder is changed on <your drive> too, and the other way round. Deleted files go to the trash \
+     here and to <bin>.";
+
+/// Said of an account whose user has not agreed to that yet.
+pub(crate) const ONLY_DOWNLOADS: &str = "Asya Drive only downloads for this account: what you change in the \
+     folder stays on this computer.";
+
+/// What happens first when it begins to upload.
+pub(crate) const MERGE_FIRST: &str = "Both sides are merged first: files that differ are both kept, \
+     what is only in the folder is uploaded, and nothing is deleted.";
+
+/// `count` things, such as "1 file" and "3 files".
+pub(crate) fn counted(count: u64, thing: &str) -> String {
+    if count == 1 {
+        format!("1 {thing}")
+    } else {
+        format!("{count} {thing}s")
+    }
+}
+
+/// How long ago `at` was, seen from `now`, both in seconds since 1970.
+pub(crate) fn ago(at: i64, now: i64) -> String {
+    let minutes = now.saturating_sub(at).max(0) / 60;
+    let count = |number: i64, thing| {
+        let number = u64::try_from(number).unwrap_or_default();
+        format!("{} ago", counted(number, thing))
+    };
+    match minutes {
+        0 => "just now".to_owned(),
+        1..60 => count(minutes, "minute"),
+        60..1440 => count(minutes / 60, "hour"),
+        _ => count(minutes / 1440, "day"),
+    }
+}
+
+/// What is wrong with the sync folder.
+fn folder_problem(problem: FolderProblem, service: Service) -> String {
+    service.say(match problem {
+        FolderProblem::Missing => {
+            "The folder isn't there. If it's on a disk that isn't connected, connect it. Nothing \
+             was deleted on <drive>."
+        }
+        FolderProblem::DiskNotConnected => {
+            "The disk with the folder isn't connected. Syncing goes on by itself when it is."
+        }
+        FolderProblem::Replaced => {
+            "What is there isn't the folder Asya Drive synced. Nothing was changed in it or on \
+             <drive>."
+        }
+        FolderProblem::OtherTime => {
+            "The folder and Asya Drive's record of it are from different times, as after restoring \
+             a backup. Syncing stopped so that nothing is deleted by mistake."
+        }
+        FolderProblem::Emptied => {
+            "Everything in the folder is gone, so syncing stopped. Asya Drive deleted nothing on \
+             <drive>."
+        }
+        FolderProblem::Unmarked => {
+            "The file Asya Drive knows the folder by, .asya-drive-root, was deleted. Nothing was \
+             changed."
+        }
+        FolderProblem::OthersCanWrite => {
+            "Other users of this computer can write to the folder, and what they put there would \
+             be uploaded as yours. Let only you change it."
+        }
+        FolderProblem::Unreadable => {
+            "Asya Drive can't open the folder. Syncing waits, and nothing was deleted."
+        }
+        FolderProblem::ReadOnly => {
+            "The disk with the folder is read-only at the moment; Linux does that after a disk \
+             error, for example. Syncing waits."
+        }
+        FolderProblem::Unknown => {
+            "The folder can't be used, for a reason this version doesn't know."
+        }
+    })
+}
+
+/// What the user can do about it here; `None` when it has to be mended elsewhere.
+pub(crate) fn way_out(problem: FolderProblem) -> Option<&'static str> {
+    match problem {
+        FolderProblem::Missing => Some(
+            "If it was moved, `asya-drive-cli locate FOLDER` says where it is now. `asya-drive-cli \
+             locate --download-again` creates it again and downloads everything.",
+        ),
+        FolderProblem::DiskNotConnected => {
+            Some("If the folder was moved, `asya-drive-cli locate FOLDER` says where it is now.")
+        }
+        FolderProblem::Replaced | FolderProblem::OtherTime => Some(
+            "`asya-drive-cli locate FOLDER` says which folder to sync with; without FOLDER it asks \
+             about the one that is there.",
+        ),
+        FolderProblem::Emptied => {
+            Some("`asya-drive-cli locate --download-again` downloads everything again.")
+        }
+        FolderProblem::Unmarked => Some(
+            "If it is the folder you have been syncing, `asya-drive-cli locate --same-folder` goes \
+             on with it.",
+        ),
+        FolderProblem::OthersCanWrite
+        | FolderProblem::Unreadable
+        | FolderProblem::ReadOnly
+        | FolderProblem::Unknown => None,
+    }
+}
+
+/// Why the folder has to be set up again.
+fn again(notice: Option<TreeNotice>) -> &'static str {
+    match notice {
+        Some(TreeNotice::Replaced) => {
+            "Asya Drive's record of this account couldn't be read, so it was set aside and a new \
+             one was started."
+        }
+        Some(TreeNotice::Exchanged) => {
+            "Asya Drive's record of this account was replaced by another, such as an old copy from \
+             a backup."
+        }
+        _ => "Asya Drive's record of this account was gone, so a new one was started.",
+    }
+}
+
+/// What the account waits for or is doing, as sentences; empty when its state says it all.
+fn explanation(status: &AccountStatus, service: Service, now: i64) -> Vec<String> {
+    let mut lines = Vec::new();
+    match status.state {
+        AccountState::FolderProblem => {
+            let problem = status.folder_problem.unwrap_or(FolderProblem::Unknown);
+            lines.push(folder_problem(problem, service));
+            lines.extend(way_out(problem).map(str::to_owned));
+        }
+        AccountState::SetupAgain => lines.push(service.say(&format!(
+            "{} Your files here and on <drive> were not touched. Check the folder, and which \
+             folders you want, with `asya-drive-cli setup`, and syncing goes on.",
+            again(status.notice)
+        ))),
+        AccountState::SafetyStop => lines.push(
+            "Nothing syncs until you decide what happens to them: `asya-drive-cli review` shows them \
+             and the choices."
+                .to_owned(),
+        ),
+        AccountState::DriveReplaced => lines.push(
+            "Nothing syncs until you decide whether to use the new one: `asya-drive-cli \
+             use-new-drive` says what that means."
+                .to_owned(),
+        ),
+        AccountState::DiskFull => lines.push(
+            "Asya Drive leaves the last of the disk to other programs. Syncing goes on by itself \
+             when there is space."
+                .to_owned(),
+        ),
+        AccountState::GettingReady => lines.push(
+            service.say(match status.phase {
+                Some(Phase::Listing) => "Listing the files on <drive>.",
+                Some(Phase::Scanning) => "Looking through the folder on this computer.",
+                Some(Phase::Comparing) => "Comparing both sides.",
+                Some(Phase::Unknown) | None => "Preparing to sync.",
+            }),
+        ),
+        AccountState::SetupNotFinished => lines.push(
+            "Choose the folder to sync with: `asya-drive-cli setup` does it here.".to_owned(),
+        ),
+        AccountState::Metered => lines.push(
+            "Small changes still sync; large files wait. `asya-drive-cli sync-anyway` syncs them now."
+                .to_owned(),
+        ),
+        AccountState::Paused => {
+            lines.push("`asya-drive-cli resume` goes on syncing.".to_owned());
+        }
+        AccountState::SignedOut => {
+            lines.extend(reasons::signed_out(status, service));
+            // With a service this version doesn't work with, that wouldn't help; the problem says so.
+            if status.problem != Some(TreeProblem::ProviderNotOffered) {
+                lines.push("`asya-drive-cli sign-in` signs in again.".to_owned());
+            }
+        }
+        _ => {}
+    }
+    if let Some(at) = status.sign_in_ends
+        && status.state != AccountState::SignedOut
+    {
+        lines.push(reasons::will_end(status.expiry, at, now));
+    }
+    if let Some(why) = status.problem {
+        lines.push(problem(why, service));
+    }
+    if let Some(at) = status.retry_at {
+        lines.push(format!("Asya Drive tries again {}.", wait(at, now)));
+    }
+    lines
+}
+
+/// What is on its way, in one line; `None` when nothing is.
+fn progress(progress: &SyncProgress, service: Service) -> Option<String> {
+    let mut parts = Vec::new();
+    if progress.downloading > 0 {
+        parts.push(format!(
+            "downloading {}",
+            counted(progress.downloading, "file")
+        ));
+    }
+    if progress.uploading > 0 {
+        parts.push(format!("uploading {}", counted(progress.uploading, "file")));
+    }
+    if !parts.is_empty() {
+        parts.push(format!("{} left", size(progress.bytes_left)));
+    }
+    if progress.applying > 0 {
+        parts.push(format!("applying {}", counted(progress.applying, "change")));
+    }
+    if progress.confirming > 0 {
+        parts.push(service.say(&format!(
+            "asking <drive> about {}",
+            counted(progress.confirming, "file")
+        )));
+    }
+    if progress.metered_files > 0 {
+        parts.push(format!(
+            "{} over 10 MB {} for an unmetered network ({})",
+            counted(progress.metered_files, "file"),
+            if progress.metered_files == 1 {
+                "waits"
+            } else {
+                "wait"
+            },
+            size(progress.metered_bytes)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// What the disk or the trash of the folder needs, as sentences.
+fn disk(root: &SyncRootStatus) -> Vec<String> {
+    let mut lines = Vec::new();
+    if root.low_space
+        && let Some(free) = root.free_bytes
+    {
+        lines.push(format!("Only {} is free on the folder's disk.", size(free)));
+    }
+    if let Some(problem) = root.trash_problem {
+        let why = match problem {
+            TrashProblem::NoTrash => "the folder's disk has no trash Asya Drive can use.",
+            TrashProblem::OutOfReach => {
+                "files can't be moved to the trash from the folder's Btrfs subvolume."
+            }
+            TrashProblem::Failed => "the trash didn't take what was to be removed.",
+            TrashProblem::Unknown => "the trash can't be used.",
+        };
+        lines.push(match root.trash_waiting {
+            0 => capitalised(why),
+            1 => format!("1 change waits: {why}"),
+            waiting => format!("{} wait: {why}", counted(waiting, "change")),
+        });
+        if let Some(command) = &root.trash_command {
+            lines.push(format!("This command makes one: {}", escape(command)));
+        }
+    }
+    lines
+}
+
+/// Until when something waits while an answered safety stop is not done, as the end of a sentence.
+pub(crate) const AFTER_THE_ANSWER: &str = ", once your answer to the safety stop is carried out";
+
+/// The folders that were left out and are still here, and what they wait for.
+fn leaving(status: &AccountStatus, service: Service) -> Option<String> {
+    let count = status.folders_leaving.filter(|count| *count > 0)?;
+    let folders = counted(count, "folder");
+    let wait = match status.leaving_waits_for {
+        Some(LeavingWait::Offline) => ", once <drive> can be reached",
+        Some(LeavingWait::Paused) => ", once syncing is resumed",
+        Some(LeavingWait::Quota) => {
+            ", once <your drive> has room: new and changed files in them are uploaded first"
+        }
+        Some(LeavingWait::SignedOut) => ", once you have signed in again",
+        Some(LeavingWait::Trash) => ", once the trash takes them",
+        Some(LeavingWait::StopAnswer) => AFTER_THE_ANSWER,
+        Some(LeavingWait::Unknown) | None => "",
+    };
+    Some(format!(
+        "{folders} you left out will go to the trash here{}",
+        service.say(wait)
+    ))
+}
+
+/// What `status` says of an account.
+pub(crate) struct Shown<'a> {
+    pub(crate) name: &'a str,
+    /// What its provider's things are called.
+    pub(crate) service: Service,
+    pub(crate) status: &'a AccountStatus,
+    /// The sync folder's path.
+    pub(crate) path: Option<&'a str>,
+    pub(crate) root: Option<&'a SyncRootStatus>,
+    pub(crate) progress: Option<&'a SyncProgress>,
+}
+
+/// The lines of `status` for an account.
+pub(crate) fn status_text(shown: &Shown<'_>, now: i64) -> String {
+    let status = shown.status;
+    let mut lines = vec![format!(
+        "{}, {}",
+        escape(&status.email),
+        state(status.state, status.reason, shown.service)
+    )];
+    if let Some(path) = shown.path {
+        lines.push(format!("folder {}", escape(path)));
+    }
+    if let Some(at) = status.last_sync {
+        lines.push(format!("last in step {}", ago(at, now)));
+    }
+    let moving = shown
+        .progress
+        .and_then(|moving| progress(moving, shown.service));
+    // Nobody shall wait for files that do not move without a word on why.
+    if status.state == AccountState::Syncing && shown.progress.is_some() && moving.is_none() {
+        lines.push(
+            "nothing is moving now: changes wait for a program that still writes, or for news from \
+             the drive"
+                .to_owned(),
+        );
+    }
+    lines.extend(moving);
+    let fix = status.files_to_fix.unwrap_or_default();
+    let review = status.files_to_review.unwrap_or_default();
+    let waiting = status.files_waiting.unwrap_or_default();
+    if fix > 0 {
+        lines.push(format!(
+            "{} for you to fix; `asya-drive-cli issues` lists them",
+            counted(fix, "file")
+        ));
+    }
+    if review > 0 {
+        lines.push(format!(
+            "{} to review, with nothing left to sync; `asya-drive-cli issues` lists them",
+            counted(review, "file")
+        ));
+    }
+    if waiting > 0 {
+        lines.push(format!("{} tried again later", counted(waiting, "file")));
+    }
+    if let Some(count) = status.conflicts.filter(|count| *count > 0) {
+        lines.push(format!(
+            "{} changed in two places, with both versions here; `asya-drive-cli conflicts` lists them",
+            counted(count, "file")
+        ));
+    }
+    lines.extend(leaving(status, shown.service));
+    lines.extend(explanation(status, shown.service, now));
+    if shown.root.is_some_and(|root| !root.two_way) {
+        lines.push(format!(
+            "{ONLY_DOWNLOADS} `asya-drive-cli setup` changes that."
+        ));
+    }
+    lines.extend(shown.root.map(disk).unwrap_or_default());
+    let mut text = format!("{}\n", escape(shown.name));
+    for line in lines {
+        text.push_str("  ");
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
+/// What a checked folder is and what will be done with it, as sentences.
+pub(crate) fn found(check: &FolderCheck, service: Service) -> Vec<String> {
+    found_for(check, true, service)
+}
+
+/// That `count` folders of the drive, or `more`, are not in the folder that is set up again; `paths` are the
+/// first of them. Here nothing is left out that the command line does not name.
+pub(crate) fn not_there(count: u64, more: bool, paths: &[String], service: Service) -> String {
+    let least = if more { "At least " } else { "" };
+    let folders = counted(count, "folder");
+    let (are, they_are, them) = if count == 1 && !more {
+        ("isn't", "It is", "it")
+    } else {
+        ("aren't", "They are", "them")
+    };
+    let others = count.saturating_sub(u64::try_from(paths.len()).unwrap_or(u64::MAX));
+    let named = match (paths, others) {
+        ([], _) => String::new(),
+        (paths, 0) => format!(": {}", paths.join(", ")),
+        (paths, others) => format!(": {} and {others} more", paths.join(", ")),
+    };
+    let said = format!("{least}{folders} of <your drive> {are} in this folder");
+    service.say(&said)
+        + &named
+        + &format!(". {they_are} downloaded, unless you leave {them} out with --exclude.")
+}
+
+/// That none is named which is not in the folder, but not all could be compared.
+pub(crate) fn not_all_compared(service: Service) -> String {
+    service.say(
+        "Asya Drive couldn't compare all folders of <your drive> with this folder. Others that aren't in it \
+         are downloaded, unless you leave them out with --exclude.",
+    )
+}
+
+/// Why nobody can tell which folders were left out before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Untold {
+    /// The drive is still being listed.
+    Listing,
+    /// Perhaps only for the moment: the drive changed just then, or the disk was slow.
+    Perhaps,
+    /// For good: of this folder nothing is known.
+    Lasting,
+}
+
+/// That nobody can tell which folders were left out before.
+pub(crate) fn cannot_tell(why: Untold, service: Service) -> String {
+    service.say(match why {
+        Untold::Lasting => {
+            "Asya Drive can't tell which folders you had left out. All of <your drive> is downloaded, unless \
+             you leave folders out with --exclude."
+        }
+        Untold::Perhaps => {
+            "Asya Drive can't tell which folders you had left out. All of <your drive> is downloaded, unless \
+             you leave folders out with --exclude. Or try again in a moment."
+        }
+        Untold::Listing => {
+            "Asya Drive can't tell yet which folders you had left out: <your drive> is still being listed. \
+             All of it is downloaded, unless you leave folders out with --exclude. Or try again when \
+             `asya-drive-cli folders` shows it whole."
+        }
+    })
+}
+
+/// The same for an account whose changes are uploaded, or not.
+pub(crate) fn found_for(check: &FolderCheck, uploads: bool, service: Service) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(target) = &check.link_to {
+        let target = escape(target);
+        lines.push(format!(
+            "This is a link to {target}; Asya Drive will use {target}."
+        ));
+    }
+    match check.result {
+        FolderCheckResult::New => {
+            lines.push("Asya Drive will create this folder, readable only by you.".to_owned());
+        }
+        FolderCheckResult::Empty => lines.push("This folder is empty and ready.".to_owned()),
+        FolderCheckResult::Holds | FolderCheckResult::Same => {
+            let files = check.files.unwrap_or_default();
+            let held = if check.more == Some(true) {
+                format!("more than {}", counted(files, "file"))
+            } else if files == 0 {
+                "folders but no files".to_owned()
+            } else {
+                counted(files, "file")
+            };
+            let alone = if uploads {
+                "is uploaded"
+            } else {
+                "stays on this computer"
+            };
+            lines.push(service.say(&format!(
+                "This folder already holds {held}. What is in it will be merged with \
+                 <your drive>: files that exist in both places and differ are both kept, what is only \
+                 in the folder {alone}, and nothing is overwritten."
+            )));
+        }
+        FolderCheckResult::Refused => lines.push(refusal(check)),
+        FolderCheckResult::Failed => {
+            lines.push("Asya Drive couldn't look at this folder.".to_owned());
+            lines.extend(check.details.as_deref().map(escape));
+        }
+        FolderCheckResult::Unknown => {
+            lines.push("Asya Drive found something this version doesn't know.".to_owned());
+        }
+    }
+    if check.check_token.is_some()
+        && let Some(free) = check.free_bytes.map(size)
+    {
+        let needed = size(check.needed_bytes.unwrap_or_default());
+        lines.push(service.say(&match check.space {
+            Some(Space::Fits) => format!("Downloads at most {needed}; {free} free on this disk."),
+            Some(Space::Tight) => {
+                format!(
+                    "Downloads up to {needed}, which leaves little of the {free} free on this disk."
+                )
+            }
+            Some(Space::TooSmall) => {
+                format!("<Your drive> needs {needed} and only {free} is free on this disk.")
+            }
+            Some(Space::Unknown) | None => format!(
+                "Asya Drive is still listing <your drive>, so its size isn't known yet. {free} is \
+                 free on this disk."
+            ),
+        }));
+    }
+    lines
+}
+
+/// Why a folder can't be the sync folder, with the command that changes it when there is one.
+fn refusal(check: &FolderCheck) -> String {
+    let account = check
+        .account_name
+        .as_deref()
+        .map_or_else(|| "another account".to_owned(), escape);
+    let system = check
+        .file_system
+        .as_deref()
+        .map_or_else(|| "an unknown file system".to_owned(), escape);
+    let text = match check.reason.unwrap_or(FolderRefusal::Unknown) {
+        FolderRefusal::AlreadySynced => {
+            format!("This folder is already synced for {account}.")
+        }
+        FolderRefusal::InsideOther => {
+            format!("This folder is inside the folder of {account}.")
+        }
+        FolderRefusal::ContainsOther => {
+            format!("This folder contains the folder of {account}.")
+        }
+        FolderRefusal::RemoteFileSystem => {
+            format!(
+                "This folder is on a network or virtual drive ({system}). Asya Drive can't see \
+                 changes made to it from elsewhere, so it couldn't keep it safely in step."
+            )
+        }
+        FolderRefusal::UnsuitableFileSystem => {
+            format!(
+                "This disk uses {system}, where Asya Drive can't sync safely. Choose a folder on a \
+                 Linux disk (ext4, Btrfs or XFS)."
+            )
+        }
+        reason => unfit(reason).to_owned(),
+    };
+    match &check.command {
+        Some(command) => format!(
+            "{text} To use this place, run this command, then try again: {}",
+            escape(command)
+        ),
+        None => text,
+    }
+}
+
+/// Why a folder can't be the sync folder, for the reasons that name nothing else.
+fn unfit(reason: FolderRefusal) -> &'static str {
+    match reason {
+        FolderRefusal::NotFullPath => "Give a full path, such as ~/Cloud.",
+        FolderRefusal::UnusablePath => {
+            "Asya Drive can't use this path: its name isn't valid text, or it is too long."
+        }
+        FolderRefusal::OutsideSandbox => "Asya Drive can reach only your home folder.",
+        FolderRefusal::Home => {
+            "This is your home folder. Choose a folder inside it, such as ~/Cloud."
+        }
+        FolderRefusal::ContainsHome => "This folder contains your home folder.",
+        FolderRefusal::OwnData => "Asya Drive keeps its own data here.",
+        FolderRefusal::Keys => {
+            "This folder holds your private keys. They would be uploaded, and files from the cloud \
+             could replace them."
+        }
+        FolderRefusal::Trash => "This is a trash folder.",
+        FolderRefusal::Settings => {
+            "This folder holds settings and programs. Files from the cloud placed here could \
+             change what runs when you log in."
+        }
+        FolderRefusal::Programs => {
+            "This folder holds programs you can run by name. Files from the cloud placed here \
+             could run in their place."
+        }
+        FolderRefusal::Hidden => {
+            "This is a hidden folder, where settings and programs live. Files from the cloud \
+             placed here could change what runs on your computer."
+        }
+        FolderRefusal::Temporary => "This is a temporary folder that the system empties.",
+        FolderRefusal::AFile => "This is a file, not a folder.",
+        FolderRefusal::NotYours => "This folder belongs to another user.",
+        FolderRefusal::OthersAbove => {
+            "Other users can change a folder above this one, so they could swap it for another."
+        }
+        FolderRefusal::OthersCanWrite => {
+            "Other users of this computer can write to this folder, and what they put there would \
+             be uploaded as yours."
+        }
+        FolderRefusal::NotWritable => "You can't write to this folder.",
+        FolderRefusal::NoTrash => {
+            "Asya Drive removes and replaces files only through the trash, and this disk has none \
+             it can use."
+        }
+        FolderRefusal::TrashOutOfReach => {
+            "Asya Drive removes and replaces files only through the trash, and files in this place \
+             (a Btrfs subvolume) can't be moved there."
+        }
+        FolderRefusal::DeadLink => "This is a link to a place that isn't there.",
+        FolderRefusal::ForeignMarker => {
+            "This folder holds a file named .asya-drive-root that Asya Drive can't read, and it \
+             needs that name."
+        }
+        FolderRefusal::AlreadySynced
+        | FolderRefusal::InsideOther
+        | FolderRefusal::ContainsOther => "This folder is synced for an account already.",
+        FolderRefusal::RemoteFileSystem | FolderRefusal::UnsuitableFileSystem => {
+            "Asya Drive can't sync safely on this folder's file system."
+        }
+        FolderRefusal::Unknown => "Asya Drive can't use this folder.",
+    }
+}
+
+/// The heading of a part of `issues`.
+pub(crate) fn section(section: IssueSection) -> &'static str {
+    match section {
+        IssueSection::Fix => "To fix",
+        IssueSection::Waiting => "Waiting; Asya Drive tries again by itself",
+        IssueSection::Info => "Good to know",
+        IssueSection::Unknown => "Other files",
+    }
+}
+
+/// What is the matter with the files of a group that only a Google account has; `None` for the others.
+fn of_google(group: IssueGroup) -> Option<&'static str> {
+    Some(match group {
+        IssueGroup::Overtaken => {
+            "They changed in two places at the same moment. Your version from this computer is in \
+             place. The other one is in the file's version history on <drive>, which usually keeps it \
+             for 30 days."
+        }
+        IssueGroup::TookAlong => {
+            "They went to the trash with their folder: someone added them while it was being deleted. \
+             They are in the trash on <drive> for 30 days; restore them there if you need them."
+        }
+        IssueGroup::LinkDeleted => {
+            "Links to these documents were deleted here. The documents are still on <drive>. Nothing of \
+             them is on this computer, so Asya Drive asks before it moves them to the trash there, \
+             where they stay for 30 days: see `asya-drive-cli documents`."
+        }
+        IssueGroup::LinkInTrash => {
+            "These links open documents that are in the trash on <drive>, which deletes them for good \
+             after 30 days. Restore a document with `asya-drive-cli documents --restore` to keep it. If \
+             you don't need it any more, delete the link."
+        }
+        IssueGroup::LeftDrive => {
+            "They are no longer in your Drive. Your copies stay here and no longer sync."
+        }
+        IssueGroup::MaybeOvertaken => {
+            "They may have changed in two places at the same moment. Your version is in place. If \
+             something is missing in one, look at its version history on <drive>."
+        }
+        IssueGroup::NotOffered => {
+            "They can't be downloaded: their owners don't allow it. You can open them on <drive>."
+        }
+        IssueGroup::HiddenContents => {
+            "You don't have access to what is in these folders. Asya Drive leaves them alone."
+        }
+        IssueGroup::SeveralFolders => {
+            "They are in several folders on <drive>. Each is shown in one folder here. An edit counts \
+             in all of them. To move or delete one, use <drive>; if you do it here, Asya Drive puts it \
+             back."
+        }
+        IssueGroup::LinkCopy => {
+            "These links are copies. They open the same document as the first link. Renaming, moving or \
+             deleting a copy changes nothing on <drive>."
+        }
+        IssueGroup::Documents => {
+            "Google documents open in the browser. They have no file to download, so this folder holds a \
+             link to each. You can move and rename a link. If you delete one, Asya Drive asks before the \
+             document goes to the trash on <drive>."
+        }
+        IssueGroup::Encrypted => {
+            "Your organisation encrypts them, and only Google's website can open them. This folder holds \
+             a link to each."
+        }
+        _ => return None,
+    })
+}
+
+/// What is the matter with the files of a group.
+pub(crate) fn group(group: IssueGroup, service: Service) -> String {
+    if let Some(text) = of_google(group) {
+        return service.say(text);
+    }
+    service.say(match group {
+        IssueGroup::RenameHere => {
+            "<Drive> can't take these names, or has something else there with the same name. They \
+             are only on this computer. Rename them, and they sync."
+        }
+        IssueGroup::LikeUnsynced => {
+            "They are named like a folder you chose not to sync, so they are only on this computer. \
+             Rename them, or sync that folder."
+        }
+        IssueGroup::OnlyHere => {
+            "They are in a folder you chose not to sync, so they are only on this computer."
+        }
+        IssueGroup::StaysHere => {
+            "They stayed in folders you chose not to sync. Changes only come from <drive>, so they weren't \
+             uploaded and are only on this computer. Move them elsewhere if you need them."
+        }
+        IssueGroup::NotCompared => {
+            "They are in folders you chose not to sync. <Drive> has a file of the same name but doesn't \
+             say whether it is the same, so they weren't removed. Delete them yourself if you don't need \
+             them."
+        }
+        IssueGroup::TooLarge => {
+            "They are larger than <drive> takes, so they are only on this computer."
+        }
+        IssueGroup::NoPermission => {
+            "You don't have permission to change them on <drive>. Your changes are only on this \
+             computer."
+        }
+        IssueGroup::UploadPermission => {
+            "Files larger than 250 MB need a permission your organisation hasn't given Asya Drive. \
+             Your changes to them are only on this computer."
+        }
+        IssueGroup::Refused => {
+            "<Drive> refused them. What it didn't take is only on this computer, and what it doesn't give \
+             isn't downloaded."
+        }
+        IssueGroup::Locked => "Somebody has them open or checked out on <drive>.",
+        IssueGroup::Quota => {
+            "<Your drive> is full. They are safe on this computer, and are uploaded when there is \
+             space."
+        }
+        IssueGroup::Links => "Links aren't synced. What they point to isn't either.",
+        IssueGroup::Special => "They aren't files or folders, such as sockets and pipes.",
+        IssueGroup::RenameThere => {
+            "This computer can't take these names. Rename them on <drive>, and they sync."
+        }
+        IssueGroup::NameTakenHere => {
+            "Something that doesn't sync, such as a link, is in their place. Move it away, and \
+             they come."
+        }
+        IssueGroup::Unreadable => {
+            "They can't be read: you don't have permission, or the disk reported an error."
+        }
+        IssueGroup::NotAsListed => {
+            "What <drive> sends isn't the file it lists, so Asya Drive didn't keep it."
+        }
+        IssueGroup::StillHere => "They couldn't be removed or replaced, and were left in place.",
+        IssueGroup::ChangedInTrash => {
+            "They were changed as they went to the trash. Your last change to them may be only in \
+             the trash. Restore them from there if you need them."
+        }
+        IssueGroup::InUse => "They are open in another program.",
+        IssueGroup::TryLater => "They aren't ready on <drive>.",
+        IssueGroup::LivePhoto => "Only the still picture of these Live Photos is here.",
+        IssueGroup::AsServed => "They differ from what <drive> stores.",
+        IssueGroup::NotSupported if service == Service::GOOGLE => {
+            "Asya Drive doesn't follow shortcuts. What they point to isn't affected."
+        }
+        IssueGroup::NotSupported => "Shared folders and notebooks aren't synced yet.",
+        IssueGroup::NoPlace => "<Drive> lists them without saying where they belong.",
+        IssueGroup::OtherDisk => "Another disk begins there, so Asya Drive leaves them alone.",
+        // The groups above are all there are but for one of a newer daemon.
+        _ => "They don't sync, for a reason this version doesn't know.",
+    })
+}
+
+/// Why one file of a group doesn't sync, to follow its path; `same_name` is how many items of its folder
+/// have its name.
+pub(crate) fn reason(reason: IssueReason, same_name: Option<u64>, service: Service) -> String {
+    if let (IssueReason::SameName, Some(count)) = (reason, same_name) {
+        return format!("{count} items in this folder have this name");
+    }
+    service.say(match reason {
+        IssueReason::Name => "the name can't be used on this computer",
+        IssueReason::SameName => "another item in this folder has the same name",
+        IssueReason::PathTooLong => "the whole path is too long",
+        IssueReason::TrashRefused => "the trash didn't take it",
+        IssueReason::HoldsUnsynced => "it holds files that don't sync",
+        IssueReason::Folder => "<Drive> doesn't say which folder it is in",
+        IssueReason::FolderMissing => "<Drive> never listed its folder, or that was deleted",
+        IssueReason::Loop => "the folders above it contain each other",
+        IssueReason::TooDeep => "it is too many folders deep",
+        IssueReason::OtherDrive => "<Drive> says it is in another drive",
+        IssueReason::Slash => "the name has a /, which separates folders on Linux",
+        IssueReason::Empty => "the name is empty",
+        IssueReason::Dots => "Linux uses this name for folders",
+        IssueReason::Nul => "the name has a character no file can have",
+        IssueReason::TooLong => "the name is too long for Linux",
+        IssueReason::SameNameAsLink => "the link to a document of the same name is called this too",
+        IssueReason::Gone => "it was deleted there for good, or you no longer have access to it",
+        IssueReason::NotRestored => {
+            "<drive> didn't restore the document. Open its trash and restore it there"
+        }
+        IssueReason::MalwareThere => {
+            "<drive> says it holds malware or spam, and doesn't let it be downloaded"
+        }
+        IssueReason::MalwareHere => {
+            "<drive> says it holds malware or spam, and didn't take it: your last change is only on this \
+             computer"
+        }
+        IssueReason::Unknown => "for a reason this version doesn't know",
+    })
+}
+
+/// What `item` of `group` says of itself, to follow its path.
+pub(crate) fn about(item: &IssueItem, group: IssueGroup, service: Service) -> Option<String> {
+    match item.reason {
+        Some(why) => Some(reason(why, item.same_name, service)),
+        // The heading is for those that are gone too.
+        None if group == IssueGroup::LeftDrive => {
+            Some(service.say("it is still on <drive>, but not under My Drive"))
+        }
+        None => None,
+    }
+}
+
+/// Where an item is, as one path from the sync folder.
+pub(crate) fn place(folder: &str, name: &str) -> String {
+    let folder = folder.trim_matches('/');
+    if folder.is_empty() {
+        format!("/{}", escape(name))
+    } else {
+        format!("/{}/{}", escape(folder), escape(name))
+    }
+}
+
+/// Whether the answer to a question with "no" as its default is yes.
+pub(crate) fn agreed(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
+#[cfg(test)]
+mod tests {
+    use asya_drive_log::must_escape;
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const ONEDRIVE: Service = Service::ONEDRIVE;
+
+    fn status(state: AccountState) -> AccountStatus {
+        AccountStatus::new(state, "ada@example.com".to_owned())
+    }
+
+    fn text(status: &AccountStatus) -> String {
+        let shown = Shown {
+            name: "Personal",
+            service: ONEDRIVE,
+            status,
+            path: Some("/home/ada/One\nDrive"),
+            root: None,
+            progress: None,
+        };
+        status_text(&shown, 10_000)
+    }
+
+    #[test]
+    fn times_are_told_roughly() {
+        for (seconds, said) in [
+            (-5, "just now"),
+            (59, "just now"),
+            (60, "1 minute ago"),
+            (3599, "59 minutes ago"),
+            (7200, "2 hours ago"),
+            (90_000, "1 day ago"),
+        ] {
+            assert_eq!(ago(0, seconds), said, "{seconds}");
+        }
+        // Clocks that jumped do no harm.
+        assert_eq!(ago(i64::MAX, i64::MIN), "just now");
+        assert!(ago(i64::MIN, i64::MAX).ends_with(" days ago"));
+    }
+
+    #[test]
+    fn an_account_in_step_says_only_that() {
+        let mut one = status(AccountState::UpToDate);
+        one.last_sync = Some(9_700);
+        assert_eq!(
+            text(&one),
+            "Personal\n  ada@example.com, up to date\n  folder /home/ada/One\\nDrive\n  \
+             last in step 5 minutes ago\n"
+        );
+    }
+
+    #[test]
+    fn files_that_changed_in_two_places_are_told_of_until_they_are_reviewed() {
+        let mut one = status(AccountState::UpToDate);
+        (one.conflicts, one.conflicts_reviewed) = (None, Some(2));
+        assert!(!text(&one).contains("two places"));
+        one.conflicts = Some(3);
+        let said = text(&one);
+        assert!(
+            said.contains("\n  3 files changed in two places") && said.contains("cli conflicts`"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn folders_that_are_to_leave_say_what_they_wait_for() {
+        let mut one = status(AccountState::Paused);
+        one.folders_leaving = Some(0);
+        assert!(!text(&one).contains("left out"));
+        one.folders_leaving = Some(1);
+        assert!(text(&one).contains("\n  1 folder you left out will go to the trash here\n"));
+        one.folders_leaving = Some(2);
+        for (wait, said) in [
+            (LeavingWait::Offline, "once OneDrive can be reached"),
+            (LeavingWait::Paused, "once syncing is resumed"),
+            (LeavingWait::Quota, "has room"),
+            (LeavingWait::SignedOut, "signed in again"),
+            (LeavingWait::Trash, "once the trash takes them"),
+            (
+                LeavingWait::StopAnswer,
+                "once your answer to the safety stop",
+            ),
+        ] {
+            one.leaving_waits_for = Some(wait);
+            let shown = text(&one);
+            assert!(shown.contains("2 folders you left out"), "{shown}");
+            assert!(shown.contains(said), "{said}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_state_that_needs_the_user_says_what_to_do() {
+        let mut one = status(AccountState::SetupAgain);
+        one.notice = Some(TreeNotice::Lost);
+        assert!(text(&one).contains("`asya-drive-cli setup`"));
+        let mut one = status(AccountState::FolderProblem);
+        one.folder_problem = Some(FolderProblem::Missing);
+        one.retry_at = Some(10_060);
+        let said = text(&one);
+        assert!(said.contains("isn't there"), "{said}");
+        assert!(said.contains("tries again in a minute"), "{said}");
+        let mut one = status(AccountState::Syncing);
+        one.files_to_fix = Some(1);
+        one.files_waiting = Some(2);
+        assert!(!text(&one).contains("to review"));
+        one.files_to_review = Some(3);
+        let said = text(&one);
+        assert!(said.contains("  1 file for you to fix"), "{said}");
+        assert!(said.contains("  3 files to review"), "{said}");
+        assert!(said.contains("  2 files tried again later"), "{said}");
+        // Only what asks or tells: no file is said to need fixing.
+        let mut one = status(AccountState::UpToDate);
+        (one.files_to_fix, one.files_to_review) = (Some(0), Some(1));
+        let said = text(&one);
+        assert!(said.contains("  1 file to review"), "{said}");
+        assert!(!said.contains("to fix"), "{said}");
+        let mut one = status(AccountState::SignedOut);
+        assert!(text(&one).contains("`asya-drive-cli sign-in`"));
+        // Where signing in would not help, it is not named.
+        one.problem = Some(TreeProblem::ProviderNotOffered);
+        let said = text(&one);
+        assert!(said.contains("doesn't work with OneDrive"), "{said}");
+        assert!(!said.contains("sign-in`"), "{said}");
+    }
+
+    /// Nobody may think that their changes are safe on the drive when they are not, or that a deletion
+    /// stays here when it does not.
+    #[test]
+    fn an_account_that_only_downloads_says_so() {
+        let one = status(AccountState::UpToDate);
+        let said = |two_way| {
+            let root = SyncRootStatus {
+                two_way,
+                ..SyncRootStatus::default()
+            };
+            let shown = Shown {
+                name: "Personal",
+                service: ONEDRIVE,
+                status: &one,
+                path: Some("/home/ada/OneDrive"),
+                root: Some(&root),
+                progress: None,
+            };
+            status_text(&shown, 10_000)
+        };
+        assert!(said(false).contains("only downloads"), "{}", said(false));
+        assert!(said(false).contains("`asya-drive-cli setup`"));
+        assert!(!said(true).contains("only downloads"), "{}", said(true));
+        // Nothing is known of an account without a folder.
+        assert!(!text(&one).contains("only downloads"));
+        assert!(ONEDRIVE.say(BOTH_WAYS).contains("recycle bin"));
+    }
+
+    #[test]
+    fn what_is_on_its_way_fits_one_line() {
+        assert_eq!(progress(&SyncProgress::default(), ONEDRIVE), None);
+        let one = SyncProgress {
+            downloading: 3,
+            bytes_left: 1_258_291,
+            applying: 1,
+            ..SyncProgress::default()
+        };
+        assert_eq!(
+            progress(&one, ONEDRIVE).as_deref(),
+            Some("downloading 3 files, 1.2 MB left, applying 1 change")
+        );
+    }
+
+    /// What only one provider has is not said of an account of the other.
+    #[test]
+    fn a_google_account_never_hears_of_onedrive() {
+        let google = Service::GOOGLE;
+        let mut said = vec![google.say(BOTH_WAYS)];
+        for problem in [
+            FolderProblem::Missing,
+            FolderProblem::Replaced,
+            FolderProblem::Emptied,
+        ] {
+            said.push(folder_problem(problem, google));
+        }
+        for of in [
+            IssueGroup::RenameHere,
+            IssueGroup::StaysHere,
+            IssueGroup::NotCompared,
+            IssueGroup::TooLarge,
+            IssueGroup::NoPermission,
+            IssueGroup::Refused,
+            IssueGroup::Quota,
+            IssueGroup::NotAsListed,
+            IssueGroup::NotSupported,
+            IssueGroup::Overtaken,
+            IssueGroup::TookAlong,
+            IssueGroup::LinkDeleted,
+            IssueGroup::LinkInTrash,
+            IssueGroup::LeftDrive,
+            IssueGroup::MaybeOvertaken,
+            IssueGroup::NotOffered,
+            IssueGroup::HiddenContents,
+            IssueGroup::SeveralFolders,
+            IssueGroup::LinkCopy,
+            IssueGroup::Documents,
+            IssueGroup::Encrypted,
+        ] {
+            let text = group(of, google);
+            assert!(!text.contains("doesn't know"), "{of:?}");
+            said.push(text);
+        }
+        for of in [
+            IssueReason::Folder,
+            IssueReason::OtherDrive,
+            IssueReason::MalwareThere,
+            IssueReason::MalwareHere,
+        ] {
+            said.push(reason(of, None, google));
+        }
+        let check = FolderCheck {
+            check_token: Some("c1".to_owned()),
+            free_bytes: Some(1),
+            ..FolderCheck::new(FolderCheckResult::Holds)
+        };
+        said.extend(found(&check, google));
+        for text in &said {
+            assert!(
+                !text.contains("OneDrive") && !text.contains(['<', '>']),
+                "{text}"
+            );
+        }
+        assert!(said.concat().contains("Your Google Drive is full"));
+        assert_eq!(
+            reason(IssueReason::SameName, Some(3), google),
+            "3 items in this folder have this name"
+        );
+    }
+
+    #[test]
+    fn what_is_not_in_the_folder_is_named() {
+        let paths =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|&name| name.to_owned()).collect() };
+        assert_eq!(
+            not_there(1, false, &paths(&["/Old"]), ONEDRIVE),
+            "1 folder of your OneDrive isn't in this folder: /Old. It is downloaded, unless you leave it \
+             out with --exclude."
+        );
+        assert_eq!(
+            not_there(3, true, &paths(&["/<drive>", "/B"]), ONEDRIVE),
+            "At least 3 folders of your OneDrive aren't in this folder: /<drive>, /B and 1 more. They are \
+             downloaded, unless you leave them out with --exclude."
+        );
+        let unnamed = not_there(2, false, &[], ONEDRIVE);
+        assert!(unnamed.contains("aren't in this folder. They"), "{unnamed}");
+        let more = not_all_compared(Service::of("google"));
+        assert!(more.contains("your Google Drive") && more.contains("--exclude"));
+        for why in [Untold::Listing, Untold::Perhaps, Untold::Lasting] {
+            let said = cannot_tell(why, Service::of("google"));
+            assert!(
+                said.contains("your Google Drive") && !said.contains('<'),
+                "{said}"
+            );
+            assert_eq!(said.contains("yet"), why == Untold::Listing);
+            let again = said.ends_with("Or try again in a moment.");
+            assert_eq!(again, why == Untold::Perhaps);
+        }
+    }
+
+    #[test]
+    fn what_waits_for_an_unmetered_network_is_told() {
+        let waits = |files| SyncProgress {
+            metered_files: files,
+            metered_bytes: 30 << 20,
+            ..SyncProgress::default()
+        };
+        assert_eq!(
+            progress(&waits(1), ONEDRIVE).as_deref(),
+            Some("1 file over 10 MB waits for an unmetered network (30 MB)")
+        );
+        assert!(
+            progress(&waits(2), ONEDRIVE)
+                .unwrap()
+                .starts_with("2 files over 10 MB wait ")
+        );
+        let said = text(&status(AccountState::Metered));
+        assert!(said.contains("waiting for an unmetered network"), "{said}");
+        assert!(said.contains("`asya-drive-cli sync-anyway`"), "{said}");
+    }
+
+    #[test]
+    fn syncing_with_nothing_moving_says_what_it_waits_for() {
+        let said = |state, moving: &SyncProgress| {
+            let one = status(state);
+            let shown = Shown {
+                name: "Personal",
+                service: ONEDRIVE,
+                status: &one,
+                path: Some("/home/ada/OneDrive"),
+                root: None,
+                progress: Some(moving),
+            };
+            status_text(&shown, 10_000)
+        };
+        let still = SyncProgress::default();
+        let moves = SyncProgress {
+            uploading: 1,
+            ..SyncProgress::default()
+        };
+        assert!(said(AccountState::Syncing, &still).contains("nothing is moving now"));
+        assert!(!said(AccountState::Syncing, &moves).contains("nothing is moving now"));
+        assert!(!said(AccountState::UpToDate, &still).contains("nothing is moving now"));
+    }
+
+    #[test]
+    fn every_stop_the_user_can_end_names_the_command() {
+        for (problem, command) in [
+            (FolderProblem::Missing, "locate --download-again"),
+            (FolderProblem::Replaced, "locate FOLDER"),
+            (FolderProblem::Unmarked, "locate --same-folder"),
+        ] {
+            let mut one = status(AccountState::FolderProblem);
+            one.folder_problem = Some(problem);
+            assert!(text(&one).contains(command), "{}", text(&one));
+        }
+        assert!(text(&status(AccountState::SafetyStop)).contains("`asya-drive-cli review`"));
+        let said = text(&status(AccountState::DriveReplaced));
+        assert!(said.contains("use-new-drive"), "{said}");
+    }
+
+    #[test]
+    fn a_trash_that_fails_and_a_full_disk_are_told() {
+        let root = SyncRootStatus {
+            free_bytes: Some(1 << 30),
+            low_space: true,
+            trash_problem: Some(TrashProblem::NoTrash),
+            trash_waiting: 2,
+            trash_command: Some("make one".to_owned()),
+            ..SyncRootStatus::default()
+        };
+        assert_eq!(
+            disk(&root),
+            [
+                "Only 1 GB is free on the folder's disk.",
+                "2 changes wait: the folder's disk has no trash Asya Drive can use.",
+                "This command makes one: make one",
+            ]
+        );
+        assert_eq!(disk(&SyncRootStatus::default()), Vec::<String>::new());
+        let said = |waiting| {
+            let root = SyncRootStatus {
+                trash_problem: Some(TrashProblem::Failed),
+                trash_waiting: waiting,
+                ..SyncRootStatus::default()
+            };
+            disk(&root).join(" ")
+        };
+        // Known before anything had to go there.
+        assert_eq!(said(0), "The trash didn't take what was to be removed.");
+        assert_eq!(
+            said(1),
+            "1 change waits: the trash didn't take what was to be removed."
+        );
+    }
+
+    #[test]
+    fn a_checked_folder_is_described_with_its_space() {
+        let mut check = FolderCheck {
+            files: Some(12),
+            free_bytes: Some(10 << 30),
+            needed_bytes: Some(2 << 30),
+            space: Some(Space::Fits),
+            check_token: Some("c1".to_owned()),
+            ..FolderCheck::new(FolderCheckResult::Holds)
+        };
+        let said = found(&check, ONEDRIVE).join("\n");
+        assert!(said.contains("holds 12 files"), "{said}");
+        assert!(
+            said.contains("what is only in the folder is uploaded"),
+            "{said}"
+        );
+        assert!(said.contains("at most 2 GB; 10 GB free"), "{said}");
+        check.space = None;
+        assert!(
+            found(&check, ONEDRIVE)
+                .join("\n")
+                .contains("isn't known yet")
+        );
+
+        let mut check = FolderCheck::refused(FolderRefusal::AlreadySynced);
+        check.account_name = Some("Work\u{202e}".to_owned());
+        assert_eq!(
+            found(&check, ONEDRIVE),
+            ["This folder is already synced for Work\\u{202e}."]
+        );
+        let mut check = FolderCheck::refused(FolderRefusal::NoTrash);
+        check.command = Some("sudo install".to_owned());
+        assert!(found(&check, ONEDRIVE)[0].ends_with("then try again: sudo install"));
+    }
+
+    #[test]
+    fn only_a_clear_yes_is_one() {
+        for yes in ["y\n", " Yes ", "YES"] {
+            assert!(agreed(yes), "{yes}");
+        }
+        for no in ["", "\n", "n", "yeah", "no"] {
+            assert!(!agreed(no), "{no}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_place_stays_on_its_line(folder in any::<String>(), name in any::<String>()) {
+            let shown = place(&folder, &name);
+            prop_assert!(shown.starts_with('/'));
+            prop_assert!(!shown.chars().any(must_escape));
+        }
+    }
+}

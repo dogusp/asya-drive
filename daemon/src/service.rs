@@ -15,9 +15,10 @@ use std::{
 };
 
 use asya_drive_core::{
-    Core, DesktopBrowser, Environment, FileError, Microsoft, MicrosoftOnline, StartError, Timing,
+    Core, Desktop, DesktopBrowser, Environment, FileError, GoogleOnline, Microsoft,
+    MicrosoftOnline, SessionBus, StartError, Timing,
 };
-use asya_drive_desktop::Browser;
+use asya_drive_desktop::{Browser, Surroundings, tray::TrayBus};
 use asya_drive_ipc::{
     About, BUS_NAME, CallerPolicy, DaemonInterface, Error as IpcError, Event, Registration, emit,
     serve,
@@ -28,7 +29,7 @@ use asya_drive_secrets::SecretStore;
 use futures_util::StreamExt as _;
 use tokio::{
     signal::unix::{SignalKind, signal},
-    sync::mpsc,
+    sync::{Notify, mpsc},
     task::JoinHandle,
 };
 use tracing::{debug, info, warn};
@@ -38,7 +39,14 @@ use zbus::{
     names::{BusName, OwnedUniqueName, WellKnownName},
 };
 
-use crate::{VERSION, exit::Status};
+use crate::{VERSION, exit::Status, machine::Here};
+
+/// The window's program, beside the daemon's own.
+const WINDOW: &str = "asya-drive";
+
+/// How long connecting to the system bus may take. Without it the daemon does not follow the network and
+/// the computer's sleep.
+const SYSTEM_BUS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long releasing the name may take at shutdown before the daemon exits anyway; the bus
 /// releases the name itself when the connection closes.
@@ -68,18 +76,77 @@ impl Default for Limits {
     }
 }
 
+/// What of the desktop the daemon uses, besides its session bus.
+pub struct DesktopSetup {
+    /// The system bus; `None`: there is none to use.
+    pub system: Option<zbus::connection::Builder<'static>>,
+    /// The bus the tray icon connects to.
+    pub tray: TrayBus,
+    /// The window's program.
+    pub window: PathBuf,
+    /// Whether the daemon runs in the Flatpak.
+    pub surroundings: Surroundings,
+}
+
+impl std::fmt::Debug for DesktopSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopSetup")
+            .field("tray", &self.tray)
+            .field("window", &self.window)
+            .field("surroundings", &self.surroundings)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DesktopSetup {
+    /// What the core may use, with `session` as the session bus. A system bus that cannot be reached is
+    /// none: a container or a small server may have none.
+    async fn connect(self, session: Connection) -> Desktop {
+        let system = match self.system {
+            None => None,
+            Some(system) => match tokio::time::timeout(SYSTEM_BUS_TIMEOUT, system.build()).await {
+                Ok(Ok(system)) => Some(system),
+                Ok(Err(error)) => {
+                    info!(error = %chain(&error), "there is no system bus; the network and the computer's sleep are not followed");
+                    None
+                }
+                Err(_) => {
+                    warn!(
+                        "the system bus does not answer; the network and the computer's sleep are not followed"
+                    );
+                    None
+                }
+            },
+        };
+        Desktop {
+            session: Some(SessionBus {
+                connection: session,
+                tray: self.tray,
+                surroundings: self.surroundings,
+                window: self.window,
+            }),
+            system,
+        }
+    }
+}
+
 /// What the daemon runs with, besides its bus.
 pub struct Setup {
     /// Time limits on its work on the bus.
     pub limits: Limits,
     /// Where it keeps its account file (`$XDG_STATE_HOME/asya-drive`).
     pub state_folder: PathBuf,
+    /// The computer: the user's home folder and what else the sync folders depend on.
+    pub here: Here,
     /// Which callers count as its own window and command-line tool (ARCHITECTURE §4).
     pub callers: CallerPolicy,
     /// Microsoft's endpoints.
     pub microsoft: Arc<dyn Microsoft>,
     /// How often accounts are checked, and the waits after failures.
     pub timing: Timing,
+    /// The desktop: the tray, the notifications, starting at login, the network and sleep. `None` uses
+    /// nothing of it.
+    pub desktop: Option<DesktopSetup>,
 }
 
 impl std::fmt::Debug for Setup {
@@ -87,8 +154,10 @@ impl std::fmt::Debug for Setup {
         f.debug_struct("Setup")
             .field("limits", &self.limits)
             .field("state_folder", &self.state_folder)
+            .field("here", &self.here)
             .field("callers", &self.callers)
             .field("timing", &self.timing)
+            .field("desktop", &self.desktop)
             .finish_non_exhaustive()
     }
 }
@@ -101,14 +170,23 @@ impl Setup {
     /// # Errors
     ///
     /// [`RunError::NoStateFolder`] when neither `XDG_STATE_HOME` nor `HOME` is an absolute
-    /// path; [`RunError::OwnPrograms`] when the daemon's own executable cannot be found.
+    /// path; [`RunError::NoHome`] when the user has no home folder;
+    /// [`RunError::OwnPrograms`] when the daemon's own executable cannot be found.
     pub fn installed() -> Result<Self, RunError> {
+        let own = std::env::current_exe().map_err(RunError::OwnPrograms)?;
         Ok(Self {
             limits: Limits::default(),
             state_folder: asya_drive_core::state_folder().ok_or(RunError::NoStateFolder)?,
+            here: Here::installed().ok_or(RunError::NoHome)?,
             callers: CallerPolicy::installed().map_err(RunError::OwnPrograms)?,
             microsoft: Arc::new(MicrosoftOnline),
             timing: Timing::default(),
+            desktop: Some(DesktopSetup {
+                system: Some(zbus::connection::Builder::system()),
+                tray: TrayBus::Session,
+                window: own.with_file_name(WINDOW),
+                surroundings: Surroundings::detect(),
+            }),
         })
     }
 }
@@ -122,6 +200,8 @@ pub enum Stop {
     Interrupt,
     /// The connection to the session bus closed: the bus is gone, and the session with it.
     BusClosed,
+    /// The user quit Asya Drive, in the window, in the tray or with the command-line tool.
+    Quit,
 }
 
 /// Why the daemon could not run.
@@ -143,6 +223,9 @@ pub enum RunError {
     /// Neither `XDG_STATE_HOME` nor `HOME` is an absolute path.
     #[error("there is no state folder: neither XDG_STATE_HOME nor HOME is an absolute path")]
     NoStateFolder,
+    /// Neither `HOME` nor the system's list of users gives an absolute path.
+    #[error("there is no home folder: neither HOME nor the list of users has an absolute path")]
+    NoHome,
     /// The daemon's own executable, beside which the window and the command-line tool are,
     /// cannot be found.
     #[error("cannot find the daemon's own executable")]
@@ -164,6 +247,7 @@ impl RunError {
             | Self::Ipc(_)
             | Self::StartUpTimeout(_)
             | Self::NoStateFolder
+            | Self::NoHome
             | Self::OwnPrograms(_)
             | Self::Core(_) => Status::Failure,
         }
@@ -228,13 +312,21 @@ pub async fn run_on(
             .build()
             .await
             .map_err(IpcError::SessionBus)?;
-        let (core, events) = Core::new(Environment {
-            store: SecretStore::new(connection.clone()),
-            browser: Arc::new(DesktopBrowser::new(Browser::new(connection.clone()))),
-            microsoft: setup.microsoft,
-            state_folder: setup.state_folder,
-            timing: setup.timing,
-        });
+        let mut machine = setup.here.machine(&connection).await;
+        if let Some(desktop) = setup.desktop {
+            machine.desktop = desktop.connect(connection.clone()).await;
+        }
+        let (core, events) = Core::with_google(
+            Environment {
+                store: SecretStore::new(connection.clone()),
+                browser: Arc::new(DesktopBrowser::new(Browser::new(connection.clone()))),
+                microsoft: setup.microsoft,
+                state_folder: setup.state_folder,
+                machine,
+                timing: setup.timing,
+            },
+            Arc::new(GoogleOnline),
+        );
         // Watched before the interface is served, so no caller leaves unseen.
         let leaving = watch_departures(&connection)
             .await
@@ -271,7 +363,8 @@ pub async fn run_on(
         "serving on the session bus as {BUS_NAME}"
     );
 
-    let signals = forward_events(connection.clone(), events);
+    let quit = Arc::new(Notify::new());
+    let signals = forward_events(connection.clone(), events, Arc::clone(&quit));
     let departures = forward_departures(core.clone(), leaving);
 
     let running = async {
@@ -279,6 +372,7 @@ pub async fn run_on(
         tokio::select! {
             reason = &mut stop => Ok(reason),
             () = connection.closed() => Ok(Stop::BusClosed),
+            () = quit.notified() => Ok(Stop::Quit),
         }
     };
     let reason: Result<Stop, RunError> = tokio::select! {
@@ -300,15 +394,21 @@ pub async fn run_on(
     Ok(reason)
 }
 
-/// Sends the core's events out as signals, in order.
+/// Sends the core's events out as signals, in order. Once the news that Asya Drive quits is out, `quit`
+/// is told: the window has heard it before the daemon goes.
 fn forward_events(
     connection: Connection,
     mut events: mpsc::UnboundedReceiver<Event>,
+    quit: Arc<Notify>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
+            let quits = event == Event::Quitting;
             if let Err(error) = emit(&connection, event).await {
                 debug!(error = %chain(&error), "cannot send a signal");
+            }
+            if quits {
+                quit.notify_one();
             }
         }
     })

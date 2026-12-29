@@ -18,8 +18,11 @@ use serde_json::{Value, json};
 
 use crate::{
     arguments::{Command, Folders},
+    choose, conflicts, decide, documents,
     exit::Status,
-    show,
+    life,
+    service::Service,
+    show, signin, sync,
 };
 
 /// How often a folder that cannot be read during a write is asked for again, and the wait between.
@@ -35,12 +38,18 @@ pub(crate) enum Failure {
     /// There is no such account or folder, in a sentence.
     #[error("{0}")]
     NotFound(String),
+    /// The command line does not fit what there is, in a sentence.
+    #[error("{0}")]
+    Usage(String),
     /// Several accounts, and none was named.
     #[error("there are several accounts; name one of them: {0}")]
     WhichAccount(String),
     /// Nothing of the drive was read yet, and why.
     #[error("nothing of this drive was read yet. {0}")]
     NotReady(String),
+    /// What was asked was not done, and why, in a sentence.
+    #[error("{0}")]
+    NotSetUp(String),
     /// Standard output did not take the text.
     #[error("cannot write the output")]
     Output(#[from] io::Error),
@@ -63,11 +72,11 @@ impl Failure {
                 _ => Status::NoDaemon,
             },
             Self::NotFound(_) => Status::NotFound,
-            Self::WhichAccount(_) => Status::Usage,
+            Self::WhichAccount(_) | Self::Usage(_) => Status::Usage,
             Self::NotReady(_) => Status::NotReady,
             // Whoever read the output has seen enough (`asya-drive-cli folders | head`).
             Self::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Status::Success,
-            Self::Output(_) => Status::Failure,
+            Self::NotSetUp(_) | Self::Output(_) => Status::Failure,
         }
     }
 
@@ -85,12 +94,25 @@ impl Failure {
                     | DaemonError::TreeNotReady(text)
                     | DaemonError::Busy(text)
                     | DaemonError::Failed(text)
-                    | DaemonError::NotAllowed(text),
+                    | DaemonError::NotAllowed(text)
+                    | DaemonError::NoSyncRoot(text)
+                    | DaemonError::HasSyncRoot(text)
+                    | DaemonError::UnknownCheck(text)
+                    | DaemonError::UnknownStop(text)
+                    | DaemonError::UnknownChange(text)
+                    | DaemonError::NotReplaced(text)
+                    | DaemonError::NotSyncing(text)
+                    | DaemonError::OnlyDownloads(text)
+                    | DaemonError::InvalidArgument(text),
                 ) => escape(&text),
                 _ => escape(&chain(error)),
             },
             // Their parts were escaped where they were put in.
-            Self::NotFound(_) | Self::WhichAccount(_) | Self::NotReady(_) => self.to_string(),
+            Self::NotFound(_)
+            | Self::WhichAccount(_)
+            | Self::Usage(_)
+            | Self::NotReady(_)
+            | Self::NotSetUp(_) => self.to_string(),
             Self::Output(_) => escape(&chain(self)),
         };
         Some(text)
@@ -99,22 +121,42 @@ impl Failure {
 
 /// Runs `command`, which is one that asks the daemon.
 pub(crate) async fn run(command: &Command) -> Result<(), Failure> {
+    // The one command that never starts it.
+    if let Command::Quit { json } = command {
+        return life::quit(*json).await;
+    }
     // The daemon is started when it is not running, and checked before anything is asked of it.
     let daemon = connect(&OwnerCheck::for_this_program(), Activation::Allow).await?;
     match command {
+        Command::Add(asked) => signin::add(&daemon, asked).await,
+        Command::SignIn(asked) => signin::sign_in(&daemon, asked).await,
         Command::Accounts { json } => accounts(&daemon, *json).await,
         Command::Folders(folders) => show_folders(&daemon, folders).await,
-        Command::Help | Command::Version => Ok(()),
+        Command::Setup(setup) => sync::setup(&daemon, setup).await,
+        Command::Choose(asked) => choose::choose(&daemon, asked).await,
+        Command::Status(of) => sync::status(&daemon, of).await,
+        Command::Issues(of) => sync::issues(&daemon, of).await,
+        Command::Conflicts(asked) => conflicts::conflicts(&daemon, asked).await,
+        Command::Documents(asked) => documents::documents(&daemon, asked).await,
+        Command::WebPage(asked) => documents::web_page(&daemon, asked).await,
+        Command::Pause(of) => sync::pause(&daemon, of, true).await,
+        Command::Resume(of) => sync::pause(&daemon, of, false).await,
+        Command::Review(review) => decide::review(&daemon, review).await,
+        Command::Locate(locate) => decide::locate(&daemon, locate).await,
+        Command::UseNewDrive(new) => decide::use_new_drive(&daemon, new).await,
+        Command::SyncAnyway(of) => life::sync_anyway(&daemon, of).await,
+        Command::Settings(settings) => life::settings(&daemon, settings).await,
+        Command::Help | Command::Version | Command::Quit { .. } => Ok(()),
     }
 }
 
-fn print(text: &str) -> io::Result<()> {
+pub(crate) fn print(text: &str) -> io::Result<()> {
     let mut output = io::stdout().lock();
     output.write_all(text.as_bytes())?;
     output.flush()
 }
 
-fn note(text: &str) {
+pub(crate) fn note(text: &str) {
     // Nothing useful is left to do if standard error is closed.
     let _ = writeln!(io::stderr().lock(), "{text}");
 }
@@ -149,7 +191,7 @@ async fn accounts(daemon: &DaemonClient, as_json: bool) -> Result<(), Failure> {
     if as_json {
         print(&show::json(&json!({ "accounts": entries })))?;
     } else if accounts.is_empty() {
-        note("No accounts yet. Add one in the Asya Drive window.");
+        note("No accounts yet. Add one with `asya-drive-cli add`, or in the Asya Drive window.");
     } else {
         print(&text)?;
     }
@@ -157,7 +199,7 @@ async fn accounts(daemon: &DaemonClient, as_json: bool) -> Result<(), Failure> {
 }
 
 /// The account `wanted` names: by its id, else by its name or e-mail address, whatever the case.
-fn pick<'a>(
+pub(crate) fn pick<'a>(
     accounts: &'a [AccountSummary],
     wanted: Option<&str>,
 ) -> Result<&'a AccountSummary, Failure> {
@@ -178,7 +220,9 @@ fn pick<'a>(
     let Some(wanted) = wanted else {
         return match accounts {
             [] => Err(Failure::NotFound(
-                "there are no accounts yet; add one in the Asya Drive window".to_owned(),
+                "there are no accounts yet; add one with `asya-drive-cli add`, or in the Asya \
+                 Drive window"
+                    .to_owned(),
             )),
             [only] => Ok(only),
             several => Err(Failure::WhichAccount(names(
@@ -205,7 +249,9 @@ fn pick<'a>(
 }
 
 /// Runs a read of the tree until it is not in the way of a write any more.
-async fn patiently<T>(read: impl AsyncFn() -> Result<T, IpcError>) -> Result<T, IpcError> {
+pub(crate) async fn patiently<T>(
+    read: impl AsyncFn() -> Result<T, IpcError>,
+) -> Result<T, IpcError> {
     let mut tries = 1;
     loop {
         match read().await {
@@ -236,6 +282,13 @@ async fn whole_folder(
         .await
     };
     let mut whole = page(None).await?;
+    if whole.contents.is_none() {
+        // The daemon doesn't keep the names waiting for the sizes; the summary comes when they are known.
+        let summary = patiently(async || daemon.folder_tree_summary(account).await).await?;
+        if summary.files.is_some() {
+            whole = page(None).await?;
+        }
+    }
     while whole.more {
         let Some(last) = whole.subfolders.last() else {
             break;
@@ -248,9 +301,9 @@ async fn whole_folder(
 }
 
 /// Nothing was read yet: with what the daemon knows of why.
-fn not_ready(status: &FolderTreeStatus) -> Failure {
+fn not_ready(status: &FolderTreeStatus, service: Service) -> Failure {
     Failure::NotReady(match status.problem {
-        Some(problem) => show::problem(problem).to_owned(),
+        Some(problem) => show::problem(problem, service),
         None => "It is being read now; try again in a moment.".to_owned(),
     })
 }
@@ -279,7 +332,7 @@ fn status_json(status: &FolderTreeStatus) -> Value {
     })
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -288,17 +341,18 @@ fn now() -> i64 {
 }
 
 /// The id of the folder at `path` on the account's drive.
-async fn locate(
+pub(crate) async fn locate(
     daemon: &DaemonClient,
-    account: &str,
+    account: &AccountSummary,
     path: &[String],
     status: &FolderTreeStatus,
 ) -> Result<String, Failure> {
+    let service = Service::of(&account.provider);
     let names: Vec<&str> = path.iter().map(String::as_str).collect();
-    let found = patiently(async || daemon.find_remote_folder(account, &names).await)
+    let found = patiently(async || daemon.find_remote_folder(&account.id, &names).await)
         .await
         .map_err(|error| match error.daemon_error() {
-            Some(DaemonError::TreeNotReady(_)) => not_ready(status),
+            Some(DaemonError::TreeNotReady(_)) => not_ready(status, service),
             _ => Failure::Daemon(error),
         })?;
     let shown = show::path(path);
@@ -306,7 +360,8 @@ async fn locate(
         (FindResult::Found, Some(id)) => return Ok(id),
         (FindResult::NotAFolder, _) => format!("{shown} is not a folder"),
         (FindResult::Ambiguous, _) => {
-            format!("several folders match {shown}; write the name exactly as it is on OneDrive")
+            let there = service.say("write the name exactly as it is on <drive>");
+            format!("several folders match {shown}; {there}")
         }
         _ if status.complete => format!("there is no folder {shown}"),
         _ => format!("there is no folder {shown} in what was read so far"),
@@ -336,7 +391,7 @@ async fn show_folders(daemon: &DaemonClient, asked: &Folders) -> Result<(), Fail
     let accounts = daemon.list_accounts().await?;
     let account = pick(&accounts, asked.account.as_deref())?;
     let status = daemon.folder_tree_status(&account.id).await?;
-    let id = locate(daemon, &account.id, &asked.path, &status).await?;
+    let id = locate(daemon, account, &asked.path, &status).await?;
     let top = whole_folder(daemon, &account.id, &id).await?;
     let top_json = json!({
         "id": top.id,
@@ -347,7 +402,7 @@ async fn show_folders(daemon: &DaemonClient, asked: &Folders) -> Result<(), Fail
         "contents": contents_json(top.contents),
     });
     if !asked.json {
-        for text in show::notes(&status, now()) {
+        for text in show::notes(&status, Service::of(&account.provider), now()) {
             note(&text);
         }
         print(show::HEADING)?;
@@ -373,6 +428,8 @@ async fn show_folders(daemon: &DaemonClient, asked: &Folders) -> Result<(), Fail
                 "path": path,
                 "has_subfolders": folder.has_subfolders,
                 "excluded": folder.excluded,
+                "partly": folder.partly,
+                "leaving": folder.leaving,
                 "contents": contents_json(folder.contents),
             }));
         } else {

@@ -4,13 +4,34 @@
 //!
 //! - `arguments`: the command line;
 //! - `run`: what the commands ask the daemon, and its failures as exit statuses;
+//! - `signin`: the same for adding an account and signing one in again;
+//! - `reasons`: what is said when a sign-in fails or ends;
+//! - `terminal`: what the user types meanwhile;
+//! - `service`: the provider's words in the texts;
+//! - `sync`: the same for the commands about syncing;
+//! - `conflicts`: the same for files that changed in two places;
+//! - `decide`: the same for what waits for the user's decision;
+//! - `documents`: the same for the documents of a Google Drive, and its addresses;
+//! - `life`: the same for the settings, "Sync anyway" and stopping Asya Drive;
+//! - `words`: what is said about syncing;
 //! - `show`: what is printed, with everything from outside made safe for a terminal;
 //! - `exit`: the exit statuses.
 
 mod arguments;
+mod choose;
+mod conflicts;
+mod decide;
+mod documents;
 mod exit;
+mod life;
+mod reasons;
 mod run;
+mod service;
 mod show;
+mod signin;
+mod sync;
+mod terminal;
+mod words;
 
 use std::{
     io::{self, Write as _},
@@ -32,7 +53,25 @@ fn main() -> ExitCode {
     let text = match &command {
         Command::Help => Some(arguments::help()),
         Command::Version => Some(format!("asya-drive-cli {}\n", env!("CARGO_PKG_VERSION"))),
-        Command::Accounts { .. } | Command::Folders(_) => None,
+        Command::Add(_)
+        | Command::SignIn(_)
+        | Command::Accounts { .. }
+        | Command::Folders(_)
+        | Command::Setup(_)
+        | Command::Choose(_)
+        | Command::Status(_)
+        | Command::Issues(_)
+        | Command::Conflicts(_)
+        | Command::Documents(_)
+        | Command::WebPage(_)
+        | Command::Pause(_)
+        | Command::Resume(_)
+        | Command::Review(_)
+        | Command::Locate(_)
+        | Command::UseNewDrive(_)
+        | Command::SyncAnyway(_)
+        | Command::Settings(_)
+        | Command::Quit { .. } => None,
     };
     let result = match text {
         Some(text) => io::stdout()
@@ -60,11 +99,14 @@ fn ask(command: &Command) -> Result<(), Failure> {
         // Only when something set a logger before; the command works without one.
         complain(&problem.to_string());
     }
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(Failure::from)?
-        .block_on(run::run(command))
+        .map_err(Failure::from)?;
+    let result = runtime.block_on(run::run(command));
+    // A thread may still wait for a line nobody needs any more: the program does not.
+    runtime.shutdown_background();
+    result
 }
 
 /// Writes `text` to standard error, under the program's name.
