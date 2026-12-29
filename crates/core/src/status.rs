@@ -2,7 +2,9 @@
 //! when several hold (DESIGN §5.2, "Which state shows") and the storage level (§5.5).
 
 use asya_drive_ipc::types::{AccountState, StatusReason, StorageError, StorageLevel};
-use asya_drive_onedrive::{Quota, QuotaState};
+use asya_drive_onedrive::QuotaState;
+
+use crate::file::StoredStorage;
 
 /// Why the password store cannot give an account's sign-in right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,14 +51,14 @@ pub(crate) fn storage_blocked(facts: Facts) -> Option<StorageError> {
     }
 }
 
-/// The level of `quota` (DESIGN §5.5).
-pub(crate) fn level(quota: &Quota) -> StorageLevel {
-    let total = quota.total.filter(|&total| total > 0);
+/// The level of `storage` (DESIGN §5.5).
+pub(crate) fn level(storage: &StoredStorage) -> StorageLevel {
+    let total = storage.total.filter(|&total| total > 0);
     let Some(total) = total else {
         return StorageLevel::NoLimit;
     };
-    let used = quota.used.unwrap_or(0);
-    let state = quota.state_kind();
+    let used = storage.used.unwrap_or(0);
+    let state = storage.quota().state_kind();
     if used > total {
         StorageLevel::Over
     } else if used == total || state == Some(QuotaState::Exceeded) {
@@ -75,12 +77,12 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn quota(total: Option<u64>, used: Option<u64>, state: Option<&str>) -> Quota {
-        let mut quota = Quota::default();
+    fn quota(total: Option<u64>, used: Option<u64>, state: Option<&str>) -> StoredStorage {
+        let mut quota = asya_drive_onedrive::Quota::default();
         quota.total = total;
         quota.used = used;
         quota.state = state.map(str::to_owned);
-        quota
+        StoredStorage::new(&quota, 0)
     }
 
     #[test]

@@ -1,13 +1,27 @@
 //! What the core needs from outside, as traits so the tests can stand in for them: the browser
-//! that opens a sign-in page, and the Microsoft endpoints a client id signs in at.
+//! that opens a sign-in page, the file manager that shows the sync folder, and the Microsoft and Google
+//! endpoints a client signs in at; and what this computer is to the user ([`Machine`]).
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    ffi::OsStr,
+    os::fd::OwnedFd,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use asya_drive_desktop::{Browser, NotOpened, SignInAddress};
-use asya_drive_ipc::BoxFuture;
+use asya_drive_desktop::{
+    ActivationToken, Browser, FileManager, NotOpened, NotShown, ShownBy, SignInAddress,
+    system::System,
+};
+use asya_drive_gdrive::{self as gdrive, AccessTokens, ClientSecret, GoogleClient, GoogleDrive};
+use asya_drive_ipc::{BoxFuture, types::ShowResult};
+use asya_drive_local::Places;
 use asya_drive_onedrive::{ClientId, Error as ProviderError, OAuthClient};
 use asya_drive_secrets::SecretStore;
 use tracing::{debug, info};
+
+use crate::life::Desktop;
 
 /// Opens a sign-in address in the user's browser.
 pub trait OpenBrowser: Send + Sync + 'static {
@@ -16,8 +30,8 @@ pub trait OpenBrowser: Send + Sync + 'static {
     fn open<'a>(&'a self, address: &'a str) -> BoxFuture<'a, bool>;
 }
 
-/// The desktop's browser, through the OpenURI portal or `xdg-open` (`crates/desktop`). Only
-/// Microsoft's authorize endpoint is ever opened: any other address is refused and reported as
+/// The desktop's browser, through the OpenURI portal or `xdg-open` (`crates/desktop`). Only the
+/// providers' authorize endpoints are ever opened ([`SignInAddress`]): any other address is refused and reported as
 /// "couldn't open a browser".
 #[derive(Debug)]
 pub struct DesktopBrowser(Browser);
@@ -55,6 +69,177 @@ impl OpenBrowser for DesktopBrowser {
     }
 }
 
+/// Shows folders and files in the user's file manager. The core has opened both already, inside the
+/// sync folder and without following a link.
+pub trait ShowFiles: Send + Sync + 'static {
+    /// Opens `folder`, with the token a window gave for it.
+    fn open_folder(&self, folder: OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult>;
+
+    /// Shows `item` in `folder`, the folder it is in.
+    fn show_in_folder(
+        &self,
+        item: OwnedFd,
+        folder: OwnedFd,
+        token: Option<String>,
+    ) -> BoxFuture<'_, ShowResult>;
+}
+
+/// The desktop's file manager, through the OpenURI portal or `org.freedesktop.FileManager1`
+/// (`crates/desktop`).
+#[derive(Debug)]
+pub struct DesktopFiles(FileManager);
+
+impl DesktopFiles {
+    /// The file manager of `files`' session.
+    #[must_use]
+    pub fn new(files: FileManager) -> Self {
+        Self(files)
+    }
+}
+
+/// What the user is told of how showing something ended.
+fn shown(result: Result<ShownBy, NotShown>) -> ShowResult {
+    let Err(error) = result else {
+        return ShowResult::Shown;
+    };
+    debug!(error = %asya_drive_log::chain(&error), "a folder was not shown");
+    match error {
+        NotShown::NotAFolder => ShowResult::NotAFolder,
+        NotShown::Gone(_) => ShowResult::Gone,
+        NotShown::Unreadable(_) => ShowResult::Unreadable,
+        NotShown::Cancelled => ShowResult::Cancelled,
+        NotShown::PortalTimedOut => ShowResult::TimedOut,
+        _ => ShowResult::Failed,
+    }
+}
+
+impl ShowFiles for DesktopFiles {
+    fn open_folder(&self, folder: OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult> {
+        Box::pin(async move {
+            let token = token.as_deref().and_then(ActivationToken::new);
+            shown(self.0.open_folder(folder, token.as_ref()).await)
+        })
+    }
+
+    fn show_in_folder(
+        &self,
+        item: OwnedFd,
+        folder: OwnedFd,
+        token: Option<String>,
+    ) -> BoxFuture<'_, ShowResult> {
+        Box::pin(async move {
+            let token = token.as_deref().and_then(ActivationToken::new);
+            shown(self.0.show_in_folder(item, folder, token.as_ref()).await)
+        })
+    }
+}
+
+/// No file manager: for a machine without a desktop, and for tests.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoFiles;
+
+impl ShowFiles for NoFiles {
+    fn open_folder(&self, _: OwnedFd, _: Option<String>) -> BoxFuture<'_, ShowResult> {
+        Box::pin(std::future::ready(ShowResult::Failed))
+    }
+
+    fn show_in_folder(
+        &self,
+        _: OwnedFd,
+        _: OwnedFd,
+        _: Option<String>,
+    ) -> BoxFuture<'_, ShowResult> {
+        Box::pin(std::future::ready(ShowResult::Failed))
+    }
+}
+
+/// Where the system says which disks are there and which of them are mounted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disks {
+    /// The disks by their UUID, `/dev/disk/by-uuid`.
+    pub by_uuid: PathBuf,
+    /// What is mounted, `/proc/self/mountinfo`.
+    pub mounts: PathBuf,
+    /// The Btrfs file systems that are mounted, `/sys/fs/btrfs`.
+    pub btrfs: PathBuf,
+}
+
+impl Default for Disks {
+    fn default() -> Self {
+        Self {
+            by_uuid: "/dev/disk/by-uuid".into(),
+            mounts: "/proc/self/mountinfo".into(),
+            btrfs: "/sys/fs/btrfs".into(),
+        }
+    }
+}
+
+/// This computer, as far as the sync folders are concerned.
+pub struct Machine {
+    /// The folders that are never synced, and the home folder.
+    pub places: Places,
+    /// `$XDG_DATA_HOME`, where the user's trash is.
+    pub data_home: PathBuf,
+    /// Whether the trash at the top of a disk is used where the home trash cannot take something. Only tests
+    /// have it `false` ([`Trash::home_only`](asya_drive_local::Trash::home_only)).
+    pub trash_at_top: bool,
+    /// This computer's name, for the names of conflict copies.
+    pub device: String,
+    /// Its whole host name, which no problem report may hold.
+    pub host: String,
+    /// Shows folders and files.
+    pub files: Arc<dyn ShowFiles>,
+    /// Which disks are there.
+    pub disks: Disks,
+    /// The desktop, as far as there is one.
+    pub desktop: Desktop,
+    /// What a problem report says of it.
+    pub system: System,
+}
+
+impl Machine {
+    /// The computer of a user whose home folder is `home` and who changed none of the places
+    /// programs use, without a file manager and without a desktop.
+    #[must_use]
+    pub fn new(home: &Path) -> Self {
+        Self {
+            places: Places::new(home, |_| None, OsStr::new("")),
+            data_home: home.join(".local/share"),
+            trash_at_top: true,
+            device: "Linux".to_owned(),
+            host: "Linux".to_owned(),
+            files: Arc::new(NoFiles),
+            disks: Disks::default(),
+            desktop: Desktop::default(),
+            system: System::default(),
+        }
+    }
+}
+
+impl Machine {
+    /// The user's trash.
+    pub(crate) fn trash(&self) -> asya_drive_local::Trash {
+        let trash = asya_drive_local::Trash::new(&self.data_home);
+        if self.trash_at_top {
+            trash
+        } else {
+            trash.home_only()
+        }
+    }
+}
+
+impl std::fmt::Debug for Machine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Machine")
+            .field("places", &self.places)
+            .field("data_home", &self.data_home)
+            .field("trash_at_top", &self.trash_at_top)
+            .field("device", &self.device)
+            .field("disks", &self.disks)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Makes the sign-in client of a client id.
 pub trait Microsoft: Send + Sync + 'static {
     /// The client signing in with `client_id`.
@@ -75,6 +260,46 @@ impl Microsoft for MicrosoftOnline {
     }
 }
 
+/// Makes the clients and drives of Google accounts. A core has one only when it offers Google Drive
+/// ([`crate::Core::with_google`]).
+pub trait Google: Send + Sync + 'static {
+    /// The client signing in with `id` and `secret`, which the user made at Google.
+    ///
+    /// # Errors
+    ///
+    /// [`gdrive::Error::Local`] when the HTTP client cannot be set up.
+    fn client(
+        &self,
+        id: gdrive::ClientId,
+        secret: ClientSecret,
+    ) -> Result<GoogleClient, gdrive::Error>;
+
+    /// The Google Drive of the account `tokens` are for.
+    ///
+    /// # Errors
+    ///
+    /// [`gdrive::Error::Local`] when the HTTP client cannot be set up.
+    fn drive(&self, tokens: Arc<dyn AccessTokens>) -> Result<GoogleDrive, gdrive::Error>;
+}
+
+/// Google's own endpoints.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GoogleOnline;
+
+impl Google for GoogleOnline {
+    fn client(
+        &self,
+        id: gdrive::ClientId,
+        secret: ClientSecret,
+    ) -> Result<GoogleClient, gdrive::Error> {
+        GoogleClient::new(id, secret)
+    }
+
+    fn drive(&self, tokens: Arc<dyn AccessTokens>) -> Result<GoogleDrive, gdrive::Error> {
+        GoogleDrive::new(tokens)
+    }
+}
+
 /// How often the core does things by itself; [`Timing::default`] is the product's, tests make
 /// them short.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +315,9 @@ pub struct Timing {
     pub retry_min: Duration,
     /// The longest wait after failures.
     pub retry_max: Duration,
+    /// How often a Google account whose Google Drive API is off is looked at again while a window shows
+    /// it (20 seconds, DESIGN §18.5); otherwise as after a failure.
+    pub api_look: Duration,
     /// How long Microsoft's `Throttled` without a time is waited out.
     pub throttled: Duration,
     /// How often a drive's changes are read when nobody asks. Five minutes: a check without
@@ -104,6 +332,29 @@ pub struct Timing {
     pub rest_gap: Duration,
     /// The least time between two signals of a folder tree that only grew (1 second).
     pub tree_signal_gap: Duration,
+    /// How long `ListRemoteFolders` waits for the sizes when they have to be worked out again (300
+    /// milliseconds): later they are told by a signal.
+    pub totals_wait: Duration,
+    /// The least time between two signals of what syncs (half a second).
+    pub sync_signal_gap: Duration,
+    /// How long a sync folder has to be quiet before the engine looks at it
+    /// (`asya_drive_engine::Settings::open_quiet`); `None`: the engine's own choice.
+    pub sync_quiet: Option<Duration>,
+    /// How long a step that changes a sync folder waits for the engine to end before it is `Busy` (10
+    /// seconds): well below what a D-Bus call waits for its answer.
+    pub engine_end: Duration,
+    /// How long a change that the user can still take back is held at the most
+    /// (`asya_drive_ipc::types::UNDO_HOLD_LIMIT`).
+    pub undo_hold: Duration,
+    /// How long something that needs the user stands before a notification says so (5 seconds): what
+    /// passes by itself is none.
+    pub notice_after: Duration,
+    /// How long the files that do not sync stay the same before a notification counts them (1 minute).
+    pub notice_files_after: Duration,
+    /// How long Microsoft may ask to wait before the account says so (1 minute).
+    pub throttled_shown: Duration,
+    /// How long Microsoft's own failures last before the account says so (10 minutes).
+    pub provider_shown: Duration,
 }
 
 impl Default for Timing {
@@ -114,11 +365,21 @@ impl Default for Timing {
             check_now_gap: Duration::from_secs(30),
             retry_min: Duration::from_secs(60),
             retry_max: Duration::from_secs(30 * 60),
+            api_look: Duration::from_secs(20),
             throttled: Duration::from_secs(5 * 60),
             changes: Duration::from_secs(5 * 60),
             rest: Duration::from_secs(6 * 60 * 60),
             rest_gap: Duration::from_secs(5 * 60),
             tree_signal_gap: Duration::from_secs(1),
+            totals_wait: Duration::from_millis(300),
+            sync_signal_gap: Duration::from_millis(500),
+            sync_quiet: None,
+            engine_end: Duration::from_secs(10),
+            undo_hold: Duration::from_secs(asya_drive_ipc::types::UNDO_HOLD_LIMIT.into()),
+            notice_after: Duration::from_secs(5),
+            notice_files_after: Duration::from_secs(60),
+            throttled_shown: Duration::from_secs(60),
+            provider_shown: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -133,6 +394,8 @@ pub struct Environment {
     pub microsoft: Arc<dyn Microsoft>,
     /// The state folder, `$XDG_STATE_HOME/asya-drive`.
     pub state_folder: PathBuf,
+    /// This computer.
+    pub machine: Machine,
     /// How often things happen.
     pub timing: Timing,
 }
@@ -141,6 +404,7 @@ impl std::fmt::Debug for Environment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Environment")
             .field("state_folder", &self.state_folder)
+            .field("machine", &self.machine)
             .field("timing", &self.timing)
             .finish_non_exhaustive()
     }

@@ -33,7 +33,11 @@ use asya_drive_ipc::{
     },
 };
 use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
-use common::{Account, Daemon, OWN_CLIENT_ID, World, caller, eventually, stored_sign_ins};
+use common::{
+    Account, Daemon, OWN_CLIENT_ID, World, caller, eventually,
+    google::{self, CLIENT_ID, FakeGoogle, OTHER_CLIENT_ID, SECRET},
+    stored_sign_ins,
+};
 use fake_service::{Behaviour, ChangeMode, FakeService};
 
 /// Signs `account` in as a new account; returns its id once its first check ended.
@@ -223,6 +227,108 @@ async fn a_rotation_waits_for_the_user_instead_of_prompting() {
     daemon.stop().await;
 }
 
+/// What a later version of Asya Drive could have stored.
+const UNKNOWN_FORM: &[u8] = b"asya-drive sign-in 99\nof a later version";
+
+/// A sign-in in a form this version does not know signs the account out: the text says what was found
+/// and not that there is nothing, none of it is sent, and it stays.
+#[tokio::test]
+async fn a_sign_in_of_an_unknown_form_is_never_sent() {
+    let (world, service) = fake_world().await;
+    let mut daemon = world.core().await;
+    let account = add(&world, &mut daemon, Account::Personal).await;
+    daemon.stop().await;
+    let refreshes = world.microsoft.script(|script| script.refreshes.clone());
+    plant_text(&service, &account, UNKNOWN_FORM);
+    let stored = service.secrets_of(&account);
+
+    let daemon = world.core().await;
+    wait_state(&daemon, &account, AccountState::SignedOut).await;
+    let problem = daemon.core.account_problem(account.clone()).await.unwrap();
+    let details = problem.details.unwrap();
+    assert!(details.contains("not a sign-in this version"), "{details}");
+    assert!(!details.contains("of a later version"), "{details}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        world.microsoft.script(|script| script.refreshes.clone()),
+        refreshes
+    );
+    assert_eq!(service.secrets_of(&account), stored);
+    daemon.stop().await;
+}
+
+/// Somebody went back to an older version: signing in again, which the account's page offers, is all it
+/// takes, and the account does not stay signed out until its item is removed by hand.
+#[tokio::test]
+async fn a_new_sign_in_replaces_one_of_an_unknown_form() {
+    let (world, service) = fake_world().await;
+    let mut daemon = world.core().await;
+    let account = add(&world, &mut daemon, Account::Personal).await;
+    daemon.stop().await;
+    service.remove_items_of(&account);
+    plant_text(&service, &account, UNKNOWN_FORM);
+
+    let mut daemon = world.core().await;
+    wait_state(&daemon, &account, AccountState::SignedOut).await;
+    // Cancelled, a sign-in changes nothing.
+    world.browser.set(common::BrowserBehaviour::Hang);
+    let core = daemon.core.clone();
+    let begun = core.reauthenticate_account(caller(1), account.clone());
+    let id = begun.await.unwrap();
+    core.cancel_sign_in(caller(1), id.clone()).await.unwrap();
+    let (_, end) = daemon.events.sign_in(&id).await;
+    assert_eq!(end.unwrap_err().code, codes::ABORTED);
+    assert_eq!(service.secrets_of(&account), [UNKNOWN_FORM.to_vec()]);
+
+    // Nor does one cancelled when the store already asks the user, whose prompt is then turned down.
+    world.browser.set(common::BrowserBehaviour::SignIn);
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::PromptHanging);
+    let begun = core.reauthenticate_account(caller(1), account.clone());
+    let id = begun.await.unwrap();
+    wait_open_prompts(&service, 1).await;
+    core.cancel_sign_in(caller(1), id.clone()).await.unwrap();
+    let (_, end) = daemon.events.sign_in(&id).await;
+    assert_eq!(end.unwrap_err().code, codes::ABORTED);
+    service.answer_open_prompts(false).await;
+    wait_state(&daemon, &account, AccountState::SignedOut).await;
+    assert_eq!(service.secrets_of(&account), [UNKNOWN_FORM.to_vec()]);
+
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::AtOnce);
+    let begun = core.reauthenticate_account(caller(1), account.clone());
+    let id = begun.await.unwrap();
+    let (_, end) = daemon.events.sign_in(&id).await;
+    assert_eq!(end.unwrap(), account);
+    wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
+    let stored = service.secrets_of(&account);
+    assert!(stored.len() == 1 && stored[0] != UNKNOWN_FORM);
+    daemon.stop().await;
+}
+
+/// A rotated sign-in that can never be stored is given up, and the account that waited for the
+/// keyring with it does not read "keyring locked" for ever.
+#[tokio::test]
+async fn a_rotation_that_can_never_be_stored_is_given_up() {
+    let (world, service) = fake_world().await;
+    let mut daemon = world.core().await;
+    let account = add(&world, &mut daemon, Account::Personal).await;
+    daemon.stop().await;
+
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::Prompt);
+    let daemon = world.core().await;
+    wait_state(&daemon, &account, AccountState::KeyringLocked).await;
+    plant_text(&service, &account, UNKNOWN_FORM);
+    let stored = service.secrets_of(&account);
+
+    daemon.core.unlock_keyring().await;
+    wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
+    let looks = service.count("SearchItems");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(service.count("SearchItems"), looks, "it is not tried again");
+    assert_eq!(service.count("Prompt"), 0);
+    assert_eq!(service.secrets_of(&account), stored);
+    daemon.stop().await;
+}
+
 /// A queued deletion the store wants a prompt for waits for the user too.
 #[tokio::test]
 async fn a_queued_deletion_waits_for_the_user_instead_of_prompting() {
@@ -385,6 +491,227 @@ async fn cancelling_a_change_of_client_id_while_storing_keeps_both_ids() {
     daemon.stop().await;
 }
 
+/// Cancelled at the store's prompt, a change of client id can still be accepted there after a newer sign-in,
+/// whose place it takes. It is the same person's, so the account goes on with it, after a restart too.
+#[tokio::test]
+async fn a_change_of_client_id_accepted_late_leaves_the_account_signed_in() {
+    let (world, service) = fake_world().await;
+    let mut daemon = world.core().await;
+    let account = add(&world, &mut daemon, Account::Personal).await;
+    let builtin = world.account_file_json()["accounts"][0]["client_id"].clone();
+
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::PromptHanging);
+    let own = Some(OWN_CLIENT_ID.to_owned());
+    let changing = daemon.core.set_client_id(caller(1), account.clone(), own);
+    let id = changing.await.unwrap();
+    wait_open_prompts(&service, 1).await;
+    let cancelled = daemon.core.cancel_sign_in(caller(1), id.clone()).await;
+    cancelled.unwrap();
+    let (_, end) = daemon.events.sign_in(&id).await;
+    assert_eq!(end.unwrap_err().code, codes::ABORTED);
+
+    // Another sign-in, with the client the account has.
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::AtOnce);
+    let again = daemon
+        .core
+        .reauthenticate_account(caller(1), account.clone());
+    let id = again.await.unwrap();
+    let (_, end) = daemon.events.sign_in(&id).await;
+    assert_eq!(end.unwrap(), account);
+    wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
+    let newer = service.secrets_of(&account);
+    let kept = world.account_file_json()["accounts"][0]["other_client_ids"].clone();
+    assert_eq!(kept, serde_json::json!([OWN_CLIENT_ID]));
+
+    service.answer_open_prompts(true).await;
+    eventually(|| {
+        let replaced = service.secrets_of(&account) != newer;
+        async move { replaced }
+    })
+    .await;
+    daemon.stop().await;
+
+    // A token is good only for the client it was given to.
+    let builtin = builtin.as_str().unwrap().to_owned();
+    world
+        .microsoft
+        .script(|script| script.refuse_refresh_for = vec![builtin]);
+    let daemon = world.core().await;
+    eventually(|| {
+        let is_own = world.account_file_json()["accounts"][0]["client_id"] == OWN_CLIENT_ID;
+        async move { is_own }
+    })
+    .await;
+    wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
+    daemon.stop().await;
+
+    // With another store the prompt is gone, and so are the ids it was remembered with.
+    let stored = service.secrets_of(&account).remove(0);
+    service.quit().await;
+    let service = FakeService::with_default_keyring(&world.bus, Behaviour::default()).await;
+    plant_text(&service, &account, &stored);
+    let daemon = world.core().await;
+    eventually(|| {
+        let file = world.account_file_json();
+        let forgotten = file["accounts"][0].get("other_client_ids").is_none();
+        async move { forgotten }
+    })
+    .await;
+    wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
+    daemon.stop().await;
+}
+
+/// At Google the stored sign-in names its client. Two changes cancelled at the store's prompt can both be
+/// accepted late, one after the other, and the account knows either's client.
+#[tokio::test]
+async fn two_changes_of_a_google_client_accepted_late_leave_the_account_signed_in() {
+    const THIRD_CLIENT_ID: &str = "123456789012-thirdthird.apps.googleusercontent.com";
+    let (world, service) = fake_world().await;
+    let google = FakeGoogle::start(&world).await;
+    google.script(|script| {
+        let secret = SECRET.to_owned();
+        script.secrets.insert(THIRD_CLIENT_ID.to_owned(), secret);
+    });
+    let mut daemon = google.core(&world).await;
+    let account = google::add(&mut daemon).await;
+
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::PromptHanging);
+    for (n, client) in [OTHER_CLIENT_ID, THIRD_CLIENT_ID].into_iter().enumerate() {
+        let draft = google::draft(&daemon.core, client, SECRET).await;
+        let changing = daemon.core.set_client(caller(1), account.clone(), draft);
+        let id = changing.await.unwrap();
+        wait_open_prompts(&service, n + 1).await;
+        let cancelled = daemon.core.cancel_sign_in(caller(1), id.clone()).await;
+        cancelled.unwrap();
+        let (_, end) = daemon.events.sign_in(&id).await;
+        assert_eq!(end.unwrap_err().code, codes::ABORTED);
+    }
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::AtOnce);
+    daemon.stop().await;
+
+    // The newest first; the other prompt is still there.
+    service.answer_newest_prompt(true).await;
+    google_client_becomes(&world, &google, &account, THIRD_CLIENT_ID).await;
+    let others = world.account_file_json()["accounts"][0]["other_client_ids"].clone();
+    assert_eq!(others, serde_json::json!([CLIENT_ID, OTHER_CLIENT_ID]));
+    service.answer_open_prompts(true).await;
+    google_client_becomes(&world, &google, &account, OTHER_CLIENT_ID).await;
+}
+
+/// Runs a daemon until `account` is signed in with `client`.
+async fn google_client_becomes(world: &World, google: &FakeGoogle, account: &str, client: &str) {
+    let daemon = google.core(world).await;
+    eventually(|| {
+        let is_so = world.account_file_json()["accounts"][0]["client_id"] == client;
+        async move { is_so }
+    })
+    .await;
+    wait_state(&daemon, account, AccountState::SetupNotFinished).await;
+    daemon.stop().await;
+}
+
+/// Waits until `count` refreshes were asked for.
+async fn wait_refreshes(world: &World, count: usize) {
+    eventually(|| {
+        let asked = world
+            .microsoft
+            .script(|script| script.refreshes.len() >= count);
+        async move { asked }
+    })
+    .await;
+}
+
+/// An account whose stored refresh token is being exchanged for a new one, which takes a while; each is
+/// good for one use.
+async fn while_a_token_is_renewed() -> (World, FakeService, Daemon, String) {
+    let (world, service) = fake_world().await;
+    let mut daemon = world.core().await;
+    let account = add(&world, &mut daemon, Account::Personal).await;
+    daemon.stop().await;
+    world.microsoft.script(|script| {
+        script.one_use = true;
+        script.refresh_delay = Duration::from_secs(5);
+    });
+    let daemon = world.core().await;
+    wait_refreshes(&world, 1).await;
+    world
+        .microsoft
+        .script(|script| script.refresh_delay = Duration::ZERO);
+    (world, service, daemon, account)
+}
+
+/// Stopped in the middle of a refresh, and again while the next session waits for its answer, the account
+/// goes on with the token that answer brings: the one in the store is used up.
+#[tokio::test]
+async fn a_refresh_under_way_is_not_lost_when_the_account_starts_anew_twice() {
+    let (world, service, mut daemon, account) = while_a_token_is_renewed().await;
+    // A sign-out the user turns down at the store stops the account's work and starts it again.
+    service.behaviour(|behaviour| behaviour.delete = ChangeMode::PromptDismissed);
+    for _ in 0..2 {
+        let (result, _) = sign_out(&mut daemon, &account, WhenStoreUnreachable::Refuse).await;
+        assert_ne!(result, SignOutResult::Ok);
+        // Long enough to read the store, and not for the answer.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(world.microsoft.script(|script| script.refreshes.len()), 1);
+    wait_refreshes(&world, 2).await;
+    wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
+    assert_eq!(
+        world.microsoft.script(|script| script.refreshes.clone()),
+        ["fake-refresh-token-1", "fake-refresh-token-2"]
+    );
+    // What the last one brought is what is stored.
+    eventually(|| {
+        let stored = service.secrets_of(&account);
+        let newest = b"fake-refresh-token-3";
+        let is_newest = stored.iter().any(|secret| {
+            let mut windows = secret.windows(newest.len());
+            windows.any(|part| part == newest)
+        });
+        async move { is_newest }
+    })
+    .await;
+    daemon.stop().await;
+}
+
+/// A client id Microsoft refuses gives way to the other one the sign-in may be for, which goes on with the
+/// newest token too.
+#[tokio::test]
+async fn a_client_id_that_gives_way_hands_the_newest_token_on() {
+    let (world, service, mut daemon, account) = while_a_token_is_renewed().await;
+    let builtin = world.account_file_json()["accounts"][0]["client_id"].clone();
+    // The change is cut short at the store's prompt: both ids are kept, the old one first.
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::PromptHanging);
+    let own = Some(OWN_CLIENT_ID.to_owned());
+    let changing = daemon.core.set_client_id(caller(1), account.clone(), own);
+    let id = changing.await.unwrap();
+    wait_open_prompts(&service, 1).await;
+    let builtin = builtin.as_str().unwrap().to_owned();
+    world
+        .microsoft
+        .script(|script| script.unknown_clients = vec![builtin]);
+    service.behaviour(|behaviour| behaviour.create_item = ChangeMode::AtOnce);
+    let cancelled = daemon.core.cancel_sign_in(caller(1), id.clone()).await;
+    cancelled.unwrap();
+    let (_, end) = daemon.events.sign_in(&id).await;
+    assert_eq!(end.unwrap_err().code, codes::ABORTED);
+
+    wait_refreshes(&world, 3).await;
+    wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
+    let details = daemon.core.account_details(account).await.unwrap();
+    assert_eq!(details.client_id, OWN_CLIENT_ID);
+    assert_eq!(
+        world.microsoft.script(|script| script.refreshes.clone()),
+        [
+            "fake-refresh-token-1",
+            // Refused for the client, so not used up.
+            "fake-refresh-token-2",
+            "fake-refresh-token-2"
+        ]
+    );
+    daemon.stop().await;
+}
+
 /// Two sign-ins of the same new account at once end with one account and one stored sign-in.
 #[tokio::test]
 async fn two_sign_ins_of_the_same_new_account_add_it_once() {
@@ -459,12 +786,17 @@ const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 
 /// Puts a sign-in of `account` in the service, as the store saves one.
 fn plant(service: &FakeService, account: &str) {
+    plant_text(service, account, b"planted");
+}
+
+/// The same with `text`: the newest of the account's, which is the one that is read.
+fn plant_text(service: &FakeService, account: &str, text: &[u8]) {
     let attributes = [
         ("xdg:schema", asya_drive_secrets::SCHEMA),
         ("application", asya_drive_secrets::APPLICATION),
         ("account", account),
     ];
-    service.add_item(LOGIN, &attributes, b"planted", 0);
+    service.add_item(LOGIN, &attributes, text, 0);
 }
 
 /// Waits until the service has shown `count` prompts that wait for the user.
@@ -870,7 +1202,7 @@ async fn several_changes_of_client_id_cut_short_lose_none_of_them() {
         let file = world.account_file_json();
         let kept = file["accounts"][0]["client_id"] == builtin
             && file["accounts"][0]["other_client_ids"]
-                == serde_json::json!([OWN_CLIENT_ID, SECOND_OWN]);
+                == serde_json::json!([SECOND_OWN, OWN_CLIENT_ID]);
         async move { kept }
     })
     .await;
@@ -886,8 +1218,9 @@ async fn several_changes_of_client_id_cut_short_lose_none_of_them() {
     let daemon = world.core().await;
     eventually(|| {
         let file = world.account_file_json();
+        // The service that showed the prompts still runs, so either may yet be answered.
         let settled = file["accounts"][0]["client_id"] == OWN_CLIENT_ID
-            && file["accounts"][0].get("other_client_ids").is_none();
+            && file["accounts"][0]["other_client_ids"] == serde_json::json!([builtin, SECOND_OWN]);
         async move { settled }
     })
     .await;

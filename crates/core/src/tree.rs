@@ -1,45 +1,60 @@
 //! An account's folder tree in this run: its state database (`crates/state`), opened once per
 //! account and kept while the account exists, and what the interface shows of it.
 //!
-//! # Three connections
+//! # Four connections
 //!
 //! The database is blocking, so every use of it runs in `spawn_blocking`, holding the lock of the
 //! connection it uses: the one that writes (the change feed, the excluded folders), one that
-//! reads for the calls, and one that works out the totals of the whole tree, which can take
-//! seconds and holds up only other calls that need them. The locks are taken in this order.
+//! reads for the calls, one that works out the totals of the whole tree, and one that looks through what
+//! is synced for the preview of a choice of folders. The last two can take seconds, and hold up only other
+//! calls that need the same. The locks are taken in this order.
 //!
 //! On a file system without a write-ahead log (a home folder on a network) a write holds up the
 //! readers. How far the tree is (`FolderTreeStatus`) is kept in memory and never waits; the
 //! totals are then the last ones worked out; and a read that cannot be answered in time is `Busy`,
 //! not a failure of the database.
 //!
+//! # The engine beside it
+//!
+//! The sync engine (`syncing`) writes into the same database: both hold it through
+//! [`asya_drive_engine::Database`], whose lock each takes for one short piece of work. The database
+//! can be open only once, so before it is closed or opened again the account's engine is stopped, and
+//! no other starts meanwhile ([`crate::syncing::AccountSync::hold`]); that is done before any of the
+//! locks above is taken, as the engine's host takes them too.
+//!
 //! # The database's id
 //!
 //! The account file keeps the id of the database (`AccountRecord::database_id`), and every
 //! opening is given it: a database that was lost, replaced or exchanged is told from a new
 //! account's, and the user is told (`AccountRecord::tree_notice`). A new id is written before
-//! anything of the user's own (the excluded folders) goes into the database. Should the daemon
+//! anything of the user's own (the excluded folders) goes into the database. For an account with a
+//! sync folder such a find stops all syncing until the user confirmed the folder again
+//! ([`FolderState::Again`]). Should the daemon
 //! stop before that write, the next opening finds the exchange and says so then.
+
+pub(crate) mod choice;
 
 use std::{
     collections::HashSet,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use asya_drive_engine::Database;
 use asya_drive_ipc::{
     DaemonError, Event,
     types::{FolderTreeStatus, StorageError, TreeProblem},
 };
+use asya_drive_local::RootRecord;
 use asya_drive_log::chain;
 use asya_drive_state::{
-    AccountKey, Answer, Answered, Applied, Cursor, DatabaseId, DeltaPage, DriveId, DriveKey,
-    Error as StateError, Failure, FolderListing, HashKind, ItemId, OpenEvent, Origin, Outline,
-    Question, Reader, Recovery, Store, Tree, TreePhase, TreeStatus,
+    AccountKey, Answer, Answered, Applied, ConflictCount, Cursor, DatabaseId, DeltaPage, DriveId,
+    DriveKey, Error as StateError, Failure, FolderListing, HashKind, ItemId, OpenEvent, Origin,
+    Outline, Question, Reader, Recovery, Store, SyncRoot, Tree, TreePhase, TreeStatus,
 };
 use tokio::sync::{OwnedMutexGuard, oneshot};
 use tracing::{error, info, warn};
@@ -48,7 +63,11 @@ use crate::{
     file::{DatabaseEvent, TreeNoticeRecord},
     shared::{Live, Shared},
     status,
+    syncing::record::FolderState,
 };
+
+/// How long closing a database waits for whoever still uses it.
+const LET_GO: Duration = Duration::from_secs(3);
 
 /// The folder of the state databases in the state folder.
 const FOLDER: &str = "state";
@@ -104,6 +123,9 @@ impl TreeError {
             Self::Busy => DaemonError::Busy(
                 "the folder tree is being written; ask again in a moment".to_owned(),
             ),
+            Self::State(StateError::NotSettled) => DaemonError::Busy(
+                "the drive's folders are being looked at; try again in a moment".to_owned(),
+            ),
             Self::State(StateError::NotAFolder(_)) => {
                 DaemonError::UnknownFolder("the drive has no folder with this id".to_owned())
             }
@@ -128,7 +150,7 @@ impl TreeError {
 /// The connection that writes.
 #[derive(Default)]
 struct Writer {
-    store: Option<Store>,
+    store: Option<Arc<Database>>,
     /// The account file could not be written with the database's id yet.
     unsaved: bool,
 }
@@ -177,6 +199,22 @@ struct Totals {
     stale: bool,
 }
 
+/// The connections that read, while nobody else uses one.
+struct Readers {
+    calls: OwnedMutexGuard<Reading>,
+    totals: OwnedMutexGuard<Totals>,
+    preview: OwnedMutexGuard<Option<Reader>>,
+}
+
+impl Readers {
+    /// Closes them, and forgets what was read with them.
+    fn clear(&mut self) {
+        *self.calls = Reading::default();
+        *self.totals = Totals::default();
+        *self.preview = None;
+    }
+}
+
 /// What is known of the tree without asking the database.
 #[derive(Debug, Default)]
 pub(crate) struct View {
@@ -198,6 +236,10 @@ pub(crate) struct View {
     pub(crate) rest_until: Option<Instant>,
     /// What `not_before` and `rest_until` are for.
     pub(crate) held_for: Option<TreeProblem>,
+    /// What the account's own state says of `problem`: once it lasted, or the wait is long.
+    pub(crate) lasting: Option<TreeProblem>,
+    /// Since when Microsoft's own errors came one after the other.
+    pub(crate) failing_since: Option<Instant>,
     /// When the last signal of a change went out.
     signalled: Option<Instant>,
 }
@@ -230,6 +272,7 @@ impl View {
             Some(TreeProblem::Database | TreeProblem::DatabaseNewer)
         ) {
             self.problem = self.held_for;
+            self.lasting = self.held_for;
             self.retry_at = self
                 .not_before
                 .max(self.rest_until)
@@ -243,6 +286,11 @@ impl View {
         self.not_before = None;
         self.rest_until = None;
         self.held_for = None;
+    }
+
+    /// Whether the database is open and can be used.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready
     }
 
     fn revision(&self) -> Option<u64> {
@@ -269,16 +317,82 @@ impl From<Closed> for TreeError {
 }
 
 /// An account's folder tree.
-#[derive(Default)]
 pub(crate) struct AccountTree {
+    /// The hash its provider gives of the files, which a drive that is new in the database gets.
+    hash: HashKind,
     writer: Arc<tokio::sync::Mutex<Writer>>,
     reader: Arc<tokio::sync::Mutex<Reading>>,
     totals: Arc<tokio::sync::Mutex<Totals>>,
+    /// The connection for previews.
+    preview: Arc<tokio::sync::Mutex<Option<Reader>>>,
     view: Mutex<View>,
     /// Why the database was closed for good: nothing is opened again.
     closed: OnceLock<Closed>,
+    /// How many want the database for themselves, to close it or to make it anew.
+    wanted: tokio::sync::watch::Sender<usize>,
     /// Counts the writes as they begin.
     writes: AtomicU64,
+    /// The account's engine runs, which writes too.
+    engine_runs: AtomicBool,
+    /// Somebody waits for the totals to tell of them.
+    totals_awaited: Arc<AtomicBool>,
+    /// How many of the next looks at what is synced fail, as on a disk that is busy.
+    #[cfg(test)]
+    busy_looks: AtomicU64,
+}
+
+/// Somebody wants an account's database for themselves, until this is dropped.
+struct Wanted<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl Drop for Wanted<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|wanted| *wanted -= 1);
+    }
+}
+
+/// The one who waits for an account's totals to tell of them, until this is dropped.
+pub(crate) struct AwaitsTotals(Arc<AtomicBool>);
+
+impl Drop for AwaitsTotals {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl AccountTree {
+    /// The tree of an account whose provider gives files this `hash`; nothing is opened yet.
+    pub(crate) fn new(hash: HashKind) -> Self {
+        Self {
+            hash,
+            writer: Arc::default(),
+            reader: Arc::default(),
+            totals: Arc::default(),
+            preview: Arc::default(),
+            view: Mutex::default(),
+            closed: OnceLock::new(),
+            wanted: tokio::sync::watch::Sender::default(),
+            writes: AtomicU64::new(0),
+            engine_runs: AtomicBool::new(false),
+            totals_awaited: Arc::default(),
+            #[cfg(test)]
+            busy_looks: AtomicU64::new(0),
+        }
+    }
+
+    /// Takes the connections that read, in their order.
+    async fn readers(&self) -> Readers {
+        Readers {
+            calls: Arc::clone(&self.reader).lock_owned().await,
+            totals: Arc::clone(&self.totals).lock_owned().await,
+            preview: Arc::clone(&self.preview).lock_owned().await,
+        }
+    }
+
+    /// Whoever waits for the totals to tell of them: `None` while somebody does already.
+    pub(crate) fn await_totals(&self) -> Option<AwaitsTotals> {
+        let awaited = Arc::clone(&self.totals_awaited);
+        (!awaited.swap(true, Ordering::SeqCst)).then(|| AwaitsTotals(awaited))
+    }
 }
 
 impl std::fmt::Debug for AccountTree {
@@ -322,17 +436,13 @@ fn notice(event: &OpenEvent, origin: &Origin) -> Option<DatabaseEvent> {
 /// Opens the database and its readers, in place of the ones there were.
 fn open(
     writer: &mut Writer,
-    reader: &mut Reading,
-    totals: &mut Totals,
+    readers: &mut Readers,
     folder: &std::path::Path,
     account: &AccountKey,
     known: Option<&DatabaseId>,
     drive: &DriveId,
 ) -> Result<Found, TreeError> {
-    *reader = Reading::default();
-    *totals = Totals::default();
-    // Before the account's lock is taken again.
-    drop(writer.store.take());
+    readers.clear();
     let opened = Store::open(folder, account, known)?;
     let store = opened.store;
     let info = store.info();
@@ -344,20 +454,65 @@ fn open(
             None => None,
         },
     };
-    let (first, second) = (store.reader()?, store.reader()?);
-    reader.reader = Some(first);
-    totals.reader = Some(second);
-    writer.store = Some(store);
+    let (first, second, third) = (store.reader()?, store.reader()?, store.reader()?);
+    readers.calls.reader = Some(first);
+    readers.totals.reader = Some(second);
+    *readers.preview = Some(third);
+    writer.store = Some(Arc::new(Database::new(store)));
     Ok(found)
 }
 
-/// The key of `drive` in the store, which it is added to when it is new.
-fn drive_key(store: &mut Store, drive: &DriveId) -> Result<DriveKey, StateError> {
+/// Leaves `folders` of the drive `key` out, and no others; those the drive has no more are passed
+/// over.
+fn leave_out(store: &mut Store, key: DriveKey, mut folders: Vec<ItemId>) -> Result<(), StateError> {
+    loop {
+        match store.set_exclusions(key, &folders) {
+            Err(StateError::NotAFolder(gone)) => {
+                let count = folders.len();
+                folders.retain(|id| *id != gone);
+                if folders.len() == count {
+                    // Not one of ours: asking again would not end.
+                    return Err(StateError::NotAFolder(gone));
+                }
+                info!("a folder to be left out is not on the drive any more");
+            }
+            done => return done,
+        }
+    }
+}
+
+/// The key of `drive` in the store, which it is added to when it is new; its files have this `hash`.
+fn drive_key(store: &mut Store, drive: &DriveId, hash: HashKind) -> Result<DriveKey, StateError> {
     match store.drive(drive)? {
         Some(key) => Ok(key),
-        // OneDrive's hash, for personal and work drives (ARCHITECTURE §5).
-        None => store.add_drive(drive, HashKind::QuickXor),
+        None => store.add_drive(drive, hash),
     }
+}
+
+/// The store in `database` once nobody else uses it: the change feed and the engine let it go when
+/// they stop. `None` when someone still does after [`LET_GO`]; the last of them closes it then.
+async fn alone(mut database: Arc<Database>) -> Option<Store> {
+    let until = Instant::now() + LET_GO;
+    loop {
+        match Arc::try_unwrap(database) {
+            Ok(database) => return Some(database.into_store()),
+            Err(shared) if Instant::now() < until => database = shared,
+            Err(_) => return None,
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// What binding a sync folder in the database came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// The database knows the folder, as it was given.
+    Bound,
+    /// The drive is not listed far enough yet.
+    NotListed,
+    /// The database holds what stands in the way: another folder of the account's, or another drive
+    /// bound to this one. It has to be made anew.
+    InTheWay,
 }
 
 /// What went on after a page was applied or refused.
@@ -399,6 +554,30 @@ impl AccountTree {
         }
     }
 
+    /// As [`Self::set`], for a change that may show in the account's own state too.
+    pub(crate) fn set_for_all(&self, shared: &Shared, id: &str, change: impl FnOnce(&mut View)) {
+        shared.watching(id, || self.set(shared, id, change));
+        shared.poke(id);
+    }
+
+    /// Has whoever reads the drive's changes let the database go. To be held from before the writer's lock is
+    /// taken until [`alone`] has ended: the feed has the database while it waits for that lock, so each would
+    /// wait for the other.
+    fn want_alone(&self) -> Wanted<'_> {
+        self.wanted.send_modify(|wanted| *wanted += 1);
+        Wanted(&self.wanted)
+    }
+
+    /// Ends once somebody wants the database for themselves (`true`), or nobody does any more.
+    pub(crate) async fn is_wanted(&self, is_so: bool) {
+        // The sender is this one's: there is no error.
+        let _ = self
+            .wanted
+            .subscribe()
+            .wait_for(|wanted| (*wanted > 0) == is_so)
+            .await;
+    }
+
     /// Opens the database unless it is open. Runs to its end even when the caller stops waiting
     /// for it, so what it found is always written down.
     pub(crate) async fn open(
@@ -419,6 +598,12 @@ impl AccountTree {
     }
 
     async fn open_now(&self, shared: &Shared, id: &str) -> Result<(), TreeError> {
+        // Before the locks: see the module documentation.
+        let sync = shared
+            .with(|state| state.live(id).map(|live| Arc::clone(&live.sync)))
+            .ok_or(TreeError::Gone)?;
+        let _still = sync.hold().await;
+        let _wanted = self.want_alone();
         let mut writer = Arc::clone(&self.writer).lock_owned().await;
         if let Some(&closed) = self.closed.get() {
             return Err(closed.into());
@@ -429,15 +614,14 @@ impl AccountTree {
         if self.view().ready {
             return Ok(());
         }
-        let mut reader = Arc::clone(&self.reader).lock_owned().await;
-        let mut totals = Arc::clone(&self.totals).lock_owned().await;
+        let mut readers = self.readers().await;
         let (known, drive) = shared
             .with(|state| {
                 state.live(id).map(|live| {
                     let record = &live.record;
                     (
                         record.database_id.clone(),
-                        record.identity.drive_id().to_owned(),
+                        record.identity.drive_id().map(str::to_owned),
                     )
                 })
             })
@@ -449,14 +633,19 @@ impl AccountTree {
             .map(DatabaseId::new)
             .transpose()
             .map_err(invalid)?;
+        // A Google account whose Google Drive API is still off.
+        let drive = drive.ok_or(TreeError::NotReady)?;
         let drive = DriveId::new(&drive).map_err(invalid)?;
         let folder = folder(shared);
         let was_known = known.clone();
+        if let Some(database) = writer.store.take() {
+            // Before the account's lock is taken again.
+            drop(alone(database).await);
+        }
         let (found, mut writer) = blocking(move || {
             let found = open(
                 &mut writer,
-                &mut reader,
-                &mut totals,
+                &mut readers,
                 &folder,
                 &account,
                 known.as_ref(),
@@ -474,14 +663,23 @@ impl AccountTree {
                 info!(account = %id, "an account has a new state database");
             }
             shared.update(id, |live| {
-                live.record.database_id = Some(found.database_id.as_str().to_owned());
-                if let Some(what) = found.notice {
-                    live.record.tree_notice = Some(TreeNoticeRecord { what, at });
+                let record = &mut live.record;
+                record.database_id = Some(found.database_id.as_str().to_owned());
+                let Some(what) = found.notice else {
+                    return;
+                };
+                match &mut record.folder {
+                    // Everything the database needs of this folder is still to be written into it,
+                    // so nothing is lost and there is nothing to confirm again.
+                    Some(folder) if folder.state == FolderState::Binding => return,
+                    Some(folder) => folder.state = FolderState::Again,
+                    None => {}
                 }
+                record.tree_notice = Some(TreeNoticeRecord { what, at });
             });
             writer.unsaved = true;
         }
-        self.set(shared, id, |view| {
+        self.set_for_all(shared, id, |view| {
             view.ready = true;
             view.status = found.status;
             view.database_works();
@@ -498,17 +696,23 @@ impl AccountTree {
     }
 
     /// Closes the database for good, once the work running on it is done.
+    /// The account's engine was stopped before, and does not start again.
     pub(crate) async fn close(&self, why: Closed) {
+        let _wanted = self.want_alone();
         let mut writer = Arc::clone(&self.writer).lock_owned().await;
         // Closed before already: the first reason stays.
         let _ = self.closed.set(why);
-        let mut reader = Arc::clone(&self.reader).lock_owned().await;
-        let mut totals = Arc::clone(&self.totals).lock_owned().await;
+        let mut readers = self.readers().await;
         self.view().ready = false;
+        let store = match writer.store.take() {
+            Some(database) => alone(database).await,
+            None => None,
+        };
         let closed = blocking(move || {
-            *reader = Reading::default();
-            *totals = Totals::default();
-            match writer.store.take() {
+            // Until it is closed nobody opens it again.
+            let _writer = writer;
+            readers.clear();
+            match store {
                 Some(store) => Ok(store.close()?),
                 None => Ok(()),
             }
@@ -520,12 +724,204 @@ impl AccountTree {
         }
     }
 
+    /// Makes the database anew: everything in it is forgotten and the drive is listed again. Only for
+    /// what the account file has all of: the folder being bound and the folders left out. A crash
+    /// anywhere leaves either database, and binding goes on from there.
+    pub(crate) async fn start_over(
+        self: &Arc<Self>,
+        shared: &Arc<Shared>,
+        id: &str,
+    ) -> Result<(), TreeError> {
+        let sync = shared
+            .with(|state| state.live(id).map(|live| Arc::clone(&live.sync)))
+            .ok_or(TreeError::Gone)?;
+        let _still = sync.hold().await;
+        {
+            let _wanted = self.want_alone();
+            let mut writer = Arc::clone(&self.writer).lock_owned().await;
+            if let Some(&closed) = self.closed.get() {
+                return Err(closed.into());
+            }
+            // Without its id in the account file its absence is no loss anyone is told of.
+            shared.update(id, |live| {
+                live.record.database_id = None;
+                // The new one counts from the beginning.
+                live.synced.in_step_from = 0;
+            });
+            shared
+                .persist()
+                .await
+                .map_err(|error| TreeError::Local(chain(&error)))?;
+            let mut readers = self.readers().await;
+            self.drive_changed();
+            self.view().ready = false;
+            let store = match writer.store.take() {
+                Some(database) => alone(database).await,
+                None => None,
+            };
+            let account =
+                AccountKey::new(id).map_err(|error| TreeError::Local(error.to_string()))?;
+            let folder = folder(shared);
+            blocking(move || {
+                let _writer = writer;
+                readers.clear();
+                if let Some(store) = store {
+                    store.close()?;
+                }
+                Ok(Store::delete(&folder, &account)?)
+            })
+            .await?;
+        }
+        info!(account = %id, "an account's state database is made anew for its sync folder");
+        self.open(shared, id).await
+    }
+
+    /// The database, for the engine and for the change feed's turn.
+    pub(crate) async fn database(&self) -> Result<Arc<Database>, TreeError> {
+        let database = self.writer.lock().await.store.clone();
+        self.noted(database.ok_or(TreeError::NotOpen))
+    }
+
+    /// Notes whether the account's engine runs.
+    pub(crate) fn engine_runs(&self, runs: bool) {
+        self.engine_runs.store(runs, Ordering::SeqCst);
+    }
+
+    /// Writes the folder `path`, bound as `record`, into the database as the one `drive` is synced
+    /// with, and the folders `excluded` as those left out, those of them the drive has. Doing it again
+    /// changes nothing. With `merge`, or when the folder was bound anew since, nothing that was synced
+    /// before counts: both sides are merged from the beginning.
+    pub(crate) async fn settle(
+        &self,
+        drive: DriveId,
+        path: PathBuf,
+        record: RootRecord,
+        excluded: Vec<ItemId>,
+        merge: bool,
+    ) -> Result<(Settled, TreeStatus), TreeError> {
+        let result = self
+            .write(drive, move |store, key| {
+                let status = store.tree(key).status()?;
+                let Some(top) = store.tree(key).root()? else {
+                    return Ok((Settled::NotListed, status));
+                };
+                // Until all was listed, a folder that is not there may only not have come yet.
+                if !excluded.is_empty() && !status.complete() {
+                    return Ok((Settled::NotListed, status));
+                }
+                let identity = asya_drive_engine::kept_identity(record.identity);
+                let mark = asya_drive_engine::kept_mark(&record);
+                let roots = store.sync_roots(key)?;
+                // The folders first: nothing is synced before the account file says it is bound.
+                leave_out(store, key, excluded)?;
+                // The marker may be one round ahead of what the database counted.
+                let is_same = |root: &SyncRoot| {
+                    root.identity == identity
+                        && root.remote_folder == top.id
+                        && root.mark.id == mark.id
+                        && root.mark.disk == mark.disk
+                        && (root.mark.round..=root.mark.round.saturating_add(1))
+                            .contains(&mark.round)
+                };
+                let written = match roots.as_slice() {
+                    [] => store
+                        .add_sync_root(key, &top.id, &path, identity, &mark)
+                        .map(drop),
+                    // The very folder, perhaps moved: `record` was read from it where it is now. What
+                    // is known of its files stays true, so nothing has to be merged.
+                    [root] if !merge && is_same(root) => {
+                        if root.local_path == path {
+                            Ok(())
+                        } else {
+                            store.move_root(root.key, &path, &identity)
+                        }
+                    }
+                    [root] if root.local_path == path => {
+                        store.rebind_root(root.key, &top.id, identity, &mark)
+                    }
+                    _ => return Ok((Settled::InTheWay, store.tree(key).status()?)),
+                };
+                let settled = match written {
+                    Ok(()) => Settled::Bound,
+                    // The folder, or its place, is still bound to a drive the account had before.
+                    Err(StateError::RootTaken) => Settled::InTheWay,
+                    Err(error) => return Err(error),
+                };
+                Ok((settled, store.tree(key).status()?))
+            })
+            .await;
+        // The choice may have changed.
+        self.totals.lock().await.stale = true;
+        result
+    }
+
+    /// The folder `drive` is synced with, as the database knows it.
+    pub(crate) async fn sync_root(
+        &self,
+        drive: DriveId,
+    ) -> Result<Option<(DriveKey, SyncRoot)>, TreeError> {
+        self.write(drive, |store, key| {
+            Ok(store.sync_roots(key)?.pop().map(|root| (key, root)))
+        })
+        .await
+    }
+
+    /// How many files of the folder `drive` is synced with changed in two places, with both versions here.
+    pub(crate) async fn conflict_count(&self, drive: DriveId) -> Result<ConflictCount, TreeError> {
+        self.read_synced(drive, |reader, key, _| {
+            match reader.sync_roots(key)?.pop() {
+                Some(root) => reader.count_conflicts(root.key),
+                None => Ok(ConflictCount::default()),
+            }
+        })
+        .await
+    }
+
+    /// How many bytes each of the synced files `ids` had at the last sync.
+    pub(crate) async fn synced_sizes(
+        &self,
+        drive: DriveId,
+        ids: Vec<ItemId>,
+    ) -> Result<Vec<Option<u64>>, TreeError> {
+        self.write(drive, move |store, key| {
+            let Some(root) = store.sync_roots(key)?.pop() else {
+                return Ok(vec![None; ids.len()]);
+            };
+            ids.iter()
+                .map(|id| Ok(store.base_item(root.key, id)?.map(|item| item.local.size)))
+                .collect()
+        })
+        .await
+    }
+
     /// Leaves everything as a try to open it again that failed.
     #[cfg(test)]
     pub(crate) async fn leave_closed(&self) {
         self.writer.lock().await.store = None;
-        *self.reader.lock().await = Reading::default();
-        *self.totals.lock().await = Totals::default();
+        self.readers().await.clear();
+    }
+
+    /// Writes into the database what a test needs.
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
+    pub(crate) async fn stage(
+        &self,
+        drive: DriveId,
+        work: impl FnOnce(&mut Store, DriveKey) -> Result<(), StateError> + Send + 'static,
+    ) {
+        self.write(drive, work).await.unwrap();
+    }
+
+    /// Has the next `count` looks at what is synced fail, as on a disk that is busy.
+    #[cfg(test)]
+    pub(crate) fn fail_looks(&self, count: u64) {
+        self.busy_looks.store(count, Ordering::SeqCst);
+    }
+
+    /// Takes the connection for previews, as a long one that is under way.
+    #[cfg(test)]
+    pub(crate) async fn take_preview(&self) -> OwnedMutexGuard<Option<Reader>> {
+        Arc::clone(&self.preview).lock_owned().await
     }
 
     /// Notes what an error means for the next use: a damaged database is opened again, which
@@ -549,6 +945,8 @@ impl AccountTree {
         let mut view = self.view();
         view.status = None;
         view.checked_at = None;
+        view.lasting = None;
+        view.failing_since = None;
         if view.held_for != Some(TreeProblem::Throttled) {
             view.let_go();
             view.problem = None;
@@ -572,8 +970,9 @@ impl AccountTree {
         drive: DriveId,
         work: impl FnOnce(&mut Store, DriveKey) -> Result<T, StateError> + Send + 'static,
     ) -> Result<T, TreeError> {
+        let hash = self.hash;
         self.on_store(writer, move |store| {
-            let key = drive_key(store, &drive)?;
+            let key = drive_key(store, &drive, hash)?;
             work(store, key)
         })
         .await
@@ -581,13 +980,13 @@ impl AccountTree {
 
     async fn on_store<T: Send + 'static>(
         &self,
-        mut writer: OwnedMutexGuard<Writer>,
+        writer: OwnedMutexGuard<Writer>,
         work: impl FnOnce(&mut Store) -> Result<T, StateError> + Send + 'static,
     ) -> Result<T, TreeError> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         let result = blocking(move || {
-            let store = writer.store.as_mut().ok_or(TreeError::NotOpen)?;
-            Ok(work(store)?)
+            let database = writer.store.as_ref().ok_or(TreeError::NotOpen)?;
+            Ok(work(&mut database.store())?)
         })
         .await;
         self.noted(result)
@@ -709,9 +1108,9 @@ impl AccountTree {
             let removed = self
                 .on_store(writer, move |store| {
                     let is_current = core.with(|state| {
-                        state
-                            .live(&account)
-                            .is_none_or(|live| live.record.identity.drive_id() == drive.as_str())
+                        state.live(&account).is_none_or(|live| {
+                            live.record.identity.drive_id() == Some(drive.as_str())
+                        })
                     });
                     if is_current {
                         return Ok(());
@@ -743,14 +1142,14 @@ impl AccountTree {
         }
     }
 
-    /// Replaces the excluded folders of `drive`.
+    /// Replaces the excluded folders of `drive`; gives the tree's status with that choice.
     pub(crate) async fn exclude(
         &self,
         shared: &Shared,
         id: &str,
         drive: DriveId,
         folders: Vec<ItemId>,
-    ) -> Result<(), TreeError> {
+    ) -> Result<TreeStatus, TreeError> {
         let mut writer = Arc::clone(&self.writer).lock_owned().await;
         if writer.unsaved {
             // Without the id in the account file nobody would notice that the choice was lost.
@@ -776,14 +1175,15 @@ impl AccountTree {
             view.status = Some(status);
             view.signalled = None;
         });
-        Ok(())
+        Ok(status)
     }
 
     /// What tells whether a write ran during a read that begins now.
     fn write_mark(&self) -> (bool, u64) {
         // The count first: a write that begins in between shows in one of the two.
         let begun = self.writes.load(Ordering::SeqCst);
-        (self.writer.try_lock().is_err(), begun)
+        let writes = self.engine_runs.load(Ordering::SeqCst) || self.writer.try_lock().is_err();
+        (writes, begun)
     }
 
     /// Whether `error` came of a write that ran at some moment since `mark`, on a disk where it holds
@@ -802,13 +1202,54 @@ impl AccountTree {
         drive: DriveId,
         read: impl FnOnce(&Tree<'_>) -> Result<T, StateError> + Send + 'static,
     ) -> Result<T, TreeError> {
-        self.read_with(drive, |tree, _| read(tree)).await
+        self.read_with(drive, |_, tree, _| read(tree)).await
+    }
+
+    /// Runs `read` on what is synced with `drive`, under the key it gets, and on the drive's tree, both of
+    /// one moment. The engine goes on writing meanwhile.
+    async fn read_synced<T: Send + 'static>(
+        &self,
+        drive: DriveId,
+        read: impl FnOnce(&Reader, DriveKey, &Tree<'_>) -> Result<T, StateError> + Send + 'static,
+    ) -> Result<T, TreeError> {
+        #[cfg(test)]
+        {
+            let left = self.busy_looks.load(Ordering::SeqCst);
+            if left > 0 {
+                self.busy_looks.store(left - 1, Ordering::SeqCst);
+                return Err(TreeError::Busy);
+            }
+        }
+        self.read_with(drive, |(reader, key), tree, _| read(reader, key, tree))
+            .await
+    }
+
+    /// As [`read_synced`](Self::read_synced), with the connection for previews: for what can take long.
+    async fn read_long<T: Send + 'static>(
+        &self,
+        drive: DriveId,
+        read: impl FnOnce(&Reader, DriveKey, &Tree<'_>) -> Result<T, StateError> + Send + 'static,
+    ) -> Result<T, TreeError> {
+        let mark = self.write_mark();
+        let reader = self.preview.clone().lock_owned().await;
+        let result = blocking(move || {
+            let reader = reader.as_ref().ok_or(TreeError::NotOpen)?;
+            let key = reader.drive(&drive)?.ok_or(TreeError::NotReady)?;
+            Ok(reader
+                .tree(key)
+                .consistent(|tree| read(reader, key, tree))?)
+        })
+        .await
+        .map_err(|error| self.read_error(error, mark));
+        self.noted(result)
     }
 
     async fn read_with<T: Send + 'static>(
         &self,
         drive: DriveId,
-        read: impl FnOnce(&Tree<'_>, &mut Option<Level>) -> Result<T, StateError> + Send + 'static,
+        read: impl FnOnce((&Reader, DriveKey), &Tree<'_>, &mut Option<Level>) -> Result<T, StateError>
+        + Send
+        + 'static,
     ) -> Result<T, TreeError> {
         let mark = self.write_mark();
         let mut reading = Arc::clone(&self.reader).lock_owned().await;
@@ -816,7 +1257,11 @@ impl AccountTree {
             let Reading { reader, level } = &mut *reading;
             let reader = reader.as_ref().ok_or(TreeError::NotOpen)?;
             let key = reader.drive(&drive)?.ok_or(TreeError::NotReady)?;
-            Ok(reader.tree(key).consistent(|tree| read(tree, level))?)
+            // The tree is read through the reader's own connection: what is read of the base beside it is
+            // of the same moment.
+            Ok(reader
+                .tree(key)
+                .consistent(|tree| read((reader, key), tree, level))?)
         })
         .await
         .map_err(|error| self.read_error(error, mark));
@@ -833,7 +1278,7 @@ impl AccountTree {
         after: Option<(String, String)>,
         limit: usize,
     ) -> Result<Option<LevelPage>, TreeError> {
-        self.read_with(drive.clone(), move |tree, kept| {
+        self.read_with(drive.clone(), move |_, tree, kept| {
             let folder = match folder {
                 Some(folder) => folder,
                 None => match tree.root()? {
@@ -960,8 +1405,10 @@ impl Live {
                 StorageError::KeyringLocked => TreeProblem::KeyringLocked,
                 StorageError::NoSecretStore => TreeProblem::NoSecretStore,
                 StorageError::NoDefaultKeyring => TreeProblem::NoDefaultKeyring,
+                StorageError::ProviderNotOffered => TreeProblem::ProviderNotOffered,
                 _ => TreeProblem::Provider,
             })
+            .or(self.api_off.then_some(TreeProblem::ApiNotEnabled))
     }
 
     /// What `FolderTreeStatus` answers.
@@ -996,6 +1443,18 @@ impl Live {
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_at_a_time_waits_for_the_totals() {
+        let tree = AccountTree::new(HashKind::QuickXor);
+        let awaits = tree.await_totals();
+        assert!(awaits.is_some());
+        assert!(tree.await_totals().is_none());
+        drop(awaits);
+        assert!(tree.await_totals().is_some());
+        // The one before was let go of at once.
+        assert!(tree.await_totals().is_some());
+    }
 
     #[test]
     fn a_replacement_nobody_was_told_of_is_told_as_what_it_was() {
@@ -1040,7 +1499,7 @@ mod tests {
     /// failed by itself is a failure.
     #[tokio::test]
     async fn a_read_held_up_by_a_write_is_busy() {
-        let tree = AccountTree::default();
+        let tree = AccountTree::new(HashKind::QuickXor);
         let mark = tree.write_mark();
         assert!(matches!(
             tree.read_error(unavailable(), mark),
@@ -1071,7 +1530,7 @@ mod tests {
     async fn a_closed_database_is_not_a_removed_account() {
         let drive = DriveId::new("0a1b2c3d4e5f6a7b").unwrap();
         for closed in [None, Some(Closed::Stopping), Some(Closed::Removed)] {
-            let tree = AccountTree::default();
+            let tree = AccountTree::new(HashKind::QuickXor);
             tree.view().ready = true;
             if let Some(why) = closed {
                 tree.close(why).await;
@@ -1102,7 +1561,7 @@ mod tests {
     fn another_drive_starts_with_nothing_known() {
         let until = Instant::now() + Duration::from_secs(60);
         for held_for in [TreeProblem::Throttled, TreeProblem::ChangesUnreadable] {
-            let tree = AccountTree::default();
+            let tree = AccountTree::new(HashKind::QuickXor);
             *tree.view() = View {
                 status: Some(TreeStatus {
                     phase: TreePhase::Settled,

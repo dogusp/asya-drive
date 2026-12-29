@@ -895,6 +895,7 @@ async fn a_full_disk_stops_the_start_only_when_the_original_was_set_aside() {
             store: asya_drive_secrets::SecretStore::new(connection),
             browser: std::sync::Arc::new(common::FakeBrowser::new(common::BrowserBehaviour::Fail)),
             microsoft: std::sync::Arc::new(common::FakeMicrosoft::start().await),
+            machine: asya_drive_core::Machine::new(&folder),
             state_folder: folder,
             timing: common::fast_timing(),
         });

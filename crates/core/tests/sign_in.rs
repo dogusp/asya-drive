@@ -17,7 +17,8 @@ use asya_drive_ipc::{
 };
 use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
 use common::{
-    Account, BrowserBehaviour, OWN_CLIENT_ID, World, caller, eventually, stored_sign_ins,
+    Account, BrowserBehaviour, CodeAnswer, DEVICE_MESSAGE, OWN_CLIENT_ID, USER_CODE, World, caller,
+    eventually, stored_sign_ins,
 };
 
 const ONEDRIVE: &str = "onedrive";
@@ -74,7 +75,7 @@ async fn a_new_account_is_stored_in_the_keyring_then_in_the_file_then_checked() 
     assert_eq!(accounts.len(), 1);
     let summary = &accounts[0];
     assert_eq!(summary.id, account);
-    assert_eq!(summary.name, "Personal");
+    assert_eq!(summary.name, "OneDrive");
     assert_eq!(summary.kind, AccountKind::Personal);
     assert_eq!(summary.email, "person@example.com");
     assert_eq!(summary.state, AccountState::SetupNotFinished);
@@ -336,6 +337,7 @@ async fn the_desktop_browser_opens_only_microsofts_sign_in_page() {
         microsoft: std::sync::Arc::new(world.microsoft.clone()),
         state_folder: world.state_folder(),
         timing: world.timing,
+        machine: world.machine(),
     };
     let (core, mut events) = asya_drive_core::Core::new(env);
     core.start().await.unwrap();
@@ -664,5 +666,269 @@ async fn a_failed_sign_in_shows_none_of_its_secrets() {
         attempts[2]
     );
     assert_eq!(daemon.core.list_accounts().await.unwrap(), Vec::new());
+    daemon.stop().await;
+}
+
+/// Begins adding an account with a device code, as the command line does.
+async fn with_a_code(daemon: &common::Daemon, client_id: Option<&str>) -> String {
+    let client_id = client_id.map(str::to_owned);
+    daemon
+        .core
+        .begin_device_sign_in(caller(1), ONEDRIVE.to_owned(), client_id)
+        .await
+        .unwrap()
+}
+
+/// The step that tells the code, with the time left checked.
+fn code_told(steps: &[SignInStep]) -> &SignInStep {
+    let told = steps
+        .iter()
+        .find(|step| matches!(step, SignInStep::DeviceCode { .. }))
+        .unwrap();
+    let SignInStep::DeviceCode {
+        address,
+        code,
+        expires_at,
+    } = told
+    else {
+        unreachable!()
+    };
+    assert_eq!(address, "https://microsoft.com/devicelogin");
+    assert_eq!(code, USER_CODE);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let left = expires_at - i64::try_from(now.as_secs()).unwrap();
+    assert!((1..=900).contains(&left), "{left}");
+    told
+}
+
+#[tokio::test]
+async fn a_device_code_adds_an_account_without_any_browser() {
+    let world = World::new(Some(KeyringState::Unlocked)).await;
+    let mut daemon = world.core().await;
+    world
+        .microsoft
+        .script(|script| script.code = CodeAnswer::Pending);
+    let id = with_a_code(&daemon, Some(OWN_CLIENT_ID)).await;
+    daemon
+        .events
+        .wait_for(|event| {
+            matches!(
+                event,
+                Event::SignInProgress {
+                    step: SignInStep::DeviceCode { .. },
+                    ..
+                }
+            )
+            .then_some(())
+        })
+        .await;
+    // It waits until the code was used; there is no page to copy the address of.
+    let page = daemon.core.sign_in_address(caller(1), id.clone()).await;
+    assert!(matches!(page, Err(DaemonError::Busy(_))), "{page:?}");
+    world
+        .microsoft
+        .script(|script| script.code = CodeAnswer::Used);
+    let (steps, end) = daemon.events.sign_in(&id).await;
+    let account = end.unwrap();
+    assert_eq!(
+        steps,
+        [
+            SignInStep::CheckingStore,
+            code_told(&steps).clone(),
+            SignInStep::Succeeded {
+                account: account.clone()
+            },
+        ]
+    );
+    assert!(!format!("{steps:?}").contains(DEVICE_MESSAGE));
+    // The code is told to the one that asked for it and to nobody else, and nothing opened.
+    let told = daemon.events.progress_recipients();
+    assert!(told.iter().all(|to| *to == caller(1)));
+    assert_eq!(world.browser.opened(), [] as [String; 0]);
+
+    let given = world.microsoft.script(|script| script.codes_given.clone());
+    assert_eq!(given, [OWN_CLIENT_ID]);
+    let details = daemon.core.account_details(account.clone()).await.unwrap();
+    assert_eq!(details.client_id, OWN_CLIENT_ID);
+    let stored = stored_sign_ins(world.keyring()).await;
+    assert_eq!(stored[&account].1, "fake-refresh-token-1");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_device_code_that_leads_nowhere_says_why_and_stores_nothing() {
+    let world = World::new(Some(KeyringState::Unlocked)).await;
+    let mut daemon = world.core().await;
+    for (answer, code) in [
+        (CodeAnswer::Declined, codes::CANCELLED_BY_USER),
+        (CodeAnswer::Expired, codes::TIMED_OUT),
+        (CodeAnswer::Blocked, codes::BLOCKED_BY_POLICY),
+    ] {
+        world.microsoft.script(|script| script.code = answer);
+        let id = with_a_code(&daemon, None).await;
+        let (steps, end) = daemon.events.sign_in(&id).await;
+        code_told(&steps);
+        let error = end.unwrap_err();
+        assert_eq!(error.code, code, "{answer:?}");
+        assert!(!error.details.contains("fake-device-code"), "{error:?}");
+        assert!(!error.details.contains(DEVICE_MESSAGE), "{error:?}");
+    }
+    assert_eq!(
+        daemon.core.list_accounts().await.unwrap(),
+        [] as [asya_drive_ipc::types::AccountSummary; 0]
+    );
+    assert!(stored_sign_ins(world.keyring()).await.is_empty());
+    daemon.stop().await;
+}
+
+/// The command line that is stopped, or whose user presses Ctrl+C, leaves nothing that waits for the code.
+#[tokio::test]
+async fn a_device_code_is_given_up_with_its_caller() {
+    let world = World::new(Some(KeyringState::Unlocked)).await;
+    let mut daemon = world.core().await;
+    world
+        .microsoft
+        .script(|script| script.code = CodeAnswer::Pending);
+    for leaves in [false, true] {
+        let id = with_a_code(&daemon, None).await;
+        daemon
+            .events
+            .wait_for(|event| {
+                matches!(event, Event::SignInProgress { id: seen, step: SignInStep::DeviceCode { .. }, .. } if *seen == id)
+                    .then_some(())
+            })
+            .await;
+        let other = daemon.core.cancel_sign_in(caller(2), id.clone()).await;
+        assert!(matches!(other, Err(DaemonError::UnknownSignIn(_))));
+        if leaves {
+            daemon.core.caller_left(&caller(1));
+        } else {
+            let cancelled = daemon.core.cancel_sign_in(caller(1), id.clone()).await;
+            cancelled.unwrap();
+        }
+        let (_, end) = daemon.events.sign_in(&id).await;
+        assert_eq!(end.unwrap_err().code, codes::ABORTED);
+    }
+    // Used after that, the code gives the tokens to nobody: no request asks for them.
+    world
+        .microsoft
+        .script(|script| script.code = CodeAnswer::Used);
+    let asked = |world: &World| world.microsoft.script(|script| script.token_requests.len());
+    let settled = std::time::Duration::from_millis(50);
+    tokio::time::sleep(settled).await;
+    let before = asked(&world);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(asked(&world), before);
+    assert_eq!(
+        daemon.core.list_accounts().await.unwrap(),
+        [] as [asya_drive_ipc::types::AccountSummary; 0]
+    );
+    daemon.stop().await;
+}
+
+/// Stopped while a code waits, the daemon ends at once, and nobody is signed in when the code is used later.
+#[tokio::test]
+async fn a_device_code_is_given_up_with_the_daemon() {
+    let world = World::new(Some(KeyringState::Unlocked)).await;
+    let mut daemon = world.core().await;
+    world
+        .microsoft
+        .script(|script| script.code = CodeAnswer::Pending);
+    with_a_code(&daemon, None).await;
+    let shown = |event: &Event| {
+        let is_code = matches!(
+            event,
+            Event::SignInProgress {
+                step: SignInStep::DeviceCode { .. },
+                ..
+            }
+        );
+        is_code.then_some(())
+    };
+    daemon.events.wait_for(shown).await;
+    let stopped = tokio::time::timeout(common::WAIT, daemon.stop()).await;
+    assert!(stopped.is_ok(), "the daemon waits for the code");
+
+    world
+        .microsoft
+        .script(|script| script.code = CodeAnswer::Used);
+    let asked = |world: &World| world.microsoft.script(|script| script.token_requests.len());
+    let before = asked(&world);
+    // Longer than the time between two questions.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(asked(&world), before);
+    assert!(stored_sign_ins(world.keyring()).await.is_empty());
+    let daemon = world.core().await;
+    assert_eq!(
+        daemon.core.list_accounts().await.unwrap(),
+        [] as [asya_drive_ipc::types::AccountSummary; 0]
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_device_code_of_an_account_that_is_there_adds_nothing() {
+    let world = World::new(Some(KeyringState::Unlocked)).await;
+    let mut daemon = world.core().await;
+    let first = sign_in(&world, &mut daemon).await;
+    let id = with_a_code(&daemon, None).await;
+    let (steps, end) = daemon.events.sign_in(&id).await;
+    code_told(&steps);
+    let error = end.unwrap_err();
+    assert_eq!(error.code, codes::ALREADY_ADDED);
+    assert_eq!(error.account_id.as_deref(), Some(first.as_str()));
+    assert_eq!(daemon.core.list_accounts().await.unwrap().len(), 1);
+    // The account keeps the sign-in it has: nothing of the new one is stored.
+    let stored = stored_sign_ins(world.keyring()).await;
+    assert_eq!(stored.keys().collect::<Vec<_>>(), [&first]);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_device_code_signs_in_again_only_as_the_same_account() {
+    let world = World::new(Some(KeyringState::Unlocked)).await;
+    let mut daemon = world.core().await;
+    let account = sign_in(&world, &mut daemon).await;
+    let stored = stored_sign_ins(world.keyring()).await;
+
+    world
+        .microsoft
+        .script(|script| script.sign_in_as = Account::Work);
+    let begun = daemon
+        .core
+        .reauthenticate_with_device_code(caller(1), account.clone(), None);
+    let id = begun.await.unwrap();
+    let (_, end) = daemon.events.sign_in(&id).await;
+    let error = end.unwrap_err();
+    assert_eq!(error.code, codes::DIFFERENT_ACCOUNT);
+    assert_eq!(error.other_email.as_deref(), Some("user@contoso.example"));
+    assert_eq!(stored_sign_ins(world.keyring()).await, stored);
+
+    // As the same one it goes on, with another client when one was given.
+    world
+        .microsoft
+        .script(|script| script.sign_in_as = Account::Personal);
+    let other = Some(OWN_CLIENT_ID.to_owned());
+    for (client, used) in [(None, false), (other, true), (None, true)] {
+        let begun = daemon
+            .core
+            .reauthenticate_with_device_code(caller(1), account.clone(), client);
+        let id = begun.await.unwrap();
+        let (_, end) = daemon.events.sign_in(&id).await;
+        assert_eq!(end.unwrap(), account);
+        let details = daemon.core.account_details(account.clone()).await.unwrap();
+        assert_eq!(details.client_id == OWN_CLIENT_ID, used);
+    }
+    let core = &daemon.core;
+    let unknown = core.reauthenticate_with_device_code(caller(1), "f".repeat(32), None);
+    assert!(matches!(unknown.await, Err(DaemonError::UnknownAccount(_))));
+    let malformed =
+        core.begin_device_sign_in(caller(1), ONEDRIVE.to_owned(), Some("not one".to_owned()));
+    assert!(matches!(
+        malformed.await,
+        Err(DaemonError::InvalidArgument(_))
+    ));
     daemon.stop().await;
 }

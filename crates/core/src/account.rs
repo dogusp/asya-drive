@@ -1,28 +1,35 @@
 //! An account's own task: it loads the account's sign-in from the password store, checks the
 //! account and reads its storage (DESIGN §5.5: at start, every 30 minutes, on request), and
-//! stores the refresh tokens Microsoft rotates.
+//! stores the refresh tokens the provider rotates.
 //!
 //! # The identity comes first
 //!
 //! Every check renews the access token when it is due, then reads the account's identity from
-//! Microsoft Graph and compares it with the stored one before the token is used for anything
+//! the provider and compares it with the stored one before the token is used for anything
 //! else (ARCHITECTURE §5, §8): another account's sign-in signs the account out
 //! (`account_mismatch`, kept in the account file) and nothing of it is used; the same person
-//! with another drive is taken without asking, since an account without a folder has nothing to
-//! confuse (DESIGN §5.2). The session itself refuses a refresh whose ID token names another
-//! account (`AccountMismatch`). A refresh token Microsoft rotates to is held in memory until the
+//! with another drive is taken without asking while the account has no folder, as there is nothing to
+//! confuse then; with a folder the new drive is only noted, and neither read nor synced before the
+//! user takes it (DESIGN §5.2). The session itself refuses a refresh whose ID token names another
+//! account (`AccountMismatch`). A refresh token the provider rotates to is held in memory until the
 //! session's identity check passed, and dropped when it does not: a personal account's ID token
 //! cannot name the account, so before the check nothing proves the token is the account's.
 //!
 //! # Answers that stop the session
 //!
-//! An answer of Microsoft's that asking again cannot change signs the account out with its
+//! An answer of the provider's that asking again cannot change signs the account out with its
 //! reason, kept in the account file, and the session is dropped: the sign-in ended
 //! (`sign_in_again`), another account, the organisation requires approval or a policy blocks
 //! it, a permission is no longer granted, and any other refresh error Microsoft sends as a
 //! client error (`invalid_client`, `unauthorized_client`). It is the session's own rule (see
 //! `asya_drive_onedrive::Session`), applied here to what each stage returned. Offline, throttled
 //! and server errors are waited out, doubling the wait each time.
+//!
+//! # The Google Drive API can be off
+//!
+//! A project whose Google Drive API is not on refuses every question about the drive, while the sign-in
+//! is good. The account stays, says so, and is looked at again by itself: every 20 seconds while a window
+//! shows it, as the user is likely switching the API on just then, else as seldom as after any failure.
 //!
 //! # Background work never prompts
 //!
@@ -31,6 +38,15 @@
 //! "keyring locked" until the user deals with the store themselves (`crate::waiting`). A prompt
 //! the writer then shows is let go of when the user starts something of their own with the store,
 //! which would wait behind it, and shown again after it.
+//!
+//! # One session takes over from the other
+//!
+//! A refresh token may be good for one use only, and the newest one may be in memory alone: the store was
+//! locked, or a request was under way when the task was stopped. So an account keeps its last session
+//! ([`Live::last_session`]) also without a task, and a session loaded from the store takes over from it
+//! before it asks for anything, and only then is the last one itself. A hand-over that is cut short leaves
+//! the old one in its place, as does a store that does not answer. The session of a sign-in the user just
+//! made has a token of its own and replaces it at once. When the account is signed out or removed it goes.
 //!
 //! # A stopped task writes nothing
 //!
@@ -48,6 +64,14 @@
 //! Microsoft's answer stops the session (but for another account's sign-in), each of the others,
 //! and keeps the one that works. When none does, the account is signed out with the answer the
 //! first one got, and keeps that one.
+//!
+//! The same can come from a prompt of the store's that a cancelled change left open: accepted late, it puts
+//! that sign-in in the place of a newer one. It is one of the same person's, only of another client, so
+//! the other ids are kept as long as such a prompt may be answered, and dropped after a check with a
+//! sign-in that was read when none was left ([`crate::saving::none_left`]).
+//!
+//! At Google the stored sign-in names its client itself, as it holds the client's secret too: the other ids
+//! only say which clients are the account's. Nothing is tried, and nothing is ever sent as another client than the one a token was given to.
 
 use std::{
     sync::{
@@ -57,14 +81,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use asya_drive_ipc::types::StorageError;
+use asya_drive_gdrive::{ClientSecret, SignInTime};
+use asya_drive_ipc::types::{PROVIDER_GOOGLE, StorageError};
 use asya_drive_log::chain;
-use asya_drive_onedrive::{
-    AccountIdentity, ClientId, Error as ProviderError, Graph, IdentityParts, Quota, RefreshToken,
-    Session,
-};
+use asya_drive_onedrive::{self as onedrive, RefreshToken};
 use asya_drive_secrets::{
-    AccountKey, Availability, Error as StoreError, ExposeSecret as _, ItemLabel, SecretString,
+    AccountKey, Availability, ClientSecrets, Error as StoreError, ExposeSecret as _, ItemLabel,
+    OwnClient, SecretString, SignInSecrets, UnknownItem,
 };
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
@@ -74,14 +97,16 @@ use crate::{
     details::Known,
     errors::{self, missing_reason},
     feed,
-    file::{AccountRecord, SignedOut, SignedOutRecord, StoredStorage},
+    file::{AccountRecord, SignedInAt, SignedOut, SignedOutRecord, StoredStorage},
+    provider::{ClientId, Error as ProviderError, Identity, Service, Session, Trouble},
     saving,
     shared::{Live, Runtime, Shared},
     status::StoreBlock,
-    waiting::{Before, StoreWait, after_error, backoff},
+    syncing,
+    waiting::{Before, StoreWait, after_error, backoff, is_final},
 };
 
-/// The newest refresh token Microsoft rotated to, waiting to be stored.
+/// The newest refresh token the provider rotated to, waiting to be stored.
 pub(crate) type Rotated = watch::Receiver<Option<Arc<SecretString>>>;
 
 /// A session's rotation callback and the receiver of what it hands over.
@@ -98,6 +123,8 @@ pub(crate) fn rotation_channel() -> (impl Fn(&RefreshToken) + Send + Sync + 'sta
 /// A session that was just made, by a sign-in or from the stored one.
 pub(crate) struct SignedIn {
     pub(crate) session: Session,
+    /// The client its tokens are given to.
+    pub(crate) client_id: ClientId,
     pub(crate) rotated: Rotated,
     /// The refresh token it was made with.
     pub(crate) refresh: SecretString,
@@ -150,7 +177,7 @@ fn hold(
     shared.spawn(write_rotations(
         Arc::clone(shared),
         id.to_owned(),
-        signed_in.rotated.clone(),
+        (signed_in.client_id, signed_in.rotated.clone()),
         receiver,
         [writer.clone(), task.clone()],
     ));
@@ -173,10 +200,13 @@ pub(crate) fn start(shared: &Arc<Shared>, id: &str, signed_in: Option<SignedIn>)
         live.startable().then(|| {
             end_task(live);
             live.runtime = Some(runtime.clone());
-            Arc::clone(&live.tree)
+            if let Some(signed_in) = &signed_in {
+                live.last_session = Some(signed_in.session.clone());
+            }
+            (Arc::clone(&live.tree), Arc::clone(&live.sync))
         })
     });
-    let Some(tree) = started.flatten() else {
+    let Some((tree, sync)) = started.flatten() else {
         debug!(account = %id, "an account's task is not started: it is being added, signed out or removed");
         return;
     };
@@ -184,7 +214,14 @@ pub(crate) fn start(shared: &Arc<Shared>, id: &str, signed_in: Option<SignedIn>)
         Arc::clone(shared),
         id.to_owned(),
         runtime.clone(),
+        Arc::clone(&tree),
+    ));
+    shared.spawn(syncing::host::run(
+        Arc::clone(shared),
+        id.to_owned(),
+        runtime.clone(),
         tree,
+        sync,
     ));
     let held = signed_in.map(|signed_in| hold(shared, id, signed_in, true, &runtime.stop));
     shared.spawn(run(Arc::clone(shared), id.to_owned(), runtime, held));
@@ -222,6 +259,8 @@ async fn wait(runtime: &Runtime, shared: &Shared, delay: Option<Duration>) -> bo
 
 /// How loading the sign-in went.
 enum Loaded {
+    /// The session, of the client in its `client_id`: at Google that may be another one than the
+    /// account's, after a change of client that was cut short.
     Session(SignedIn),
     /// The password store did not give it: its state (`None`: it answered, and holds no sign-in
     /// for the account), and the text behind **Show details**.
@@ -239,6 +278,8 @@ enum Next {
     /// Wait until the password store may give the sign-in, at most this long; with where it
     /// stood before it was asked.
     WaitForStore(Before, StoreWait, Duration),
+    /// Wait until the Google Drive API may be on, at most this long.
+    WaitForApi(Duration),
     /// The task ends.
     Stop,
 }
@@ -255,6 +296,8 @@ struct Task {
     /// How many of the other client ids were tried after the current one's sign-in was
     /// refused.
     tried_others: usize,
+    /// The sign-in was read from the store when no prompt was left that could replace it there.
+    settled: bool,
     /// The client id tried first, and why its sign-in was refused.
     first_refusal: Option<(ClientId, SignedOutRecord)>,
 }
@@ -267,6 +310,7 @@ async fn run(shared: Arc<Shared>, id: String, runtime: Runtime, held: Option<Hel
         held,
         failures: 0,
         tried_others: 0,
+        settled: false,
         first_refusal: None,
     }
     .run()
@@ -288,6 +332,11 @@ impl Task {
             let next = if record.signed_out.is_some() {
                 self.held = None;
                 self.take_back();
+                self.update(|live| live.last_session = None);
+                if !self.shared.offers(record.service()) {
+                    // Signing in again would not help, and the account says so.
+                    self.update(|live| live.last_error = Some(StorageError::ProviderNotOffered));
+                }
                 Next::Wait(None)
             } else if self.held.is_some() {
                 self.check(&record).await
@@ -302,10 +351,29 @@ impl Task {
                     () = self.runtime.wake.notified() => true,
                     () = either(&self.runtime.stop, &self.shared.stop) => false,
                 },
+                Next::WaitForApi(limit) => self.wait_for_api(limit).await,
                 Next::Stop => false,
             };
             if !go_on {
                 return;
+            }
+        }
+    }
+
+    /// Waits until the Google Drive API may be on: until a wake-up, for `limit`, or for the time between
+    /// two looks while a window shows the account. `false` when stopped.
+    async fn wait_for_api(&self, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
+        let look = self.shared.env.timing.api_look;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            tokio::select! {
+                () = tokio::time::sleep(look.min(left)) => {}
+                () = self.runtime.wake.notified() => return true,
+                () = either(&self.runtime.stop, &self.shared.stop) => return false,
+            }
+            if Instant::now() >= until || self.shared.with(|state| state.shows(&self.id)) {
+                return true;
             }
         }
     }
@@ -321,8 +389,18 @@ impl Task {
             .flatten()
     }
 
-    /// Lets the change feed use the session, whose identity check passed.
+    /// Lets the change feed and the sync engine use the session, whose identity check passed; not
+    /// while the account's drive is not the one its folder was synced with.
     fn hand_over(&self, session: &Session) {
+        let is_replaced = self.shared.with(|state| {
+            state
+                .live(&self.id)
+                .is_none_or(|live| live.record.replaced_by.is_some())
+        });
+        if is_replaced {
+            self.take_back();
+            return;
+        }
         let given = self.runtime.session.send_if_modified(|given| {
             let new = given.is_none();
             if new {
@@ -351,15 +429,53 @@ impl Task {
         delay
     }
 
+    /// Makes `session` the account's last one, after it has taken over from the one before; `false` when the
+    /// task was stopped, and then that one still is.
+    async fn succeed(&self, session: &Session) -> bool {
+        let before = self
+            .shared
+            .with(|state| state.live(&self.id)?.last_session.clone());
+        if let Some(before) = before {
+            tokio::select! {
+                () = session.take_over(&before) => {}
+                () = either(&self.runtime.stop, &self.shared.stop) => return false,
+            }
+        }
+        self.update(|live| live.last_session = Some(session.clone()))
+            .is_some()
+    }
+
     /// Loads the sign-in from the password store.
     async fn load(&mut self, record: &AccountRecord) -> Next {
         let before = self.shared.before();
-        let loaded = tokio::select! {
-            loaded = load(&self.shared, record) => loaded,
+        let read = async {
+            // In this order: what is read after the last prompt is over stays.
+            let settled = saving::none_left(&self.shared, &self.id).await;
+            (settled, load(&self.shared, record).await)
+        };
+        let (settled, loaded) = tokio::select! {
+            read = read => read,
             () = either(&self.runtime.stop, &self.shared.stop) => return Next::Stop,
         };
+        self.settled = settled;
         match loaded {
             Loaded::Session(signed_in) => {
+                if signed_in.client_id != record.client_id {
+                    // The change to the account's client was cut short before its sign-in was stored.
+                    let client_id = signed_in.client_id.clone();
+                    let kept = self.update(|live| {
+                        live.record.settle_client(client_id);
+                        // It is of the client that was not kept.
+                        live.record.project = None;
+                    });
+                    if kept.is_none() {
+                        return Next::Stop;
+                    }
+                    self.shared.persist_or_log().await;
+                }
+                if !self.succeed(&signed_in.session).await {
+                    return Next::Stop;
+                }
                 self.held = Some(hold(
                     &self.shared,
                     &self.id,
@@ -379,7 +495,7 @@ impl Task {
                     return Next::Stop;
                 };
                 if !known {
-                    info!(account = %self.id, "the password store holds no sign-in for an account; it shows as signed out");
+                    info!(account = %self.id, "the password store holds no sign-in an account can use; it shows as signed out");
                 }
                 // It may come back with its keyring (opened, or made the default again): any
                 // change of the store looks again, as does Try again, and a look now and then
@@ -399,6 +515,16 @@ impl Task {
                     StoreWait::Change
                 };
                 Next::WaitForStore(before, what, self.next_backoff())
+            }
+            Loaded::Failed(ProviderError::NotOffered) => {
+                info!(account = %self.id, "this daemon does not work with the account's provider; the account is left as it is");
+                let shown =
+                    self.update(|live| live.last_error = Some(StorageError::ProviderNotOffered));
+                if shown.is_none() {
+                    return Next::Stop;
+                }
+                // Only another daemon changes that.
+                Next::Wait(None)
             }
             Loaded::Failed(error) => {
                 warn!(account = %self.id, error = %chain(&error), "cannot set up the sign-in of an account");
@@ -431,30 +557,54 @@ impl Task {
             () = either(&self.runtime.stop, &self.shared.stop) => return Next::Stop,
         };
         // The identity first, whatever became of the quota: the feed reads its drive.
-        let quota = match outcome {
-            Ok((None, quota)) => quota,
-            Ok((Some(identity), quota)) => {
+        let storage = match outcome {
+            Ok((None, storage)) => {
+                // The drive of before is there again.
+                let back = self.update(|live| live.record.replaced_by.take().is_some());
+                match back {
+                    None => return Next::Stop,
+                    Some(true) => self.shared.persist_or_log().await,
+                    Some(false) => {}
+                }
+                storage
+            }
+            Ok((Some(identity), storage)) => {
                 if !self.take_identity(record, identity).await {
                     return Next::Stop;
                 }
-                quota
+                storage
             }
             Err(error) => Err(error),
         };
-        let error = match quota {
-            Ok(quota) => {
-                let now = crate::unix_now();
+        let error = match storage {
+            Ok(storage) => {
+                let settled = self.settled;
                 let written = self.update(|live| {
-                    live.record.storage = Some(StoredStorage::new(&quota, now));
-                    live.record.other_client_ids.clear();
-                    live.last_error = None;
+                    // Of a drive the user did not take yet this is not the account's.
+                    if live.record.replaced_by.is_none() {
+                        live.record.storage = Some(storage);
+                    }
+                    if settled && live.record.prompts.is_empty() {
+                        live.record.other_client_ids.clear();
+                    }
+                    let was_off = std::mem::take(&mut live.api_off);
+                    let had_failed = live.last_error.take().is_some() || was_off;
                     live.retry_at = None;
                     ended(live);
+                    had_failed
                 });
-                if written.is_none() {
+                let Some(had_failed) = written else {
                     return Next::Stop;
-                }
+                };
                 self.hand_over(&session);
+                if had_failed {
+                    // Whatever the engine waited for is over too.
+                    self.shared.with(|state| {
+                        if let Some(live) = state.live(&self.id) {
+                            live.sync.look();
+                        }
+                    });
+                }
                 self.shared.persist_or_log().await;
                 self.failures = 0;
                 self.tried_others = 0;
@@ -463,9 +613,11 @@ impl Task {
             }
             Err(error) => error,
         };
-        // A personal account has no organisation to approve anything.
+        if error.is_api_off() {
+            return self.api_is_off();
+        }
         let error = error.with_known_account(&record.identity);
-        let Some(reason) = stops(&error, session.is_stopped().await) else {
+        let Some(reason) = error.signed_out(session.is_stopped().await) else {
             if *verified.borrow() {
                 self.hand_over(&session);
             }
@@ -477,18 +629,52 @@ impl Task {
         if let Some(held) = self.held.take() {
             known.extend(held.known());
         }
-        let refusal = SignedOutRecord::new(reason, &errors::signed_out(&error, &known));
+        let details = errors::signed_out(&error, &record.client_id, &known);
+        let mut refusal = SignedOutRecord::new(reason, &details);
+        refusal.expiry = error.expiry();
+        refusal.client_problem = error.client_problem().map(str::to_owned);
         self.refused(record, &error, refusal).await
     }
 
-    /// Stores the identity Microsoft gives the account now; `false` when the task was stopped.
-    async fn take_identity(&self, record: &AccountRecord, identity: AccountIdentity) -> bool {
+    /// The Google Drive API is off: said, and looked at again by itself. Nothing reads the drive
+    /// meanwhile.
+    fn api_is_off(&mut self) -> Next {
+        self.take_back();
+        let is_new = self.update(|live| {
+            live.last_error = None;
+            live.retry_at = None;
+            ended(live);
+            !std::mem::replace(&mut live.api_off, true)
+        });
+        match is_new {
+            None => return Next::Stop,
+            Some(true) => {
+                info!(account = %self.id, "the Google Drive API is off for the account's project; looking again by itself");
+                self.shared
+                    .emit(asya_drive_ipc::Event::FolderTreeChanged(self.id.clone()));
+            }
+            Some(false) => {}
+        }
+        Next::WaitForApi(self.next_backoff())
+    }
+
+    /// Stores the identity the provider gives the account now; `false` when the task was stopped.
+    async fn take_identity(&self, record: &AccountRecord, identity: Identity) -> bool {
         if !identity.same_account(&record.identity) {
-            info!(account = %self.id, "the account's OneDrive was replaced; an account without a folder takes the new one");
+            info!(account = %self.id, "the account's drive was replaced; only an account without a folder takes the new one");
         }
         let Some(moved) = self.update(|live| live.set_identity(identity)) else {
             return false;
         };
+        let is_replaced = self.shared.with(|state| {
+            state
+                .live(&self.id)
+                .is_some_and(|live| live.record.replaced_by.is_some())
+        });
+        if is_replaced {
+            // Nothing reads the new drive before the user takes it.
+            self.take_back();
+        }
         if moved {
             self.runtime.feed_wake.notify_one();
             self.shared
@@ -498,7 +684,7 @@ impl Task {
         true
     }
 
-    /// Microsoft's answer `error` stopped the session, for the reason in `refusal`: another client
+    /// The provider's answer `error` stopped the session, for the reason in `refusal`: another client
     /// id is tried when the sign-in may be for one, otherwise the account is signed out.
     async fn refused(
         &mut self,
@@ -508,12 +694,14 @@ impl Task {
     ) -> Next {
         let id = self.id.clone();
         let reason = refusal.reason;
-        if reason != SignedOut::AccountMismatch && self.tried_others < record.other_client_ids.len()
-        {
+        // A stored sign-in at Google names its client: there is no other to try.
+        let may_be_anothers =
+            record.service() == Service::OneDrive && reason != SignedOut::AccountMismatch;
+        if may_be_anothers && self.tried_others < record.other_client_ids.len() {
             info!(account = %id, code = error.code(), "the sign-in did not work with this client id; trying another it may be for");
             self.tried_others += 1;
             self.first_refusal
-                .get_or_insert((record.client_id, refusal));
+                .get_or_insert((record.client_id.clone(), refusal));
             let swapped = self.update(|live| {
                 let record = &mut live.record;
                 if !record.other_client_ids.is_empty() {
@@ -532,14 +720,23 @@ impl Task {
         let (client_id, refusal) = match self.first_refusal.take() {
             // None of the ids worked: the first one's answer is the account's.
             Some(first) if reason != SignedOut::AccountMismatch => first,
-            _ => (record.client_id, refusal),
+            _ => (record.client_id.clone(), refusal),
         };
         self.tried_others = 0;
         let written = self.update(|live| {
-            live.record.client_id = client_id;
-            live.record.signed_out = Some(refusal);
-            live.record.other_client_ids.clear();
+            let record = &mut live.record;
+            let refused = std::mem::replace(&mut record.client_id, client_id);
+            if record.prompts.is_empty() {
+                record.other_client_ids.clear();
+            } else if refused != record.client_id {
+                // One of them may still be accepted, and is known by its id then.
+                let kept = |id: &ClientId| *id != record.client_id;
+                record.other_client_ids.retain(kept);
+                record.other_client_ids.push(refused);
+            }
+            record.signed_out = Some(refusal);
             live.last_error = None;
+            live.api_off = false;
             live.retry_at = None;
             ended(live);
         });
@@ -557,11 +754,11 @@ impl Task {
         error: &ProviderError,
         ended: impl FnOnce(&mut crate::shared::Live),
     ) -> Next {
-        let (last_error, delay, throttled) = match error {
-            ProviderError::Offline { .. } => (StorageError::Offline, self.next_backoff(), false),
+        let (last_error, delay, throttled) = match error.trouble() {
+            Trouble::Offline => (StorageError::Offline, self.next_backoff(), false),
             // Never sooner than the doubling wait: the client already waited out the short
-            // times Microsoft asked for, a few times, before it gave up.
-            ProviderError::Throttled { retry_after } => (
+            // times the provider asked for, a few times, before it gave up.
+            Trouble::Throttled(retry_after) => (
                 StorageError::Throttled,
                 retry_after
                     .unwrap_or(self.shared.env.timing.throttled)
@@ -573,7 +770,7 @@ impl Task {
         debug!(account = %self.id, error = %chain(error), "the account's check failed");
         let shown = self.update(|live| {
             live.last_error = Some(last_error);
-            // Nothing asks Microsoft before the time it gave, `CheckNow` included.
+            // Nothing asks the provider before the time it gave, `CheckNow` included.
             live.retry_at = throttled.then(|| Instant::now() + delay);
             ended(live);
         });
@@ -590,44 +787,24 @@ fn ended(live: &mut Live) {
     live.last_check = Some(Instant::now());
 }
 
-/// Why the account is signed out after `error`, or `None` when asking again may change it.
-/// `stopped` is the session's own word on whether Microsoft's answer ended it
-/// ([`Session::is_stopped`]): of the errors without a reason of their own only the session
-/// knows, as the same error on one of Graph's calls (a 403) says nothing of the sign-in.
-fn stops(error: &ProviderError, stopped: bool) -> Option<SignedOut> {
-    match error {
-        ProviderError::SignInAgain { .. } => Some(SignedOut::Ended),
-        ProviderError::AccountMismatch | ProviderError::DifferentAccount { .. } => {
-            Some(SignedOut::AccountMismatch)
-        }
-        ProviderError::AdminConsentRequired { .. } => Some(SignedOut::AdminConsentRequired),
-        ProviderError::BlockedByPolicy { .. } => Some(SignedOut::BlockedByPolicy),
-        ProviderError::PermissionsNotGranted { .. } => Some(SignedOut::PermissionsNotGranted),
-        _ => stopped.then_some(SignedOut::ClientRefused),
-    }
-}
-
 /// Renews the access token when due, reads the identity, compares it, then reads the storage.
 /// Adds the access token it uses to `known`, and marks the session `verified` once the identity
-/// matched. Returns the storage, or why it could not be read, and the identity when Microsoft gives it differently from the stored one (the same account with a changed e-mail address or
-/// name, or the same person with a new drive).
+/// matched. Returns the storage, or why it could not be read, and the identity when the provider gives it
+/// differently from the stored one (the same account with a changed e-mail address or name, or the same
+/// person with a new drive).
 async fn check(
     session: &Session,
-    stored: &AccountIdentity,
+    stored: &Identity,
     verified: &watch::Sender<bool>,
     known: &mut Known,
-) -> Result<(Option<AccountIdentity>, Result<Quota, ProviderError>), ProviderError> {
+) -> Result<(Option<Identity>, Result<StoredStorage, ProviderError>), ProviderError> {
     known.add(session.access_token().await?.expose_secret());
-    let graph = Graph::new(session.clone());
-    let identity = graph.account_identity().await?;
-    match stored.ensure_same_account(&identity) {
-        Ok(()) | Err(ProviderError::DriveReplaced { .. }) => {}
-        Err(other) => return Err(other),
-    }
+    let identity = session.identity().await?;
+    stored.ensure_same_user(&identity)?;
     verified.send_replace(true);
-    let quota = graph.quota().await;
-    let changed = IdentityParts::from(identity.clone()) != IdentityParts::from(stored.clone());
-    Ok((changed.then_some(identity), quota))
+    let storage = session.storage(crate::unix_now()).await;
+    let has_changed = identity != *stored;
+    Ok((has_changed.then_some(identity), storage))
 }
 
 /// Loads the account's sign-in and builds its session.
@@ -639,14 +816,18 @@ async fn load(shared: &Arc<Shared>, record: &AccountRecord) -> Loaded {
         // An account id is always 32 hexadecimal digits, which is a valid key.
         return refused(None, None);
     };
+    if !shared.offers(record.service()) {
+        // Nothing would be done with the sign-in, so the password store is left alone.
+        return Loaded::Failed(ProviderError::NotOffered);
+    }
     let store = &shared.env.store;
-    let mut token = store.read(&key).await;
-    if matches!(token, Ok(None) | Err(StoreError::NoKeyring)) {
+    let mut found = store.read(&key).await;
+    if matches!(found, Ok(None) | Err(StoreError::NoKeyring)) {
         // Nothing found: the store may only be showing no keyring, or not the default one.
         match store.availability().await {
             // It may have opened its keyring since the search: only a search made after it said
             // so proves that nothing is there.
-            Ok(Availability::Unlocked) => token = store.read(&key).await,
+            Ok(Availability::Unlocked) => found = store.read(&key).await,
             Ok(Availability::Locked | Availability::NoKeyring) => {
                 return refused(Some(StoreBlock::Locked), None);
             }
@@ -659,9 +840,11 @@ async fn load(shared: &Arc<Shared>, record: &AccountRecord) -> Loaded {
             }
         }
     }
-    let token = match token {
-        Ok(Some(token)) => token,
+    let secrets = match found {
+        Ok(Some(secrets)) => secrets,
         Ok(None) => return refused(None, None),
+        // The store answered; what it holds cannot be used, and only signing in again helps.
+        Err(error @ StoreError::UnknownForm) => return refused(None, Some(&error)),
         // Closed again already: as good as locked, and the next change looks again.
         Err(StoreError::Locked | StoreError::NoKeyring) => {
             return refused(Some(StoreBlock::Locked), None);
@@ -672,23 +855,96 @@ async fn load(shared: &Arc<Shared>, record: &AccountRecord) -> Loaded {
             return refused(Some(block), Some(&error));
         }
     };
-    let oauth = match shared.env.microsoft.client(record.client_id) {
-        Ok(oauth) => oauth,
-        Err(error) => return Loaded::Failed(error),
+    match &record.client_id {
+        ClientId::Microsoft(client_id) => onedrive_session(shared, record, *client_id, &secrets),
+        ClientId::Google(_) => google_session(shared, record, &secrets),
+    }
+}
+
+/// The client of an account at Google, as the password store names it.
+pub(crate) fn own_client(id: &asya_drive_gdrive::ClientId) -> OwnClient<'_> {
+    OwnClient {
+        provider: PROVIDER_GOOGLE,
+        id: id.as_str(),
+    }
+}
+
+/// The client of `ids` that `secrets` are of, and what they hold for it. A change of client that was cut
+/// short leaves an account several, of which the password store has one.
+pub(crate) fn client_in<'i, 's>(
+    secrets: &'s SignInSecrets,
+    mut ids: impl Iterator<Item = &'i asya_drive_gdrive::ClientId>,
+) -> Option<(&'i asya_drive_gdrive::ClientId, ClientSecrets<'s>)> {
+    ids.find_map(|id| Some((id, secrets.of_client(own_client(id)).ok()?)))
+}
+
+/// The session of the sign-in `secrets` of an account at Microsoft.
+fn onedrive_session(
+    shared: &Shared,
+    record: &AccountRecord,
+    client_id: onedrive::ClientId,
+    secrets: &SignInSecrets,
+) -> Loaded {
+    // What was given to a client with a secret is never sent as this one's.
+    let token = match secrets.refresh_token_alone() {
+        Ok(token) => token.clone(),
+        Err(error) => return Loaded::Refused(None, errors::store_state(None, Some(&error))),
+    };
+    let Identity::OneDrive(identity) = &record.identity else {
+        // The account file is not read when the two are not of one provider.
+        return Loaded::Failed(ProviderError::NotOffered);
     };
     let (callback, rotated) = rotation_channel();
     let refresh = RefreshToken::new(token.expose_secret().to_owned());
-    match Session::from_refresh_token(
-        oauth,
-        &record.client_id,
-        refresh,
-        &record.identity,
-        callback,
-    ) {
+    let session = shared.env.microsoft.client(client_id).and_then(|oauth| {
+        onedrive::Session::from_refresh_token(oauth, &client_id, refresh, identity, callback)
+    });
+    match session {
         Ok(session) => Loaded::Session(SignedIn {
-            session,
+            session: Session::OneDrive(session),
+            client_id: record.client_id.clone(),
             rotated,
             refresh: token,
+        }),
+        Err(error) => Loaded::Failed(error.into()),
+    }
+}
+
+/// The session of the sign-in `secrets` of an account at Google: with the client the item is of, which
+/// is the account's or one it had before a change that was cut short. Nothing is sent.
+fn google_session(shared: &Shared, record: &AccountRecord, secrets: &SignInSecrets) -> Loaded {
+    let clients = std::iter::once(&record.client_id).chain(&record.other_client_ids);
+    let Some((id, own)) = client_in(secrets, clients.filter_map(ClientId::google)) else {
+        let error = StoreError::OtherClient;
+        return Loaded::Refused(None, errors::store_state(None, Some(&error)));
+    };
+    let Some(google) = &shared.google else {
+        return Loaded::Failed(ProviderError::NotOffered);
+    };
+    let secret = ClientSecret::new(own.client_secret.expose_secret().to_owned());
+    let refresh = RefreshToken::new(own.refresh_token.expose_secret().to_owned());
+    // Without the time only the reason of a sign-in that ended is less exact.
+    let time = record.signed_in.map_or(
+        SignInTime {
+            at: std::time::UNIX_EPOCH,
+            ends: None,
+        },
+        SignedInAt::time,
+    );
+    let (callback, rotated) = rotation_channel();
+    let session = google
+        .client(id.clone(), secret)
+        .map_err(ProviderError::from)
+        .and_then(|client| {
+            let google = google.as_ref();
+            Session::of_saved_google(google, client, refresh, &record.identity, time, callback)
+        });
+    match session {
+        Ok(session) => Loaded::Session(SignedIn {
+            session,
+            client_id: ClientId::Google(id.clone()),
+            rotated,
+            refresh: own.refresh_token.clone(),
         }),
         Err(error) => Loaded::Failed(error),
     }
@@ -697,7 +953,7 @@ async fn load(shared: &Arc<Shared>, record: &AccountRecord) -> Loaded {
 /// Numbers the writers, so one clears only the "keyring locked" it set.
 static WRITERS: AtomicU64 = AtomicU64::new(1);
 
-/// Stores each refresh token Microsoft rotates to, the newest first, once the session's
+/// Stores each refresh token the provider rotates to, the newest first, once the session's
 /// identity check passed (`verified`): one store at a time for the account, never with a prompt
 /// (a store that wants one shows the account as "keyring locked" until the user deals with the
 /// store), waiting for a locked keyring, and retrying failures. Ends when either of `stops` is
@@ -708,17 +964,41 @@ static WRITERS: AtomicU64 = AtomicU64::new(1);
 async fn write_rotations(
     shared: Arc<Shared>,
     id: String,
-    mut rotated: Rotated,
+    (client_id, mut rotated): (ClientId, Rotated),
     mut verified: watch::Receiver<bool>,
     stops: [Cancel; 2],
 ) {
     let writer = WRITERS.fetch_add(1, Ordering::Relaxed);
-    write(&shared, &id, &mut rotated, &mut verified, &stops, writer).await;
-    shared.update(&id, |live| {
+    let of = (&client_id, &mut rotated);
+    write(&shared, &id, of, &mut verified, &stops, writer).await;
+    unblock(&shared, &id, writer);
+}
+
+/// The account `id` does not show as "keyring locked" for `writer` any more.
+fn unblock(shared: &Shared, id: &str, writer: u64) {
+    shared.update(id, |live| {
         if live.writes_blocked == Some(writer) {
             live.writes_blocked = None;
         }
     });
+}
+
+/// What the password store is to have once `client_id`'s sign-in renewed itself to `token`. At Google the
+/// client's secret stays what the item under `key` has, which may be newer than the session's: `None`
+/// when there is no item, [`StoreError::OtherClient`] when it is of another client.
+async fn renewed(
+    shared: &Shared,
+    key: &AccountKey,
+    client_id: &ClientId,
+    token: &SecretString,
+) -> Result<Option<SignInSecrets>, StoreError> {
+    let ClientId::Google(id) = client_id else {
+        return SignInSecrets::token_alone(token.clone()).map(Some);
+    };
+    let there = shared.env.store.read(key).await?;
+    there
+        .map(|there| there.with_refresh_token(own_client(id), token.clone()))
+        .transpose()
 }
 
 /// Ends with the first of the two.
@@ -729,10 +1009,24 @@ async fn either_ends(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
     }
 }
 
+/// The address of an account whose task may run; `None` once it is gone or being signed out.
+fn email_of(shared: &Shared, id: &str) -> Option<String> {
+    shared.with(|state| {
+        state
+            .live(id)
+            .filter(|live| live.startable())
+            .map(|live| live.record.identity.email().to_owned())
+    })
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one write from its checks to its end"
+)]
 async fn write(
     shared: &Arc<Shared>,
     id: &str,
-    rotated: &mut Rotated,
+    (client_id, rotated): (&ClientId, &mut Rotated),
     verified: &mut watch::Receiver<bool>,
     stops: &[Cancel; 2],
     writer: u64,
@@ -772,33 +1066,40 @@ async fn write(
             if is_stopped() {
                 return;
             }
-            let Some(email) = shared.with(|state| {
-                state
-                    .live(id)
-                    .filter(|live| live.startable())
-                    .map(|live| live.record.identity.email().to_owned())
-            }) else {
+            let Some(email) = email_of(shared, id) else {
                 return;
             };
-            let label = ItemLabel::sign_in("OneDrive", &email);
+            let label = ItemLabel::sign_in(client_id.service().name(), &email);
             let mut before = shared.before();
-            let result = if std::mem::take(&mut may_prompt) {
-                let let_go = either_ends(stopped(), shared.user_work_begins());
-                saving::store(shared, id, &key, &label, &token, let_go).await
-            } else {
-                store
-                    .store_without_prompt(&key, &label, &token, stopped())
-                    .await
+            let result = match renewed(shared, &key, client_id, &token).await {
+                Err(error) => Err(error),
+                Ok(None) => {
+                    debug!(account = %id, "a rotated sign-in is dropped: the password store has none to renew");
+                    unblock(shared, id, writer);
+                    break;
+                }
+                Ok(Some(secrets)) if may_prompt => {
+                    let let_go = either_ends(stopped(), shared.user_work_begins());
+                    let secrets = (&secrets, UnknownItem::Keep);
+                    saving::store(shared, id, &key, &label, secrets, let_go).await
+                }
+                Ok(Some(secrets)) => {
+                    store
+                        .store_without_prompt(&key, &label, &secrets, stopped())
+                        .await
+                }
             };
             drop(guard);
             let error = match result {
                 Ok(()) => {
                     debug!(account = %id, "stored a rotated sign-in");
-                    shared.update(id, |live| {
-                        if live.writes_blocked == Some(writer) {
-                            live.writes_blocked = None;
-                        }
-                    });
+                    unblock(shared, id, writer);
+                    break;
+                }
+                Err(error) if is_final(&error) => {
+                    warn!(account = %id, error = %chain(&error), "a rotated sign-in cannot be stored, and is given up");
+                    // The account waits for nothing any more.
+                    unblock(shared, id, writer);
                     break;
                 }
                 Err(StoreError::Cancelled) if is_stopped() => return,
@@ -836,80 +1137,7 @@ async fn write(
 
 #[cfg(test)]
 mod tests {
-    use asya_drive_onedrive::ProviderDetails;
-
     use super::*;
-
-    fn details(code: &str, status: u16) -> Box<ProviderDetails> {
-        let mut details = ProviderDetails::default();
-        details.code = code.to_owned();
-        details.http_status = Some(status);
-        Box::new(details)
-    }
-
-    #[test]
-    fn answers_that_stop_the_session_sign_the_account_out_with_their_reason() {
-        let cases = [
-            (
-                ProviderError::SignInAgain { details: None },
-                SignedOut::Ended,
-            ),
-            (ProviderError::AccountMismatch, SignedOut::AccountMismatch),
-            (
-                ProviderError::BlockedByPolicy {
-                    details: details("invalid_grant", 400),
-                },
-                SignedOut::BlockedByPolicy,
-            ),
-            (
-                ProviderError::AdminConsentRequired {
-                    tenant_id: None,
-                    organisation: None,
-                    details: details("invalid_grant", 400),
-                },
-                SignedOut::AdminConsentRequired,
-            ),
-            (
-                ProviderError::PermissionsNotGranted {
-                    missing: vec!["Files.ReadWrite.All"],
-                },
-                SignedOut::PermissionsNotGranted,
-            ),
-            (
-                ProviderError::Provider {
-                    details: details("unauthorized_client", 400),
-                },
-                SignedOut::ClientRefused,
-            ),
-            (
-                ProviderError::Provider {
-                    details: details("invalid_client", 401),
-                },
-                SignedOut::ClientRefused,
-            ),
-        ];
-        for (error, reason) in cases {
-            assert_eq!(stops(&error, true), Some(reason), "{error:?}");
-        }
-    }
-
-    #[test]
-    fn answers_that_may_change_are_waited_out() {
-        // Which errors end the session is the session's rule and tested there; one that did not
-        // is waited out, whatever its status.
-        for (code, status) in [("server_error", 500), ("accessDenied", 403)] {
-            let error = ProviderError::Provider {
-                details: details(code, status),
-            };
-            assert_eq!(stops(&error, false), None, "{code} {status}");
-        }
-        for error in [
-            ProviderError::Throttled { retry_after: None },
-            ProviderError::InvalidResponse { reason: "x" },
-        ] {
-            assert_eq!(stops(&error, false), None, "{error:?}");
-        }
-    }
 
     struct NoBrowser;
 
@@ -930,7 +1158,11 @@ mod tests {
             browser: Arc::new(NoBrowser),
             microsoft: Arc::new(crate::MicrosoftOnline),
             state_folder: folder.path().to_owned(),
-            timing: crate::Timing::default(),
+            timing: crate::Timing {
+                api_look: Duration::from_millis(5),
+                ..crate::Timing::default()
+            },
+            machine: crate::Machine::new(folder.path()),
         };
         let record = crate::file::tests::record(1);
         let id = record.id.clone();
@@ -955,18 +1187,41 @@ mod tests {
             held: None,
             failures: 0,
             tried_others: 0,
+            settled: false,
             first_refusal: None,
         };
         let last_error = || shared.with(|state| state.live(&id).and_then(|live| live.last_error));
 
-        let error = ProviderError::Throttled { retry_after: None };
+        let error = onedrive::Error::Throttled { retry_after: None }.into();
         assert!(matches!(task.wait_out(&error, |_| ()), Next::Wait(Some(_))));
         assert_eq!(last_error(), Some(StorageError::Throttled));
+
+        // While the Google Drive API is off it is looked at again soon only when somebody watches.
+        assert!(matches!(task.api_is_off(), Next::WaitForApi(_)));
+        assert_eq!(last_error(), None);
+        assert!(shared.with(|state| state.live(&id).unwrap().api_off));
+        let long = Duration::from_secs(3600);
+        let soon = Duration::from_millis(100);
+        let unseen = tokio::time::timeout(soon, task.wait_for_api(long)).await;
+        assert!(unseen.is_err(), "nobody looks at the account");
+        assert!(task.wait_for_api(soon).await);
+        shared.with(|state| {
+            let view = crate::shared::View {
+                account: Some(id.clone()),
+                page: asya_drive_ipc::types::Page::Account,
+                focused: false,
+            };
+            let caller = zbus::names::OwnedUniqueName::try_from(":1.7").unwrap();
+            state.views.insert(caller, view);
+        });
+        assert!(task.wait_for_api(long).await);
 
         // A sign-in again stops the task and starts afresh.
         stop(&shared, &id);
         shared.update(&id, |live| live.last_error = None);
         assert!(matches!(task.wait_out(&error, |_| ()), Next::Stop));
+        assert!(matches!(task.api_is_off(), Next::Stop));
+        assert!(!task.wait_for_api(long).await);
         assert_eq!(last_error(), None);
         assert_eq!(task.update(|live| live.token_missing = true), None);
         assert_eq!(

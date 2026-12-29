@@ -22,7 +22,7 @@
 //! # Reading
 //!
 //! A file of a newer format (`version` above [`VERSION`]) stops the daemon rather than being
-//! overwritten. A file of format 1 is converted to [`VERSION`] as it is read and written back so
+//! overwritten. A file of an older format is converted to [`VERSION`] as it is read and written back so
 //! (see "Formats"). Every new field or value this file may hold raises [`VERSION`], so a file
 //! with a field or value this build does not know was not written by Asya Drive: unknown fields are
 //! refused, not carried along. A file that cannot be read (not JSON, an unknown field at the
@@ -81,16 +81,29 @@
 //!   whose trees are still to be removed from that database; and `pending_database_deletions`, the ids of
 //!   removed accounts whose state databases are still to delete. Reading formats 1 and 2: no
 //!   account has a database, and none is to delete.
+//! - 4 (2026-12-29): an account's `folder`, its sync folder and how far the user's consent goes
+//!   (`syncing/record.rs`); `paused`; and `replaced_by`, the drive that is in the place of its own
+//!   until the user decides. Reading formats 1 to 3: no account has a folder. A folder that breaks a
+//!   rule is dropped: the account's setup is then not finished, and nothing syncs.
+//! - 5 (2026-12-29): accounts of Google's: `provider` is `google`, `identity` theirs
+//!   (`provider/identity.rs`), `client_id` one of Google's; `signed_in`, when the account signed in and
+//!   until when that is good; `project`, the project of its client; `signed_out` with the reason
+//!   `expired`, its `expiry`, and `client_problem`; and the storage's `used_in_drive` and
+//!   `used_in_trash`. Never the client's secret, which is in the password store beside the refresh
+//!   token. Reading formats 1 to 4: every account is a OneDrive's, and has none of these. A record whose
+//!   provider, identity and client do not belong together is dropped as one that cannot be read.
 
 use std::{
     collections::HashSet,
     io::{self, Read as _, Write as _},
     os::fd::OwnedFd,
     path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use asya_drive_ipc::types::{StatusReason, TreeNotice, check_name, is_id};
-use asya_drive_onedrive::{AccountIdentity, ClientId, IdentityParts, Quota};
+use asya_drive_gdrive as google;
+use asya_drive_ipc::types::{Expiry, StatusReason, TreeNotice, check_name, is_id};
+use asya_drive_onedrive::Quota;
 use asya_drive_secrets::PromptOwner;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
@@ -99,13 +112,15 @@ use tracing::{debug, warn};
 use crate::{
     details::{self, Known},
     names::Names,
+    provider::{ClientId, Identity, Service, is_project},
+    syncing::record::FolderRecord,
 };
 
 /// The file's name in the state folder.
 pub(crate) const FILE: &str = "accounts.json";
 
 /// The format this version writes and the newest it reads.
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 5;
 
 /// The largest file read, in bytes: far beyond any real number of accounts, so a file grown by
 /// mistake cannot exhaust memory.
@@ -224,26 +239,33 @@ impl LeftPrompts {
 }
 
 /// One account as it is kept between runs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AccountRecord {
     /// 32 hexadecimal digits, random, never reused; also the key of its sign-in in the password
     /// store.
     pub(crate) id: String,
-    /// The provider, `onedrive`.
+    /// The provider's id ([`Service::id`]): `onedrive` or `google`.
     pub(crate) provider: String,
-    /// The name shown ("Personal", the organisation's name, "Work", or the user's choice).
+    /// The name shown (the service's, the organisation's, or the user's choice).
     pub(crate) name: String,
     /// The canonical identity of its first sign-in (ARCHITECTURE §5), replaced only when the same
     /// person's drive was replaced and the account has no folder.
-    pub(crate) identity: AccountIdentity,
+    pub(crate) identity: Identity,
     /// The client id its stored sign-in was issued to: the built-in one or the user's own.
     pub(crate) client_id: ClientId,
     /// The other client ids its stored sign-in may be for, after changes of client id that may
-    /// have been cut short: it is for one of them or for `client_id` (see [`crate::account`]).
+    /// have been cut short: it is for one of them or for `client_id` (see [`crate::account`]). The one
+    /// of the newest change comes first.
     /// At most [`MAX_OTHER_CLIENT_IDS`], none of them `client_id`, none twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) other_client_ids: Vec<ClientId>,
+    /// The ID of the Google project its client belongs to, when the client's file named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project: Option<String>,
+    /// When it last signed in, at Google.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) signed_in: Option<SignedInAt>,
     /// The prompts through which the password store may still save a sign-in for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) prompts: Vec<LeftPrompts>,
@@ -264,32 +286,100 @@ pub(crate) struct AccountRecord {
     /// still know them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) replaced_drives: Vec<String>,
+    /// Its sync folder; `None` until the user finished the setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) folder: Option<FolderRecord>,
+    /// The user paused syncing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) paused: bool,
+    /// The identity with the drive that is in the place of the account's own, which it syncs a
+    /// folder with: nothing syncs until the user decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) replaced_by: Option<Identity>,
     /// A change cut short if the daemon stops now (see the module documentation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending: Option<Pending>,
 }
 
-impl PartialEq for AccountRecord {
-    fn eq(&self, other: &Self) -> bool {
-        // `AccountIdentity` compares accounts, not values: its stored form is compared here.
-        let parts = |record: &Self| IdentityParts::from(record.identity.clone());
-        self.id == other.id
-            && self.provider == other.provider
-            && self.name == other.name
-            && parts(self) == parts(other)
-            && self.client_id == other.client_id
-            && self.other_client_ids == other.other_client_ids
-            && self.prompts == other.prompts
-            && self.signed_out == other.signed_out
-            && self.storage == other.storage
-            && self.database_id == other.database_id
-            && self.tree_notice == other.tree_notice
-            && self.replaced_drives == other.replaced_drives
-            && self.pending == other.pending
+impl AccountRecord {
+    pub(crate) fn service(&self) -> Service {
+        self.identity.service()
+    }
+
+    /// Notes that the stored sign-in is of `client`, whatever was known before. The other ids are over, but
+    /// while a prompt of the store's is left that may still put one of their sign-ins in its place
+    /// ([`crate::account`]). Returns whether the account had another client.
+    pub(crate) fn settle_client(&mut self, client: ClientId) -> bool {
+        let former = std::mem::replace(&mut self.client_id, client);
+        let changed = former != self.client_id;
+        if self.prompts.is_empty() {
+            self.other_client_ids.clear();
+        } else if changed {
+            let settled = &self.client_id;
+            self.other_client_ids.retain(|other| other != settled);
+            self.other_client_ids.insert(0, former);
+            self.other_client_ids.truncate(MAX_OTHER_CLIENT_IDS);
+        }
+        changed
+    }
+
+    /// Whether provider, identity and clients are of one provider, and the identity can be one.
+    fn belongs_together(&self) -> bool {
+        let service = self.service();
+        Service::of(&self.provider) == Some(service)
+            && self.identity.is_valid()
+            && self.client_id.service() == service
+            && self
+                .other_client_ids
+                .iter()
+                .all(|id| id.service() == service)
+            && self
+                .replaced_by
+                .as_ref()
+                .is_none_or(|other| other.service() == service && other.is_valid())
     }
 }
 
-impl Eq for AccountRecord {}
+/// When an account signed in, and until when that is good if the provider said so: seconds since 1970.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SignedInAt {
+    pub(crate) at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ends: Option<i64>,
+}
+
+impl SignedInAt {
+    pub(crate) fn of(time: google::SignInTime) -> Self {
+        let seconds = |at: SystemTime| {
+            at.duration_since(UNIX_EPOCH).map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            })
+        };
+        Self {
+            at: seconds(time.at),
+            ends: time.ends.map(seconds),
+        }
+    }
+
+    /// The same as Google's crate has it.
+    pub(crate) fn time(self) -> google::SignInTime {
+        let at = |seconds: i64| {
+            let since = Duration::from_secs(u64::try_from(seconds).unwrap_or(0));
+            // A time no clock can hold is one of a file edited by hand.
+            UNIX_EPOCH.checked_add(since).unwrap_or(UNIX_EPOCH)
+        };
+        google::SignInTime {
+            at: at(self.at),
+            ends: self.ends.map(at),
+        }
+    }
+
+    /// Why it ends by itself, when the provider said that it will.
+    pub(crate) fn will_end(self) -> Option<Expiry> {
+        self.time().will_end().map(crate::provider::expiry)
+    }
+}
 
 /// Something that happened to an account's state database, and when.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,7 +413,7 @@ impl DatabaseEvent {
     }
 }
 
-/// Why an account is signed out, and what Microsoft said.
+/// Why an account is signed out, and what the provider said.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SignedOutRecord {
@@ -331,6 +421,13 @@ pub(crate) struct SignedOutRecord {
     /// The text behind **Show details** (DESIGN §5.2), as [`details::tidy`] leaves it. `None` for a reason recorded by format 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) details: Option<String>,
+    /// [`SignedOut::Expired`]: whose limit it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) expiry: Option<Expiry>,
+    /// [`SignedOut::ClientRefused`] at Google: what is wrong with the user's client, as one of the
+    /// interface's codes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) client_problem: Option<String>,
 }
 
 impl SignedOutRecord {
@@ -339,17 +436,21 @@ impl SignedOutRecord {
         Self {
             reason,
             details: Some(details::tidy(details, &Known::default())),
+            expiry: None,
+            client_problem: None,
         }
     }
 }
 
-/// Why an account is signed out: an answer of Microsoft's that stops the account's session
+/// Why an account is signed out: an answer of the provider's that stops the account's session
 /// and that asking again cannot change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SignedOut {
-    /// Microsoft ended the sign-in (`sign_in_again`).
+    /// The provider ended the sign-in (`sign_in_again`).
     Ended,
+    /// The sign-in was good for a limited time, which is over ([`SignedOutRecord::expiry`]).
+    Expired,
     /// The stored sign-in belongs to another account.
     AccountMismatch,
     /// The organisation requires its administrator to approve the app.
@@ -358,7 +459,7 @@ pub(crate) enum SignedOut {
     BlockedByPolicy,
     /// The sign-in no longer grants a permission Asya Drive needs.
     PermissionsNotGranted,
-    /// Microsoft refuses the app registration, or answers the refresh with another lasting
+    /// The provider refuses the client (app registration), or answers the refresh with another lasting
     /// error.
     ClientRefused,
 }
@@ -368,6 +469,7 @@ impl SignedOut {
     pub(crate) fn reason(self) -> StatusReason {
         match self {
             Self::Ended => StatusReason::Ended,
+            Self::Expired => StatusReason::Expired,
             Self::AccountMismatch => StatusReason::AccountMismatch,
             Self::AdminConsentRequired => StatusReason::AdminConsentRequired,
             Self::BlockedByPolicy => StatusReason::BlockedByPolicy,
@@ -399,7 +501,7 @@ impl Pending {
     }
 }
 
-/// The storage figures as Microsoft gave them, and when (seconds since 1970).
+/// The storage figures as the provider gave them, and when (seconds since 1970).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredStorage {
@@ -408,6 +510,13 @@ pub(crate) struct StoredStorage {
     pub(crate) remaining: Option<u64>,
     pub(crate) deleted: Option<u64>,
     pub(crate) state: Option<String>,
+    /// At Google, whose storage holds mail and photos too: what the drive's files use, without the
+    /// trash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) used_in_drive: Option<u64>,
+    /// At Google: what the drive's trash uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) used_in_trash: Option<u64>,
     pub(crate) checked_at: i64,
 }
 
@@ -420,6 +529,25 @@ impl StoredStorage {
             remaining: quota.remaining,
             deleted: quota.deleted,
             state: quota.state.clone(),
+            used_in_drive: None,
+            used_in_trash: None,
+            checked_at,
+        }
+    }
+
+    /// The figures of a Google account, read at `checked_at`.
+    pub(crate) fn of_google(quota: &google::Quota, checked_at: i64) -> Self {
+        Self {
+            total: quota.limit,
+            used: quota.usage,
+            remaining: quota.free(),
+            deleted: None,
+            state: None,
+            // Google counts the trash among the drive's files.
+            used_in_drive: quota
+                .usage_in_drive
+                .map(|used| used.saturating_sub(quota.usage_in_trash.unwrap_or(0))),
+            used_in_trash: quota.usage_in_trash,
             checked_at,
         }
     }
@@ -571,6 +699,23 @@ impl AccountFile {
         }
     }
 
+    /// Whether a file set aside is still kept: it may name accounts this one does not. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// [`FileError::NotOurs`] and [`FileError::Io`].
+    pub(crate) fn keeps_copies(&self) -> Result<bool, FileError> {
+        let folder = self.open_folder()?;
+        match files_aside(&folder) {
+            Ok(kept) => Ok(!kept.is_empty()),
+            Err(source) => Err(FileError::Io {
+                what: "read",
+                path: self.folder.clone(),
+                source,
+            }),
+        }
+    }
+
     /// Writes `stored` atomically (see the module documentation). Blocking: run it in
     /// `spawn_blocking`.
     ///
@@ -585,34 +730,33 @@ impl AccountFile {
             source,
         };
         let text = render(stored).map_err(write_error)?;
-        let temporary = temporary_name().map_err(write_error)?;
-        let file = rustix::fs::openat(
-            &folder,
-            temporary.as_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(FILE_MODE),
-        )
-        .map_err(|error| write_error(error.into()))?;
-        let written = (|| {
-            // The mode asked for is lowered by the umask; make sure it is exactly 0600.
-            rustix::fs::fchmod(&file, Mode::from_raw_mode(FILE_MODE))?;
-            let mut file = std::fs::File::from(file);
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            rustix::fs::renameat(&folder, temporary.as_str(), &folder, FILE)?;
-            Ok::<_, io::Error>(())
-        })();
-        if let Err(error) = written {
-            let _ = rustix::fs::unlinkat(&folder, temporary.as_str(), AtFlags::empty());
-            return Err(write_error(error));
-        }
-        // The new file is in place: calling this a failure would have the caller undo in memory what
-        // the file says. Only a power cut now could still bring the old one back.
-        if let Err(error) = rustix::fs::fsync(&folder) {
-            warn!(%error, "the account file was written, but its folder could not be synced");
-        }
+        replace(&folder, FILE, text.as_bytes()).map_err(write_error)?;
         debug!("the account file was written");
         Ok(())
+    }
+
+    /// Writes `text` to the file `name` beside the account file, in the same way. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// [`FileError::NotOurs`] and [`FileError::Io`]; the old file is then left as it was.
+    pub(crate) fn save_beside(&self, name: &str, text: &str) -> Result<(), FileError> {
+        let folder = self.open_folder()?;
+        replace(&folder, name, text.as_bytes()).map_err(|source| FileError::Io {
+            what: "write",
+            path: self.folder.join(name),
+            source,
+        })
+    }
+
+    /// Reads the file `name` beside the account file; `None` when there is none. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// [`FileError::NotOurs`] and [`FileError::Io`].
+    pub(crate) fn read_beside(&self, name: &str) -> Result<Option<Vec<u8>>, FileError> {
+        let folder = self.open_folder()?;
+        self.read_file(&folder, name)
     }
 
     /// Makes the state folder if needed (0700, its parents too, as the XDG base directory rules
@@ -667,16 +811,21 @@ impl AccountFile {
 
     /// The file's bytes, `None` when there is none.
     fn read(&self, folder: &OwnedFd) -> Result<Option<Vec<u8>>, FileError> {
+        self.read_file(folder, FILE)
+    }
+
+    /// The bytes of the file `name` in `folder`, the state folder; `None` when there is none.
+    fn read_file(&self, folder: &OwnedFd, name: &str) -> Result<Option<Vec<u8>>, FileError> {
         let read_error = |source: io::Error| FileError::Io {
             what: "read",
-            path: self.path(),
+            path: self.folder.join(name),
             source,
         };
         // Non-blocking, so a FIFO put in its place cannot hang the start; it is refused below as
         // not a regular file.
         let file = match rustix::fs::openat(
             folder,
-            FILE,
+            name,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         ) {
@@ -716,8 +865,8 @@ impl AccountFile {
         {
             warn!(
                 why,
-                "the account file is set aside already, as {}",
-                same.name()
+                file = same.name(),
+                "the account file is set aside already"
             );
             return Ok(());
         }
@@ -737,12 +886,12 @@ impl AccountFile {
                 _ => return Err(not_kept(error)),
             }
         }
-        warn!(why, "the account file was set aside as {}", aside.name());
+        warn!(why, file = aside.name(), "the account file was set aside");
         // The one just made always stays, whatever the clock says of the others.
         let surplus = (kept.len() + 1).saturating_sub(KEPT_ASIDE);
         for old in kept.iter().take(surplus) {
             match rustix::fs::unlinkat(folder, old.name().as_str(), AtFlags::empty()) {
-                Ok(()) => debug!("removed the old account file {}", old.name()),
+                Ok(()) => debug!(file = old.name(), "removed an old account file"),
                 Err(error) => warn!(%error, "cannot remove an old account file set aside"),
             }
         }
@@ -806,7 +955,7 @@ fn remove_old_copies(folder: &OwnedFd, now: i64) {
         let name = aside.name();
         if now.saturating_sub(aside.at) > KEPT_ASIDE_FOR {
             match rustix::fs::unlinkat(folder, name.as_str(), AtFlags::empty()) {
-                Ok(()) => debug!("removed the old account file {name}"),
+                Ok(()) => debug!(file = name, "removed an old account file"),
                 Err(error) => warn!(%error, "cannot remove an old account file set aside"),
             }
         } else if aside.at.saturating_sub(now) > DAY
@@ -870,6 +1019,36 @@ fn keep(folder: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
         rustix::fs::linkat(folder, FILE, folder, name, AtFlags::empty())?;
     }
     rustix::fs::fsync(folder)?;
+    Ok(())
+}
+
+/// Puts a file with `bytes` in the place of `name` (see the module documentation).
+fn replace(folder: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let temporary = temporary_name()?;
+    let file = rustix::fs::openat(
+        folder,
+        temporary.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(FILE_MODE),
+    )?;
+    let written = (|| {
+        // The mode asked for is lowered by the umask; make sure it is exactly 0600.
+        rustix::fs::fchmod(&file, Mode::from_raw_mode(FILE_MODE))?;
+        let mut file = std::fs::File::from(file);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        rustix::fs::renameat(folder, temporary.as_str(), folder, name)?;
+        Ok::<_, io::Error>(())
+    })();
+    if let Err(error) = written {
+        let _ = rustix::fs::unlinkat(folder, temporary.as_str(), AtFlags::empty());
+        return Err(error);
+    }
+    // The new file is in place: calling this a failure would have the caller undo in memory what
+    // the file says. Only a power cut now could still bring the old one back.
+    if let Err(error) = rustix::fs::fsync(folder) {
+        warn!(%error, "a file was written, but the state folder could not be synced");
+    }
     Ok(())
 }
 
@@ -1039,8 +1218,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Parsed {
     }
 }
 
-/// Turns the parts of a file of format 1 that changed into this format's (see "Formats"); format
-/// 2 only lacks what format 3 added. What is not of format 1's shape is left as it is, for the
+/// Turns the parts of a file of format 1 that changed into this format's (see "Formats"); formats
+/// 2 and 3 only lack what the later ones added. What is not of format 1's shape is left as it is, for the
 /// rules to refuse.
 fn convert(parsed: &mut OnDisk) {
     for entry in &mut parsed.pending_key_deletions {
@@ -1169,8 +1348,8 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
             dropped(&mut cleaned);
             continue;
         }
-        if record.provider != asya_drive_ipc::types::PROVIDER_ONEDRIVE {
-            warn!(account = %record.id, "dropped an account of an unknown provider; its sign-in is left in the password store");
+        if !record.belongs_together() {
+            warn!(account = %record.id, "dropped an account of an unknown provider, or whose identity or client is not its provider's; its sign-in is left in the password store");
             dropped(&mut cleaned);
             continue;
         }
@@ -1249,15 +1428,57 @@ fn tidy(record: &mut AccountRecord) -> bool {
         changed |= tidied != *details;
         *details = tidied;
     }
+    if let Some(signed_out) = &mut record.signed_out
+        && signed_out
+            .client_problem
+            .take_if(|problem| !is_code(problem))
+            .is_some()
+    {
+        changed = true;
+    }
+    if record
+        .project
+        .as_deref()
+        .is_some_and(|project| !is_project(project))
+    {
+        record.project = None;
+        changed = true;
+    }
     if record.database_id.as_deref().is_some_and(|id| !is_id(id)) {
         record.database_id = None;
         changed = true;
     }
+    if let Some(folder) = &mut record.folder {
+        if folder.is_valid() {
+            changed |= folder.tidy();
+        } else {
+            // Nothing syncs then, and the user chooses the folder again: it is merged.
+            record.folder = None;
+            changed = true;
+        }
+    }
+    // Another drive in the place of one it does not use, or the very same one, is no question.
+    if let Some(other) = &record.replaced_by
+        && (record.folder.is_none()
+            || !record.identity.same_user(other)
+            || record.identity.same_account(other))
+    {
+        record.replaced_by = None;
+        changed = true;
+    }
     let count = record.other_client_ids.len();
-    let mut seen = HashSet::from([record.client_id]);
-    record.other_client_ids.retain(|id| seen.insert(*id));
+    let mut seen = HashSet::from([record.client_id.clone()]);
+    record.other_client_ids.retain(|id| seen.insert(id.clone()));
     record.other_client_ids.truncate(MAX_OTHER_CLIENT_IDS);
     changed | (record.other_client_ids.len() != count)
+}
+
+/// Whether `text` has the form of one of the interface's codes.
+fn is_code(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
 }
 
 /// Queues the state database of the removed account `id` for deletion; one queued already is not
@@ -1289,11 +1510,19 @@ pub(crate) fn queue_deletion(queue: &mut Vec<QueuedDeletion>, id: &str, prompts:
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use asya_drive_onedrive::{AccountKind, DriveType, TenantId};
+    use asya_drive_onedrive::{
+        self as onedrive, AccountIdentity, AccountKind, DriveType, IdentityParts, TenantId,
+    };
     use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt as _;
 
-    pub(crate) fn identity(n: u8) -> AccountIdentity {
+    use crate::provider::{google_client, google_identity};
+
+    pub(crate) fn identity(n: u8) -> Identity {
+        Identity::OneDrive(onedrive_identity(n))
+    }
+
+    pub(crate) fn onedrive_identity(n: u8) -> AccountIdentity {
         AccountIdentity::new(IdentityParts {
             kind: AccountKind::WorkOrSchool,
             user_id: format!("aaaaaaaa-bbbb-cccc-dddd-0000000000{n:02x}"),
@@ -1307,27 +1536,63 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// A personal account at Microsoft.
+    pub(crate) fn personal_identity() -> Identity {
+        let parts = IdentityParts {
+            kind: AccountKind::Personal,
+            user_id: "0a1b2c3d4e5f6a7b".to_owned(),
+            tenant_id: None,
+            drive_id: "0a1b2c3d4e5f6a7b".to_owned(),
+            drive_type: DriveType::Personal,
+            email: "p@example.com".to_owned(),
+            display_name: None,
+            organisation: None,
+        };
+        Identity::OneDrive(AccountIdentity::new(parts).unwrap())
+    }
+
     pub(crate) fn record(n: u8) -> AccountRecord {
         AccountRecord {
             id: format!("{n:032x}"),
             provider: "onedrive".to_owned(),
             name: format!("Account {n}"),
             identity: identity(n),
-            client_id: ClientId::builtin(),
+            client_id: ClientId::Microsoft(onedrive::ClientId::builtin()),
             other_client_ids: Vec::new(),
+            project: None,
+            signed_in: None,
             prompts: Vec::new(),
             signed_out: None,
             storage: None,
             database_id: None,
             tree_notice: None,
             replaced_drives: Vec::new(),
+            folder: None,
+            paused: false,
+            replaced_by: None,
             pending: None,
+        }
+    }
+
+    /// Google account `n`, its drive with the top folder `root`.
+    pub(crate) fn google_record(n: u8, root: Option<&str>) -> AccountRecord {
+        AccountRecord {
+            provider: "google".to_owned(),
+            identity: google_identity(n, root),
+            client_id: google_client(n),
+            project: Some("asya-drive-1".to_owned()),
+            signed_in: Some(SignedInAt {
+                at: 1_700_000_000,
+                ends: Some(1_700_604_800),
+            }),
+            ..record(n)
         }
     }
 
     /// A client id of a user's own.
     fn client(n: u8) -> ClientId {
-        ClientId::parse(&format!("12345678-0000-0000-0000-0000000000{n:02x}")).unwrap()
+        let text = format!("12345678-0000-0000-0000-0000000000{n:02x}");
+        ClientId::Microsoft(onedrive::ClientId::parse(&text).unwrap())
     }
 
     /// Account `n`'s sign-in, queued.
@@ -1345,6 +1610,28 @@ pub(crate) mod tests {
             service: format!(":1.{service}"),
             open,
         }
+    }
+
+    /// The other clients are forgotten only when no prompt can bring their sign-ins back.
+    #[test]
+    fn a_settled_client_leaves_the_others_known_while_a_prompt_is_open() {
+        let mut account = record(1);
+        account.client_id = client(1);
+        account.other_client_ids = vec![client(3), client(2)];
+        account.prompts = vec![left(7, 2)];
+        assert!(account.settle_client(client(2)));
+        assert_eq!(account.client_id, client(2));
+        assert_eq!(account.other_client_ids, [client(1), client(3)]);
+        assert!(!account.settle_client(client(2)));
+        assert_eq!(account.other_client_ids, [client(1), client(3)]);
+
+        account.prompts.clear();
+        assert!(account.settle_client(client(3)));
+        assert_eq!(account.client_id, client(3));
+        assert_eq!(
+            account.other_client_ids,
+            [] as [crate::provider::ClientId; 0]
+        );
     }
 
     /// What a file that needed no cleaning loads as.
@@ -1387,6 +1674,14 @@ pub(crate) mod tests {
             "Asya Drive error: account_mismatch\n",
         ));
         second.other_client_ids = vec![client(1), client(2)];
+        second.folder = Some(FolderRecord {
+            last_sync: Some(1_700_000_000),
+            seen: [("in_use".to_owned(), 5)].into(),
+            held_since: Some(4),
+            ..crate::syncing::record::tests::folder("/home/ada/OneDrive")
+        });
+        second.paused = true;
+        second.replaced_by = Some(new_drive(2));
         second.prompts = vec![left(7, 1), left(9, 3)];
         second.storage = Some(StoredStorage {
             total: Some(10),
@@ -1394,6 +1689,8 @@ pub(crate) mod tests {
             remaining: Some(5),
             deleted: None,
             state: Some("normal".to_owned()),
+            used_in_drive: None,
+            used_in_trash: None,
             checked_at: 1_700_000_000,
         });
         let stored = Stored {
@@ -1412,7 +1709,7 @@ pub(crate) mod tests {
         let mode = std::fs::metadata(file.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o7777, 0o600);
         let text = std::fs::read_to_string(file.path()).unwrap();
-        assert!(text.contains("\"version\": 3"), "{text}");
+        assert!(text.contains(&format!("\"version\": {VERSION}")), "{text}");
     }
 
     #[test]
@@ -1466,32 +1763,182 @@ pub(crate) mod tests {
         assert_eq!(stored.pending_database_deletions, [gone]);
     }
 
-    /// Format 2 only lacks what format 3 added.
+    /// Formats 2 and 3 only lack what the later ones added.
     #[test]
-    fn a_file_of_format_2_is_read_as_it_is() {
+    fn a_file_of_format_2_to_4_is_read_as_it_is() {
+        for version in [2, 3, 4] {
+            let (_dir, file) = folder();
+            file.save(&Stored::default()).unwrap();
+            let text = serde_json::json!({
+                "version": version,
+                "accounts": [record(1)],
+                "pending_key_deletions": [queued(9)],
+            });
+            std::fs::write(file.path(), text.to_string()).unwrap();
+            let (stored, _) = file.load().unwrap();
+            assert_eq!(stored.accounts, [record(1)]);
+            assert_eq!(stored.accounts[0].folder, None);
+            assert_eq!(stored.pending_key_deletions, [queued(9)]);
+            assert_eq!(stored.pending_database_deletions, Vec::<String>::new());
+            assert_eq!(set_aside(&file), Vec::<String>::new());
+        }
+    }
+
+    /// The identity of account `n` with a new drive in the place of the old one.
+    fn new_drive(n: u8) -> Identity {
+        let mut parts = IdentityParts::from(onedrive_identity(n));
+        parts.drive_id = "b!another".to_owned();
+        Identity::OneDrive(AccountIdentity::new(parts).unwrap())
+    }
+
+    #[test]
+    fn google_accounts_are_kept_beside_the_others() {
         let (_dir, file) = folder();
-        file.save(&Stored::default()).unwrap();
-        let text = serde_json::json!({
-            "version": 2,
-            "accounts": [record(1)],
-            "pending_key_deletions": [queued(9)],
+        let mut signed_out = google_record(3, Some("ROOT3"));
+        signed_out.signed_out = Some(SignedOutRecord {
+            expiry: Some(Expiry::TestingOrTimeLimit),
+            ..SignedOutRecord::new(SignedOut::Expired, "Asya Drive error: sign_in_expired\n")
         });
-        std::fs::write(file.path(), text.to_string()).unwrap();
-        let (stored, _) = file.load().unwrap();
-        assert_eq!(stored.accounts, [record(1)]);
-        assert_eq!(stored.pending_key_deletions, [queued(9)]);
-        assert_eq!(stored.pending_database_deletions, Vec::<String>::new());
-        assert_eq!(set_aside(&file), Vec::<String>::new());
+        signed_out.storage = Some(StoredStorage {
+            total: None,
+            used: Some(10),
+            remaining: None,
+            deleted: None,
+            state: None,
+            used_in_drive: Some(6),
+            used_in_trash: Some(1),
+            checked_at: 5,
+        });
+        let stored = Stored {
+            // One whose drive is not known yet among them.
+            accounts: vec![record(1), google_record(2, None), signed_out],
+            ..Stored::default()
+        };
+        file.save(&stored).unwrap();
+        assert_eq!(file.load().unwrap(), clean_load(stored));
+    }
+
+    /// What was edited by hand never sends one provider's sign-in to another.
+    #[test]
+    fn an_account_of_two_providers_is_dropped() {
+        let sound = google_record(1, Some("ROOT1"));
+        let mixed = [
+            AccountRecord {
+                provider: "onedrive".to_owned(),
+                ..sound.clone()
+            },
+            AccountRecord {
+                client_id: client(1),
+                ..sound.clone()
+            },
+            AccountRecord {
+                identity: identity(1),
+                ..sound.clone()
+            },
+            AccountRecord {
+                other_client_ids: vec![client(1)],
+                ..sound.clone()
+            },
+            AccountRecord {
+                replaced_by: Some(new_drive(1)),
+                ..sound
+            },
+        ];
+        for record in mixed {
+            let (_dir, file) = folder();
+            file.save(&Stored {
+                accounts: vec![record],
+                ..Stored::default()
+            })
+            .unwrap();
+            let (stored, cleaned) = file.load().unwrap();
+            assert_eq!(stored, Stored::default());
+            assert!(cleaned.set_aside);
+        }
+    }
+
+    #[test]
+    fn what_goes_into_an_address_or_a_code_is_checked_as_it_is_read() {
+        let (_dir, file) = folder();
+        let mut record = google_record(1, None);
+        record.project = Some("a&b=/../c".to_owned());
+        record.signed_out = Some(SignedOutRecord {
+            client_problem: Some("Not a code!".to_owned()),
+            ..SignedOutRecord::new(SignedOut::ClientRefused, "x")
+        });
+        file.save(&Stored {
+            accounts: vec![record],
+            ..Stored::default()
+        })
+        .unwrap();
+        let (stored, cleaned) = file.load().unwrap();
+        assert!(cleaned.set_aside);
+        assert_eq!(stored.accounts[0].project, None);
+        let signed_out = stored.accounts[0].signed_out.as_ref().unwrap();
+        assert_eq!(signed_out.client_problem, None);
+    }
+
+    #[test]
+    fn the_time_of_a_sign_in_is_kept_to_the_second() {
+        let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_900);
+        let week = Duration::from_secs(7 * 24 * 60 * 60);
+        let kept = SignedInAt::of(google::SignInTime {
+            at,
+            ends: Some(at + week),
+        });
+        assert_eq!((kept.at, kept.ends), (1_700_000_000, Some(1_700_604_800)));
+        assert_eq!(kept.will_end(), Some(Expiry::TestingOrTimeLimit));
+        assert_eq!(SignedInAt::of(kept.time()), kept);
+        let open = SignedInAt { ends: None, ..kept };
+        assert_eq!(open.will_end(), None);
+        // One edited by hand is no panic.
+        for odd in [i64::MIN, -1, i64::MAX] {
+            let _ = SignedInAt {
+                at: odd,
+                ends: Some(odd),
+            }
+            .will_end();
+        }
+    }
+
+    /// A folder that breaks a rule is as good as none: nothing syncs, and what the account had is
+    /// kept beside the file.
+    #[test]
+    fn a_folder_that_breaks_a_rule_is_dropped() {
+        let sound = crate::syncing::record::tests::folder("/home/ada/OneDrive");
+        let mut one = record(1);
+        one.folder = Some(FolderRecord {
+            path: "/home/../etc".to_owned(),
+            ..sound.clone()
+        });
+        one.replaced_by = Some(new_drive(1));
+        let mut two = record(2);
+        two.folder = Some(sound.clone());
+        two.replaced_by = Some(identity(2));
+        let text = render(&Stored {
+            accounts: vec![one, two],
+            ..Stored::default()
+        })
+        .unwrap();
+        let Parsed::Read(stored, cleaned) = parse(text.as_bytes()) else {
+            panic!("the file was not read");
+        };
+        assert!(cleaned.set_aside);
+        assert_eq!(stored.accounts[0], record(1));
+        assert_eq!(stored.accounts[1].folder, Some(sound));
+        assert_eq!(stored.accounts[1].replaced_by, None);
     }
 
     #[test]
     fn a_newer_file_is_left_alone_and_an_unreadable_one_set_aside() {
         let (_dir, file) = folder();
         file.save(&Stored::default()).unwrap();
-        std::fs::write(file.path(), "{\"version\": 4, \"accounts\": []}").unwrap();
+        let newer = u64::from(VERSION) + 1;
+        let text = format!("{{\"version\": {newer}, \"accounts\": []}}");
+        std::fs::write(file.path(), text).unwrap();
         assert!(matches!(
             file.load(),
-            Err(FileError::Newer { found: 4, .. })
+            Err(FileError::Newer { found, .. }) if u64::from(found) == newer
         ));
         assert!(file.path().exists());
 
@@ -1716,6 +2163,8 @@ pub(crate) mod tests {
         first.signed_out = Some(SignedOutRecord {
             reason: SignedOut::BlockedByPolicy,
             details: None,
+            expiry: None,
+            client_problem: None,
         });
         let mut second = record(2);
         second.other_client_ids = vec![client(1)];
@@ -2147,9 +2596,19 @@ pub(crate) mod tests {
             )),
             "[A-Za-z0-9 ]{1,20}",
             any::<Option<(u128, Option<i64>)>>(),
+            any::<(Option<(u128, bool)>, bool)>(),
         )
-            .prop_map(|(n, signed_out, others, storage, name, database)| {
+            .prop_map(|(n, signed_out, others, storage, name, database, sync)| {
                 let mut record = record(n);
+                let (folder, paused) = sync;
+                record.paused = paused;
+                if let Some((marker, replaced)) = folder {
+                    record.folder = Some(FolderRecord {
+                        marker: format!("{marker:032x}"),
+                        ..crate::syncing::record::tests::folder("/home/ada/OneDrive")
+                    });
+                    record.replaced_by = replaced.then(|| new_drive(n));
+                }
                 if let Some((id, notice)) = database {
                     record.database_id = Some(format!("{id:032x}"));
                     record.tree_notice = notice.map(|at| TreeNoticeRecord {
@@ -2168,6 +2627,8 @@ pub(crate) mod tests {
                         SignedOut::Ended
                     },
                     details: details.map(|details| details::tidy(&details, &Known::default())),
+                    expiry: None,
+                    client_problem: None,
                 });
                 record.other_client_ids = (0..others).map(client).collect();
                 record.storage = storage.map(|(total, used, state, checked_at)| StoredStorage {
@@ -2176,6 +2637,8 @@ pub(crate) mod tests {
                     remaining: None,
                     deleted: None,
                     state,
+                    used_in_drive: None,
+                    used_in_trash: None,
                     checked_at,
                 });
                 record

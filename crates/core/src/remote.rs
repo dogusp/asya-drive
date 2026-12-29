@@ -73,13 +73,19 @@ fn change(change: provider::ItemChange) -> Result<DeltaItem, InvalidValue> {
                 } else {
                     parent(item.parent.as_ref())?
                 },
+                // At OneDrive an item is in one folder.
+                also_in: Vec::new(),
                 name: item.name.as_str().to_owned(),
                 kind,
                 size: item.size,
                 hash,
                 etag: item.etag,
                 ctag: item.ctag,
-                modified_ms: item.modified.map(provider::Timestamp::unix_millis),
+                modified_ms: modified(
+                    kind,
+                    item.modified.map(provider::Timestamp::unix_millis),
+                    item.last_modified.map(provider::Timestamp::unix_millis),
+                ),
             })
         }
         provider::ItemChange::Unusable(item) => DeltaItem::Unusable(UnusableItem {
@@ -106,6 +112,17 @@ fn change(change: provider::ItemChange) -> Result<DeltaItem, InvalidValue> {
     })
 }
 
+/// When an item was changed. For a file that is the time `by_device`, as the device said that it came from. A
+/// folder that is copied to the drive can bring an old one along too, and only the service knows when it
+/// came; its time is for telling what is new on the drive (`syncing::absent`), so it is the later of both.
+fn modified(kind: ItemKind, by_device: Option<i64>, by_service: Option<i64>) -> Option<i64> {
+    if kind == ItemKind::Folder {
+        by_device.max(by_service)
+    } else {
+        by_device
+    }
+}
+
 fn kind(kind: &provider::ItemKind) -> ItemKind {
     match kind {
         provider::ItemKind::Root => ItemKind::Root,
@@ -115,5 +132,24 @@ fn kind(kind: &provider::ItemKind) -> ItemKind {
         provider::ItemKind::Shortcut(_) => ItemKind::Shortcut,
         // `Unknown`, and what a later version of the crate adds.
         _ => ItemKind::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_as_new_as_the_service_says_and_a_file_as_its_device_does() {
+        for (kind, by_device, by_service, expected) in [
+            (ItemKind::Folder, Some(5), Some(9), Some(9)),
+            (ItemKind::Folder, Some(9), Some(5), Some(9)),
+            (ItemKind::Folder, None, Some(5), Some(5)),
+            (ItemKind::Folder, None, None, None),
+            (ItemKind::File, Some(5), Some(9), Some(5)),
+            (ItemKind::File, None, Some(9), None),
+        ] {
+            assert_eq!(modified(kind, by_device, by_service), expected, "{kind:?}");
+        }
     }
 }

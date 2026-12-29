@@ -49,7 +49,7 @@ use crate::{
     errors::{self, missing_reason},
     file::{MAX_QUEUED, Pending},
     saving,
-    shared::Shared,
+    shared::{Leaving, Live, Shared},
 };
 
 /// A sign-out's id, caller and cancel flag.
@@ -105,14 +105,24 @@ pub(crate) async fn run(
 }
 
 /// The record's position and the record, removed from the state; its state database is queued for
-/// deletion and, with `queue`, so are its sign-in and the prompts left open for it.
-fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, crate::shared::Live)> {
+/// deletion and, with `queue`, so are its sign-in and the prompts left open for it. Its sync folder
+/// stays taken until [`delete_database`] has seen its engine end.
+fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, Live)> {
     shared.with(|state| {
         let index = state
             .accounts
             .iter()
             .position(|live| live.record.id == account)?;
         let live = state.accounts.remove(index);
+        // In the same step, so there is no moment in which another account could take the folder.
+        if let Some(folder) = &live.record.folder {
+            state.leaving.push(Leaving {
+                account: account.to_owned(),
+                name: live.record.name.clone(),
+                folder: folder.clone(),
+            });
+        }
+        state.checks.forget_account(account);
         crate::file::queue_database(&mut state.pending_databases, account);
         if queue {
             Shared::queue_deletion(state, account, live.record.prompts.clone());
@@ -121,12 +131,30 @@ fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, crate::
     })
 }
 
-/// Closes the state database of the removed account `live`, then lets the worker delete it. Called
-/// once nothing can bring the account back.
-fn delete_database(shared: &Arc<Shared>, live: &crate::shared::Live) {
+/// Brings the removed account `live` back to its place `index`: its removal could not be written.
+fn put_back(shared: &Shared, index: usize, mut live: Live) {
+    // Its engine was told to stop, and may have ended while there was no account to note that for.
+    live.synced.running = false;
+    let account = live.record.id.clone();
+    shared.with(|state| {
+        state
+            .pending_deletions
+            .retain(|queued| queued.account != account);
+        state.pending_databases.retain(|queued| *queued != account);
+        state.leaving.retain(|left| left.account != account);
+        state.accounts.insert(index.min(state.accounts.len()), live);
+    });
+}
+
+/// Closes the state database of the removed account `live` once its engine ended, then lets the
+/// worker delete it, and other accounts have its folder. Called once nothing can bring the account
+/// back.
+fn delete_database(shared: &Arc<Shared>, live: &Live) {
     let (tree, shared_after) = (Arc::clone(&live.tree), Arc::clone(shared));
-    let id = live.record.id.clone();
+    let (sync, id) = (Arc::clone(&live.sync), live.record.id.clone());
     shared.spawn(async move {
+        let _still = sync.hold().await;
+        shared_after.with(|state| state.leaving.retain(|left| left.account != id));
         tree.close(crate::tree::Closed::Removed).await;
         shared_after.with(|state| state.deletable_databases.push(id));
         shared_after.databases.notify_one();
@@ -164,13 +192,7 @@ async fn sign_out(
             return Outcome::of(SignOutResult::Ok);
         };
         if let Err(error) = shared.persist().await {
-            shared.with(|state| {
-                state
-                    .pending_deletions
-                    .retain(|queued| queued.account != account);
-                state.pending_databases.retain(|queued| queued != account);
-                state.accounts.insert(index.min(state.accounts.len()), live);
-            });
+            put_back(shared, index, live);
             // Whatever the file holds after the failure, it gets the account back.
             shared.persist_until_written();
             return not_written(&error);
@@ -186,6 +208,7 @@ async fn sign_out(
         if let Some(live) = state.live_mut(account) {
             live.record.pending = Some(Pending::SigningOut);
         }
+        state.checks.forget_account(account);
     });
     let unmark = || async {
         shared.with(|state| {
@@ -330,8 +353,97 @@ fn store_outcome(error: &StoreError) -> Outcome {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
+    use std::time::Duration;
+
+    use asya_drive_test_bus::TestBus;
+
     use super::*;
+    use crate::{
+        databases::tests::shared,
+        file::tests::record,
+        syncing::{record::tests::folder, setup::others},
+    };
+
+    /// Accounts 1, which has a sync folder, and 2.
+    fn add_accounts(shared: &Shared) -> (String, String) {
+        let mut one = Live::new(record(1));
+        one.record.folder = Some(folder("/home/ada/OneDrive"));
+        one.synced.running = true;
+        let two = Live::new(record(2));
+        let ids = (one.record.id.clone(), two.record.id.clone());
+        shared.with(|state| state.accounts = vec![one, two]);
+        ids
+    }
+
+    /// The engine of an account that was signed out can be in a long step of the disk. Until it
+    /// ended, nobody else has its folder.
+    #[tokio::test]
+    async fn a_folder_is_free_only_once_its_engine_ended() {
+        let bus = TestBus::builder().start_or_fail();
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared(&bus, dir.path()).await;
+        let (one, two) = add_accounts(&shared);
+        let taken = || {
+            let (others, marks) = shared.with(|state| others(state, &two, false)).unwrap();
+            assert_eq!(others.len(), marks.len());
+            others.len()
+        };
+        assert_eq!(taken(), 1);
+        let sync = shared.with(|state| Arc::clone(&state.live(&one).unwrap().sync));
+        let step = sync.take_seat().await;
+        let (_, live) = remove(&shared, &one, false).unwrap();
+        assert_eq!(taken(), 1);
+        delete_database(&shared, &live);
+        // The runtime of this test has one thread: whatever the other task can do, it has done.
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(taken(), 1);
+        drop(step);
+        let free = async {
+            while taken() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), free)
+            .await
+            .unwrap();
+        shared.stop.cancel();
+    }
+
+    /// A sign-out that cannot be written leaves the account as it was, but for the engine, which
+    /// ended.
+    #[tokio::test]
+    async fn an_account_that_comes_back_has_its_folder_and_no_engine() {
+        let bus = TestBus::builder().start_or_fail();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let shared = shared(&bus, &file.join("state")).await;
+        let (one, two) = add_accounts(&shared);
+        let attempt = Attempt {
+            id: "x".to_owned(),
+            caller: OwnedUniqueName::try_from(":1.1").unwrap(),
+            cancel: Cancel::new(),
+        };
+        let outcome = sign_out(&shared, &attempt, &one, WhenStoreUnreachable::Defer).await;
+        assert_eq!(outcome.result, SignOutResult::Failed);
+        shared.with(|state| {
+            let ids: Vec<&str> = state
+                .accounts
+                .iter()
+                .map(|live| live.record.id.as_str())
+                .collect();
+            assert_eq!(ids, [one.as_str(), two.as_str()]);
+            assert!(!state.accounts[0].synced.running);
+            assert_eq!(state.leaving.len(), 0);
+            assert_eq!(state.pending_databases.len(), 0);
+            assert_eq!(state.pending_deletions.len(), 0);
+        });
+        shared.stop.cancel();
+    }
 
     #[test]
     fn store_errors_become_the_four_sentences() {

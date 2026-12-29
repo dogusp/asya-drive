@@ -144,7 +144,17 @@ pub(crate) fn backoff(shared: &Shared, failures: u32) -> Duration {
         .min(timing.retry_max)
 }
 
-/// What a store error a background deletion or write met makes it wait for.
+/// Whether a write met what no later try can change: what it would store, or what is stored already, is
+/// not of the kind. The store changed nothing.
+pub(crate) fn is_final(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::OtherClient | StoreError::UnknownForm | StoreError::Unstorable
+    )
+}
+
+/// What a store error a background deletion or write met makes it wait for; a write asks
+/// [`is_final`] first.
 pub(crate) fn after_error(error: &StoreError) -> StoreWait {
     match error {
         StoreError::Locked => StoreWait::Unlocked,
@@ -160,6 +170,26 @@ pub(crate) fn after_error(error: &StoreError) -> StoreWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_never_changes_is_given_up() {
+        for error in [
+            StoreError::OtherClient,
+            StoreError::UnknownForm,
+            StoreError::Unstorable,
+        ] {
+            assert!(is_final(&error), "{error:?}");
+        }
+        for error in [
+            StoreError::Locked,
+            StoreError::Cancelled,
+            StoreError::PromptNeeded,
+            StoreError::TimedOut,
+            StoreError::Protocol("x"),
+        ] {
+            assert!(!is_final(&error), "{error:?}");
+        }
+    }
 
     #[test]
     fn background_work_never_waits_on_a_prompt_by_itself() {

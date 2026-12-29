@@ -6,7 +6,7 @@ use proptest::prelude::*;
 
 /// A file as the daemon writes it, with one account.
 const WRITTEN: &str = r#"{
-  "version": 3,
+  "version": 4,
   "accounts": [
     {
       "id": "0123456789abcdef0123456789abcdef",
@@ -26,7 +26,28 @@ const WRITTEN: &str = r#"{
       ],
       "signed_out": { "reason": "ended", "details": "Asya Drive error: sign_in_again\n" },
       "database_id": "00112233445566778899aabbccddeeff",
-      "tree_notice": { "what": "replaced", "at": 1797000000 }
+      "tree_notice": { "what": "replaced", "at": 1797000000 },
+      "folder": {
+        "path": "/home/ada/OneDrive",
+        "fs_id": 7,
+        "inode": 12,
+        "birth": { "sec": 1797000000, "nsec": 5 },
+        "marker": "00112233445566778899aabbccddeeff",
+        "disk": "ffeeddccbbaa99887766554433221100",
+        "round": 1,
+        "state": "binding",
+        "excluded": ["A1B2C3D4E5F6A7B!101"],
+        "last_sync": 1797000001,
+        "seen": { "in_use": 1797000002 }
+      },
+      "paused": true,
+      "replaced_by": {
+        "kind": "personal",
+        "user_id": "0a1b2c3d4e5f6a7b",
+        "drive_id": "1b2c3d4e5f6a7b8c",
+        "drive_type": "personal",
+        "email": "person@example.com"
+      }
     }
   ],
   "pending_key_deletions": [
@@ -60,10 +81,35 @@ const WRITTEN_BY_FORMAT_1: &str = r#"{
   "pending_key_deletions": ["fedcba9876543210fedcba9876543210"]
 }"#;
 
+/// A Google account that is signed out.
+const WRITTEN_OF_GOOGLE: &str = r#"{
+  "version": 5,
+  "accounts": [
+    {
+      "id": "0123456789abcdef0123456789abcdef",
+      "provider": "google",
+      "name": "Google Drive",
+      "identity": {
+        "subject": "100000000000000000001",
+        "email": "person@example.com",
+        "display_name": "Test Person",
+        "drive": { "user": "01234567890123456789", "root": "ROOTFOLDERID" }
+      },
+      "client_id": "123456789012-fakefakefake.apps.googleusercontent.com",
+      "other_client_ids": ["123456789012-otherother.apps.googleusercontent.com"],
+      "project": "asya-drive-test-1",
+      "signed_in": { "at": 1797000000, "ends": 1797604799 },
+      "signed_out": { "reason": "expired", "details": "Asya Drive error: x\n", "expiry": "time_limit" }
+    }
+  ],
+  "pending_key_deletions": []
+}"#;
+
 #[test]
 fn a_written_file_and_broken_ones_are_read_without_panicking() {
     assert_eq!(account_file(WRITTEN.as_bytes()), 1);
     assert_eq!(account_file(WRITTEN_BY_FORMAT_1.as_bytes()), 1);
+    assert_eq!(account_file(WRITTEN_OF_GOOGLE.as_bytes()), 1);
     assert_eq!(account_file(b""), 0);
     assert_eq!(account_file(b"{"), 0);
     assert_eq!(account_file(br#"{"version": 99}"#), 0);
@@ -87,7 +133,7 @@ proptest! {
 
     #[test]
     fn a_written_file_cut_or_changed_anywhere_reads_back(at in 0..WRITTEN.len(), byte in any::<u8>()) {
-        for written in [WRITTEN, WRITTEN_BY_FORMAT_1] {
+        for written in [WRITTEN, WRITTEN_BY_FORMAT_1, WRITTEN_OF_GOOGLE] {
             let mut bytes = written.as_bytes().to_vec();
             let at = at % bytes.len();
             let _ = account_file(&bytes[..at]);

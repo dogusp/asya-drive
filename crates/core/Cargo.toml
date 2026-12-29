@@ -16,7 +16,12 @@ fuzzing = []
 
 [dependencies]
 asya-drive-desktop.workspace = true
+# The sync engine of each account's folder, and the checks a folder goes through before it is one.
+asya-drive-engine = { path = "../engine" }
+# Google accounts: signing in with the user's own client, the drive's feed and its storage.
+asya-drive-gdrive.workspace = true
 asya-drive-ipc.workspace = true
+asya-drive-local = { path = "../local" }
 # Error chains in log lines.
 asya-drive-log.workspace = true
 asya-drive-onedrive.workspace = true
@@ -29,17 +34,24 @@ futures-util.workspace = true
 getrandom = "0.4.4"
 # The account file: opened without following links, written to a temporary file in the same
 # folder, synced, renamed over the old one, the folder synced (src/file.rs).
-rustix = { workspace = true, features = ["fs"] }
+# `event`: a client's secret is waited for on its pipe with a limit (src/clients.rs).
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
+# Names an engine's journal by its folder and its drive. The version crates/secrets uses; no new crate.
+sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 zbus.workspace = true
+# What a client of Google's was read from is overwritten. The version crates/auth uses; no new crate.
+zeroize = "1.9.2"
 
 [dev-dependencies]
 # The crate itself with its fuzz entry point, for `tests/fuzz_entry_points.rs`.
 asya-drive-core = { path = ".", features = ["fuzzing"] }
+# The fake Google server: `GoogleClient::for_tests` and `GoogleDrive::for_tests`, likewise.
+asya-drive-gdrive = { workspace = true, features = ["test-endpoints"] }
 asya-drive-ipc = { workspace = true, features = ["test-support"] }
 # The fake Microsoft server: `OAuthClient::for_tests` (a debug-only feature, never in a program).
 asya-drive-onedrive = { workspace = true, features = ["test-endpoints"] }
@@ -47,18 +59,21 @@ asya-drive-test-bus.workspace = true
 base64 = "0.23.1"
 form_urlencoded = "1.2.3"
 proptest.workspace = true
+# Puts a line into an engine's journal, as one that was ended by force leaves it (tests/syncing.rs). The
+# same crate and version crates/state and crates/engine use; no new crate.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+# `test-util`: a clock of the test's own, for what waits (src/pending.rs).
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 url = "2.5.9"
 wiremock = "0.6.5"
 # The programmable Secret Service of crates/secrets' tests (tests/keyring_states.rs includes its
-# `support` module): what GNOME Keyring cannot be made to do, such as asking for a prompt to store
-# an item. The same crates and versions crates/secrets already depends on; no new crate.
+# `support` module; with `sha2` from above): what GNOME Keyring cannot be made to do, such as asking for a
+# prompt to store an item. The same crates and versions crates/secrets already depends on; no new crate.
 aes = { version = "0.9.4", features = ["zeroize"] }
 cbc = { version = "0.2.1", features = ["zeroize"] }
 crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }
 hkdf = "0.13.0"
-sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 
 [lints]
 workspace = true

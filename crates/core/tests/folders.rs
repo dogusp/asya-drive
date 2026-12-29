@@ -1319,6 +1319,37 @@ async fn a_large_folder_is_given_in_pages() {
     daemon.stop().await;
 }
 
+/// The names of a folder's subfolders do not wait for the sizes: those are told of when they are there.
+#[tokio::test(flavor = "multi_thread")]
+async fn sizes_that_take_long_come_after_the_names() {
+    let mut world = world().await;
+    world.timing.totals_wait = Duration::ZERO;
+    small_drive(&world);
+    let mut daemon = world.core().await;
+    let id = add(&world, &mut daemon, Account::Personal).await;
+    read_whole(&daemon.core, &id).await;
+    let deadline = Instant::now() + common::WAIT;
+    loop {
+        daemon.events.forget();
+        let page = list(&daemon.core, &id, None).await;
+        assert_ne!(
+            page.subfolders,
+            [] as [asya_drive_ipc::types::RemoteSubfolder; 0]
+        );
+        if page.contents.is_some() {
+            assert!(page.subfolders.iter().all(|below| below.contents.is_some()));
+            break;
+        }
+        assert!(Instant::now() < deadline, "the sizes never came");
+        let changed = |event: &Event| match event {
+            Event::FolderTreeChanged(account) => Some(account.clone()),
+            _ => None,
+        };
+        assert_eq!(daemon.events.wait_for(changed).await, id);
+    }
+    daemon.stop().await;
+}
+
 /// The excluded folders: stored, kept across restarts, all or none, and in the totals; they can
 /// be changed while signed out of the network.
 #[tokio::test(flavor = "multi_thread")]

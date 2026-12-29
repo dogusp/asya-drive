@@ -14,13 +14,12 @@ use std::{
 use asya_drive_ipc::{
     Event,
     types::{
-        AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, PROVIDER_ONEDRIVE, Page, StatusReason, StorageError, StorageLevel,
-        TreeProblem,
+        AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
+        AccountSummary, Page, StatusReason, StorageError, StorageLevel, TreeProblem,
     },
 };
 use asya_drive_log::chain;
-use asya_drive_onedrive::{AccountIdentity, AccountKind as ProviderKind, CancelHandle, Session};
+use asya_drive_onedrive::{CancelHandle, PastedRedirect};
 use asya_drive_secrets::StoreWatch;
 use tokio::{
     sync::{Notify, mpsc, watch},
@@ -31,19 +30,30 @@ use zbus::names::OwnedUniqueName;
 
 use crate::{
     cancel::Cancel,
-    env::Environment,
+    clients::Drafts,
+    env::{Environment, Google},
     errors,
     file::{
         self, AccountFile, AccountRecord, FileError, LeftPrompts, Pending, QueuedDeletion, Stored,
         TreeNoticeRecord,
     },
+    life::Life,
+    pending::Changes,
+    provider::{Identity, Service, Session},
     status::{self, Facts, StoreBlock},
+    syncing::{
+        AccountSync, Synced, reach::Looks, record::FolderRecord, selection::Previews, setup::Checks,
+    },
     tree::AccountTree,
     waiting::{Before, UserActions, backoff},
 };
 
 /// One account in this run.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own about the account"
+)]
 pub(crate) struct Live {
     /// What is kept between runs.
     pub(crate) record: AccountRecord,
@@ -61,22 +71,38 @@ pub(crate) struct Live {
     pub(crate) last_check: Option<Instant>,
     /// When `CheckNow` last woke the task: the 30-second gap counts from it as well.
     pub(crate) last_wake: Option<Instant>,
-    /// Microsoft asked to wait until then (throttled): no check is made sooner, on request or
+    /// When `RetrySyncIssues` last had the engine try again: the same gap counts from it.
+    pub(crate) last_retry: Option<Instant>,
+    /// The provider asked to wait until then (throttled): no check is made sooner, on request or
     /// not.
     pub(crate) retry_at: Option<Instant>,
     /// A rotated sign-in cannot be stored without a prompt of the password store, which
     /// background work never shows: it waits for the user to unlock (shown as a locked keyring).
     /// The writer (by its number) that waits; `None` when none does.
     pub(crate) writes_blocked: Option<u64>,
-    /// Why the last check of the storage failed (offline, throttled, Microsoft's error).
+    /// Why the last check of the storage failed (offline, throttled, the provider's error).
     pub(crate) last_error: Option<StorageError>,
+    /// The Google Drive API is off for the user's project, as the last check found: nothing of the
+    /// drive can be read, though the sign-in is good.
+    pub(crate) api_off: bool,
     /// It is being signed out.
     pub(crate) signing_out: bool,
     /// Its task, while it runs.
     pub(crate) runtime: Option<Runtime>,
+    /// The session that knows its newest refresh token, which the password store may not have yet. The
+    /// next one takes over from it, and only then is put here in its place; it outlives the task. `None`
+    /// once the account is signed out, and before the first one was loaded.
+    pub(crate) last_session: Option<Session>,
     /// Its folder tree. One for as long as the account exists: the state database can be open
     /// only once.
     pub(crate) tree: Arc<AccountTree>,
+    /// The handles of its sync engine: one for as long as the account exists, as there is one engine
+    /// at a time.
+    pub(crate) sync: Arc<AccountSync>,
+    /// What the engine last said.
+    pub(crate) synced: Synced,
+    /// The user lets large files go on a metered network, until they are done.
+    pub(crate) anyway: bool,
 }
 
 /// The handles of an account's task.
@@ -86,6 +112,8 @@ pub(crate) struct Runtime {
     pub(crate) wake: Arc<Notify>,
     /// Wakes the change feed for a look now.
     pub(crate) feed_wake: Arc<Notify>,
+    /// Ends the change feed's wait between two rounds; no rest, and no wait for Microsoft.
+    pub(crate) feed_soon: Arc<Notify>,
     /// The session the change feed may use: there once its identity check passed, gone when the
     /// task gives it up.
     pub(crate) session: Arc<watch::Sender<Option<Session>>>,
@@ -98,6 +126,7 @@ impl Runtime {
         Self {
             wake: Arc::default(),
             feed_wake: Arc::default(),
+            feed_soon: Arc::default(),
             session: Arc::new(watch::Sender::new(None)),
             stop: Cancel::new(),
         }
@@ -107,19 +136,25 @@ impl Runtime {
 impl Live {
     pub(crate) fn new(record: AccountRecord) -> Self {
         Self {
-            record,
             block: None,
             token_missing: false,
             store_details: None,
             checking: false,
             last_check: None,
             last_wake: None,
+            last_retry: None,
             retry_at: None,
             writes_blocked: None,
             last_error: None,
+            api_off: false,
             signing_out: false,
             runtime: None,
-            tree: Arc::default(),
+            last_session: None,
+            tree: Arc::new(AccountTree::new(record.service().hash())),
+            record,
+            sync: Arc::default(),
+            synced: Synced::default(),
+            anyway: false,
         }
     }
 
@@ -152,23 +187,11 @@ impl Live {
         AccountSummary {
             id: self.record.id.clone(),
             name: self.record.name.clone(),
-            provider: PROVIDER_ONEDRIVE.to_owned(),
-            kind: match identity.kind() {
-                ProviderKind::Personal => AccountKind::Personal,
-                ProviderKind::WorkOrSchool => AccountKind::Work,
-            },
+            provider: identity.service().id().to_owned(),
+            kind: identity.kind(),
             email: identity.email().to_owned(),
-            state: status::state(self.facts()).0,
-            setup_finished: false,
-        }
-    }
-
-    pub(crate) fn status(&self) -> AccountStatus {
-        let (state, reason) = status::state(self.facts());
-        AccountStatus {
-            state,
-            reason,
-            email: self.record.identity.email().to_owned(),
+            state: self.status().state,
+            setup_finished: self.record.folder.is_some(),
         }
     }
 
@@ -177,12 +200,18 @@ impl Live {
         AccountStorage {
             used: stored.and_then(|storage| storage.used),
             total: stored.and_then(|storage| storage.total),
-            level: stored.map_or(StorageLevel::Normal, |storage| {
-                status::level(&storage.quota())
-            }),
+            used_in_drive: stored.and_then(|storage| storage.used_in_drive),
+            used_in_trash: stored.and_then(|storage| storage.used_in_trash),
+            level: stored.map_or(StorageLevel::Normal, status::level),
             updated_at: stored.map(|storage| storage.checked_at),
             checking: self.checking,
-            last_error: status::storage_blocked(self.facts()).or(self.last_error),
+            last_error: status::storage_blocked(self.facts())
+                .or(self
+                    .record
+                    .replaced_by
+                    .is_some()
+                    .then_some(StorageError::DriveReplaced))
+                .or(self.last_error),
         }
     }
 
@@ -205,31 +234,35 @@ impl Live {
     pub(crate) fn problem(&self) -> AccountProblem {
         let identity = &self.record.identity;
         let signed_out = self.record.signed_out.as_ref();
-        let (state, reason) = status::state(self.facts());
-        let details = match state {
+        let shown = self.status();
+        let reason = shown.reason;
+        let details = match shown.state {
             AccountState::SignedOut if reason != Some(StatusReason::Missing) => {
                 signed_out.and_then(|signed_out| signed_out.details.clone())
             }
             AccountState::KeyringLocked if self.block.is_none() => {
                 Some(errors::renewed_sign_in_waits())
             }
-            AccountState::SetupNotFinished => None,
-            _ => self.store_details.clone(),
+            AccountState::KeyringLocked
+            | AccountState::SignedOut
+            | AccountState::SecretStoreMissing
+            | AccountState::NoDefaultKeyring => self.store_details.clone(),
+            _ => self.sync_details(),
         };
         let needs_consent = reason == Some(StatusReason::AdminConsentRequired);
         AccountProblem {
             details,
             organisation: identity.organisation().map(str::to_owned),
-            admin_consent_address: identity
-                .tenant_id()
-                .filter(|_| needs_consent)
-                .and_then(|tenant| tenant.admin_consent_address(&self.record.client_id)),
+            admin_consent_address: needs_consent
+                .then(|| identity.admin_consent_address(&self.record.client_id))
+                .flatten(),
+            project: self.record.project.clone(),
         }
     }
 
     /// Whether the account's task may be woken for a check at `now`, for any caller's request:
     /// not while a check runs, nor when the last check or wake-up was less than `gap` ago, nor
-    /// before the time Microsoft asked to wait for (throttled). However often it is asked, the
+    /// before the time the provider asked to wait for (throttled). However often it is asked, the
     /// task wakes at most once per gap.
     pub(crate) fn may_check(&self, now: Instant, gap: Duration) -> bool {
         let recent =
@@ -252,16 +285,48 @@ impl Live {
         }
     }
 
-    /// Takes the account's identity as Microsoft gives it now; whether it has another drive.
-    pub(crate) fn set_identity(&mut self, identity: AccountIdentity) -> bool {
-        let old = self.record.identity.drive_id().to_owned();
-        let moved = identity.drive_id() != old;
+    /// The network is there again, or the computer woke up: whatever waits for the drive asks it now,
+    /// but never before the time the provider asked to wait for, and a rest of the feed goes on.
+    pub(crate) fn go_on(&mut self, now: Instant) {
+        if self.retry_at.is_none_or(|at| now >= at) {
+            self.wake(now, false);
+            if let Some(runtime) = &self.runtime {
+                runtime.feed_soon.notify_one();
+            }
+        }
+        self.sync.look();
+    }
+
+    /// Takes the account's identity as the provider gives it now; whether it has another drive. With a
+    /// sync folder another drive is only noted: a folder is never compared with a drive it was not
+    /// synced with before the user said so.
+    ///
+    /// A sign-in while the Google Drive API was off says nothing of the drive, which stays as it is
+    /// known then.
+    pub(crate) fn set_identity(&mut self, identity: Identity) -> bool {
+        if identity.drive_id().is_none() {
+            return false;
+        }
+        if self.record.folder.is_some() {
+            if !self.record.identity.same_account(&identity) {
+                self.record.replaced_by = Some(identity);
+                return false;
+            }
+            self.record.replaced_by = None;
+        }
+        self.take_drive(identity)
+    }
+
+    /// Takes `identity`, whatever its drive; whether that is another one.
+    pub(crate) fn take_drive(&mut self, identity: Identity) -> bool {
+        let old = self.record.identity.drive_id().map(str::to_owned);
+        let moved = identity.drive_id() != old.as_deref();
         self.record.identity = identity;
         if moved {
             let new = self.record.identity.drive_id();
             let replaced = &mut self.record.replaced_drives;
-            replaced.retain(|drive| drive != new && *drive != old);
-            replaced.push(old);
+            replaced.retain(|drive| Some(drive.as_str()) != new && Some(drive) != old.as_ref());
+            replaced.extend(old);
             self.tree.drive_changed();
         }
         moved
@@ -271,6 +336,11 @@ impl Live {
         AccountDetails {
             client_id: self.record.client_id.to_string(),
             builtin_client_id: self.record.client_id.is_builtin(),
+            path: self
+                .record
+                .folder
+                .as_ref()
+                .map(|folder| folder.path.clone()),
         }
     }
 }
@@ -288,6 +358,8 @@ pub(crate) struct SignInOp {
     pub(crate) provider_cancel: Option<CancelHandle>,
     /// The sign-in page's address, once it has one.
     pub(crate) address: Option<String>,
+    /// Takes the address another device's browser ended at, once the page has one.
+    pub(crate) pasted: Option<PastedRedirect>,
 }
 
 impl SignInOp {
@@ -314,10 +386,23 @@ pub(crate) struct View {
     pub(crate) focused: bool,
 }
 
+/// The sync folder of a removed account whose engine may still be in it.
+#[derive(Debug)]
+pub(crate) struct Leaving {
+    /// The account's id.
+    pub(crate) account: String,
+    /// Its name.
+    pub(crate) name: String,
+    pub(crate) folder: FolderRecord,
+}
+
 /// Everything behind the lock.
 #[derive(Debug, Default)]
 pub(crate) struct State {
     pub(crate) accounts: Vec<Live>,
+    /// The folders no account may take yet: a removed account's engine can be in the middle of a
+    /// step in one, and nothing else keeps two engines out of one folder.
+    pub(crate) leaving: Vec<Leaving>,
     pub(crate) pending_deletions: Vec<QueuedDeletion>,
     /// The removed accounts whose state databases are still to delete.
     pub(crate) pending_databases: Vec<String>,
@@ -327,12 +412,26 @@ pub(crate) struct State {
     pub(crate) sign_ins: HashMap<String, SignInOp>,
     pub(crate) sign_outs: HashMap<String, SignOutOp>,
     pub(crate) views: HashMap<OwnedUniqueName, View>,
+    /// What the checks of folders and drives found, for the calls that act on it.
+    pub(crate) checks: Checks,
+    /// The clients of Google's the callers gave, until a sign-in with them succeeded.
+    pub(crate) clients: Drafts,
+    /// The changes the callers can still take back.
+    pub(crate) changes: Changes,
+    /// The previews of a choice of folders being worked out.
+    pub(crate) previews: Previews,
     /// One lock per account for its sign-in in the password store: stores and deletions of one
     /// account never overlap (ARCHITECTURE §8).
     pub(crate) secret_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl State {
+    /// Whether a window shows the page of account `id`.
+    pub(crate) fn shows(&self, id: &str) -> bool {
+        let mut views = self.views.values();
+        views.any(|view| view.page == Page::Account && view.account.as_deref() == Some(id))
+    }
+
     pub(crate) fn live(&self, id: &str) -> Option<&Live> {
         self.accounts.iter().find(|live| live.record.id == id)
     }
@@ -368,6 +467,9 @@ impl State {
 /// The core's shared parts.
 pub(crate) struct Shared {
     pub(crate) env: Environment,
+    /// Makes the clients of Google accounts; `None`: this daemon has none
+    /// ([`crate::Core::with_google`]).
+    pub(crate) google: Option<Arc<dyn Google>>,
     file: AccountFile,
     state: Mutex<State>,
     /// Whose turn it is to write the account file; held until the write is done, also when the
@@ -386,6 +488,13 @@ pub(crate) struct Shared {
     pub(crate) unlocking: std::sync::atomic::AtomicBool,
     /// Renames run one at a time, so a failed write undoes only its own rename.
     pub(crate) renames: tokio::sync::Mutex<()>,
+    /// The steps that change an account's sync folder run one at a time, for all accounts: each looks
+    /// at the folders of the others.
+    pub(crate) setups: tokio::sync::Mutex<()>,
+    /// The looks at sync folders that have not ended.
+    pub(crate) looks: Looks,
+    /// The settings, and what is known of the desktop.
+    pub(crate) life: Life,
     /// Counts the user's own dealings with the password store (an unlock they asked for, a
     /// sign-in or sign-out that reached the store): background work that needs a prompt waits
     /// for the next one and only then may show it.
@@ -430,6 +539,12 @@ impl Seen {
 }
 
 impl Shared {
+    /// The account file, for what is kept beside it. The accounts themselves are written by
+    /// [`save`](Self::save) alone.
+    pub(crate) fn file(&self) -> AccountFile {
+        self.file.clone()
+    }
+
     pub(crate) fn new(
         env: Environment,
         file: AccountFile,
@@ -439,6 +554,8 @@ impl Shared {
     ) -> Self {
         Self {
             env,
+            google: None,
+            life: Life::new(file.clone()),
             file,
             state: Mutex::new(State {
                 accounts: stored.accounts.into_iter().map(Live::new).collect(),
@@ -455,9 +572,24 @@ impl Shared {
             store_watch,
             unlocking: std::sync::atomic::AtomicBool::new(false),
             renames: tokio::sync::Mutex::new(()),
+            setups: tokio::sync::Mutex::new(()),
+            looks: Looks::default(),
             user_acted: watch::Sender::new(0),
             user_works: watch::Sender::new(0),
             tasks: Mutex::new(JoinSet::new()),
+        }
+    }
+
+    /// The same with accounts of Google's.
+    pub(crate) fn with_google(self, google: Option<Arc<dyn Google>>) -> Self {
+        Self { google, ..self }
+    }
+
+    /// Whether this daemon works with accounts of `service`.
+    pub(crate) fn offers(&self, service: Service) -> bool {
+        match service {
+            Service::OneDrive => true,
+            Service::Google => self.google.is_some(),
         }
     }
 
@@ -482,8 +614,11 @@ impl Shared {
         let (result, before, after, tree_changed) = {
             let mut state = self.lock();
             let live = state.live_mut(id)?;
-            let (before, tree) = (Seen::of(live), of_tree(live));
+            let (before, tree, wish) = (Seen::of(live), of_tree(live), live.wish());
             let result = f(live);
+            if live.wish() != wish {
+                live.sync.poke();
+            }
             (result, before, Seen::of(live), of_tree(live) != tree)
         };
         self.announce(id, before.as_ref(), after.as_ref());
@@ -491,6 +626,25 @@ impl Shared {
             self.emit(Event::FolderTreeChanged(id.to_owned()));
         }
         Some(result)
+    }
+
+    /// Runs `change`, which changes something the account's state is made of outside this lock (its
+    /// folder tree), and sends the events that needs. Changes that come together may each send one.
+    pub(crate) fn watching<T>(&self, id: &str, change: impl FnOnce() -> T) -> T {
+        let seen = || self.with(|state| state.live(id).and_then(Seen::of));
+        let before = seen();
+        let result = change();
+        self.announce(id, before.as_ref(), seen().as_ref());
+        result
+    }
+
+    /// Has the account's engine host look again at what it is to do.
+    pub(crate) fn poke(&self, id: &str) {
+        self.with(|state| {
+            if let Some(live) = state.live(id) {
+                live.sync.poke();
+            }
+        });
     }
 
     /// Sends the events for a change of account `id` from `before` to `after`.
@@ -515,6 +669,8 @@ impl Shared {
     pub(crate) fn emit(&self, event: Event) {
         // The receiver lives as long as the daemon serves; after it is gone nobody listens.
         let _ = self.events.send(event);
+        // The tray, the notifications and the network's side of syncing follow what is told.
+        self.life.changed();
     }
 
     /// Records that the user just dealt with the password store, waking the background work
@@ -688,7 +844,13 @@ impl Drop for UserWork<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::{SignedOut, SignedOutRecord, tests::record};
+    use crate::{
+        file::{
+            SignedOut, SignedOutRecord,
+            tests::{google_record, record},
+        },
+        provider::google_identity,
+    };
 
     #[test]
     fn a_problem_belongs_to_the_state_shown() {
@@ -741,6 +903,32 @@ mod tests {
             waiting.starts_with("Asya Drive error: keyring_locked\n"),
             "{waiting}"
         );
+    }
+
+    #[test]
+    fn a_google_drive_is_taken_once_it_is_known() {
+        let mut live = Live::new(google_record(1, None));
+        let drives = |live: &Live| live.record.replaced_drives.clone();
+        assert_eq!(live.summary().provider, "google");
+        // Signed in again while the API is still off: nothing new.
+        assert!(!live.set_identity(google_identity(1, None)));
+        assert!(live.set_identity(google_identity(1, Some("ROOT1"))));
+        assert_eq!(live.record.identity.drive_id(), Some("ROOT1"));
+        assert_eq!(drives(&live), Vec::<String>::new());
+        assert!(!live.set_identity(google_identity(1, None)));
+        assert_eq!(live.record.identity.drive_id(), Some("ROOT1"));
+        assert!(live.set_identity(google_identity(1, Some("ROOT2"))));
+        assert_eq!(drives(&live), ["ROOT1"]);
+
+        // With a folder another drive is only noted, and one that is not known is none.
+        live.record.folder = Some(crate::syncing::record::tests::folder(
+            "/home/ada/Google Drive",
+        ));
+        assert!(!live.set_identity(google_identity(1, None)));
+        assert_eq!(live.record.replaced_by, None);
+        assert!(!live.set_identity(google_identity(1, Some("ROOT3"))));
+        assert!(live.record.replaced_by.is_some());
+        assert_eq!(live.record.identity.drive_id(), Some("ROOT2"));
     }
 
     /// The gate every request for a check goes through.

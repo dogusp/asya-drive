@@ -20,20 +20,27 @@
     reason = "test helpers: a panic is how a test fails"
 )]
 
+pub mod google;
+pub mod writing;
+
 use std::{
     collections::HashMap,
+    os::fd::{AsRawFd as _, OwnedFd},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use asya_drive_core::{Core, Environment, Microsoft, OpenBrowser, Timing};
+use asya_drive_core::{
+    Core, Desktop, Environment, Machine, Microsoft, OpenBrowser, ShowFiles, Timing,
+};
 use asya_drive_ipc::{
     BoxFuture, Event,
-    types::{SignInError, SignInStep, SignOutStep},
+    types::{ShowResult, SignInError, SignInStep, SignOutStep},
 };
 use asya_drive_onedrive::{
-    ClientId, Error as ProviderError, OAuthClient, PERSONAL_ACCOUNTS_TENANT, TestEndpoints,
+    ClientId, Error as ProviderError, OAuthClient, PERSONAL_ACCOUNTS_TENANT, QuickXorHash,
+    TestEndpoints,
 };
 use asya_drive_secrets::SecretStore;
 use asya_drive_test_bus::{
@@ -142,6 +149,28 @@ impl Account {
 /// `PERSONAL_ACCOUNTS_TENANT` as text, checked against the constant by [`FakeMicrosoft::start`].
 const PERSONAL_ACCOUNTS_TENANT_TEXT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
+/// How the token endpoint answers whoever waits for a device code to be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeAnswer {
+    /// The user has not entered it yet (`authorization_pending`).
+    Pending,
+    /// The user signed in as [`Script::sign_in_as`].
+    Used,
+    /// The user said no on Microsoft's page (`authorization_declined`).
+    Declined,
+    /// Nobody used it in time (`expired_token`).
+    Expired,
+    /// The organisation's rules refuse it (AADSTS53003).
+    Blocked,
+}
+
+/// How whoever waits for a device code to be used asks for the tokens.
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+/// The code a user enters, and Microsoft's own message about it, which nobody may be shown.
+pub const USER_CODE: &str = "FAKE1234";
+pub const DEVICE_MESSAGE: &str = "Microsoft's own words";
+
 /// How the token endpoint answers a refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshAnswer {
@@ -228,12 +257,20 @@ pub fn deleted(id: &str, parent: &str) -> Value {
 pub struct Script {
     /// The account the next browser sign-in signs in as.
     pub sign_in_as: Account,
+    /// How a device code goes on.
+    pub code: CodeAnswer,
+    /// The client ids device codes were asked for with.
+    pub codes_given: Vec<String>,
     /// How refreshes are answered.
     pub refresh: RefreshAnswer,
     /// Client ids whose refreshes are refused as expired, whatever `refresh` says.
     pub refuse_refresh_for: Vec<String>,
     /// Client ids whose refreshes are answered as [`RefreshAnswer::UnknownClient`].
     pub unknown_clients: Vec<String>,
+    /// How long the answer to a refresh takes; what it does is done at once.
+    pub refresh_delay: Duration,
+    /// A refresh token is good for one refresh.
+    pub one_use: bool,
     /// When each refresh came.
     pub refresh_times: Vec<Instant>,
     /// The account Graph describes, whatever the token is for; `None`: the token's account.
@@ -243,6 +280,8 @@ pub struct Script {
     pub echo_secrets: bool,
     /// Graph refuses everything, with the access token in its message.
     pub echo_secrets_of_graph: bool,
+    /// How often Graph was asked to describe the account (`/me`).
+    pub identity_requests: usize,
     /// How long Graph takes to describe the account (`/me`).
     pub identity_delay: Duration,
     /// How the quota is answered.
@@ -261,6 +300,27 @@ pub struct Script {
     pub item_requests: Vec<String>,
     /// When each of them came.
     pub item_times: Vec<Instant>,
+    /// What the files hold, by their id in upper case ([`Script::put`]).
+    pub contents: HashMap<String, Vec<u8>>,
+    /// The ids whose content was asked for, once for each request.
+    pub content_requests: Vec<String>,
+    /// How long a file's content takes to come.
+    pub content_delay: Duration,
+    /// What was changed on the drive by requests, in order: `new {name}`, `replace {id}`,
+    /// `folder {name}`, `change {id}`, `recycle {id}`.
+    pub changes: Vec<String>,
+    /// The upload sessions that are open, by the last part of their address.
+    uploads: HashMap<String, writing::Upload>,
+    /// How many files were made by the last, empty request of a session (`deferCommit`).
+    pub deferred: u32,
+    /// How many ids and sessions were given out by requests that write.
+    made: u32,
+    /// How many versions of files and folders there were.
+    versions: u32,
+    /// What requests wrote, as a listing of changes tells it, in order.
+    written: Vec<Value>,
+    /// How many of these the last request for changes had been told before.
+    told: usize,
     /// The fake server's own address, which its links must carry.
     server: String,
     issued: u32,
@@ -278,13 +338,18 @@ impl Default for Script {
     fn default() -> Self {
         Self {
             sign_in_as: Account::Personal,
+            code: CodeAnswer::Used,
+            codes_given: Vec::new(),
             refresh: RefreshAnswer::Rotate,
             refuse_refresh_for: Vec::new(),
             unknown_clients: Vec::new(),
+            refresh_delay: Duration::ZERO,
+            one_use: false,
             refresh_times: Vec::new(),
             graph_as: None,
             echo_secrets: false,
             echo_secrets_of_graph: false,
+            identity_requests: 0,
             identity_delay: Duration::ZERO,
             quota: QuotaAnswer::Figures {
                 used: 110_514_176,
@@ -296,6 +361,16 @@ impl Default for Script {
             items: HashMap::new(),
             item_requests: Vec::new(),
             item_times: Vec::new(),
+            contents: HashMap::new(),
+            content_requests: Vec::new(),
+            content_delay: Duration::ZERO,
+            changes: Vec::new(),
+            uploads: HashMap::new(),
+            deferred: 0,
+            made: 0,
+            versions: 0,
+            written: Vec::new(),
+            told: 0,
             server: String::new(),
             issued: 0,
             access: HashMap::new(),
@@ -376,7 +451,14 @@ impl Respond for Responder {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let mut script = self.0.lock().unwrap();
         if request.url.path() == "/common/oauth2/v2.0/token" {
-            script.token(request)
+            match script.code_not_used(request) {
+                Some(refusal) => refusal,
+                None => script.token(request),
+            }
+        } else if request.url.path() == "/common/oauth2/v2.0/devicecode" {
+            script.device_code(request)
+        } else if let Some(key) = request.url.path().strip_prefix("/up/") {
+            script.session(key, request)
         } else {
             script.graph(request)
         }
@@ -384,7 +466,98 @@ impl Respond for Responder {
 }
 
 impl Script {
+    /// Puts a file on the drive that can be downloaded; returns it as a listing gives it.
+    pub fn put(&mut self, id: &str, parent: &str, name: &str, content: &str) -> Value {
+        self.put_bytes(id, parent, name, content.as_bytes())
+    }
+
+    fn put_bytes(&mut self, id: &str, parent: &str, name: &str, content: &[u8]) -> Value {
+        let hash = QuickXorHash::of(content).to_string();
+        // Each write makes another version, also one of the same content.
+        let version = self.new_version();
+        let item = json!({
+            "id": id, "name": name, "size": content.len(),
+            "eTag": format!("\"e{version}\""), "cTag": format!("\"c{version}\""),
+            "file": { "hashes": { "quickXorHash": hash } },
+            "parentReference": { "id": parent },
+        });
+        let id = id.to_uppercase();
+        self.contents.insert(id.clone(), content.to_vec());
+        self.items.insert(id, ItemReply::Is(item.clone()));
+        item
+    }
+
+    fn new_version(&mut self) -> u32 {
+        self.versions += 1;
+        self.versions
+    }
+
+    /// Takes a file off the drive; returns what a listing says of it then.
+    pub fn take(&mut self, id: &str) -> Value {
+        self.contents.remove(&id.to_uppercase());
+        self.items.remove(&id.to_uppercase());
+        json!({ "id": id, "deleted": {}, "file": {} })
+    }
+
+    /// `/drives/{id}/items/{id}/content`, given by Graph itself.
+    fn content(&mut self, id: &str) -> ResponseTemplate {
+        self.content_requests.push(id.to_owned());
+        match self.contents.get(&id.to_uppercase()) {
+            None => not_there(),
+            Some(content) => ResponseTemplate::new(200)
+                .set_body_raw(content.clone(), "application/octet-stream")
+                .set_delay(self.content_delay),
+        }
+    }
+
+    /// The device code endpoint.
+    fn device_code(&mut self, request: &Request) -> ResponseTemplate {
+        let mut form = form_urlencoded::parse(&request.body);
+        let client = form.find(|(key, _)| key == "client_id");
+        self.codes_given
+            .push(client.map(|(_, id)| id.into_owned()).unwrap_or_default());
+        answer(
+            200,
+            &json!({
+                "user_code": USER_CODE,
+                "device_code": "fake-device-code-1",
+                "verification_uri": "https://microsoft.com/devicelogin",
+                "expires_in": 900,
+                "interval": 1,
+                "message": DEVICE_MESSAGE,
+            }),
+        )
+    }
+
+    /// What is answered to who waits for a device code that was not used; `None` for any other request,
+    /// and once it was used.
+    fn code_not_used(&mut self, request: &Request) -> Option<ResponseTemplate> {
+        let form: HashMap<_, _> = form_urlencoded::parse(&request.body).collect();
+        if form.get("grant_type")? != DEVICE_GRANT || self.code == CodeAnswer::Used {
+            return None;
+        }
+        let client = form.get("client_id").map(ToString::to_string);
+        self.token_requests
+            .push((DEVICE_GRANT.to_owned(), client.unwrap_or_default()));
+        let (error, description, number) = match self.code {
+            CodeAnswer::Used => return None,
+            CodeAnswer::Pending => ("authorization_pending", "AADSTS70016: Pending.", 70016),
+            CodeAnswer::Declined => ("authorization_declined", "The user declined.", 0),
+            CodeAnswer::Expired => ("expired_token", "AADSTS70019: The code expired.", 70019),
+            CodeAnswer::Blocked => (
+                "invalid_grant",
+                "AADSTS53003: Access has been blocked by Conditional Access policies.",
+                53003,
+            ),
+        };
+        Some(answer(
+            400,
+            &json!({ "error": error, "error_description": description, "error_codes": [number] }),
+        ))
+    }
+
     /// The token endpoint.
+    #[allow(clippy::too_many_lines, reason = "one branch for each kind of grant")]
     fn token(&mut self, request: &Request) -> ResponseTemplate {
         let form: HashMap<String, String> =
             form_urlencoded::parse(&request.body).into_owned().collect();
@@ -394,8 +567,9 @@ impl Script {
         if self.echo_secrets {
             return refusal_with_secrets(&form);
         }
+        let mut delay = Duration::ZERO;
         let account = match grant.as_str() {
-            "authorization_code" => self.sign_in_as,
+            "authorization_code" | DEVICE_GRANT => self.sign_in_as,
             "refresh_token" => {
                 let presented = form.get("refresh_token").cloned().unwrap_or_default();
                 self.refreshes.push(presented.clone());
@@ -409,6 +583,10 @@ impl Script {
                 let Some(account) = self.refresh_tokens.get(&presented).copied() else {
                     return expired();
                 };
+                if self.one_use {
+                    self.refresh_tokens.remove(&presented);
+                }
+                delay = self.refresh_delay;
                 match self.refresh {
                     RefreshAnswer::Rotate => account,
                     RefreshAnswer::Expired => return expired(),
@@ -485,6 +663,7 @@ impl Script {
                 "id_token": id_token(&client, account),
             }),
         )
+        .set_delay(delay)
     }
 
     /// Microsoft Graph.
@@ -518,7 +697,10 @@ impl Script {
             .map(|(_, value)| value.into_owned())
             .unwrap_or_default();
         match request.url.path() {
-            "/v1.0/me" => answer(200, &account.me()).set_delay(self.identity_delay),
+            "/v1.0/me" => {
+                self.identity_requests += 1;
+                answer(200, &account.me()).set_delay(self.identity_delay)
+            }
             "/v1.0/me/drive" if select == "quota" => self.quota(),
             "/v1.0/me/drive" => answer(200, &account.drive()),
             "/v1.0/organization" => answer(
@@ -535,7 +717,12 @@ impl Script {
                 }
                 None if path.ends_with("/root") => answer(200, &root()),
                 None => match path.split_once("/items/") {
-                    Some((_, id)) => self.item(id),
+                    Some((_, id)) => self.writing(request, id).unwrap_or_else(|| {
+                        match id.strip_suffix("/content") {
+                            Some(id) => self.content(id),
+                            None => self.item(id),
+                        }
+                    }),
                     None => not_there(),
                 },
             },
@@ -547,12 +734,14 @@ impl Script {
         self.item_requests.push(id.to_owned());
         self.item_times.push(Instant::now());
         match self.items.get(&id.to_uppercase()) {
+            None if id == "ROOT" => answer(200, &root()),
             None => not_there(),
             Some(reply) => reply.answer(),
         }
     }
 
-    /// `/drives/{id}/root/delta`.
+    /// `/drives/{id}/root/delta`. What requests wrote comes at the end of the last page, as on the real
+    /// drive, which tells everybody of every change; the link then says up to where, after a `~`.
     fn delta(&mut self, drive: &str, url: &url::Url) -> ResponseTemplate {
         let token = url
             .query_pairs()
@@ -560,16 +749,40 @@ impl Script {
             .map(|(_, value)| value.into_owned())
             .unwrap_or_default();
         let url = &url::Url::parse(&format!("{}{}", self.server, url.path())).unwrap();
-        self.delta_requests.push((drive.to_owned(), token.clone()));
+        let (token, told) = token.split_once('~').unwrap_or((token.as_str(), "0"));
+        let told: usize = told.parse().unwrap();
+        self.told = told;
+        self.delta_requests
+            .push((drive.to_owned(), token.to_owned()));
         self.delta_times.push(Instant::now());
-        let reply = match self.delta.get(token.as_str()) {
+        let reply = match self.delta.get(token) {
             Some(reply) => reply.clone(),
             None if token.is_empty() => DeltaReply::Last(vec![root()], "no-changes"),
-            None => {
-                return page(url, &[], "@odata.deltaLink", &token);
-            }
+            None => return self.last_page(url, Vec::new(), token, told),
         };
-        reply.answer(url)
+        match reply {
+            DeltaReply::Last(items, token) => self.last_page(url, items, token, told),
+            DeltaReply::Next(items, token) if told > 0 => {
+                page(url, &items, "@odata.nextLink", &format!("{token}~{told}"))
+            }
+            reply => reply.answer(url),
+        }
+    }
+
+    /// The last page of a sequence: `items`, and what was written after the first `told`.
+    fn last_page(
+        &self,
+        url: &url::Url,
+        mut items: Vec<Value>,
+        token: &str,
+        told: usize,
+    ) -> ResponseTemplate {
+        items.extend(self.written.iter().skip(told).cloned());
+        let token = match self.written.len() {
+            0 => token.to_owned(),
+            all => format!("{token}~{all}"),
+        };
+        page(url, &items, "@odata.deltaLink", &token)
     }
 
     /// `/me/drive?$select=quota`.
@@ -820,6 +1033,43 @@ impl OpenBrowser for FakeBrowser {
     }
 }
 
+/// The folders that were to be shown, and the file in each.
+type Shown = Vec<(PathBuf, Option<String>)>;
+
+/// A file manager that only notes what it was to show.
+#[derive(Debug, Clone, Default)]
+pub struct FakeFiles {
+    shown: Arc<Mutex<Shown>>,
+}
+
+impl FakeFiles {
+    /// What it was to show, with the tokens.
+    pub fn shown(&self) -> Vec<(PathBuf, Option<String>)> {
+        self.shown.lock().unwrap().clone()
+    }
+
+    fn note(&self, what: &OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult> {
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", what.as_raw_fd())).unwrap();
+        self.shown.lock().unwrap().push((path, token));
+        Box::pin(std::future::ready(ShowResult::Shown))
+    }
+}
+
+impl ShowFiles for FakeFiles {
+    fn open_folder(&self, folder: OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult> {
+        self.note(&folder, token)
+    }
+
+    fn show_in_folder(
+        &self,
+        item: OwnedFd,
+        _: OwnedFd,
+        token: Option<String>,
+    ) -> BoxFuture<'_, ShowResult> {
+        self.note(&item, token)
+    }
+}
+
 /// Fast waits for the tests: failures are retried after 50 ms, up to 400 ms.
 pub fn fast_timing() -> Timing {
     Timing {
@@ -828,6 +1078,10 @@ pub fn fast_timing() -> Timing {
         throttled: Duration::from_millis(200),
         rest_gap: Duration::from_millis(300),
         tree_signal_gap: Duration::from_millis(50),
+        sync_signal_gap: Duration::from_millis(20),
+        sync_quiet: Some(Duration::ZERO),
+        // On a busy computer too, the sizes come with the names.
+        totals_wait: WAIT,
         ..Timing::default()
     }
 }
@@ -840,6 +1094,11 @@ pub struct World {
     pub browser: FakeBrowser,
     pub state: tempfile::TempDir,
     pub timing: Timing,
+    pub files: FakeFiles,
+    /// What there is of a desktop: nothing, unless a test says otherwise.
+    pub desktop: Desktop,
+    /// The folder the user's home folder is in.
+    outer: tempfile::TempDir,
 }
 
 impl World {
@@ -850,6 +1109,10 @@ impl World {
             Some(state) => Some(TestKeyring::start_or_fail(&bus, state).await),
             None => None,
         };
+        let outer = tempfile::tempdir().unwrap();
+        let mut home = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut home, 0o700);
+        home.create(outer.path().join("home")).unwrap();
         Self {
             bus,
             keyring,
@@ -857,7 +1120,26 @@ impl World {
             browser: FakeBrowser::new(BrowserBehaviour::SignIn),
             state: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
             timing: fast_timing(),
+            files: FakeFiles::default(),
+            desktop: Desktop::default(),
+            outer,
         }
+    }
+
+    /// The user's home folder.
+    pub fn home(&self) -> PathBuf {
+        self.outer.path().join("home")
+    }
+
+    /// The computer the core runs on. The tests' folders are where the system keeps temporary ones.
+    pub fn machine(&self) -> Machine {
+        let mut machine = Machine::new(&self.home());
+        machine.places.temporary = vec![self.outer.path().join("temporary")];
+        machine.places.refuse_memory = false;
+        machine.trash_at_top = false;
+        machine.files = Arc::new(self.files.clone());
+        machine.desktop = self.desktop.clone();
+        machine
     }
 
     /// The state folder the core uses.
@@ -902,20 +1184,30 @@ impl World {
             microsoft: Arc::new(self.microsoft.clone()),
             state_folder: self.state_folder(),
             timing: self.timing,
+            machine: self.machine(),
         }
     }
 
     /// Starts a core.
     pub async fn core(&self) -> Daemon {
-        let (core, events) = Core::new(self.env().await);
-        core.start().await.unwrap();
-        Daemon {
-            core,
-            events: Events {
-                receiver: events,
-                seen: Vec::new(),
-            },
-        }
+        core_in(self.env().await).await
+    }
+}
+
+/// Starts a core in `env`.
+pub async fn core_in(env: Environment) -> Daemon {
+    started(Core::new(env)).await
+}
+
+/// Starts a core that was just made.
+pub async fn started((core, events): (Core, mpsc::UnboundedReceiver<Event>)) -> Daemon {
+    core.start().await.unwrap();
+    Daemon {
+        core,
+        events: Events {
+            receiver: events,
+            seen: Vec::new(),
+        },
     }
 }
 
@@ -959,6 +1251,12 @@ impl Events {
                 return found;
             }
         }
+    }
+
+    /// Forgets the events that came so far.
+    pub fn forget(&mut self) {
+        while self.receiver.try_recv().is_ok() {}
+        self.seen.clear();
     }
 
     /// The steps of sign-in `id` until it ended, and how it ended.

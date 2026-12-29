@@ -12,7 +12,9 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use asya_drive_secrets::{AccountKey, Error as StoreError, ItemLabel, PromptOwner, SecretString};
+use asya_drive_secrets::{
+    AccountKey, Error as StoreError, ItemLabel, PromptOwner, SignInSecrets, UnknownItem,
+};
 use tracing::debug;
 
 use crate::{
@@ -20,14 +22,15 @@ use crate::{
     shared::{Shared, State},
 };
 
-/// Stores `token` as account `id`'s sign-in under `key`, with a prompt when the store wants one.
-/// The caller holds the account's secret lock.
+/// Stores `secrets` as account `id`'s sign-in under `key`, with a prompt when the store wants one.
+/// The caller holds the account's secret lock, and says what becomes of a stored sign-in this version does
+/// not know: only one the user just made replaces it.
 pub(crate) async fn store(
     shared: &Shared,
     id: &str,
     key: &AccountKey,
     label: &ItemLabel,
-    token: &SecretString,
+    secrets: (&SignInSecrets, UnknownItem),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), StoreError> {
     let asked: Mutex<Option<PromptOwner>> = Mutex::new(None);
@@ -38,7 +41,7 @@ pub(crate) async fn store(
     let result = shared
         .env
         .store
-        .store_telling(key, label, token, before_prompt, cancel)
+        .store_telling(key, label, secrets, before_prompt, cancel)
         .await;
     let asked = asked.into_inner().unwrap_or_else(PoisonError::into_inner);
     if let Some(owner) = asked
@@ -67,6 +70,22 @@ async fn opened(shared: &Shared, id: &str, owner: PromptOwner) {
     });
     // When it cannot be written (a full disk), the daemon still knows of it as long as it runs.
     shared.persist_or_log().await;
+}
+
+/// Whether no prompt left behind can save another sign-in for account `id` any more: what the store holds
+/// from now on is what it goes on holding. Those that are over are forgotten.
+pub(crate) async fn none_left(shared: &Shared, id: &str) -> bool {
+    let known = shared.with(|state| prompts_of(state, id).cloned().unwrap_or_default());
+    if known.is_empty() {
+        return true;
+    }
+    let open = left_open(shared, known.clone()).await;
+    shared.with(|state| {
+        prompts_of(state, id).is_none_or(|prompts| {
+            prompts.retain(|left| open.contains(left) || !known.contains(left));
+            prompts.is_empty()
+        })
+    })
 }
 
 /// Where the prompts of account `id` are kept: on its record, or with its queued sign-in when

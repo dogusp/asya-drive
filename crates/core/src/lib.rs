@@ -11,48 +11,60 @@
 //!
 //! - One task per account (`account`): loads its sign-in, checks its identity before anything
 //!   else, reads its storage at start, every 30 minutes and on request, and stores the refresh
-//!   tokens Microsoft rotates, one store at a time per account.
+//!   tokens the provider rotates, one store at a time per account.
 //! - One task per sign-in (`signin`) and per sign-out (`signout`), bound to the bus connection
 //!   that started it: only that connection sees its progress, may cancel it, or read its
 //!   address; it is cancelled when that connection leaves the bus.
 //! - One change feed per account (`feed`), beside its task: reads the drive's changes into the
 //!   account's state database (`tree`), once the task's identity check passed.
+//! - One host per account (`syncing::host`), beside the two: finishes setting up the account's sync
+//!   folder and runs its sync engine, which has a thread of its own.
 //! - One worker for the sign-ins to delete (`deletions`) and one for the state databases of
 //!   removed accounts (`databases`).
 
 mod account;
 mod cancel;
+mod clients;
 mod databases;
 mod deletions;
 mod details;
+mod diagnostics;
 mod env;
 mod errors;
 mod feed;
 mod file;
 mod folders;
 mod ids;
+mod life;
 mod names;
+mod pending;
+mod provider;
 mod remote;
 mod saving;
 mod shared;
 mod signin;
 mod signout;
 mod status;
+mod syncing;
 mod tree;
 mod waiting;
 
-use std::{sync::Arc, time::Duration};
+use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
 
 use asya_drive_ipc::{
     Backend, BoxFuture, DaemonError, Event,
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
-        FolderTreeStatus, FolderTreeSummary, FoundFolder, PROVIDER_ONEDRIVE, Page,
-        RemoteFolderPage, RenameResult, SecretStoreAvailability, SecretStoreState, Selection,
-        UnusableItemPage, WhenStoreUnreachable,
+        ActivityPage, AdoptResult, Appearance, ChangeStep, ClientCheck, ClientDraft,
+        ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption, FolderCheck,
+        FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, IssueGroup, IssuePage,
+        IssueSection, KeptVersion, LinkAnswer, Page, PastedAddress, PendingSelection,
+        RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
+        SecretStoreAvailability, SecretStoreState, Selection, SelectionAnswer, SelectionPreview,
+        Settings, SetupAnswer, ShowResult, StartAtLogin, StopAnswer, StopChoice, StopFilePage,
+        StopSort, SyncIssues, SyncProgress, SyncRootStatus, UnusableItemPage, WhenStoreUnreachable,
     },
 };
-use asya_drive_onedrive::ClientId;
 use asya_drive_secrets::Availability;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
@@ -92,14 +104,18 @@ pub mod fuzzing {
 }
 
 pub use env::{
-    DesktopBrowser, Environment, Microsoft, MicrosoftOnline, OpenBrowser, Timing, state_folder,
+    DesktopBrowser, DesktopFiles, Disks, Environment, Google, GoogleOnline, Machine, Microsoft,
+    MicrosoftOnline, NoFiles, OpenBrowser, ShowFiles, Timing, state_folder,
 };
 pub use file::FileError;
+pub use life::{Desktop, SessionBus};
 
 use crate::{
     cancel::Cancel,
+    clients::{GoogleKey, KeySecret},
     errors::missing_reason,
     file::AccountFile,
+    provider::{ClientId, Service},
     shared::{Shared, SignInOp, SignOutOp, View},
 };
 
@@ -142,10 +158,16 @@ enum Phase {
 }
 
 /// What [`Core::start`] needs, kept from [`Core::new`] until then.
-#[derive(Debug)]
 struct Pending {
     env: Environment,
+    google: Option<Arc<dyn Google>>,
     events: mpsc::UnboundedSender<Event>,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending").finish_non_exhaustive()
+    }
 }
 
 /// The daemon's core. Cloning shares it.
@@ -156,18 +178,45 @@ struct Pending {
 #[derive(Debug, Clone)]
 pub struct Core {
     phase: Arc<watch::Sender<Phase>>,
+    /// The providers accounts can be added for.
+    services: &'static [Service],
     pending: Arc<std::sync::Mutex<Option<Pending>>>,
 }
 
 impl Core {
     /// A core that will run in `env`, and the receiver of its events. Nothing is read, written
-    /// or started until [`Core::start`].
+    /// or started until [`Core::start`]. It has accounts at OneDrive alone.
     #[must_use]
     pub fn new(env: Environment) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::with(env, None)
+    }
+
+    /// The same with accounts at Google Drive too, whose clients and drives `google` makes. This is what
+    /// offers Google Drive: without it nothing of it can be reached from outside.
+    #[must_use]
+    pub fn with_google(
+        env: Environment,
+        google: Arc<dyn Google>,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::with(env, Some(google))
+    }
+
+    fn with(
+        env: Environment,
+        google: Option<Arc<dyn Google>>,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (events, receiver) = mpsc::unbounded_channel();
         let core = Self {
             phase: Arc::new(watch::Sender::new(Phase::Waiting)),
-            pending: Arc::new(std::sync::Mutex::new(Some(Pending { env, events }))),
+            services: match google {
+                None => &[Service::OneDrive],
+                Some(_) => &[Service::OneDrive, Service::Google],
+            },
+            pending: Arc::new(std::sync::Mutex::new(Some(Pending {
+                env,
+                google,
+                events,
+            }))),
         };
         (core, receiver)
     }
@@ -223,13 +272,9 @@ impl Core {
                 None
             }
         };
-        let shared = Arc::new(Shared::new(
-            pending.env,
-            file,
-            stored,
-            watch,
-            pending.events,
-        ));
+        let shared = Shared::new(pending.env, file, stored, watch, pending.events);
+        let shared = Arc::new(shared.with_google(pending.google));
+        shared.life.load().await;
         if cleaned.set_aside {
             // What could not be read is only in the copy now: start only with both written, or
             // the next start would meet it again.
@@ -245,6 +290,7 @@ impl Core {
         for id in &ids {
             account::start(&shared, id, None);
         }
+        life::start(&shared);
         Ok(shared)
     }
 
@@ -274,15 +320,21 @@ impl Core {
     }
 
     /// Forgets what bus connection `name` started: its sign-ins are cancelled (their tokens
-    /// dropped) and its view forgotten. Its sign-outs go on, as the user asked for them.
+    /// dropped), and its view, its checks of folders, its clients of Google's and its
+    /// problem reports forgotten. Its sign-outs go on, as the user asked for them.
     pub fn connection_closed(&self, name: &OwnedUniqueName) {
         if let Some(running) = self.running() {
             running.shared.with(|state| {
                 state.views.remove(name);
+                state.checks.forget(name);
+                state.clients.forget(name);
+                state.changes.forget(name);
+                state.previews.forget(name);
                 for op in state.sign_ins.values().filter(|op| op.caller == *name) {
                     op.cancel();
                 }
             });
+            running.shared.life.forget_previews(name);
         }
     }
 
@@ -330,11 +382,12 @@ impl Core {
     }
 }
 
-/// Removes the account files set aside too long ago, once a day: the daemon may run for months.
-/// The start did it for today.
+/// Removes the account files set aside too long ago, and then what is left of accounts nobody knows, once
+/// a day: the daemon may run for months. The start did the first for today.
 async fn remove_old_copies(shared: Arc<Shared>) {
     const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     loop {
+        databases::remove_unknown(&shared).await;
         tokio::select! {
             () = tokio::time::sleep(DAY) => {}
             () = shared.stop.cancelled() => return,
@@ -352,12 +405,21 @@ pub(crate) fn unknown_account() -> DaemonError {
     DaemonError::UnknownAccount("no account has this id".to_owned())
 }
 
+fn no_code_at_google() -> DaemonError {
+    DaemonError::InvalidArgument(
+        "Google has no device codes for access to a whole Drive; sign in through a browser"
+            .to_owned(),
+    )
+}
+
 fn unknown_sign_in() -> DaemonError {
     DaemonError::UnknownSignIn("no sign-in has this id".to_owned())
 }
 
-/// Parses a client id from the interface: `None` is the built-in one.
-fn parse_client_id(text: Option<&str>) -> Result<ClientId, DaemonError> {
+/// Parses a client id of Microsoft's from the interface: `None` is the built-in one.
+fn parse_client_id(text: Option<&str>) -> Result<asya_drive_onedrive::ClientId, DaemonError> {
+    use asya_drive_onedrive::ClientId;
+
     match text {
         None => Ok(ClientId::builtin()),
         Some(text) => ClientId::parse(text)
@@ -365,8 +427,21 @@ fn parse_client_id(text: Option<&str>) -> Result<ClientId, DaemonError> {
     }
 }
 
+fn unknown_client() -> DaemonError {
+    DaemonError::UnknownClient("no client is kept under this id; give it again".to_owned())
+}
+
 fn new_operation_id() -> Result<String, DaemonError> {
     ids::new_id().map_err(|error| DaemonError::Failed(format!("cannot make an id: {error}")))
+}
+
+/// Does `work`, which waits for a file or a pipe, on a thread of its own.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, DaemonError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| DaemonError::Failed(error.to_string()))
 }
 
 impl Running {
@@ -402,8 +477,9 @@ impl Running {
                 .ok_or_else(unknown_account)?;
             if live.may_check(now, gap) {
                 live.wake(now, true);
+                live.sync.look();
             } else {
-                debug!(account = %account, "CheckNow ignored: a check runs or just ran, or Microsoft asked to wait");
+                debug!(account = %account, "CheckNow ignored: a check runs or just ran, or the provider asked to wait");
             }
             Ok(())
         })
@@ -456,13 +532,17 @@ impl Running {
         });
     }
 
-    /// Starts a sign-in of `kind` for `caller`.
+    /// Starts a sign-in of `kind` with `client` for `caller`.
     fn begin(
         &self,
         caller: OwnedUniqueName,
         kind: signin::Kind,
-        account: Option<String>,
+        client: signin::Client,
     ) -> Result<String, DaemonError> {
+        let account = match &kind {
+            signin::Kind::New => None,
+            signin::Kind::Again { account, .. } => Some(account.clone()),
+        };
         let id = new_operation_id()?;
         let cancel = Cancel::new();
         self.shared.with(|state| {
@@ -515,6 +595,7 @@ impl Running {
                     cancel: cancel.clone(),
                     provider_cancel: None,
                     address: None,
+                    pasted: None,
                 },
             );
             Ok(())
@@ -528,6 +609,7 @@ impl Running {
                 cancel,
             },
             kind,
+            client,
         ));
         Ok(id)
     }
@@ -537,30 +619,224 @@ impl Running {
         caller: OwnedUniqueName,
         provider: &str,
         client_id: Option<&str>,
+        way: signin::Way,
     ) -> Result<String, DaemonError> {
-        if provider != PROVIDER_ONEDRIVE {
-            return Err(DaemonError::InvalidArgument("unknown provider".to_owned()));
+        match self.offered(provider)? {
+            Service::OneDrive => {
+                let client = signin::Client::Microsoft(parse_client_id(client_id)?, way);
+                self.begin(caller, signin::Kind::New, client)
+            }
+            Service::Google if way == signin::Way::DeviceCode => Err(no_code_at_google()),
+            // There is no built-in client at Google, and one of the user's own has a secret.
+            Service::Google => Err(DaemonError::InvalidArgument(
+                "Google Drive needs a client of the user's own (BeginSignInWithClient)".to_owned(),
+            )),
         }
-        let client_id = parse_client_id(client_id)?;
-        self.begin(caller, signin::Kind::New { client_id }, None)
     }
 
-    /// Starts signing `account` in again with `client_id` (`None`: the one it has).
-    fn begin_again(
+    /// The provider `id`, when accounts can be added for it.
+    fn offered(&self, id: &str) -> Result<Service, DaemonError> {
+        Service::of(id)
+            .filter(|service| self.shared.offers(*service))
+            .ok_or_else(|| DaemonError::InvalidArgument("unknown provider".to_owned()))
+    }
+
+    /// Whether anything of Google's can be asked for.
+    fn google(&self) -> Result<(), DaemonError> {
+        self.offered(asya_drive_ipc::types::PROVIDER_GOOGLE)
+            .map(drop)
+    }
+
+    /// Starts signing `account` in again with the client it has.
+    fn begin_again(&self, caller: OwnedUniqueName, account: &str) -> Result<String, DaemonError> {
+        let client = self.visible(account, |live| match &live.record.client_id {
+            ClientId::Microsoft(id) => signin::Client::Microsoft(*id, signin::Way::Browser),
+            ClientId::Google(id) => signin::Client::Google {
+                key: GoogleKey {
+                    id: id.clone(),
+                    secret: KeySecret::OfAccount(account.to_owned()),
+                    project: live.record.project.clone(),
+                },
+                draft: None,
+            },
+        })?;
+        self.begin_again_with(caller, account, client)
+    }
+
+    /// Starts signing `account` in again with a device code, and with `client_id` when there is one, else
+    /// with the client it has.
+    fn begin_again_with_code(
         &self,
         caller: OwnedUniqueName,
-        account: String,
-        client_id: Option<ClientId>,
+        account: &str,
+        client_id: Option<&str>,
     ) -> Result<String, DaemonError> {
-        let (identity, current) = self.visible(&account, |live| {
-            (live.record.identity.clone(), live.record.client_id)
-        })?;
-        let kind = signin::Kind::Again {
-            account: account.clone(),
-            identity: Box::new(identity),
-            client_id: client_id.unwrap_or(current),
+        let id = match (
+            self.visible(account, |live| live.record.client_id.microsoft())?,
+            client_id,
+        ) {
+            (None, _) => return Err(no_code_at_google()),
+            (Some(_), Some(other)) => parse_client_id(Some(other))?,
+            (Some(own), None) => own,
         };
-        self.begin(caller, kind, Some(account))
+        let client = signin::Client::Microsoft(id, signin::Way::DeviceCode);
+        self.begin_again_with(caller, account, client)
+    }
+
+    /// Starts signing `account` in again with `client`, which has to be one of its provider's.
+    fn begin_again_with(
+        &self,
+        caller: OwnedUniqueName,
+        account: &str,
+        client: signin::Client,
+    ) -> Result<String, DaemonError> {
+        let identity = self.visible(account, |live| live.record.identity.clone())?;
+        if identity.service() != client.service() {
+            return Err(DaemonError::InvalidArgument(
+                "the client is of another provider than the account".to_owned(),
+            ));
+        }
+        let kind = signin::Kind::Again {
+            account: account.to_owned(),
+            identity: Box::new(identity),
+        };
+        self.begin(caller, kind, client)
+    }
+
+    /// Keeps `client` for `caller`: its draft's id.
+    fn keep_client(
+        &self,
+        caller: &OwnedUniqueName,
+        client: GoogleKey,
+    ) -> Result<String, DaemonError> {
+        self.shared
+            .with(|state| state.clients.add(caller, client))
+            .map_err(|error| DaemonError::Failed(format!("cannot make an id: {error}")))
+    }
+
+    fn draft(&self, caller: &OwnedUniqueName, id: &str) -> Result<GoogleKey, DaemonError> {
+        self.google()?;
+        self.shared
+            .with(|state| state.clients.get(caller, id).cloned())
+            .ok_or_else(unknown_client)
+    }
+
+    /// The caller's draft `id`, for a sign-in.
+    fn client_to_use(
+        &self,
+        caller: &OwnedUniqueName,
+        id: String,
+    ) -> Result<signin::Client, DaemonError> {
+        Ok(signin::Client::Google {
+            key: self.draft(caller, &id)?,
+            draft: Some(id),
+        })
+    }
+
+    async fn read_client_file(
+        &self,
+        caller: &OwnedUniqueName,
+        file: OwnedFd,
+    ) -> Result<ClientDraft, DaemonError> {
+        self.google()?;
+        match blocking(move || clients::read_file(file)).await? {
+            Ok(client) => self.drafted(caller, client),
+            Err(problem) => Ok(*problem),
+        }
+    }
+
+    /// Keeps `client` for `caller`, and says what it is.
+    fn drafted(
+        &self,
+        caller: &OwnedUniqueName,
+        client: GoogleKey,
+    ) -> Result<ClientDraft, DaemonError> {
+        Ok(ClientDraft {
+            client_id: Some(client.id.as_str().to_owned()),
+            project: client.project.clone(),
+            draft: Some(self.keep_client(caller, client)?),
+            ..ClientDraft::default()
+        })
+    }
+
+    async fn check_client(
+        &self,
+        caller: &OwnedUniqueName,
+        client_id: String,
+        secret: OwnedFd,
+    ) -> Result<ClientCheck, DaemonError> {
+        self.google()?;
+        let checked = blocking(move || clients::check_typed(&client_id, secret)).await?;
+        let (client, mut check) = checked.map_err(|error| {
+            DaemonError::Failed(format!("the client's secret could not be read: {error}"))
+        })?;
+        if let Some(client) = client {
+            check.draft = Some(self.keep_client(caller, client)?);
+        }
+        Ok(check)
+    }
+
+    /// Keeps the client of `account` for another one. Its secret stays in the password store until then.
+    fn use_client_of(
+        &self,
+        caller: &OwnedUniqueName,
+        account: &str,
+    ) -> Result<ClientDraft, DaemonError> {
+        self.google()?;
+        let client = self.visible(account, |live| {
+            let id = live.record.client_id.google()?.clone();
+            Some(GoogleKey {
+                id,
+                secret: KeySecret::OfAccount(account.to_owned()),
+                project: live.record.project.clone(),
+            })
+        })?;
+        let client = client.ok_or_else(|| {
+            DaemonError::InvalidArgument("the account has no client of Google's".to_owned())
+        })?;
+        self.drafted(caller, client)
+    }
+
+    fn google_page(
+        &self,
+        caller: &OwnedUniqueName,
+        account: Option<&str>,
+        draft: Option<&str>,
+        page: GooglePage,
+    ) -> Result<String, DaemonError> {
+        self.google()?;
+        let project = match (account, draft) {
+            (_, Some(draft)) => self.draft(caller, draft)?.project,
+            (Some(account), None) => self.visible(account, |live| live.record.project.clone())?,
+            (None, None) => None,
+        };
+        Ok(clients::page_address(page, project.as_deref()))
+    }
+
+    fn submit_sign_in_address(
+        &self,
+        caller: &OwnedUniqueName,
+        id: &str,
+        address: &str,
+    ) -> Result<PastedAddress, DaemonError> {
+        use asya_drive_gdrive::NotTaken;
+        let pasted = self.shared.with(|state| {
+            let op = state.sign_ins.get(id);
+            let op = op
+                .filter(|op| op.caller == *caller)
+                .ok_or_else(unknown_sign_in)?;
+            op.pasted
+                .clone()
+                .ok_or_else(|| DaemonError::Busy("the sign-in page is not ready yet".to_owned()))
+        })?;
+        Ok(match pasted.submit(address) {
+            Ok(()) => PastedAddress::Taken,
+            Err(NotTaken::Over) => PastedAddress::Over,
+            Err(NotTaken::NotTheRedirect { reason }) => {
+                debug!(sign_in = %id, reason, "a pasted address is not the one the sign-in ends at");
+                PastedAddress::NotTheAddress
+            }
+        })
     }
 
     fn cancel_sign_in(&self, caller: &OwnedUniqueName, id: &str) -> Result<(), DaemonError> {
@@ -628,7 +904,7 @@ impl Running {
     ) -> Result<String, DaemonError> {
         let id = new_operation_id()?;
         let cancel = Cancel::new();
-        self.shared.with(|state| {
+        let taken_back = self.shared.with(|state| {
             let live = state
                 .accounts
                 .iter_mut()
@@ -655,8 +931,10 @@ impl Running {
                     cancel: cancel.clone(),
                 },
             );
-            Ok(())
+            // Nothing that waits is made any more, also when the sign-out fails.
+            Ok(state.changes.of_account(&account))
         })?;
+        pending::cancelled(&self.shared, taken_back);
         debug!(sign_out = %id, account = %account, "a sign-out starts");
         self.shared.spawn(signout::run(
             Arc::clone(&self.shared),
@@ -726,7 +1004,10 @@ impl Running {
                 }
             }
             Ok(())
-        })
+        })?;
+        // What the user looks at needs no notification.
+        self.shared.life.changed();
+        Ok(())
     }
 }
 
@@ -795,9 +1076,37 @@ impl Backend for Core {
         client_id: Option<String>,
     ) -> BoxFuture<'_, Result<String, DaemonError>> {
         Box::pin(async move {
-            self.ready()
-                .await?
-                .begin_sign_in(caller, &provider, client_id.as_deref())
+            self.ready().await?.begin_sign_in(
+                caller,
+                &provider,
+                client_id.as_deref(),
+                signin::Way::Browser,
+            )
+        })
+    }
+
+    fn begin_device_sign_in(
+        &self,
+        caller: OwnedUniqueName,
+        provider: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let way = signin::Way::DeviceCode;
+            let running = self.ready().await?;
+            running.begin_sign_in(caller, &provider, client_id.as_deref(), way)
+        })
+    }
+
+    fn reauthenticate_with_device_code(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.begin_again_with_code(caller, &account, client_id.as_deref())
         })
     }
 
@@ -817,12 +1126,116 @@ impl Backend for Core {
         Box::pin(async move { self.ready().await?.sign_in_address(&caller, &id) })
     }
 
+    fn submit_sign_in_address(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<PastedAddress, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.submit_sign_in_address(&caller, &id, &address)
+        })
+    }
+
+    fn providers(&self) -> Vec<(String, String)> {
+        let named = |service: &Service| (service.id().to_owned(), service.name().to_owned());
+        self.services.iter().map(named).collect()
+    }
+
+    fn read_client_file(
+        &self,
+        caller: OwnedUniqueName,
+        file: OwnedFd,
+    ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
+        Box::pin(async move { self.ready().await?.read_client_file(&caller, file).await })
+    }
+
+    fn check_client(
+        &self,
+        caller: OwnedUniqueName,
+        client_id: String,
+        secret: OwnedFd,
+    ) -> BoxFuture<'_, Result<ClientCheck, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.check_client(&caller, client_id, secret).await
+        })
+    }
+
+    fn use_client_of(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
+        Box::pin(async move { self.ready().await?.use_client_of(&caller, &account) })
+    }
+
+    fn drop_client(
+        &self,
+        caller: OwnedUniqueName,
+        draft: String,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.google()?;
+            running
+                .shared
+                .with(|state| state.clients.remove(&caller, &draft));
+            Ok(())
+        })
+    }
+
+    fn begin_sign_in_with_client(
+        &self,
+        caller: OwnedUniqueName,
+        provider: String,
+        draft: String,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            if running.offered(&provider)? != Service::Google {
+                return Err(DaemonError::InvalidArgument(
+                    "OneDrive takes a client id alone (BeginSignIn)".to_owned(),
+                ));
+            }
+            let client = running.client_to_use(&caller, draft)?;
+            running.begin(caller, signin::Kind::New, client)
+        })
+    }
+
+    fn set_client(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        draft: String,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            let client = running.client_to_use(&caller, draft)?;
+            running.begin_again_with(caller, &account, client)
+        })
+    }
+
+    fn google_page(
+        &self,
+        caller: OwnedUniqueName,
+        account: Option<String>,
+        draft: Option<String>,
+        page: GooglePage,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.google_page(&caller, account.as_deref(), draft.as_deref(), page)
+        })
+    }
+
     fn reauthenticate_account(
         &self,
         caller: OwnedUniqueName,
         account: String,
     ) -> BoxFuture<'_, Result<String, DaemonError>> {
-        Box::pin(async move { self.ready().await?.begin_again(caller, account, None) })
+        Box::pin(async move { self.ready().await?.begin_again(caller, &account) })
     }
 
     fn set_client_id(
@@ -834,7 +1247,8 @@ impl Backend for Core {
         Box::pin(async move {
             let running = self.ready().await?;
             let client_id = parse_client_id(client_id.as_deref())?;
-            running.begin_again(caller, account, Some(client_id))
+            let client = signin::Client::Microsoft(client_id, signin::Way::Browser);
+            running.begin_again_with(caller, &account, client)
         })
     }
 
@@ -944,7 +1358,516 @@ impl Backend for Core {
         Box::pin(async move { self.ready().await?.set_selection(&account, &excluded).await })
     }
 
+    fn list_remote_others(
+        &self,
+        account: String,
+        folder: Option<String>,
+        after: Option<(String, String)>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<RemoteOtherPage, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .list_remote_others(&account, folder.as_deref(), after, limit)
+                .await
+        })
+    }
+
+    fn preview_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        check: Option<String>,
+    ) -> BoxFuture<'_, Result<SelectionPreview, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .preview_selection(&caller, &account, &excluded, &include, check.as_deref())
+                .await
+        })
+    }
+
+    fn apply_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<SelectionAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .apply_selection(&caller, &account, &excluded, &include, grace)
+                .await
+        })
+    }
+
+    fn pending_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<PendingSelection, DaemonError>> {
+        Box::pin(async move { self.ready().await?.pending_selection(&caller, &account) })
+    }
+
+    fn pending_change(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        step: ChangeStep,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { self.ready().await?.pending_change(&caller, &id, step).await })
+    }
+
     fn dismiss_tree_notice(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
         Box::pin(async move { self.ready().await?.dismiss_tree_notice(&account).await })
+    }
+
+    fn proposed_sync_root(&self, account: String) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.proposed_sync_root(&account).await
+        })
+    }
+
+    fn check_sync_root(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        path: String,
+    ) -> BoxFuture<'_, Result<FolderCheck, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.check_sync_root(&caller, &account, path).await
+        })
+    }
+
+    fn finish_setup(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: String,
+        excluded: Vec<String>,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .finish_setup(&caller, &account, &check_token, excluded)
+                .await
+        })
+    }
+
+    fn locate_sync_root(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        path: String,
+    ) -> BoxFuture<'_, Result<FolderCheck, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.locate_sync_root(&caller, &account, path).await
+        })
+    }
+
+    fn use_sync_root(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: String,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.use_sync_root(&caller, &account, &check_token).await
+        })
+    }
+
+    fn download_again(&self, account: String) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.download_again(&account).await
+        })
+    }
+
+    fn continue_with_folder(
+        &self,
+        account: String,
+        files: u64,
+        more: bool,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.continue_with_folder(&account, files, more).await
+        })
+    }
+
+    fn prepare_adopt_drive(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<DriveAdoption, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.prepare_adopt_drive(&caller, &account).await
+        })
+    }
+
+    fn adopt_replaced_drive(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        drive_token: String,
+    ) -> BoxFuture<'_, Result<AdoptResult, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .adopt_replaced_drive(&caller, &account, &drive_token)
+                .await
+        })
+    }
+
+    fn adopt_drive_in_folder(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: String,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .adopt_drive_in_folder(&caller, &account, &check_token)
+                .await
+        })
+    }
+
+    fn sync_both_ways(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.sync_both_ways(&account).await
+        })
+    }
+
+    fn sync_root_status(
+        &self,
+        account: String,
+    ) -> BoxFuture<'_, Result<SyncRootStatus, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.sync_root_status(&account).await
+        })
+    }
+
+    fn sync_progress(&self, account: String) -> BoxFuture<'_, Result<SyncProgress, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.sync_progress(&account)
+        })
+    }
+
+    fn activity(
+        &self,
+        account: String,
+        before: Option<u64>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<ActivityPage, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.activity(&account, before, limit)
+        })
+    }
+
+    fn sync_issues(&self, account: String) -> BoxFuture<'_, Result<SyncIssues, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.sync_issues(&account)
+        })
+    }
+
+    fn sync_issue_items(
+        &self,
+        account: String,
+        group: IssueGroup,
+        section: IssueSection,
+        after_id: Option<String>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<IssuePage, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .sync_issue_items(&account, group, section, after_id, limit)
+                .await
+        })
+    }
+
+    fn conflicts(
+        &self,
+        account: String,
+        before: Option<u64>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<ConflictPage, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.conflicts(&account, before, limit).await
+        })
+    }
+
+    fn keep_conflict_version(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflict: u64,
+        generation: String,
+        keep: KeptVersion,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .keep_conflict_version(&caller, &account, (conflict, generation), keep, grace)
+                .await
+        })
+    }
+
+    fn review_conflict(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflict: u64,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .review_conflict(&caller, &account, conflict, grace)
+                .await
+        })
+    }
+
+    fn review_conflicts(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflicts: Vec<u64>,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .review_conflicts(&caller, &account, &conflicts, grace)
+                .await
+        })
+    }
+
+    fn retry_sync_issues(
+        &self,
+        account: String,
+        _group: IssueGroup,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.retry_sync_issues(&account)
+        })
+    }
+
+    fn dismiss_sync_issues(
+        &self,
+        account: String,
+        group: IssueGroup,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.dismiss_sync_issues(&account, group).await
+        })
+    }
+
+    fn dismiss_trash_notices(
+        &self,
+        account: String,
+        until: i64,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.dismiss_notices(&account, IssueGroup::ChangedInTrash, until)
+        })
+    }
+
+    fn dismiss_notices(
+        &self,
+        account: String,
+        group: IssueGroup,
+        until: i64,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.dismiss_notices(&account, group, until)
+        })
+    }
+
+    fn answer_deleted_links(
+        &self,
+        account: String,
+        items: Vec<String>,
+        answer: LinkAnswer,
+    ) -> BoxFuture<'_, Result<u32, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.answer_deleted_links(&account, &items, answer)
+        })
+    }
+
+    fn restore_documents(
+        &self,
+        account: String,
+        items: Vec<String>,
+    ) -> BoxFuture<'_, Result<u32, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.restore_documents(&account, &items)
+        })
+    }
+
+    fn web_page(
+        &self,
+        account: String,
+        item: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.web_page(&account, item.as_deref()).await
+        })
+    }
+
+    fn sync_anyway(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { self.ready().await?.sync_anyway(&account) })
+    }
+
+    fn settings(&self) -> BoxFuture<'_, Result<Settings, DaemonError>> {
+        Box::pin(async move { Ok(self.ready().await?.settings().await) })
+    }
+
+    fn set_start_at_login(&self, on: bool) -> BoxFuture<'_, Result<StartAtLogin, DaemonError>> {
+        Box::pin(async move { Ok(self.ready().await?.set_start_at_login(on).await) })
+    }
+
+    fn set_show_tray(&self, shown: bool) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { self.ready().await?.set_show_tray(shown).await })
+    }
+
+    fn set_appearance(&self, appearance: Appearance) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { self.ready().await?.set_appearance(appearance).await })
+    }
+
+    fn set_pause_on_metered(&self, on: bool) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { self.ready().await?.set_pause_on_metered(on).await })
+    }
+
+    fn take_requested_page(&self) -> BoxFuture<'_, Result<RequestedPage, DaemonError>> {
+        Box::pin(async move { Ok(self.ready().await?.take_requested_page()) })
+    }
+
+    fn prepare_diagnostics(
+        &self,
+        caller: OwnedUniqueName,
+        include_names: bool,
+    ) -> BoxFuture<'_, Result<DiagnosticsPreview, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.prepare_diagnostics(caller, include_names).await
+        })
+    }
+
+    fn save_diagnostics(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        file: OwnedFd,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.save_diagnostics(&caller, &id, file).await
+        })
+    }
+
+    fn quit(&self) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            self.ready().await?.quit();
+            Ok(())
+        })
+    }
+
+    fn safety_stops(&self, account: String) -> BoxFuture<'_, Result<Vec<SafetyStop>, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.safety_stops(&account).await
+        })
+    }
+
+    fn safety_stop_files(
+        &self,
+        account: String,
+        stop: String,
+        offset: u32,
+        limit: u32,
+        sort: StopSort,
+    ) -> BoxFuture<'_, Result<StopFilePage, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .safety_stop_files(&account, &stop, offset, limit, sort)
+                .await
+        })
+    }
+
+    fn resolve_safety_stop(
+        &self,
+        account: String,
+        stop: String,
+        choice: StopChoice,
+    ) -> BoxFuture<'_, Result<StopAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.resolve_safety_stop(&account, &stop, choice).await
+        })
+    }
+
+    fn pause(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.set_paused(&account, true).await
+        })
+    }
+
+    fn resume(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.set_paused(&account, false).await
+        })
+    }
+
+    fn open_sync_root(
+        &self,
+        account: String,
+        activation_token: Option<String>,
+    ) -> BoxFuture<'_, Result<ShowResult, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.open_sync_root(&account, activation_token).await
+        })
+    }
+
+    fn show_in_folder(
+        &self,
+        account: String,
+        path: String,
+        activation_token: Option<String>,
+    ) -> BoxFuture<'_, Result<ShowResult, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .show_in_folder(&account, path, activation_token)
+                .await
+        })
     }
 }
