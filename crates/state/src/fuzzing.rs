@@ -625,8 +625,14 @@ fn answer_first(store: &mut Store, drive: DriveKey, from: &ItemId, answer: &Answ
     let answered = store.record_answers(drive, &given).unwrap();
     let after = store.tree(drive).item(question.id()).unwrap().unwrap();
     assert_eq!(answered.outdated, 0);
-    assert_eq!(after.state == ItemState::Deleted, answered.deleted == 1);
-    assert_eq!(after.state == ItemState::Present, answered.present == 1);
+    if answered.refused.is_empty() {
+        assert_eq!(after.state == ItemState::Deleted, answered.deleted == 1);
+        assert_eq!(after.state == ItemState::Present, answered.present == 1);
+    } else {
+        // It stays the question it was, which one that is deleted may be too: nobody vouched for it.
+        assert_eq!(after, question.item);
+        assert_eq!(answered.deleted + answered.present, 0);
+    }
     let relisting = answered.relisting != Relisting::No;
     assert!(!relisting || answered.present == 1);
     let status = store.tree(drive).status().unwrap();
