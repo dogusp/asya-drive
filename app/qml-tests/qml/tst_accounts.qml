@@ -35,6 +35,16 @@ TestCase {
 
     property var app: null
 
+    // Where the focus went last, and how: a failure that comes on another computer alone says it.
+    readonly property Item focusItem: app?.activeFocusItem ?? null
+    property var trail: []
+    onFocusItemChanged: {
+        const name = focusItem ? focusItem.objectName || String(focusItem).split("(")[0] : "nothing"
+        const at = app?.contentItem.children.length && work() ? work().place + (work().dialogOpen ? " dialog" : "")
+                                                                : ""
+        trail = trail.concat([name + " (" + at + (app?.active ? "" : ", not active") + ")"]).slice(-10)
+    }
+
     function init() {
         compare(TestSupport.runDaemon(true), "")
     }
@@ -189,12 +199,16 @@ TestCase {
     function restingPlace(button) {
         const place = () => button.mapToItem(app.contentItem, button.width / 2, button.height / 2)
         let before = place()
+        let still = 0
+        // Seen at the same place several times, as `until` looks: two looks in one frame say nothing, for
+        // no animation goes on between them.
         until(() => {
             waitForPolish(app)
             const now = place()
-            const still = now.x === before.x && now.y === before.y && !work().pane.item.unsettled
+            const same = now.x === before.x && now.y === before.y && !work().pane.item.unsettled
+            still = same ? still + 1 : 0
             before = now
-            return still
+            return still > 3
         }, () => "the rows still move")
         return before
     }
@@ -209,7 +223,7 @@ TestCase {
         until(() => (find(name)?.activeFocus ?? false)
                     || (app.activeFocusItem?.objectName === name && app.activeFocusItem.visible),
               () => name + " has no focus; it is on " + app.activeFocusItem + " "
-                    + app.activeFocusItem?.objectName)
+                    + app.activeFocusItem?.objectName + "; before: " + trail.join(", "))
     }
 
     function dialogIs(title) {

@@ -15,6 +15,8 @@ FocusScope {
 
     // The keyboard is on an account. (A name of the form `onAccounts` would be a signal handler to QML.)
     readonly property bool atAccounts: list.activeFocus
+    // The row of the account that shows, or that was asked for last and is about to.
+    readonly property int row: list.currentIndex
 
     // Gives the keyboard focus to the account's row.
     function focusAccount(reason) {

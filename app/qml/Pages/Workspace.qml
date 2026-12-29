@@ -98,9 +98,10 @@ FocusScope {
             onActivated: {
                 if (index >= sidebar.count)
                     return
-                // Into the page that shows, or into the one that comes. When another one is still on its
-                // way in between, the focus is no longer in the sidebar and goes along.
-                if (index === workspace.accounts.current && workspace.accounts.screen === "account")
+                // Into the page that shows, or into the one that comes. The sidebar knows first when
+                // another account was asked for a moment ago, whose page still comes in between.
+                if (index === workspace.accounts.current && index === sidebar.row
+                        && workspace.accounts.screen === "account")
                     workspace.land(Qt.OtherFocusReason)
                 else
                     workspace.landing = true
@@ -137,8 +138,16 @@ FocusScope {
     }
 
     function arrive() {
-        if (place === placeBefore || place === "loading")
+        if (place === "loading")
             return
+        if (place === placeBefore) {
+            // Another page came and went before anybody saw it, and this one was asked for.
+            if (landing && !dialogOpen) {
+                landing = false
+                workspace.land(Qt.OtherFocusReason)
+            }
+            return
+        }
         waits = null
         const from = placeBefore
         placeBefore = place
@@ -196,6 +205,9 @@ FocusScope {
     }
 
     function changeRegion() {
+        // A page that came a moment ago takes its place first, or it would do so after the key and take the
+        // focus back.
+        workspace.arrive()
         // A toast that offers something comes first: it does not stay.
         if (toast.action.visible && !toast.action.activeFocus)
             toast.action.forceActiveFocus(Qt.TabFocusReason)
