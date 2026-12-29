@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 4974c9d320bc047181743916ac3445602404098f30b86723124619262efda0af # shrinks to several = true, api_off = false, events = [Folders("00000000000000000000000000000001"), Input(TurnRow("folder top0")), Page(RequestedPage { page: Some(Welcome), account: None, sign_in: None }), Reconnect]
+cc 9cfe00cfba5f08487310b4a83ae40a568c5a144668a2f967ef71864b23100e6e # shrinks to several = false, api_off = false, events = [Act(SignIn), Ok(Some(100)), SignIn(100, BrowserFailed), GoogleSays("invalid_client")]

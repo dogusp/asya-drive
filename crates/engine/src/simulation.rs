@@ -932,6 +932,15 @@ impl Cloud {
         files.any(|(_, node)| node.history.contains(&number))
     }
 
+    /// Whether a file has, or had, the content `number` after one of `earlier`: whoever moved the file with
+    /// that one has this one in it by now, once the engine brought it.
+    fn is_later(&self, number: usize, earlier: &BTreeSet<usize>) -> bool {
+        self.nodes.values().any(|node| {
+            let mut before = node.history.iter().take_while(|&&at| at != number);
+            node.history.contains(&number) && before.any(|at| earlier.contains(at))
+        })
+    }
+
     /// What is where, by path: a file's content, or that it is a folder.
     fn map(&self) -> BTreeMap<PathBuf, Option<usize>> {
         let ids = self.nodes.keys();
@@ -1677,7 +1686,7 @@ impl User {
             |number: usize| self.let_go.contains(&number) && !self.spared.contains_key(&number);
         let_go(number)
             || how == "replaced"
-                && self.succeeded.contains(&number)
+                && (self.succeeded.contains(&number) || cloud.is_later(number, &self.succeeded))
                 && World::numbers_in(&self.root).contains(&number)
             || self.kept.values().any(|kept| match kept.keep {
                 // The drive may still have it as it was before the user's last edit.
@@ -4046,6 +4055,14 @@ fn play_in(mut world: World, seed: u64) -> Result<(), String> {
     let (activity, issues) = (&shown.activity, &shown.issues);
     let log = format!("{log}\nhere: {names:?}\ndone: {activity:?}\nissues: {issues:?}");
     Err(format!("seed {seed}: {problem}\n{log}"))
+}
+
+/// The user renames a file, the engine brings the drive's next version into it, and only then another file
+/// comes to the old name: that one becomes the item's version, and the renamed one stays, as a file of its
+/// own.
+#[test]
+fn a_file_that_was_renamed_before_the_drives_version_came_stays_beside_its_successor() {
+    play(2_143_838_864_455_847_576).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
 /// `ENGINE_SEED=1234 cargo test -p asya-drive-engine -- --ignored one_course --nocapture`.

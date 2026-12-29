@@ -6873,7 +6873,13 @@ proptest! {
             }
             // Every state has a way on: a button that can be pressed, or work under way.
             if matches!(view.dialog.kind, DialogKind::SignIn | DialogKind::ClientId) {
-                prop_assert!(!view.dialog.cancel.busy && !view.dialog.cancel.text.is_empty());
+                let cancel = &view.dialog.cancel;
+                // What Google's page says has its way back among the text (DESIGN §18.6).
+                let shown = &view.sign_in;
+                let goes_back = [&shown.primary, &shown.secondary, &shown.waits]
+                    .iter()
+                    .any(|button| button.action == Some(Action::BackToWaiting) && !button.busy);
+                prop_assert!(goes_back || !cancel.busy && !cancel.text.is_empty());
             }
         }
         // Nothing the daemon runs for this window is left behind: a new one starts clean.

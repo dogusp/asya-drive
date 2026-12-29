@@ -937,6 +937,9 @@ async fn what_went_to_the_trash_with_its_folder_is_told_until_it_is_read() {
     // The folder above went by somebody's hand, and here it is in the trash.
     let top = setting.folder().join("Top");
     until_in_step(&daemon.core, &id, || !top.exists()).await;
+    // It is told before the drive's item is taken as known, so that no crash between the two hides it; until
+    // then it may be told anew, with a later time. Now it is known, and the time stays.
+    let notice = until_told(&daemon.core, &id, IssueGroup::TookAlong, "NEW").await;
     daemon.stop().await;
 
     let daemon = setting.core().await;
