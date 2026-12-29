@@ -25,7 +25,8 @@ pub mod writing;
 
 use std::{
     collections::HashMap,
-    os::fd::{AsRawFd as _, OwnedFd},
+    fs::File,
+    os::fd::AsRawFd as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -1048,7 +1049,7 @@ impl FakeFiles {
         self.shown.lock().unwrap().clone()
     }
 
-    fn note(&self, what: &OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult> {
+    fn note(&self, what: &File, token: Option<String>) -> BoxFuture<'_, ShowResult> {
         let path = std::fs::read_link(format!("/proc/self/fd/{}", what.as_raw_fd())).unwrap();
         self.shown.lock().unwrap().push((path, token));
         Box::pin(std::future::ready(ShowResult::Shown))
@@ -1056,14 +1057,14 @@ impl FakeFiles {
 }
 
 impl ShowFiles for FakeFiles {
-    fn open_folder(&self, folder: OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult> {
+    fn open_folder(&self, folder: File, token: Option<String>) -> BoxFuture<'_, ShowResult> {
         self.note(&folder, token)
     }
 
     fn show_in_folder(
         &self,
-        item: OwnedFd,
-        _: OwnedFd,
+        item: File,
+        _: File,
         token: Option<String>,
     ) -> BoxFuture<'_, ShowResult> {
         self.note(&item, token)

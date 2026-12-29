@@ -1,5 +1,6 @@
 //! `Autostart` against a fake systemd manager and a fake Background portal on a private bus.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

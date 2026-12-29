@@ -15,7 +15,7 @@ use super::{
     icon::{self, Pixmap},
     menu::{Layout, Properties},
 };
-use crate::{APPLICATION_ID, ActivationToken, text::escape_markup};
+use crate::{APPLICATION_ID, ActivationToken, linux::escape_markup};
 
 /// The most characters of the summary in the tooltip.
 const SUMMARY_LIMIT: usize = 120;

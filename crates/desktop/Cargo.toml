@@ -10,20 +10,61 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-getrandom = "0.4.4"
-futures-util.workspace = true
-# Whether a disk has a trash (src/trash.rs): mounts, owners and permissions.
-rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util.workspace = true
+getrandom = "0.4.4"
 tracing.workspace = true
 zbus.workspace = true
 
-[dev-dependencies]
+[target.'cfg(unix)'.dependencies]
+# Whether a disk has a trash: mounts, owners and permissions. On a Mac also where an open file is.
+rustix = { workspace = true, features = ["fs", "process", "system"] }
+
+[target.'cfg(windows)'.dependencies]
+asya-drive-portable.workspace = true
+# Microsoft's own declarations of Windows' calls.
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Apple's declarations, generated from the headers: whether a folder is an app.
+objc2-core-foundation = { version = "0.3.2", features = ["CFError", "CFURL"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 asya-drive-test-bus.workspace = true
+
+[dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
 
-[lints]
-workspace = true
+# The workspace's lints, except `unsafe_code = "forbid"`: Windows' and Apple's calls are `unsafe`
+# (`src/windows`, `src/macos`, the only places that allow it).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"

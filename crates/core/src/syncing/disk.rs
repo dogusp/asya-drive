@@ -5,9 +5,10 @@
 
 use std::{
     ffi::OsString,
+    fs::File,
     io,
     net::{IpAddr, UdpSocket},
-    os::{fd::OwnedFd, unix::ffi::OsStringExt as _},
+    os::unix::ffi::OsStringExt as _,
     path::{Path, PathBuf},
 };
 
@@ -287,15 +288,17 @@ fn not_opened(errno: Errno, is_last: bool) -> ShowResult {
 }
 
 /// The sync folder `root`, open.
-pub(crate) fn open_folder(root: &Path) -> Result<OwnedFd, ShowResult> {
+pub(crate) fn open_folder(root: &Path) -> Result<File, ShowResult> {
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    openat(CWD, root, flags, Mode::empty()).map_err(|errno| not_opened(errno, true))
+    openat(CWD, root, flags, Mode::empty())
+        .map(File::from)
+        .map_err(|errno| not_opened(errno, true))
 }
 
 /// What is at `path` in the sync folder `root`, and the folder it is in, both open. No link is
 /// followed on the way, and a link at its end is what is opened, so nothing outside the sync folder
 /// can be reached.
-pub(crate) fn open_inside(root: &Path, path: &str) -> Result<(OwnedFd, OwnedFd), ShowResult> {
+pub(crate) fn open_inside(root: &Path, path: &str) -> Result<(File, File), ShowResult> {
     if !is_relative_path(path) {
         return Err(ShowResult::Gone);
     }
@@ -304,12 +307,13 @@ pub(crate) fn open_inside(root: &Path, path: &str) -> Result<(OwnedFd, OwnedFd),
     for part in folders.split('/').filter(|part| !part.is_empty()) {
         let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         folder = openat(&folder, part, flags, Mode::empty())
+            .map(File::from)
             .map_err(|errno| not_opened(errno, false))?;
     }
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let item =
         openat(&folder, name, flags, Mode::empty()).map_err(|errno| not_opened(errno, false))?;
-    Ok((item, folder))
+    Ok((File::from(item), folder))
 }
 
 #[cfg(test)]
@@ -486,7 +490,7 @@ mod tests {
             assert!(open_inside(&root, good).is_ok(), "{good}");
         }
         let link = open_inside(&root, "link").unwrap().0;
-        let kind = fs::File::from(link).metadata().unwrap().file_type();
+        let kind = link.metadata().unwrap().file_type();
         assert!(kind.is_symlink());
         for bad in [
             "out/secret",

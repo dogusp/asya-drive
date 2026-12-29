@@ -130,20 +130,6 @@ fn push_shown(text: &mut String, c: char) {
     }
 }
 
-/// `text` for something that reads markup: `&`, `<` and `>` as entities.
-pub(crate) fn escape_markup(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            other => escaped.push(other),
-        }
-    }
-    escaped
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,11 +155,6 @@ mod tests {
         // The end of the room falls between two parts.
         assert_eq!(sentence.to_text(9), "\u{2068}abcdefgh\u{2069}…");
         assert_eq!(Sentence::from("abc").to_text(0), "");
-    }
-
-    #[test]
-    fn markup_is_escaped() {
-        assert_eq!(escape_markup("<b>R&D</b>"), "&lt;b&gt;R&amp;D&lt;/b&gt;");
     }
 
     proptest! {

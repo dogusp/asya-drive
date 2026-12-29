@@ -11,7 +11,7 @@
 //!
 //! The pages go through the OpenURI portal and, where there is none, `xdg-open`.
 
-use std::{collections::HashMap, io, os::fd::OwnedFd, path::Path, process::Stdio, time::Duration};
+use std::{collections::HashMap, fs::File, io, path::Path, process::Stdio, time::Duration};
 
 use asya_drive_desktop::{Browser, FileManager, NotOpened, NotShown, SignInAddress, Surroundings};
 use asya_drive_ipc::types::{GooglePage, ShowResult};
@@ -127,7 +127,7 @@ fn is_drive_id(text: &str) -> bool {
 pub(super) async fn sign_in(connection: Connection, address: &SignInAddress) -> Option<bool> {
     match Browser::new(connection).open(address).await {
         Ok(_) => Some(true),
-        Err(NotOpened::Cancelled | NotOpened::PortalTimedOut) => None,
+        Err(NotOpened::Cancelled | NotOpened::TimedOut) => None,
         Err(error) => {
             info!(reason = %error, "the sign-in page was not opened again");
             Some(false)
@@ -147,7 +147,9 @@ pub(super) async fn google(connection: &Connection, address: &GoogleAddress) -> 
 
 /// Shows a saved report in its folder.
 pub(super) async fn report(connection: Connection, file: &ReportFile) -> ShowResult {
-    let own = |sealed: &Sealed| -> io::Result<OwnedFd> { sealed.file().try_clone_to_owned() };
+    let own = |sealed: &Sealed| -> io::Result<File> {
+        sealed.file().try_clone_to_owned().map(File::from)
+    };
     let (item, folder) = match (own(&file.file), own(&file.folder)) {
         (Ok(item), Ok(folder)) => (item, folder),
         (Err(error), _) | (_, Err(error)) => {
@@ -167,7 +169,7 @@ fn shown_as(shown: Result<(), NotShown>) -> ShowResult {
     info!(reason = %chain(&error), "a saved report was not shown");
     match error {
         NotShown::Cancelled => ShowResult::Cancelled,
-        NotShown::PortalTimedOut => ShowResult::TimedOut,
+        NotShown::TimedOut => ShowResult::TimedOut,
         NotShown::Gone(_) => ShowResult::Gone,
         NotShown::Unreadable(_) => ShowResult::Unreadable,
         _ => ShowResult::Failed,
@@ -334,7 +336,7 @@ mod tests {
         for (shown, said) in [
             (Ok(()), ShowResult::Shown),
             (Err(NotShown::Cancelled), ShowResult::Cancelled),
-            (Err(NotShown::PortalTimedOut), ShowResult::TimedOut),
+            (Err(NotShown::TimedOut), ShowResult::TimedOut),
             (Err(NotShown::Gone(gone())), ShowResult::Gone),
             (Err(NotShown::Unreadable(gone())), ShowResult::Unreadable),
             (Err(NotShown::NotAFolder), ShowResult::Failed),

@@ -36,7 +36,7 @@ env:
   # The oldest macOS that Qt 6.12 runs on.
   MACOSX_DEPLOYMENT_TARGET: "14.4"
   PORTED: >-
-    -p asya-drive-auth -p asya-drive-gdrive -p asya-drive-log -p asya-drive-onedrive
+    -p asya-drive-auth -p asya-drive-desktop -p asya-drive-gdrive -p asya-drive-log -p asya-drive-onedrive
     -p asya-drive-portable -p asya-drive-state -p asya-drive-sync -p asya-drive-watch
 
 jobs:

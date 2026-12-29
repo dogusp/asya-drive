@@ -1,5 +1,6 @@
 //! `Tray` against fake watchers on a private bus, read and pressed as a tray does.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

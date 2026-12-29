@@ -1,6 +1,7 @@
 //! `SleepMonitor` against a fake logind on a private bus. The inhibitor is a real pipe, so a test
 //! sees when it is let go.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

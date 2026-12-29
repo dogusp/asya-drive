@@ -3616,6 +3616,12 @@ concluded from an absence that is not proven.
   place to look at. That Windows' handle does not keep the user from renaming the root or removing the disk is
   to be tried.
 
+**Opening things** (`crates/desktop`, 2026-12-30): Windows' shell opens the sign-in page and shows folders in the
+Explorer, on a thread of its own with a time limit, as an extension of the shell may hang; a folder is given to it
+as the item it found and with the verb for folders, never as text, for it would try `name.exe` too. On a Mac
+`/usr/bin/open` does both, and a folder that macOS takes for one thing (an app) is shown, never opened. Both want
+a path: the open file is asked where it is, and what is there is compared with it.
+
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
 name's owner by the pipe or the socket, of which there is one; the sender of a call, which such a connection

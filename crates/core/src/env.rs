@@ -4,7 +4,7 @@
 
 use std::{
     ffi::OsStr,
-    os::fd::OwnedFd,
+    fs::File,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -73,13 +73,13 @@ impl OpenBrowser for DesktopBrowser {
 /// sync folder and without following a link.
 pub trait ShowFiles: Send + Sync + 'static {
     /// Opens `folder`, with the token a window gave for it.
-    fn open_folder(&self, folder: OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult>;
+    fn open_folder(&self, folder: File, token: Option<String>) -> BoxFuture<'_, ShowResult>;
 
     /// Shows `item` in `folder`, the folder it is in.
     fn show_in_folder(
         &self,
-        item: OwnedFd,
-        folder: OwnedFd,
+        item: File,
+        folder: File,
         token: Option<String>,
     ) -> BoxFuture<'_, ShowResult>;
 }
@@ -108,13 +108,13 @@ fn shown(result: Result<ShownBy, NotShown>) -> ShowResult {
         NotShown::Gone(_) => ShowResult::Gone,
         NotShown::Unreadable(_) => ShowResult::Unreadable,
         NotShown::Cancelled => ShowResult::Cancelled,
-        NotShown::PortalTimedOut => ShowResult::TimedOut,
+        NotShown::TimedOut => ShowResult::TimedOut,
         _ => ShowResult::Failed,
     }
 }
 
 impl ShowFiles for DesktopFiles {
-    fn open_folder(&self, folder: OwnedFd, token: Option<String>) -> BoxFuture<'_, ShowResult> {
+    fn open_folder(&self, folder: File, token: Option<String>) -> BoxFuture<'_, ShowResult> {
         Box::pin(async move {
             let token = token.as_deref().and_then(ActivationToken::new);
             shown(self.0.open_folder(folder, token.as_ref()).await)
@@ -123,8 +123,8 @@ impl ShowFiles for DesktopFiles {
 
     fn show_in_folder(
         &self,
-        item: OwnedFd,
-        folder: OwnedFd,
+        item: File,
+        folder: File,
         token: Option<String>,
     ) -> BoxFuture<'_, ShowResult> {
         Box::pin(async move {
@@ -139,16 +139,11 @@ impl ShowFiles for DesktopFiles {
 pub struct NoFiles;
 
 impl ShowFiles for NoFiles {
-    fn open_folder(&self, _: OwnedFd, _: Option<String>) -> BoxFuture<'_, ShowResult> {
+    fn open_folder(&self, _: File, _: Option<String>) -> BoxFuture<'_, ShowResult> {
         Box::pin(std::future::ready(ShowResult::Failed))
     }
 
-    fn show_in_folder(
-        &self,
-        _: OwnedFd,
-        _: OwnedFd,
-        _: Option<String>,
-    ) -> BoxFuture<'_, ShowResult> {
+    fn show_in_folder(&self, _: File, _: File, _: Option<String>) -> BoxFuture<'_, ShowResult> {
         Box::pin(std::future::ready(ShowResult::Failed))
     }
 }

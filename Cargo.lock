@@ -170,15 +170,18 @@ dependencies = [
 name = "asya-drive-desktop"
 version = "0.1.0-dev"
 dependencies = [
+ "asya-drive-portable",
  "asya-drive-test-bus",
  "futures-util",
  "getrandom 0.4.4",
+ "objc2-core-foundation",
  "proptest",
  "rustix",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 

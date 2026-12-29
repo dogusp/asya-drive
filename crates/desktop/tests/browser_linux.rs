@@ -4,6 +4,7 @@
 //! `ExecStart` and `ExecStartEx` as systemd 262 does (checked in a throw-away container, see
 //! `expand`), so a launcher argument that systemd would rewrite shows up here too.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -18,7 +19,7 @@ use std::{
 };
 
 use asya_drive_desktop::{
-    Browser, FallbackFailure, Launcher, NotOpened, Opened, PortalFailure, SignInAddress,
+    Browser, FallbackFailure, Launcher, NoBrowser, NotOpened, Opened, PortalFailure, SignInAddress,
 };
 use asya_drive_test_bus::TestBus;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant, fdo, interface, message::Header};
@@ -624,7 +625,7 @@ async fn a_portal_that_never_answers_is_not_followed_by_a_second_browser() {
     let browser = browser(&bus, Some(xdg_open.launcher())).await;
     assert!(matches!(
         browser.open(&address()).await,
-        Err(NotOpened::PortalTimedOut)
+        Err(NotOpened::TimedOut)
     ));
     assert!(!xdg_open.ran());
 }
@@ -756,10 +757,7 @@ async fn a_portal_that_quits_holding_the_request_is_not_followed_by_a_second_bro
     };
     let address = address();
     let (result, ()) = tokio::join!(browser.open(&address), quit);
-    assert!(
-        matches!(result, Err(NotOpened::PortalTimedOut)),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(NotOpened::TimedOut)), "{result:?}");
     assert!(units.lock().unwrap().units.is_empty());
     assert!(!xdg_open.ran());
 }
@@ -786,10 +784,7 @@ async fn a_portal_that_is_replaced_after_it_took_the_request_ends_the_wait() {
     let (result, (_successor, asked)) = tokio::time::timeout(Duration::from_secs(20), both)
         .await
         .expect("the wait went on without the portal");
-    assert!(
-        matches!(result, Err(NotOpened::PortalTimedOut)),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(NotOpened::TimedOut)), "{result:?}");
     // The user may have seen the first one's question: nothing opens a second browser.
     assert_eq!(
         asked.lock().unwrap().calls,
@@ -878,10 +873,10 @@ async fn an_xdg_open_that_fails_in_its_unit_is_reported_and_the_unit_removed() {
     let xdg_open = FakeXdgOpen::new("exit 3");
     let browser = browser(&bus, Some(xdg_open.launcher())).await;
     let result = browser.open(&address()).await;
-    let Err(NotOpened::Failed {
+    let Err(NotOpened::Failed(NoBrowser {
         portal: PortalFailure::Absent(_),
         fallback: Some(FallbackFailure::Exited(3)),
-    }) = result
+    })) = result
     else {
         panic!("expected xdg-open's status 3, got {result:?}");
     };
@@ -914,10 +909,10 @@ async fn a_unit_whose_program_cannot_run_counts_as_not_installed() {
     assert!(
         matches!(
             result,
-            Err(NotOpened::Failed {
+            Err(NotOpened::Failed(NoBrowser {
                 fallback: Some(FallbackFailure::NotInstalled),
                 ..
-            })
+            }))
         ),
         "{result:?}"
     );
@@ -953,20 +948,20 @@ async fn without_systemd_xdg_open_runs_as_a_child() {
     let browser_failing = browser_with(&bus, failing.launcher()).await;
     assert!(matches!(
         browser_failing.open(&address()).await,
-        Err(NotOpened::Failed {
+        Err(NotOpened::Failed(NoBrowser {
             fallback: Some(FallbackFailure::Exited(4)),
             ..
-        })
+        }))
     ));
 
     let killed = FakeXdgOpen::new("kill -TERM $$");
     let browser_killed = browser_with(&bus, killed.launcher()).await;
     assert!(matches!(
         browser_killed.open(&address()).await,
-        Err(NotOpened::Failed {
+        Err(NotOpened::Failed(NoBrowser {
             fallback: Some(FallbackFailure::Killed(15)),
             ..
-        })
+        }))
     ));
 
     let hanging = FakeXdgOpen::new("exec sleep 30");
@@ -996,10 +991,10 @@ async fn a_missing_xdg_open_is_reported() {
     assert!(
         matches!(
             result,
-            Err(NotOpened::Failed {
+            Err(NotOpened::Failed(NoBrowser {
                 portal: PortalFailure::Absent(_),
                 fallback: Some(FallbackFailure::NotInstalled),
-            })
+            }))
         ),
         "{result:?}"
     );
@@ -1015,10 +1010,10 @@ async fn without_a_fallback_only_the_portal_is_asked() {
     assert!(
         matches!(
             result,
-            Err(NotOpened::Failed {
+            Err(NotOpened::Failed(NoBrowser {
                 portal: PortalFailure::Absent(_),
                 fallback: None,
-            })
+            }))
         ),
         "{result:?}"
     );

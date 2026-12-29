@@ -1,6 +1,7 @@
 //! `Window` on a private bus: an open window is raised, and otherwise the program is started, in a unit
 //! of its own or as a child.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

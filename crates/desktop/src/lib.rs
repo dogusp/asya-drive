@@ -1,8 +1,10 @@
-//! Asya Drive on the Linux desktop: freedesktop standards and portals only, nothing tied to one
-//! desktop (ARCHITECTURE §8). The daemon wires these in; none of them decides what to sync.
+//! Asya Drive on the user's desktop (ARCHITECTURE §8). On Linux: freedesktop standards and portals only,
+//! nothing tied to one desktop. The daemon wires these in; none of them decides what to sync.
 //!
-//! - [`browser`]: opening the sign-in page in the user's browser (the OpenURI portal, then
-//!   `xdg-open` in a transient systemd user service).
+//! What a module says and the rules it keeps are the same on every system; how it is done is in `linux`,
+//! `windows` and `macos`. The modules that are Linux' alone have no counterpart yet (ROADMAP W3).
+//!
+//! - [`browser`]: opening the sign-in page in the user's browser.
 //! - [`notifications`]: telling the user what needs them, and what they answered.
 //! - [`tray`]: the tray icon and its menu, where the desktop has a tray.
 //! - [`network`]: whether there is a network, and whether it is metered.
@@ -17,29 +19,55 @@
 //! services that run in the background need a Tokio runtime, never wait on the bus for longer than
 //! their call timeout, and stop when their handle is dropped.
 
+#[cfg(target_os = "linux")]
 pub mod autostart;
 pub mod browser;
+#[cfg(target_os = "linux")]
 mod bus;
 pub mod files;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "linux")]
 pub mod network;
+#[cfg(target_os = "linux")]
 pub mod notifications;
+#[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "linux")]
 pub mod sleep;
 pub mod system;
 mod text;
 mod token;
 pub mod trash;
+#[cfg(target_os = "linux")]
 pub mod tray;
+#[cfg(target_os = "linux")]
 pub mod window;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as sys;
+#[cfg(target_os = "macos")]
+use macos as sys;
+#[cfg(windows)]
+use windows as sys;
 
 use std::path::Path;
 
 pub use browser::{
-    AddressRefused, Browser, FallbackFailure, GOOGLE_SIGN_IN_HOST, Launcher, NotOpened, Opened,
-    SIGN_IN_HOST, SignInAddress,
+    AddressRefused, Browser, GOOGLE_SIGN_IN_HOST, NoBrowser, NotOpened, SIGN_IN_HOST, SignInAddress,
 };
+#[cfg(target_os = "linux")]
+pub use browser::{FallbackFailure, Launcher, Opened};
+#[cfg(target_os = "linux")]
 pub use bus::{Availability, Unavailable};
-pub use files::{FileManager, NotShown, ShownBy};
+#[cfg(target_os = "linux")]
+pub use files::ShownBy;
+pub use files::{FileManager, NoFileManager, NotShown};
+#[cfg(target_os = "linux")]
 pub use portal::PortalFailure;
 pub use text::Sentence;
 pub use token::ActivationToken;

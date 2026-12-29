@@ -1641,7 +1641,7 @@ until the desktop answered, at most 2 seconds, then free again. When it fails (`
 | --- | --- |
 | `Gone`, `NotAFolder` | {name} isn't there any more. |
 | `Unreadable` | You don't have permission to open {name}. |
-| `PortalTimedOut` | Your desktop hasn't opened the folder yet. If nothing appears, try again. |
+| `TimedOut` | Your desktop hasn't opened the folder yet. If nothing appears, try again. |
 | `Failed` | Asya Drive couldn't open a file manager. The folder is {path}. · **Copy path** |
 | `Cancelled` | none: the user closed the desktop's own question |
 

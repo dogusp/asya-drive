@@ -1,5 +1,6 @@
 //! `FileManager` against a fake OpenURI portal and a fake file manager on a private bus.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -21,7 +22,7 @@ use std::{
 
 use asya_drive_desktop::{
     ActivationToken, PortalFailure, Surroundings, Unavailable,
-    files::{FileManager, NotShown, ShownBy},
+    files::{FileManager, NoFileManager, NotShown, ShownBy},
 };
 use asya_drive_test_bus::TestBus;
 use rustix::fs::{Access, Mode, OFlags, access};
@@ -64,14 +65,14 @@ async fn files(bus: &TestBus, surroundings: Surroundings) -> FileManager {
     FileManager::new(bus.connect().await.unwrap(), surroundings).with_timeouts(TIMEOUT, TIMEOUT)
 }
 
-fn open(path: &Path) -> OwnedFd {
-    File::open(path).unwrap().into()
+fn open(path: &Path) -> File {
+    File::open(path).unwrap()
 }
 
 /// As the engine opens things inside a sync root: without following a link, and not for reading.
-fn open_path(path: &Path) -> OwnedFd {
+fn open_path(path: &Path) -> File {
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    rustix::fs::open(path, flags, Mode::empty()).unwrap()
+    rustix::fs::open(path, flags, Mode::empty()).unwrap().into()
 }
 
 /// The device and inode of what a portal call was given.
@@ -96,17 +97,12 @@ async fn whatever_the_caller_opened_the_portal_can_take() {
     let file = root.join("a.txt");
     std::fs::write(&file, "").unwrap();
     let plain = OFlags::PATH | OFlags::CLOEXEC;
-    let plain = rustix::fs::open(root, plain, Mode::empty()).unwrap();
+    let plain = File::from(rustix::fs::open(root, plain, Mode::empty()).unwrap());
     for folder in [plain, open_path(root), open(root)] {
         let shown = files.open_folder(folder, None).await;
         assert_eq!(shown.unwrap(), ShownBy::Portal);
     }
-    let writable: OwnedFd = File::options()
-        .read(true)
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .into();
+    let writable = File::options().read(true).write(true).open(&file).unwrap();
     for item in [open_path(&file), open(&file), writable] {
         let shown = files.show_in_folder(item, open_path(root), None).await;
         assert_eq!(shown.unwrap(), ShownBy::Portal);
@@ -314,10 +310,7 @@ async fn the_users_no_and_a_slow_portal_are_followed_by_nothing() {
     })
     .await;
     let result = files.open_folder(open(folder.path()), None).await;
-    assert!(
-        matches!(result, Err(NotShown::PortalTimedOut)),
-        "{result:?}"
-    );
+    assert!(matches!(result, Err(NotShown::TimedOut)), "{result:?}");
     assert!(manager.calls("ShowFolders").is_empty());
 }
 
@@ -330,10 +323,10 @@ async fn every_failure_has_its_reasons() {
     assert!(
         matches!(
             result,
-            Err(NotShown::Failed {
+            Err(NotShown::Failed(NoFileManager {
                 portal: PortalFailure::Absent(_),
                 file_manager: Some(Unavailable::Missing { .. }),
-            })
+            }))
         ),
         "{result:?}"
     );
@@ -343,10 +336,10 @@ async fn every_failure_has_its_reasons() {
     assert!(
         matches!(
             result,
-            Err(NotShown::Failed {
+            Err(NotShown::Failed(NoFileManager {
                 portal: PortalFailure::Refused(_),
                 file_manager: Some(Unavailable::NotAnswering { .. }),
-            })
+            }))
         ),
         "{result:?}"
     );
@@ -356,10 +349,10 @@ async fn every_failure_has_its_reasons() {
     assert!(
         matches!(
             result,
-            Err(NotShown::Failed {
+            Err(NotShown::Failed(NoFileManager {
                 file_manager: None,
                 ..
-            })
+            }))
         ),
         "{result:?}"
     );

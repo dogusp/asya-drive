@@ -7,14 +7,15 @@
 )]
 
 use std::{
+    ffi::{OsStr, OsString},
     fs::{File, OpenOptions},
     io,
     os::windows::{
-        ffi::OsStrExt as _,
+        ffi::{OsStrExt as _, OsStringExt as _},
         fs::{MetadataExt as _, OpenOptionsExt as _},
         io::AsRawHandle as _,
     },
-    path::Path,
+    path::{Component, Path, PathBuf, Prefix},
     ptr,
 };
 
@@ -37,7 +38,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_ID_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
-        MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
+        GetFinalPathNameByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
     },
     System::{
         IO::IO_STATUS_BLOCK,
@@ -112,7 +113,7 @@ pub fn is_remote(file: &File) -> bool {
 ///
 /// What Windows says.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<bool> {
-    let (from, to) = (wide(from)?, wide(to)?);
+    let (from, to) = (wide(from.as_os_str())?, wide(to.as_os_str())?);
     // SAFETY: both are texts with a zero at their end, which live until the call is over.
     let done = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
     match check(done) {
@@ -165,9 +166,57 @@ pub fn leads_elsewhere(about: &std::fs::Metadata) -> bool {
     about.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-/// The path as Windows' calls take it.
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
-    let mut text: Vec<u16> = path.as_os_str().encode_wide().collect();
+/// Where the file is now, in the long form (`\\\\?\\C:\\…`), whatever it was called when it was opened.
+///
+/// # Errors
+///
+/// What Windows says; [`io::ErrorKind::NotFound`] when it is on no drive with a letter or name.
+pub fn path_of(file: &File) -> io::Result<PathBuf> {
+    let mut text = vec![0_u16; 512];
+    loop {
+        let room = u32::try_from(text.len()).map_err(io::Error::other)?;
+        // SAFETY: the handle is open while `file` is borrowed, and `text` has as much room as is said.
+        let length =
+            unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), text.as_mut_ptr(), room, 0) };
+        let length = usize::try_from(length).map_err(io::Error::other)?;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // With too little room it says how much is needed.
+        if length < text.len() {
+            return Ok(OsString::from_wide(&text[..length]).into());
+        }
+        text.resize(length + 1, 0);
+    }
+}
+
+/// The path without the mark of the long form (`\\\\?\\`), for the parts of Windows that do not know it.
+/// `None` for one that is on no drive with a letter. **It may name something else:** without the mark a dot
+/// or a space at the end of a name is dropped, so what is there has to be compared.
+#[must_use]
+pub fn plain(path: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(_) => Some(path.to_owned()),
+        Prefix::VerbatimDisk(letter) => {
+            let mut plain = PathBuf::from(format!("{}:\\", char::from(letter)));
+            plain.extend(parts.filter(|part| *part != Component::RootDir));
+            Some(plain)
+        }
+        _ => None,
+    }
+}
+
+/// The text as Windows' calls take it.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::InvalidInput`] for one with a zero in it, which would end there.
+pub fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
+    let mut text: Vec<u16> = text.encode_wide().collect();
     if text.contains(&0) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -372,6 +421,40 @@ mod tests {
         assert!(!rename_new(&a, &b).unwrap());
         assert_eq!(fs::read(&b).unwrap(), b"a");
         assert!(rename_new(&dir.path().join("c"), &dir.path().join("d")).is_err());
+    }
+
+    #[test]
+    fn a_file_says_where_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = fs::canonicalize(dir.path()).unwrap();
+        // Longer than the first room for it.
+        let deep = (0..4).fold(folder.clone(), |path, _| path.join("d".repeat(200)));
+        fs::create_dir_all(&deep).unwrap();
+        for folder in [folder, deep] {
+            fs::write(folder.join("a"), "a").unwrap();
+            let file = File::open(folder.join("a")).unwrap();
+            assert!(rename_new(&folder.join("a"), &folder.join("b")).unwrap());
+            assert_eq!(path_of(&file).unwrap(), folder.join("b"));
+        }
+    }
+
+    #[test]
+    fn a_plain_path_has_no_mark() {
+        for (path, expected) in [
+            (r"\\?\C:\a b\c", Some(r"C:\a b\c")),
+            (r"\\?\C:\", Some(r"C:\")),
+            (r"C:\a", Some(r"C:\a")),
+            (r"\\?\UNC\server\share\a", None),
+            (r"\\server\share\a", None),
+            (r"\\?\Volume{0}\a", None),
+            (r"a\b", None),
+        ] {
+            assert_eq!(
+                plain(Path::new(path)),
+                expected.map(PathBuf::from),
+                "{path}"
+            );
+        }
     }
 
     #[test]

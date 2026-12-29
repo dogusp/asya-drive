@@ -1,5 +1,6 @@
 //! `Notifications` against fake servers and a fake portal on a private bus.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
