@@ -497,6 +497,13 @@ impl Machine {
             .is_some_and(|attempt| attempt.runs() || matches!(attempt.stage, Stage::Finishing(_)))
     }
 
+    /// Whether the page that was asked for opens as soon as enough is known, without the user.
+    pub(super) fn opens_requested(&self) -> bool {
+        self.requested
+            .as_ref()
+            .is_some_and(|requested| !requested.waits || self.dialog.is_none())
+    }
+
     /// Opens the page that was asked for, once the accounts are known. It never ends a sign-in,
     /// a sign-out or a change of the folder that is under way: after a dialog it follows, and in
     /// the add-account flow the window says what comes first.

@@ -29,6 +29,7 @@ FocusScope {
 
     component Key: Shortcut {
         enabled: !workspace.dialogOpen
+        onActivated: workspace.cameBy = Qt.ShortcutFocusReason
     }
 
     Key {
@@ -147,8 +148,27 @@ FocusScope {
 
     // The page's first control, or the account's row where the page has none.
     function land(reason) {
-        if (!pane.item?.land(reason))
-            sidebar.focusAccount(reason)
+        // Who comes with the mouse needs no ring around the page's heading.
+        if (reason === Qt.OtherFocusReason && cameBy === Qt.MouseFocusReason)
+            reason = cameBy
+        if (pane.item?.land(reason))
+            return
+        sidebar.focusAccount(reason)
+        if (accounts.screen === "account" && !accounts.account.ready)
+            waitsAt = focusItem
+    }
+
+    // The account is still being read, and with it which buttons its page has. The focus waits on this
+    // row, and goes on to them unless the user went elsewhere.
+    property Item waitsAt: null
+    readonly property bool accountReady: accounts.account.ready
+    onAccountReadyChanged: if (accountReady) Qt.callLater(workspace.landWaiting)
+
+    function landWaiting() {
+        const waited = waitsAt
+        waitsAt = null
+        if (waited !== null && focusItem === waited && !dialogOpen && accounts.screen === "account")
+            pane.item?.land(Qt.OtherFocusReason)
     }
 
     function changeRegion() {
@@ -166,6 +186,25 @@ FocusScope {
     // A control that had the focus is gone (a button of a state that ended): the focus is then
     // on nothing the user can see, and moves to where the page starts.
     readonly property Item focusItem: Window.activeFocusItem
+    // How the focus came to the control that had it last.
+    property int cameBy: Qt.OtherFocusReason
+
+    onFocusItemChanged: {
+        if (focusItem?.focusReason !== undefined)
+            cameBy = focusItem.focusReason
+    }
+
+    // A click on the control that has the focus already moves no focus, so the press itself counts.
+    // It lies above everything, and takes nothing from what is below.
+    Item {
+        anchors.fill: parent
+        z: 1
+
+        PointHandler {
+            onActiveChanged: if (active) workspace.cameBy = Qt.MouseFocusReason
+        }
+    }
+
     readonly property bool astray: {
         // A dialog gives the focus back itself, once it has faded out.
         if (!Window.active || dialogOpen || dialog.visible)

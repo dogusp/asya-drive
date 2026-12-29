@@ -3293,6 +3293,12 @@ Ctrl+PageDown in Settings, and Ctrl+Z inside text fields. Not in M1: Ctrl+O, and
 text field (nothing to undo). Up, Down, Home and End in the sidebar change the account and stay in the
 sidebar; Ctrl+1…9 leads into the page, to its first control (2026-12-29).
 
+**The ring of a page's heading** (2026-12-29). Lists, conflicts and the safety stop start on their heading, so
+that a screen reader reads it first. It shows its focus ring to who came with the keyboard, and to nobody who
+came with the mouse, for whom it would look like something to press; the web's `:focus-visible` does the same.
+After the setup, and wherever an account is still being read, the focus waits on the account's row and goes on
+to the page's button once there is one, unless the user went elsewhere meanwhile.
+
 **Keyboard shortcuts** (dialog, `dialogWidth`, opened by Ctrl+? anywhere): title **Keyboard
 shortcuts**; groups with a `heading` each; one `rowHeightCompact` row per shortcut, the action in
 `body` at the left and the keys in `small`, `textSoft`, tabular, at the right; one primary

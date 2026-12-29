@@ -210,7 +210,7 @@ FocusScope {
                         // One above the other when both would take more than their share of the row,
                         // and then along the page's right edge, as the cards under them.
                         readonly property bool stacked:
-                            !page.narrow && both > scroller.column.width * 0.4
+                            !page.narrow && both > scroller.column.width * 0.45
                         readonly property real beside: stacked
                             ? Math.max(...shown.map(button => button.implicitWidth)) : both
                         layoutDirection: stacked ? Qt.RightToLeft : Qt.LeftToRight

@@ -3204,11 +3204,12 @@ impl Machine {
         if let Some(current) = self.current.clone() {
             self.load(&current);
         }
-        // The first page is the one that was asked for, in the light or dark the user chose.
+        // The first page is the one that was asked for, in the light or dark the user chose. One that
+        // waits for the user's answer to a question holds up nothing: the question has to be seen.
         let told = [Call::TakePage, Call::Settings, Call::Providers]
             .iter()
             .all(|call| !self.reads.contains_key(call))
-            && self.requested.is_none();
+            && !self.opens_requested();
         self.settled = self.settled
             || told
                 && self

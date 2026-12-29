@@ -833,6 +833,47 @@ fn activity(count: u64) -> Vec<ActivityEntry> {
         .collect()
 }
 
+/// An ordinary morning, newest first.
+fn example_activity() -> Vec<ActivityEntry> {
+    [
+        (ActivityKind::Downloaded, "Budget 2027.xlsx", "Documents", 1),
+        (ActivityKind::Uploaded, "Boat trip.jpg", "Photos/Summer", 4),
+        (
+            ActivityKind::Updated,
+            "Travel plan.docx",
+            "Documents/Lisbon",
+            12,
+        ),
+        (ActivityKind::FolderAddedThere, "Lisbon", "Documents", 38),
+        (
+            ActivityKind::Uploaded,
+            "Invoice March.pdf",
+            "Documents/Taxes",
+            65,
+        ),
+        (
+            ActivityKind::Trashed,
+            "Old draft.odt",
+            "Documents/Letters",
+            130,
+        ),
+        (ActivityKind::Downloaded, "Recipe book.pdf", "Kitchen", 185),
+    ]
+    .into_iter()
+    .zip((1..=7).rev())
+    .map(|((kind, name, folder, minutes), id)| ActivityEntry {
+        id,
+        kind,
+        name: Some(name.to_owned()),
+        folder: folder.to_owned(),
+        count: 1,
+        at: now() - 60 * minutes,
+        moved_from: None,
+        other_name: None,
+    })
+    .collect()
+}
+
 /// The error a code names, with every field the code carries.
 fn sign_in_error(code: &str, reason: Option<&str>) -> Result<SignInError, String> {
     let mut error = SignInError {
@@ -1350,9 +1391,13 @@ impl FakeAccounts {
                 drop(state);
                 self.send(Event::SyncProgressChanged(id));
             }
+            // `example` in place of a number: what the pictures of the documents show.
             ["activity", row, count] => {
                 let account = account_at(&mut state, row)?;
-                account.activity = activity(number(count)?);
+                account.activity = match *count {
+                    "example" => example_activity(),
+                    count => activity(number(count)?),
+                };
                 let id = account.summary.id.clone();
                 drop(state);
                 self.send(Event::ActivityChanged(id));

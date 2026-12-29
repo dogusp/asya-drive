@@ -121,7 +121,11 @@ FocusScope {
     function toHeading(reason) {
         begins = true
         view.positionViewAtBeginning()
-        view.headerItem?.heading.forceActiveFocus(reason)
+        const heading = view.headerItem?.heading
+        if (!heading)
+            return
+        heading.byMouse = reason === Qt.MouseFocusReason
+        heading.forceActiveFocus(reason)
     }
 
     function go(row) {
@@ -443,7 +447,8 @@ FocusScope {
                         id: heading
 
                         // Where the page starts; it does nothing but say what the page is.
-                        readonly property bool visualFocus: activeFocus
+                        property bool byMouse: false
+                        readonly property bool visualFocus: activeFocus && !byMouse
 
                         objectName: "heading"
                         Layout.fillWidth: true

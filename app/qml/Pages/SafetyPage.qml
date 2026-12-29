@@ -76,6 +76,7 @@ FocusScope {
     }
 
     function land(reason) {
+        heading.byMouse = reason === Qt.MouseFocusReason
         heading.forceActiveFocus(reason)
         return true
     }
@@ -124,7 +125,8 @@ FocusScope {
             id: heading
 
             // Where the page starts; it does nothing but say what is asked.
-            readonly property bool visualFocus: activeFocus
+            property bool byMouse: false
+            readonly property bool visualFocus: activeFocus && !byMouse
 
             objectName: "heading"
             Layout.fillWidth: true

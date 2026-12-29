@@ -3046,6 +3046,51 @@ TestCase {
         }
     }
 
+    // The heading a page starts on has a ring for who came with the keyboard, not with the mouse.
+    function test_the_ring_of_a_heading_is_for_the_keyboard() {
+        open("Personal")
+        tell("folder 1 /home/alex/OneDrive")
+        tell("both-ways 1 on")
+        tell("issues 1 rename_here fix 3")
+        for (const [stop, button] of [["", "banner0"],
+                                            ["stop 1 remote limit 120", "primary"]]) {
+            if (stop !== "")
+                tell(stop)
+            const opens = () => button === "primary" ? find(button) : item("bannerButton", find(button))
+            tryVerify(() => opens() !== null && (stop === "" || opens().text === "Review"))
+            // On what has the focus already, it is a click all the same.
+            opens().forceActiveFocus(Qt.TabFocusReason)
+            click(opens())
+            focused("heading")
+            compare(item("headingRing", app.activeFocusItem), null)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => app.accounts.screen === "account" && opens() !== null)
+            opens().forceActiveFocus(Qt.TabFocusReason)
+            keyClick(Qt.Key_Return)
+            focused("heading")
+            verify(item("headingRing", app.activeFocusItem) !== null)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => app.accounts.screen === "account")
+        }
+    }
+
+    // After the setup the focus is on the page's button, also when the account takes a moment to be read.
+    function test_the_focus_waits_for_the_page_after_the_setup() {
+        choosing()
+        tryVerify(() => find("continue")?.enabled ?? false)
+        find("continue").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        says("step", "Step 3 of 3")
+        tryVerify(() => find("applyFolders").enabled)
+        tell("hang AccountStatus")
+        keyClick(Qt.Key_Return, Qt.ControlModifier)
+        focused("account0")
+        verify(!app.accounts.account.ready)
+        tell("answer AccountStatus")
+        says("statusTitle", "Up to date")
+        focused("primary")
+    }
+
     // Every page that belongs to an account shows in the sidebar whose it is.
     function test_the_sidebar_shows_whose_page_it_is_data() {
         return ["account", "files", "activity", "conflicts", "safety_stop", "choose_folders"]

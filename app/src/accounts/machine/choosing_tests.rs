@@ -854,6 +854,27 @@ fn slow_folders_say_so_and_late_ones_can_be_tried_again() {
 
 /// The names show at once. The sizes come with a signal that has no other revision.
 #[test]
+fn the_question_about_the_choice_outlives_the_connection() {
+    let mut daemon = Daemon::on_folders();
+    daemon.turn("photos");
+    daemon.page.set(RequestedPage {
+        page: Some(ReportedPage::Settings),
+        ..RequestedPage::default()
+    });
+    daemon.input(Input::PageRequested);
+    assert_eq!(daemon.dialog().kind, DialogKind::Discard);
+
+    // The page behind the question comes back, and the question with it: nothing waits in silence.
+    daemon.input(Input::Disconnected);
+    assert_eq!(daemon.screen(), Screen::Loading);
+    daemon.connect();
+    assert_eq!(daemon.screen(), Screen::Choose);
+    assert_eq!(daemon.dialog().kind, DialogKind::Discard);
+    daemon.act(Action::DiscardChoice);
+    assert_eq!(daemon.screen(), Screen::Settings);
+}
+
+#[test]
 fn sizes_that_come_later_are_asked_for_with_the_signal() {
     let mut daemon = Daemon::syncing(AccountState::UpToDate);
     let mut late = drive();
