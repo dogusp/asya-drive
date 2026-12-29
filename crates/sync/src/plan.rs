@@ -1,11 +1,11 @@
 //! What the planner is told besides the trees ([`Options`]), and what it answers ([`Plan`]).
 
-use std::{
-    collections::HashSet, ffi::OsStr, os::unix::ffi::OsStrExt as _, path::Path, path::PathBuf,
-    sync::Arc,
-};
+use std::{collections::HashSet, ffi::OsStr, path::Path, path::PathBuf, sync::Arc};
 
-use crate::input::{Hash, Identity, LocalFacts, LocalRef, RemoteId, RemoteRef, Side};
+use crate::{
+    input::{Hash, Identity, LocalFacts, LocalRef, RemoteId, RemoteRef, Side},
+    os_name::os_name,
+};
 
 /// Which way changes go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -127,7 +127,7 @@ impl LocalPath {
     pub(crate) fn new(folder: Arc<Path>, name: &[u8]) -> Self {
         Self {
             folder,
-            name: OsStr::from_bytes(name).into(),
+            name: os_name(name).into_owned().into(),
         }
     }
 

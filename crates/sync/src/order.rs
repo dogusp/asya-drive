@@ -7,8 +7,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    ffi::OsStr,
-    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -21,6 +19,7 @@ use crate::{
     merge::{Content, Fate, Merge, ROOT, Seen},
     names::with_note,
     naming::Names,
+    os_name::os_name,
     plan::{Action, Adopt, BaseUpdate, Choice, LocalPath, Mode, RemoteFolder, Step, StepId, Why},
 };
 
@@ -546,7 +545,7 @@ impl<'a> Order<'_, 'a> {
             let mut above = local.parent[at(self.merge.nodes[at(node)].local)];
             let mut names = Vec::new();
             while self.merge.local_node[at(above)] == NONE {
-                names.push(OsStr::from_bytes(&local.item(above).name));
+                names.push(os_name(&local.item(above).name));
                 above = local.parent[at(above)];
             }
             let mut path: PathBuf = self
