@@ -441,6 +441,10 @@ impl Host {
             said = self.follow((&mut view, &mut conflicts), &mut last) => Err(said),
         };
         let engine = self.sync.engine().take();
+        // From here on nobody can ask it anything, and what it last said is of before: an account that goes
+        // on right after a pause is not up to date because the engine of before was.
+        self.shared
+            .update(&self.id, |live| live.synced.running = false);
         if let Some(engine) = engine
             && let Err(error) = tokio::task::spawn_blocking(move || engine.stop()).await
         {
