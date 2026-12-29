@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# A KWin (Plasma's compositor) on a virtual output, to run the Asya Drive window and daemon in,
+# A KWin (Plasma's compositor), on a virtual output or in a window on the desktop, to run the Asya Drive window and daemon in,
 # driven by tools/desktop-tests/run.sh. Nothing of Asya Drive is in the image: the binaries are
 # mounted read-only when the container runs, so one image serves every build.
 #
@@ -10,7 +10,7 @@
 ARG FEDORA_RELEASE=45
 FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
 
-# - kwin: kwin_wayland, run with --virtual under kwin_wayland_wrapper (which holds the socket and
+# - kwin: kwin_wayland, run with --virtual (or --wayland-display, scripts/screen.py) under kwin_wayland_wrapper (which holds the socket and
 #   restarts KWin when it crashes, as in a Plasma session); plasma-breeze: its window frame and
 #   the Breeze colour schemes; plasma-integration: the Qt platform theme every Qt program gets on
 #   Plasma.

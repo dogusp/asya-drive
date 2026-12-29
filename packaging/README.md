@@ -41,8 +41,8 @@ of the same name; without one, KWin and GNOME Shell show a generic icon. The win
 | File | What it is | Native packages | Flatpak |
 | --- | --- | --- | --- |
 | `desktop/io.github.dogusp.AsyaDrive.desktop` | The desktop entry: name, plain-English description, `Exec=asya-drive`, icon, categories `Network;FileTransfer;`, search keywords, `StartupNotify`, `SingleMainWindow` (one window, so no "New window" action). Not `DBusActivatable`: the open window serves `org.freedesktop.Application` (single instance, DESIGN §4.1) but the bus never starts it, so every desktop starts it through `Exec` and a second start hands over to the open window | `/usr/share/applications/io.github.dogusp.AsyaDrive.desktop` | `/app/share/applications/io.github.dogusp.AsyaDrive.desktop` |
-| `icons/io.github.dogusp.AsyaDrive.svg` | The app icon, 128×128 scalable SVG drawn for this project: a white folder with two blue arrows going round, on a tile in the accent blue (docs/DESIGN.md §3.1). Plain shapes and one gradient, no embedded images or external references; it stays legible at 16 px | `/usr/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` | `/app/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` |
-| `icons/io.github.dogusp.AsyaDrive-symbolic.svg` | The symbolic icon, 16×16, one colour: the same folder with the arrows cut out. Filled shapes only, painted with `currentColor` under the `ColorScheme-Text` class, so GTK and KDE both recolour it to the panel's text colour | `/usr/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` | `/app/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` |
+| `icons/io.github.dogusp.AsyaDrive.svg` | The app icon, 128×128 scalable SVG drawn for this project: a white folder with a blue cloud on it (the owner's choice, 2026-12-29), on a tile in the accent blue (docs/DESIGN.md §3.1). Plain shapes and one gradient, no embedded images or external references; it stays legible at 16 px | `/usr/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` | `/app/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` |
+| `icons/io.github.dogusp.AsyaDrive-symbolic.svg` | The symbolic icon, 16×16, one colour: the same folder with the cloud cut out; the tray's icons are the cloud alone, in outline, with a sign for the state. Filled shapes only, painted with `currentColor` under the `ColorScheme-Text` class, so GTK and KDE both recolour it to the panel's text colour | `/usr/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` | `/app/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` |
 
 The four tray icons (`crates/desktop/icons/`, one for each state, next to the code that draws the
 same shapes for trays without icon themes) are installed beside the symbolic one, in the daemon's
@@ -182,14 +182,32 @@ CI's `packages` job (`.github/workflows/packages.yml`) runs the same script. For
 4. installs them in a second, booted container that has neither Asya Drive nor Qt, and runs
    `tests/installed_checks.py`: installed without Qt where none is needed, nothing enabled, the
    daemon started by the session bus through the installed unit, the window accepting it as the
-   real service, the upgrade, the removal, the user's files untouched. For the Flatpak,
+   real service, the upgrade, the removal; each of the three leaves stand-ins for the user's files in
+   `~/OneDrive` and `~/.config` as they were. For the Flatpak,
    `tests/flatpak_checks.py`: exactly the permissions of ARCHITECTURE §9, the exported files, both
    programs in the sandbox, the daemon started by the bus;
 5. writes `SHA256SUMS` next to the packages.
 
+### Stopping it
+
+Ctrl+C, a closed terminal or `kill` ends the run within seconds, with exit status 130, and removes its
+containers and what they had downloaded. When `run.sh` is killed outright (`kill -9`), a small watcher
+it started does the same. The containers are called `asya-drive-package-build-<target>-<pid of run.sh>`
+and `asya-drive-package-test-<target>-<pid>`; as a last resort podman ends the first after six hours
+and the second after 30 minutes. The output folder of the target that ran stays, unfinished: delete
+it before the next run. The tests, with a stand-in for podman: `tests/test_run.py`.
+
+### On your screen
+
+The checks of step 4 open the window. With `ASYA_DRIVE_TEST_SCREEN=visible` it opens on your Wayland
+desktop, once for each native target and once for the Flatpak, and the container gets the desktop's
+Wayland socket and nothing else of the session; no key or click is sent. Not set, as in CI, the
+window stays hidden; any other value is an error (docs/DEVELOPMENT.md, "A visible screen for the
+tests").
+
 | File | What it is |
 | --- | --- |
-| `package.py` | the version, its checks, `bump` and the sources; tests: `python3 -I -m unittest discover -s packaging/tests -p 'test_*.py'` |
+| `package.py` | the version, its checks, `bump` and the sources; tests, with those of `run.sh` and of the checks: `python3 -I -m unittest discover -s packaging/tests -p 'test_*.py'` |
 | `run.sh`, `containers/` | the steps above, and the containers they run in |
 | `build-programs.sh`, `install.sh` | the build and the installed layout, the same for every package |
 | `rpm/asya-drive.spec` | Fedora and openSUSE. `@…@` is filled in by `package.py sources` |

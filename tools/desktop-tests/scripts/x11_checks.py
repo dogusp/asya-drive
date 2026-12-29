@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Checks the Asya Drive window's X11 path under Xvfb and Openbox (DESIGN §4.1).
+"""Checks the Asya Drive window's X11 path under an X server and Openbox (DESIGN §4.1).
 
 Runs as the test user inside the X11 test container (x11.Containerfile), started by run.sh through
-entrypoint.sh on a fresh session bus. It starts Xvfb on :1 (1280×800) and Openbox, then runs the
+entrypoint.sh on a fresh session bus. It starts an X server on :1 (1280×800; Xvfb, or Xwayland as
+a window on the desktop: screen.py) and Openbox, then runs the
 window (`QT_QPA_PLATFORM=xcb`) and checks, over the X protocol:
 
 1. a start with `DESKTOP_STARTUP_ID` (a launcher's startup id, with an X server time): the window
@@ -49,8 +50,11 @@ from pathlib import Path
 from Xlib import X, XK, Xatom, display, error, protocol
 from Xlib.ext import xtest
 
+# The folder run.sh mounts read-only; `python3 -I` leaves it out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import screen  # noqa: E402
+
 DISPLAY = ":1"
-SCREEN = (1280, 800)
 WINDOW = "/opt/asya-drive/bin/asya-drive"
 FAKE_DAEMON = "/opt/asya-drive/bin/fake_daemon"
 # A debug build accepts a daemon systemd does not vouch for with this set to 1.
@@ -99,18 +103,26 @@ def wait_for(predicate, what: str, timeout: float = TIMEOUT, interval: float = 0
 # --- the X server and the window manager ----------------------------------------------------------
 
 class Session:
-    """Xvfb and Openbox, and a connection to ask the X server with."""
+    """The X server and Openbox, and a connection to ask the X server with."""
 
-    def __init__(self) -> None:
+    def __init__(self, on: str | None) -> None:
+        # Hidden, or a window on the desktop whose Wayland socket `on` is (screen.py).
+        self.server = screen.x_server(on, DISPLAY)
+        self.server_name = self.server.command[0]
         self.processes: list[subprocess.Popen] = []
 
     def start(self) -> None:
-        log = open(OUT / "xvfb.log", "w")  # noqa: SIM115 - lives as long as the server
+        log_name = f"{self.server_name.lower()}.log"
+        log = open(OUT / log_name, "w")  # noqa: SIM115 - lives as long as the server
         self.processes.append(subprocess.Popen(
-            ["Xvfb", DISPLAY, "-screen", "0", f"{SCREEN[0]}x{SCREEN[1]}x24", "-nolisten", "tcp",
-             "-noreset"], stdout=log, stderr=subprocess.STDOUT))
+            self.server.command, stdout=log, stderr=subprocess.STDOUT,
+            env={**os.environ, **self.server.environment}))
         socket = Path(f"/tmp/.X11-unix/X{DISPLAY[1:]}")
-        wait_for(socket.exists, "Xvfb's socket")
+        wait_for(lambda: socket.exists() or self.processes[0].poll() is not None,
+                 f"{self.server_name}'s socket")
+        if self.processes[0].poll() is not None:
+            raise RuntimeError(f"{self.server_name} exited with status "
+                               f"{self.processes[0].returncode}; see {log_name}")
         self.x = display.Display(DISPLAY)
         self.root = self.x.screen().root
         log = open(OUT / "openbox.log", "w")  # noqa: SIM115 - lives as long as the manager
@@ -118,8 +130,10 @@ class Session:
                                                stderr=subprocess.STDOUT))
         wait_for(lambda: self.property(self.root, "_NET_SUPPORTING_WM_CHECK"),
                  "Openbox to manage the screen")
-        check("Xvfb and Openbox run", True,
-              f"{SCREEN[0]}×{SCREEN[1]}, {self.x.get_display_name()}")
+        root = self.root.get_geometry()
+        check(f"{self.server_name} and Openbox run",
+              (root.width, root.height) == (screen.WIDTH, screen.HEIGHT),
+              f"{root.width}×{root.height}, {self.x.get_display_name()}")
 
     def stop(self) -> None:
         for process in reversed(self.processes):
@@ -645,9 +659,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.parse_args()  # takes no options: anything else is a wrong command line (exit 2)
     refuse_outside_container()
+    try:
+        on = screen.desktop()
+    except screen.ScreenError as problem:
+        print(f"x11_checks.py: {problem}", file=sys.stderr)
+        return 2
     OUT.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
-    session = Session()
+    session = Session(on)
     status = 0
     messages = None
     try:
@@ -659,8 +678,9 @@ def main() -> int:
                                          text=True, check=True).stdout.strip(),
             "openbox": subprocess.run(["rpm", "-q", "openbox"], capture_output=True,
                                       text=True, check=True).stdout.strip(),
-            "xvfb": subprocess.run(["rpm", "-q", "xorg-x11-server-Xvfb"], capture_output=True,
-                                   text=True, check=True).stdout.strip(),
+            "x server": subprocess.run(["rpm", "-q", f"xorg-x11-server-{session.server_name}"],
+                                       capture_output=True, text=True, check=True).stdout.strip(),
+            "display": "hidden" if on is None else "on the desktop",
         }))
         messages = StartupMessages()
         for scenario in (lambda: startup_and_single_instance(session, messages),

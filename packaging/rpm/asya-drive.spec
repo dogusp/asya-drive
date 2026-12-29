@@ -4,8 +4,7 @@
 # the date) next to the two archives it names; packaging/README.md says how it is built.
 #
 # Three packages: asya-drive-daemon (the service, no Qt), Asya Drive (the window) and asya-drive-cli (the
-# command line, no Qt); the last two need the first. A machine without a desktop takes the service
-# and the command line.
+# command line, no Qt); the last two need the first.
 
 # qmake6 is there when the package is built; without it (reading the spec elsewhere) the value is
 # a harmless 0.
@@ -31,7 +30,7 @@
 Name:           asya-drive
 Version:        @NATIVE_VERSION@
 Release:        %{?asya_drive_release}%{!?asya_drive_release:1}%{?dist}
-Summary:        Cloud drive client for OneDrive
+Summary:        Cloud drive client for OneDrive and Google Drive
 License:        GPL-3.0-or-later AND Apache-2.0 AND BSD-3-Clause AND ISC AND MIT AND MIT-0 AND OFL-1.1 AND Unicode-3.0 AND Zlib
 %if 0%{?suse_version}
 Group:          Productivity/Networking/File-Sharing
@@ -77,9 +76,12 @@ Requires:       (%{qt_qml} >= %{qt_version} with %{qt_qml} < %{qt_next}~)
 
 %description
 Asya Drive is a free cloud drive client for Linux, the same on every distribution
-and every desktop. It starts with OneDrive.
+and every desktop, for OneDrive and Google Drive.
 
-This is an early development version: it does not sync files yet.
+This is an early development version. It keeps a folder on this computer in step
+with your cloud drive, both ways: what you add, change or delete on one side is
+added, changed or deleted on the other too. Deleted files go to the trash here,
+and to the recycle bin on OneDrive or the trash on Google Drive.
 
 This package holds the window.
 
@@ -112,8 +114,10 @@ Group:          Productivity/Networking/File-Sharing
 Requires:       %{name}-daemon%{?_isa} = %{version}-%{release}
 
 %description cli
-The command line of Asya Drive, a cloud drive client: shows the accounts and the
-folders on their drives. It needs no desktop.
+The command line of Asya Drive, a cloud drive client: shows the accounts, the
+folders on their drives and how syncing goes, sets up the folder an account is
+synced with, and pauses and resumes syncing. It needs no desktop, but accounts
+can only be added in the window so far.
 
 %prep
 %autosetup -n %{name}-@VERSION@ -a 1

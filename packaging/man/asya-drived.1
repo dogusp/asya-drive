@@ -6,10 +6,21 @@ asya-drived \- background service of the Asya Drive cloud drive client
 .B asya-drived
 .RB [ \-\-help " | " \-\-version ]
 .SH DESCRIPTION
-Holds your accounts and serves the Asya Drive window over the D-Bus session bus. You do not need to
-start it: the session bus starts it, as the systemd user service
+Holds your accounts, keeps the folders you chose in step with them, and serves the Asya Drive
+window and
+.BR asya-drive-cli (1)
+over the D-Bus session bus. Changes go both ways: what you change or delete in one of those folders is
+changed or deleted on the drive too, and the other way round. Deleted files go to the trash and to the
+drive's recycle bin. You do not need to start it: the session bus starts it, as the systemd user service
 .BR asya-drived.service ,
-when the window asks for it. One runs for each user.
+when one of them asks for it. One runs for each user.
+.PP
+Where the desktop has them, it uses a tray icon and notifications, starts at login, holds large files back
+on a metered network and stops for sleep. Without a desktop it syncs all the same.
+.B asya-drive-cli settings
+shows and changes this;
+.B asya-drive-cli quit
+stops the service.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
@@ -27,8 +38,10 @@ or
 .SH FILES
 .TP
 .I $XDG_STATE_HOME/asya-drive/
-The accounts and their state. Sign-ins are kept in the desktop's keyring, not here. Removing the
-package leaves this folder as it is.
+The accounts and their state, and the settings
+.RI ( settings.json ).
+Sign-ins are kept in the desktop's keyring, not here. Removing the
+package leaves this folder as it is, and the folders with your files too.
 .SH EXAMPLES
 Show the service's log:
 .PP
@@ -37,6 +50,7 @@ journalctl \-\-user \-\-unit asya\-drived.service
 .RE
 .SH SEE ALSO
 .BR asya-drive (1),
+.BR asya-drive-cli (1),
 .BR systemctl (1)
 .PP
 .I https://github.com/dogusp/asya-drive

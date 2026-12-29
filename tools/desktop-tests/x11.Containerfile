@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# An X11 session to run the Asya Drive window in, driven by tools/desktop-tests/run.sh: a virtual X
-# server (Xvfb) and a small window manager that follows EWMH (Openbox), checked by
-# scripts/x11_checks.py over the X protocol. Nothing of Asya Drive is in the image: the binaries
+# An X11 session to run the Asya Drive window in, driven by tools/desktop-tests/run.sh: an X
+# server (Xvfb, or Xwayland in a window on the desktop) and a small window manager that follows
+# EWMH (Openbox), checked by scripts/x11_checks.py over the X protocol. Nothing of Asya Drive is in the image: the binaries
 # are mounted read-only when the container runs, so one image serves every build.
 #
 # The Qt runtime is the distribution's, the same one the binaries were built against on a Fedora
@@ -10,7 +10,8 @@
 ARG FEDORA_RELEASE=45
 FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
 
-# - xorg-x11-server-Xvfb: the X server, with no display of its own.
+# - xorg-x11-server-Xvfb: the X server, with no display of its own; xorg-x11-server-Xwayland: the
+#   one that is a window on a Wayland desktop (scripts/screen.py).
 # - openbox: the window manager (EWMH: _NET_ACTIVE_WINDOW, _NET_WM_STATE, _NET_CLIENT_LIST,
 #   _NET_MOVERESIZE_WINDOW), as a light X11 desktop runs one.
 # - qt6-qtbase-gui, qt6-qtdeclarative, qt6-qtsvg: the window's Qt, with its xcb plugin.
@@ -19,7 +20,7 @@ FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
 # - dbus-daemon, dbus-tools: the session bus the window claims its application id on.
 # - python3-xlib: the checks read window properties and catch root-window messages with it.
 RUN dnf --assumeyes --setopt=install_weak_deps=False install \
-        xorg-x11-server-Xvfb openbox \
+        xorg-x11-server-Xvfb xorg-x11-server-Xwayland openbox \
         dbus-daemon dbus-tools \
         qt6-qtbase-gui qt6-qtdeclarative qt6-qtsvg \
         mesa-dri-drivers mesa-libEGL mesa-libgbm \

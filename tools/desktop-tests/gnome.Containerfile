@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# A headless GNOME Shell (Wayland) to run the Asya Drive window and daemon in, driven by
-# tools/desktop-tests/run.sh. Nothing of Asya Drive is in the image: the binaries are mounted
+# A GNOME Shell (Wayland), headless or shown in a window on the desktop, to run the Asya Drive
+# window and daemon in, driven by tools/desktop-tests/run.sh. Nothing of Asya Drive is in the image: the binaries are mounted
 # read-only when the container runs, so one image serves every build.
 #
 # The Qt runtime is the distribution's, the same one the binaries were built against on a Fedora
@@ -9,10 +9,12 @@
 ARG FEDORA_RELEASE=45
 FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
 
-# - gnome-shell, mutter: the compositor, run with --headless and a virtual monitor.
+# - gnome-shell, mutter: the compositor, run with --headless and a virtual monitor; or, on a visible
+#   screen (scripts/screen.py), with --devkit, whose viewer is mutter-devkit.
 # - xdg-desktop-portal(-gnome, -gtk): the Settings portal the window reads light/dark and the
 #   text scale from; dconf: where gsettings writes and the portal reads.
-# - pipewire, wireplumber: Mutter's remote desktop (the keyboard) and screen cast need them.
+# - pipewire, wireplumber: Mutter's remote desktop (the keyboard) and screen cast need them; the
+#   viewer gets the Shell's picture through them.
 # - qt6-qtbase-gui, qt6-qtdeclarative: the window's Qt (QtQuick, Templates, Layouts, Shapes,
 #   Window, WorkerScript are all in qt6-qtdeclarative on Fedora); qt6-qtsvg for completeness of
 #   a desktop install. qt6-qtwayland-adwaita-decoration: Qt's own Adwaita-style frame (Qt 6.8+)
@@ -21,7 +23,7 @@ FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
 # - fonts: GNOME's own UI font and a fallback; the window bundles Inter.
 # - python3-gobject, python3-pillow: the scenario driver (D-Bus calls, screenshots, pixel checks).
 RUN dnf --assumeyes --setopt=install_weak_deps=False install \
-        gnome-shell mutter gsettings-desktop-schemas dconf glib2 \
+        gnome-shell mutter mutter-devkit gsettings-desktop-schemas dconf glib2 \
         xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
         pipewire wireplumber \
         dbus-daemon dbus-tools \

@@ -104,6 +104,14 @@ fi
 # changes, to the user the scenarios run as (the host's user, through keep-id), never its mode.
 chown "$user:$user" /out
 
+# Where the checks show their display (scripts/screen.py): the switch, and the desktop's Wayland
+# socket when run.sh mounted it. The display's own name for everything else is in "display" above.
+screen=()
+if [ -n "${ASYA_DRIVE_TEST_SCREEN+set}" ]; then
+    screen=(ASYA_DRIVE_TEST_SCREEN="$ASYA_DRIVE_TEST_SCREEN"
+        ASYA_DRIVE_DESKTOP_DISPLAY="${ASYA_DRIVE_DESKTOP_DISPLAY:-}")
+fi
+
 # A clean environment, as a login would give: the session bus and everything activated on it
 # (the portals, the daemon) inherit exactly this.
 exec runuser -u "$user" -- env -i \
@@ -114,7 +122,7 @@ exec runuser -u "$user" -- env -i \
     XDG_CURRENT_DESKTOP="$current_desktop" \
     XDG_SESSION_DESKTOP="$desktop" \
     XDG_SESSION_TYPE="$session_type" \
-    "${display[@]}" \
+    "${display[@]}" "${screen[@]}" \
     ASYA_DRIVE_DESKTOP_TESTS=1 \
     ASYA_DRIVE_BASE_IMAGE="${ASYA_DRIVE_BASE_IMAGE:-}" \
     ASYA_DRIVE_IMAGE="${ASYA_DRIVE_IMAGE:-}" \

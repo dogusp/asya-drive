@@ -3,7 +3,7 @@
 Runs the Asya Drive window and daemon on **GNOME** and on **KDE Plasma's KWin**, each in a throw-away
 rootless podman container with its own compositor, session bus and user, and drives the window
 with **real key events sent through the compositor**. A third runs the window on **X11**, under
-Xvfb and the Openbox window manager, and checks its X11 path over the X protocol. A fourth boots
+an X server and the Openbox window manager, and checks its X11 path over the X protocol. A fourth boots
 **systemd** and checks the packaged user unit and D-Bus activation file under **dbus-broker**, the
 session bus of every Fedora desktop. Run it for every milestone, before it is marked done (CLAUDE.md: the app
 runs on GNOME and KDE Plasma), and whenever the window, its link to the daemon, the daemon's
@@ -18,6 +18,9 @@ status 2 unless `/run/.containerenv` exists (podman writes it into every contain
 change your appearance settings, stop your own daemon and, as root, rewrite `/run` and
 `/usr/local`.
 
+By default nothing shows on your screen; `ASYA_DRIVE_TEST_SCREEN=visible` shows it all ("On your
+screen", below).
+
 ## Running it
 
 ```bash
@@ -29,6 +32,8 @@ tools/desktop-tests/run.sh --desktop gnome        # one of gnome, kde, x11, syst
 tools/desktop-tests/run.sh --out /some/folder     # a chosen output folder
 tools/desktop-tests/run.sh --build                # rebuild the images from scratch
 tools/desktop-tests/run.sh --desktop gnome -- --schemes light --qt-logging 'qt.quick.focus=true'
+tools/desktop-tests/run.sh --desktop gnome -- --only default_decoration   # one scenario alone
+ASYA_DRIVE_TEST_SCREEN=visible tools/desktop-tests/run.sh    # the displays as windows on your desktop
 ```
 
 Options after `--` go to `drive.py` on GNOME and KDE; `--schemes` takes `light,dark` (the
@@ -36,6 +41,39 @@ default), `dark,light`, `light` or `dark`. `--only` runs one scenario alone, whi
 milestone needs every one): `accounts`, the account screens, or `default_decoration`, GNOME's check
 of the frame Qt picks; with `--decoration bradient` as well, that check must fail. The X11 and systemd checks take no options and refuse
 any (exit status 2).
+
+### On your screen
+
+`ASYA_DRIVE_TEST_SCREEN=visible` (docs/DEVELOPMENT.md, "A visible screen for the tests") shows every
+display as a window on your Wayland desktop, so you can watch. Unset, as in CI, all stay hidden. Any
+other value, no `WAYLAND_DISPLAY` or no socket there ends `run.sh` with status 2 before anything
+starts; a desktop that doesn't answer inside the container ends that target with 2. It never falls
+back to a hidden run. `scripts/screen.py` decides it for every target:
+
+| Target | Hidden | Visible | Windows on your desktop |
+| --- | --- | --- | --- |
+| `gnome` | `gnome-shell --headless --virtual-monitor` | `gnome-shell --devkit`: the Shell runs as before and its viewer, "Mutter Development Kit" (`mutter-devkit`), shows the one monitor it has, 1280×800. GNOME's older `--nested` is gone. The picture comes through PipeWire, which `drive.py` starts | 1 |
+| `kde` | `kwin_wayland --virtual` | `kwin_wayland --wayland-display <your socket>`, 1280×800 | 1; near the end KWin is killed on purpose and its window closes and opens again |
+| `x11` | `Xvfb` | `Xwayland -geometry 1280x800 -decorate`: an X server that is one window ("rootful") | 1 |
+| `systemd` | the window's `offscreen` platform | the Asya Drive window itself: there is no display of its own here, and no key or click is sent | 11, one after another |
+
+The targets run one after another in that order, so there is **one window at a time**, 14 in all.
+Leave them open and uncovered, don't minimise them or lock the screen (a desktop draws nothing for a
+window nobody sees, and the display inside then waits), and keep the pointer and the keyboard out of
+them: they are real displays, and what you type into one reaches the window under test. Closing one
+fails the target.
+
+**No key or click can reach your own windows.** The container gets your desktop's Wayland socket,
+mounted read-only at `/opt/asya-drive/display/wayland-0`, and nothing else of your session: no session
+bus, no portal, no X11. Only the compositor or X server is told where it is. The keys go elsewhere:
+on GNOME over the container's own session bus to the Shell on it; on KWin through `kwin-key`, which
+connects to `WAYLAND_DISPLAY`, the KWin inside; on X11 through XTEST to the server on `:1`, which
+keeps them because it is started without `-enable-ei-portal` (that option would send them to your
+desktop) and without `-host-grab` (it would take your shortcuts).
+
+KWin draws on the render node `run.sh` passes in and hands the picture to your desktop, which must
+draw on the same GPU: on a machine with two, name yours with `--render-node` if KWin finds no
+device.
 
 ### The images
 
@@ -82,6 +120,7 @@ gets beyond podman's rootless defaults, and why:
 | `--security-opt no-new-privileges` | GNOME, KDE | no program in the container gains privileges through setuid or file capabilities. The one effect on the run: the system bus cannot start services through its setuid launch helper, so GNOME's UDisks2 and RealtimeKit are not started (nothing here uses them; the session behaves as on a machine without them). Not for systemd: it would give every process `no_new_privs`, and the check that the unit itself sets it on the daemon could no longer tell (with it, the daemon and the user manager both showed `NoNewPrivs: 1` and the check failed) |
 | `--timeout 600` | all | podman kills a container still running after ten minutes; a passing run takes under a minute, one whose checks time out a few |
 | `--env ASYA_DRIVE_DESKTOP_TESTS=1`, `ASYA_DRIVE_IMAGE`, `ASYA_DRIVE_BASE_IMAGE` | all | the scripts' guard (above), and the image and its base image's digest for `results.json` |
+| `--volume <your Wayland socket>:…:ro`, `--env ASYA_DRIVE_TEST_SCREEN`, `ASYA_DRIVE_DESKTOP_DISPLAY` | all, only with `ASYA_DRIVE_TEST_SCREEN=visible` | the displays are windows on your desktop ("On your screen") |
 | `--device <render node>` | KDE | KWin composites only with OpenGL on a GPU; a render node draws off screen and shows nothing on your displays |
 | `--cap-add=SYS_NICE` | KDE | `kwin_wayland` carries `cap_sys_nice` as a file capability, and a program whose file capability is outside the container's bounding set cannot be started at all; with `no-new-privileges` it starts without gaining it |
 | `--systemd=always` | systemd | systemd as PID 1, as on a booted machine |
@@ -98,15 +137,16 @@ thing a run adds to your session, and it holds no unit or service of Asya Drive.
 
 | File | Role |
 | --- | --- |
-| `gnome.Containerfile` | Fedora with GNOME Shell (run `--headless --unsafe-mode` with a 1280×800 virtual monitor), the GNOME portal, Qt's Wayland decorations |
-| `kde.Containerfile` | Fedora with KWin (`kwin_wayland --virtual`, 1280×800, under `kwin_wayland_wrapper`), Breeze, Plasma's Qt platform theme and portal, and `kwin-key` |
-| `x11.Containerfile` | Fedora with Xvfb (1280×800), the Openbox window manager (EWMH) and the window's Qt with its xcb plugin; `python3-xlib` for the checks |
-| `systemd.Containerfile` | Fedora booting systemd, with dbus-broker, GNOME Keyring (started by the bus on demand) and the window's Qt (offscreen) |
+| `gnome.Containerfile` | Fedora with GNOME Shell (run `--unsafe-mode` with a 1280×800 monitor, headless or with its viewer), the GNOME portal, Qt's Wayland decorations |
+| `kde.Containerfile` | Fedora with KWin (`kwin_wayland`, 1280×800, under `kwin_wayland_wrapper`), Breeze, Plasma's Qt platform theme and portal, and `kwin-key` |
+| `x11.Containerfile` | Fedora with Xvfb and Xwayland (1280×800), the Openbox window manager (EWMH) and the window's Qt with its xcb plugin; `python3-xlib` for the checks |
+| `systemd.Containerfile` | Fedora booting systemd, with dbus-broker, GNOME Keyring (started by the bus on demand) and the window's Qt |
 | `kwin-launch/kwin-launch.c` | starts a program as Plasma's launchers do: asks KWin for an xdg-activation token for the app id and runs the program with it in `XDG_ACTIVATION_TOKEN` (the single-instance check below); built like `kwin-key` |
 | `kwin-key/kwin-key.c` | types keys into KWin through its fake-input protocol, as a remote desktop does; `press:alt tab wait:2500 release:alt` holds a key across others (the window switcher). It checks the whole command line before typing (key names joined by single `+`, none empty; `wait:` takes digits only) and exits 1 with the compositor's error when the connection fails; built with `-std=c17 -Wall -Wextra -Wpedantic -Werror` |
 | `scripts/entrypoint.sh` | GNOME, KDE and X11, in the container, as root: a system bus, the user's runtime folder, the packaged D-Bus activation file pointing at the mounted daemon, and the window installed as a package installs it under `/usr/local` (the binary on `PATH`, the packaged desktop entry unchanged, the icons in `hicolor`, the icon cache refreshed); then the driver as user `tester` on a fresh session bus (the reference `dbus-daemon`, which starts `Exec=` itself) |
 | `scripts/drive.py` | starts the compositor, plays the keyboard scenarios, checks them, takes the screenshots |
-| `scripts/x11_checks.py` | the X11 checks, as `tester`: starts Xvfb and Openbox, runs the window with `QT_QPA_PLATFORM=xcb`, reads window properties and catches root-window messages with `python3-xlib` |
+| `scripts/x11_checks.py` | the X11 checks, as `tester`: starts the X server and Openbox, runs the window with `QT_QPA_PLATFORM=xcb`, reads window properties and catches root-window messages with `python3-xlib` |
+| `scripts/screen.py` | how each display is started, hidden or on your desktop; its tests, and those of the switch in `run.sh`, need no display: `python3 -I -m unittest discover -s tools/desktop-tests -p 'test_*.py'` |
 | `scripts/systemd_checks.py` | the systemd checks, as root in the booted container, acting as `tester` |
 | `run.sh` | builds the images when needed (and when their Qt is not the host's), runs each target in its own container and removes it, also on Ctrl+C |
 
@@ -208,7 +248,7 @@ accepts and never answers: it gives up after 5 seconds without running the progr
 
 ### The X11 checks (`--desktop x11`, DESIGN §4.1)
 
-Xvfb on `:1` (1280×800) with Openbox, a session bus from `dbus-run-session`, the window with
+Xvfb (visible: Xwayland) on `:1` (1280×800) with Openbox, a session bus from `dbus-run-session`, the window with
 `QT_QPA_PLATFORM=xcb`, its state in `~/.local/state`. The checks read the X server directly:
 
 1. A start with `DESKTOP_STARTUP_ID` (an id ending in `_TIME` and the X server's current time, as a
@@ -235,12 +275,12 @@ Xvfb on `:1` (1280×800) with Openbox, a session bus from `dbus-run-session`, th
 5. The account screens, shorter than on GNOME and KDE, with keys sent through XTEST: a sign-in
    that fails and one that works, Settings, signing out.
 
-The output folder has each window's log, the Xvfb and Openbox logs, `startup-messages.txt`
+The output folder has each window's log, the X server's and Openbox's logs, `startup-messages.txt`
 (every startup message and `_NET_STARTUP_ID` seen) and the screenshots as binary PPM files.
 
 ### The systemd checks (`--desktop systemd`)
 
-The window runs offscreen; what it shows is read from its log (`ASYA_DRIVE_LOG=debug`), where every
+The window runs offscreen, or visible on your desktop; what it shows is read from its log (`ASYA_DRIVE_LOG=debug`), where every
 input of its connection state machine is written.
 
 The unit is installed as a package installs it: root-owned, in `/usr/local/lib/systemd/user`;
@@ -317,7 +357,7 @@ is already running (every window on GNOME, every later one on KDE) call it once.
 - **X11 desktops**: GNOME and KDE run on Wayland only (GNOME 49 and later have no X11 session;
   Plasma's is not exercised here). The window's X11 path is checked under Openbox instead, whose
   focus rules are simpler than KWin's or Mutter's on X11.
-- **The real shells' panels and the tray**: GNOME Shell runs headless without extensions; KWin
+- **The real shells' panels and the tray**: GNOME Shell runs without extensions; KWin
   runs without Plasma's shell (`plasmashell`), so there is no panel, task manager or system tray:
   the icon is shown in KWin's title bar and window switcher, not in a Plasma task manager.
 - **Screen readers**: the accessibility tree is not inspected here.

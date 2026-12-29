@@ -4,7 +4,7 @@
 #              plus a check with the oldest Rust the workspace declares (`rust-version`).
 # - fedora:    the current Fedora release with its own Qt, the newest we build against.
 # - deny:      cargo-deny (advisories, licences, bans, sources), policy in deny.toml; and no
-#              test-only code (features of crates/onedrive and crates/ipc, the test-bus crate)
+#              test-only code (the crates' features for tests and fuzzing, the test-bus crate)
 #              in a normal build of a shipped program.
 # - licenses:  THIRD-PARTY-LICENSES matches Cargo.lock (cargo-about, about.toml,
 #              packaging/licenses/generate.py), and the generator's own tests.
@@ -278,11 +278,11 @@ jobs:
       - name: Check advisories, licences, bans and sources
         run: cargo deny --locked check --show-stats
 
-      # Test-only code must never reach a shipped program (ARCHITECTURE §4, §5): crates/onedrive's
-      # `test-endpoints` (Microsoft's addresses replaced by a fake server's) and `fuzzing`,
-      # crates/core's and crates/state's `fuzzing`, asya-drive-ipc's `test-support` (constructors that trust test
-      # folders and buses, and a fake core) and
-      # `dev-unchecked-daemon` (the development bypass of the owner check), and the test-bus crate
+      # Test-only code must never reach a shipped program (ARCHITECTURE §4, §5): the
+      # `test-endpoints` of crates/auth and the provider crates (a provider's addresses replaced by
+      # a fake server's), every crate's `fuzzing`, crates/local's `testing` (steps a test can stop
+      # at), asya-drive-ipc's `test-support` (constructors that trust test folders and buses, and a
+      # fake core) and `dev-unchecked-daemon` (the development bypass of the owner check), and the test-bus crate
       # itself. `{f}` is the feature set a build without dev-dependencies resolves, the program's
       # own default features included; `cargo test --workspace` may enable them, since test builds
       # unify the members' dev-dependency features.
@@ -296,7 +296,7 @@ jobs:
               echo "::error::$package: asya-drive-ipc missing from the tree, the check proves nothing"
               exit 1
             fi
-            if printf '%s\n' "$graph" | grep -E '^asya-drive-test-bus |^asya-drive-(onedrive|ipc|core|state|sync|local) .*(test-endpoints|fuzzing|test-support|dev-unchecked-daemon|testing)'; then
+            if printf '%s\n' "$graph" | grep -E '^asya-drive-test-bus |^asya-drive[a-z-]* .*\[[^]]*(test-endpoints|fuzzing|test-support|dev-unchecked-daemon|testing)'; then
               echo "::error::$package enables test-only code"
               exit 1
             fi
@@ -566,6 +566,9 @@ jobs:
       - name: Test the workflow script checker
         run: python3 -I -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
+      - name: Test the desktop tests' screen
+        run: python3 -I -m unittest discover -s tools/desktop-tests -p 'test_*.py' -v
+
       # actionlint (run by hand, see the release skill) shellchecks only the steps whose shell it
       # recognises and skips every step under a `setpriv ...` default shell. This checks every
       # `run:` script of every workflow with its effective shell; a shell that is not bash or sh
@@ -573,8 +576,10 @@ jobs:
       - name: Shellcheck every workflow script
         run: python3 -I .github/scripts/shellcheck_workflows.py
 
-      - name: Shellcheck the packaging scripts
-        run: shellcheck packaging/*.sh packaging/containers/*.sh packaging/debian/*.{postinst,prerm,postrm}
+      - name: Shellcheck the packaging and desktop-test scripts
+        run: |
+          shellcheck packaging/*.sh packaging/containers/*.sh packaging/debian/*.{postinst,prerm,postrm} \
+            tools/desktop-tests/*.sh tools/desktop-tests/scripts/*.sh
 
   packages:
     name: Packages

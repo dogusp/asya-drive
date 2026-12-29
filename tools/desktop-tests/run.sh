@@ -3,7 +3,7 @@
 #
 # Runs the Asya Drive window and daemon on GNOME and on KDE Plasma's KWin, each in a throw-away
 # rootless podman container, and drives them with real key events through the compositor; checks
-# the window's X11 path under Xvfb and Openbox in a third; and checks the packaged systemd user
+# the window's X11 path under an X server and Openbox in a third; and checks the packaged systemd user
 # unit under systemd and dbus-broker in a fourth. Never touches
 # the session you run it from: each container has its own compositor or init, session bus and
 # user. See README.md.
@@ -13,14 +13,16 @@
 #   (options after -- go to drive.py on GNOME and KDE; the X11 and systemd checks take none and
 #   refuse any, with exit status 2)
 #   --build        rebuild the images from scratch, with a newer base image if there is one
-#   --desktop      gnome, kde, x11 (Xvfb and Openbox: the window's X11 path), systemd (the
-#                  packaged user unit under systemd and dbus-broker, window offscreen) or all
-#                  (default)
+#   --desktop      gnome, kde, x11 (an X server and Openbox: the window's X11 path), systemd (the
+#                  packaged user unit under systemd and dbus-broker) or all (default)
 #   --bin          the folder holding Asya Drive and asya-drived (default: target/debug)
 #   --out          where screenshots, logs and results.json go (default: a new folder under
 #                  ${TMPDIR:-/tmp})
 #   --render-node  the GPU render node KWin draws with (default: the first /dev/dri/renderD*
 #                  whose driver Mesa has; the NVIDIA driver's own user space is not in the image)
+#
+# ASYA_DRIVE_TEST_SCREEN=visible shows every display as a window on this Wayland desktop; unset, all
+# stay hidden (README.md, "On your screen"). Any other value, or no such desktop, is an error.
 #
 # The binaries are built on the host against its Qt; each image records its own qt6-qtbase
 # version, and an image whose Qt differs from the host's is rebuilt (or the run stops with exit
@@ -57,6 +59,33 @@ no_colon() {
     case "$2" in
         *:*) die "$1: podman cannot mount a path that holds ':': $2" ;;
     esac
+}
+
+# Where the displays show, from ASYA_DRIVE_TEST_SCREEN: `screen` is what a container gets for it.
+# Visible, that is the desktop's Wayland socket and nothing else of the session; `screen_env` alone
+# is for a command in a container that has it already.
+screen=()
+screen_env=()
+read_screen() {
+    [ -n "${ASYA_DRIVE_TEST_SCREEN+set}" ] || return 0
+    [ "$ASYA_DRIVE_TEST_SCREEN" = visible ] ||
+        die "ASYA_DRIVE_TEST_SCREEN is '$ASYA_DRIVE_TEST_SCREEN': set it to 'visible' to show the" \
+            "displays on this desktop, or unset it to keep them hidden"
+    [ -n "${WAYLAND_DISPLAY:-}" ] ||
+        die "ASYA_DRIVE_TEST_SCREEN=visible needs a Wayland desktop, and WAYLAND_DISPLAY is not set"
+    local socket=$WAYLAND_DISPLAY inside=/opt/asya-drive/display/wayland-0
+    case "$socket" in
+        /*) ;;
+        *)
+            [ -n "${XDG_RUNTIME_DIR:-}" ] ||
+                die "ASYA_DRIVE_TEST_SCREEN=visible: XDG_RUNTIME_DIR, where $socket is, is not set"
+            socket=$XDG_RUNTIME_DIR/$socket
+            ;;
+    esac
+    [ -S "$socket" ] || die "ASYA_DRIVE_TEST_SCREEN=visible: no Wayland socket at $socket"
+    no_colon WAYLAND_DISPLAY "$socket"
+    screen_env=(--env ASYA_DRIVE_TEST_SCREEN=visible --env "ASYA_DRIVE_DESKTOP_DISPLAY=$inside")
+    screen=("${screen_env[@]}" --volume "$socket:$inside:ro")
 }
 
 build=0
@@ -100,6 +129,8 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+read_screen
 
 for binary in asya-drive asya-drived; do
     if [ ! -x "$bin/$binary" ]; then
@@ -152,8 +183,10 @@ cleanup() {
     if [ ${#containers[@]} -gt 0 ]; then
         podman rm --force --ignore --time 5 "${containers[@]}" >/dev/null 2>&1 || true
     fi
-    # The podman client of a removed container ends by itself.
+    # The podman client of a removed container ends by itself; the building of an image, which has
+    # no container of a name we know, is told to.
     if [ -n "$job" ]; then
+        kill -TERM "$job" 2>/dev/null || true
         wait "$job" 2>/dev/null || true
     fi
     rm -rf "$work"
@@ -308,6 +341,7 @@ for desktop in "${desktops[@]}"; do
         --volume "$repo/packaging/icons:/opt/asya-drive/share/icons:ro"
         --volume "$here/scripts:/opt/desktop-tests:ro"
         --volume "$out:/out"
+        "${screen[@]}"
     )
     if [ "$desktop" != systemd ]; then
         options+=(--volume "$bin/examples/fake_daemon:/opt/asya-drive/bin/fake_daemon:ro")
@@ -336,7 +370,7 @@ for desktop in "${desktops[@]}"; do
             case "$state" in
                 running | degraded)
                     supervise_logged "$out/$desktop/session.log" \
-                        podman exec --env ASYA_DRIVE_DESKTOP_TESTS=1 \
+                        podman exec --env ASYA_DRIVE_DESKTOP_TESTS=1 "${screen_env[@]}" \
                         --env "ASYA_DRIVE_IMAGE=$image sha256:$image_id" \
                         --env "ASYA_DRIVE_BASE_IMAGE=$base" \
                         "$name" python3 -I /opt/desktop-tests/systemd_checks.py "${extra[@]}" ||

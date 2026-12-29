@@ -3,13 +3,13 @@
 """Drives the Asya Drive window and daemon on a real compositor and checks what happens.
 
 Runs inside a desktop-test container, on the session bus `entrypoint.sh` started. It starts the
-compositor (GNOME Shell headless, or KWin on a virtual output), then plays the keyboard scenarios
-of docs/DESIGN.md §4.3 and §4.5 with real key events sent through the compositor, in light and
-in dark, the desktop entry and icon checks (the portal takes the app id, the compositor matches
-the window to the entry), and the text scale checks. Every step is checked by what can be
-observed from outside the window: the window's process, its log, the daemon's name on the bus,
-the portal's answers on the bus, what the compositor reports, and the pixels of a screenshot.
-Screenshots and logs go to the output folder; `results.json` lists every check.
+compositor (GNOME Shell or KWin, hidden or as a window on the desktop: screen.py), then plays the
+keyboard scenarios of docs/DESIGN.md §4.3 and §4.5 with real key events sent through the
+compositor, in light and in dark, the desktop entry and icon checks (the portal takes the app id,
+the compositor matches the window to the entry), and the text scale checks. Every step is checked
+by what can be observed from outside the window: the window's process, its log, the daemon's name
+on the bus, the portal's answers on the bus, what the compositor reports, and the pixels of a
+screenshot. Screenshots and logs go to the output folder; `results.json` lists every check.
 
 Exit status: 0 every check passed, 1 a check failed, 2 the harness itself could not run.
 """
@@ -54,6 +54,10 @@ gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
 from gi.repository import Gio, GLib  # noqa: E402
 from PIL import Image, ImageChops  # noqa: E402
+
+# The folder run.sh mounts read-only; `python3 -I` leaves it out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import screen  # noqa: E402
 
 WINDOW = "/opt/asya-drive/bin/asya-drive"
 DAEMON = "/opt/asya-drive/bin/asya-drived"
@@ -222,8 +226,10 @@ class Desktop:
     name = ""
     process: subprocess.Popen | None = None
 
-    def __init__(self, out: Path):
+    def __init__(self, out: Path, on: str | None):
         self.out = out
+        # The desktop's Wayland socket the display is a window on; None: hidden (screen.py).
+        self.on = on
 
     def start(self, scheme: str, text_scale: float) -> None:
         raise NotImplementedError
@@ -324,21 +330,62 @@ KEYSYMS = {
 class Gnome(Desktop):
     name = "gnome-shell"
 
+    def __init__(self, out: Path, on: str | None):
+        super().__init__(out, on)
+        # What the viewer of a visible Shell needs, started before the Shell.
+        self.helpers: list[subprocess.Popen] = []
+
+    def start_pipewire(self) -> None:
+        """PipeWire and its session manager, which carry the Shell's picture to its viewer; a
+        login would start them."""
+        if not screen.GNOME_VIEWER.exists():
+            raise HarnessError(f"{screen.GNOME_VIEWER} is missing: GNOME Shell would run unseen; "
+                               "rebuild the image (run.sh --build)")
+        for name in ("pipewire", "wireplumber"):
+            with open(self.out / f"{name}.log", "w") as log:
+                self.helpers.append(subprocess.Popen([name], stdout=log, stderr=subprocess.STDOUT))
+            if name == "pipewire":
+                pipewire = Path(os.environ["XDG_RUNTIME_DIR"]) / "pipewire-0"
+                wait_for(pipewire.exists, "PipeWire's socket")
+
+    def wait_for_viewer(self) -> None:
+        """Until the viewer has made its monitor: before that the Shell has none."""
+        wait_for(lambda: self.try_eval("global.display.get_n_monitors()") == "1",
+                 "the viewer to show GNOME Shell's monitor (see gnome-shell.log)", timeout=60)
+        size = json.loads(self.eval(
+            "(() => { const r = global.display.get_monitor_geometry(0);"
+            " return JSON.stringify([r.width, r.height]); })()"))
+        if size != [screen.WIDTH, screen.HEIGHT]:
+            raise HarnessError(f"GNOME Shell's monitor is {size[0]}×{size[1]}, not "
+                               f"{screen.WIDTH}×{screen.HEIGHT}: was its window resized?")
+
+    def stop(self) -> None:
+        super().stop()
+        for helper in reversed(self.helpers):
+            helper.terminate()
+            try:
+                helper.wait(10)
+            except subprocess.TimeoutExpired:
+                helper.kill()
+
     def start(self, scheme, text_scale):
         self.set_appearance(scheme, text_scale)
         # The Shell's own start-up notice (no screen lock without GDM) would cover the overview.
         gsettings("set", "org.gnome.desktop.notifications", "show-banners", "false")
+        if self.on is not None:
+            self.start_pipewire()
+        display = screen.gnome_shell(self.on, os.environ["WAYLAND_DISPLAY"])
         with open(self.out / "gnome-shell.log", "w") as log:
             self.process = subprocess.Popen(
-                ["gnome-shell", "--headless", "--wayland", "--unsafe-mode",
-                 "--virtual-monitor", "1280x800",
-                 "--wayland-display", os.environ["WAYLAND_DISPLAY"]],
-                stdout=log, stderr=subprocess.STDOUT,
+                display.command, stdout=log, stderr=subprocess.STDOUT,
+                env={**os.environ, **display.environment},
             )
         self.wait_for_socket()
         wait_for(lambda: (has_owner("org.gnome.Shell")
                           and has_owner("org.gnome.Mutter.RemoteDesktop")),
                  "GNOME Shell on the bus", timeout=60)
+        if self.on is not None:
+            self.wait_for_viewer()
         # GNOME starts in the overview; a session that has finished logging in leaves it. The
         # Shell owns its name a moment before it exports its objects.
         wait_for(lambda: self.try_eval("Main.layoutManager._startingUp === false") == "true",
@@ -511,11 +558,8 @@ class Kde(Desktop):
             # it crashes, so clients can reconnect (`restart_compositor`). KWin's output is
             # forwarded to the wrapper's.
             self.process = subprocess.Popen(
-                # Global shortcuts stay on: Alt+Tab shows the window switcher with the app's icon.
                 # The wrapper names the socket itself (the entrypoint sets the name it takes).
-                ["kwin_wayland_wrapper", "--virtual", "--width", "1280", "--height", "800",
-                 "--no-lockscreen"],
-                stdout=log, stderr=subprocess.STDOUT, env=env,
+                screen.kwin(self.on).command, stdout=log, stderr=subprocess.STDOUT, env=env,
             )
         self.wait_for_socket()
         wait_for(lambda: has_owner("org.kde.KWin"), "KWin on the bus", timeout=60)
@@ -1253,6 +1297,11 @@ class Run:
         # Settings, and signing out.
         self.desktop.keys("ctrl+comma")
         fake.wait_view("Settings")
+        # The tabs are General, Sync, Accounts and About.
+        shot("settings-general")
+        self.desktop.keys("right")
+        shot("settings-sync")
+        self.desktop.keys("right")
         shot("settings-accounts")
         self.desktop.keys("right")
         shot("settings-about")
@@ -1764,16 +1813,23 @@ def main() -> int:
     parser.add_argument("--only", default=None, choices=["accounts", "default_decoration"],
                         help="only this scenario, while working on it; a milestone needs them all")
     args = parser.parse_args()
+    try:
+        on = screen.desktop()
+    except screen.ScreenError as problem:
+        print(f"drive.py: {problem}", file=sys.stderr)
+        return 2
 
     out = args.out / args.desktop
     out.mkdir(parents=True, exist_ok=True)
-    desktop = Gnome(out) if args.desktop == "gnome" else Kde(out)
+    desktop = Gnome(out, on) if args.desktop == "gnome" else Kde(out, on)
     run = Run(desktop, out, args.decoration, args.qt_logging)
     schemes = [scheme for scheme in args.schemes.split(",") if scheme]
     status = 0
     try:
         run.results.append({"check": "environment", "passed": True,
-                            "detail": json.dumps({**environment(out), **desktop.describe()})})
+                            "detail": json.dumps({
+                                **environment(out), **desktop.describe(),
+                                "display": "hidden" if on is None else "on the desktop"})})
         run.monitor = BusMonitor(out)
         desktop.start(schemes[0], 1.0)
         run.desktop_entry_check()

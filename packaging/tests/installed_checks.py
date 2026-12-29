@@ -10,11 +10,15 @@ PID 1), started by packaging/run.sh, with the packages in /packages and their ne
 2. Asya Drive installs with every library and QML module it needs; the package manager finds every
    installed file unchanged;
 3. a call on the session bus starts the daemon through the installed unit, which answers its
-   version; the window, run offscreen, accepts it as the real service (its owner check against
-   systemd) and logs no missing QML module;
+   version; the window, hidden or shown on the desktop (screen.py), accepts it as the real
+   service (its owner check against systemd) and logs no missing QML module;
 4. the unit, enabled by the user, stays enabled through an upgrade, which restarts the running
    daemon from the new file and leaves the user's files as they were;
 5. removal stops the daemon, removes every file of the packages, and leaves the user's files.
+
+The user's files are the daemon's state and stand-ins, made before anything is installed, for a
+sync folder (~/OneDrive) and for settings in ~/.config, Asya Drive's and another program's: after
+the installation, the upgrade and the removal each of them is as it was made.
 
 Exit status: 0 every check passed, 1 a check failed, 2 the harness could not run.
 """
@@ -25,10 +29,15 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+# The folder run.sh mounts read-only; `python3 -I` leaves it out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import screen  # noqa: E402
 
 UID = 1001  # Ubuntu's image has a user 1000 of its own.
 HOME = Path("/home/tester")
@@ -40,6 +49,18 @@ NAME = "io.github.dogusp.AsyaDrive.Daemon"
 OBJECT = "/io/github/dogusp/AsyaDrive/Daemon"
 PACKAGES = Path("/packages")
 STATE = HOME / ".local/state/asya-drive"
+# Stand-ins for what a user has in their home folder before Asya Drive comes, by path and content.
+USERS_FILES = {
+    "OneDrive/Budget 2026.ods": "numbers\n",
+    "OneDrive/Documents/notes.txt": "notes\n",
+    "OneDrive/Documents/.hidden": "hidden\n",
+    "OneDrive/Documents/\u00c7a va?.txt": "",
+    ".config/asya-drive/settings.toml": "kept = true\n",
+    ".config/another-program/settings.ini": "[kept]\n",
+}
+# The folders that hold them. Not all of ~/.config: the user's own systemd writes there when they
+# turn on start at login.
+USERS_FOLDERS = ("OneDrive", ".config/asya-drive", ".config/another-program")
 RPM = shutil.which("dpkg") is None
 FAILED: list[str] = []
 
@@ -169,11 +190,73 @@ def digests(folder: Path) -> dict[str, str]:
             for p in sorted(folder.rglob("*")) if p.is_file() and not p.is_symlink()}
 
 
-def window_accepts_the_daemon() -> None:
+def make_users_files(home: Path, uid: int, gid: int) -> None:
+    """Makes USERS_FILES in `home`, and an empty folder and a link in the sync folder, all owned
+    by the user."""
+    made = []
+    for name, content in USERS_FILES.items():
+        path = home / name
+        missing = [folder for folder in path.parents if not folder.exists()]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        path.chmod(0o640)
+        made += [*missing, path]
+    empty, link = home / "OneDrive/Empty", home / "OneDrive/latest"
+    empty.mkdir()
+    link.symlink_to("Documents/notes.txt")
+    for path in [*made, empty, link]:
+        os.chown(path, uid, gid, follow_symlinks=False)
+
+
+def users_files(home: Path) -> dict[str, tuple]:
+    """Everything in USERS_FOLDERS with all that a package could change: kind and permissions,
+    owner, when it was written (of a folder: when something in it came or went), content."""
+    found: dict[str, tuple] = {}
+    for name in USERS_FOLDERS:
+        folder = home / name
+        for path in [folder, *sorted(folder.rglob("*"))]:
+            try:
+                about = path.lstat()
+            except FileNotFoundError:
+                continue  # The folder itself is gone: it is missing from what is returned.
+            content = None
+            if stat.S_ISLNK(about.st_mode):
+                content = os.readlink(path)
+            elif stat.S_ISREG(about.st_mode):
+                content = hashlib.sha256(path.read_bytes()).hexdigest()
+            found[str(path.relative_to(home))] = (
+                stat.filemode(about.st_mode), about.st_uid, about.st_gid, about.st_mtime_ns,
+                content)
+    return found
+
+
+def differences(before: dict[str, tuple], after: dict[str, tuple]) -> str:
+    """The paths that came, went or changed; empty when nothing did."""
+    return ", ".join(sorted(path for path in before.keys() | after.keys()
+                            if before.get(path) != after.get(path)))
+
+
+def prepare_screen(on: str | None) -> None:
+    """What a visible window needs besides its package: a desktop it can reach as the test user,
+    and on Debian and Ubuntu Qt's Wayland plugin, which the package only recommends (a hidden
+    window never loads it, and `install` leaves recommended packages out)."""
+    if on is None:
+        return
+    reached = as_user(sys.executable, "-I", "-c",
+                      f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r});"
+                      " import screen; screen.check_reachable(sys.argv[1])", on)
+    if reached.returncode != 0:
+        raise screen.ScreenError((reached.stderr.strip().splitlines() or ["no answer"])[-1])
+    if shutil.which("apt-get"):
+        run("apt-get", "install", "--yes", "--no-install-recommends", "qt6-wayland")
+
+
+def window_accepts_the_daemon(on: str | None) -> None:
+    prepare_screen(on)
     log = Path("/tmp/window.log")
     with open(log, "w") as stream:
         window = subprocess.Popen(
-            user_command("/usr/bin/asya-drive", QT_QPA_PLATFORM="offscreen",
+            user_command("/usr/bin/asya-drive", **screen.window_environment(on),
                          ASYA_DRIVE_LOG="info,asya_drive=debug"),
             stdout=stream, stderr=subprocess.STDOUT)
     try:
@@ -201,6 +284,14 @@ def main() -> int:
               file=sys.stderr)
         return 2
     version = os.environ["ASYA_DRIVE_VERSION"]
+    on = screen.desktop()
+
+    make_users_files(HOME, UID, HOME.stat().st_gid)
+    users = users_files(HOME)
+
+    def users_files_stay(when: str) -> None:
+        changed = differences(users, users_files(HOME))
+        check(f"{when} leaves the sync folder and the settings as they were", not changed, changed)
 
     before = installed()
     install(file_of(PACKAGES, "asya-drive-daemon"), file_of(PACKAGES, "asya-drive-cli"))
@@ -212,6 +303,8 @@ def main() -> int:
         check(f"{name}: its files are as packaged", not differing, differing)
     enabled = run("systemctl", "--global", "is-enabled", UNIT, check_status=False).stdout.strip()
     check("installing enables the unit for nobody", enabled == "disabled", enabled)
+
+    users_files_stay("installing")
 
     # A user manager that logind keeps, as for a user who is logged in.
     run("loginctl", "enable-linger", "tester")
@@ -231,7 +324,7 @@ def main() -> int:
           str(unit))
     pid, program = daemon_program()
     check("it is the installed program", program == "/usr/bin/asya-drived", program)
-    window_accepts_the_daemon()
+    window_accepts_the_daemon(on)
     listed = as_user("/usr/bin/asya-drive-cli", "accounts")
     check("the command line accepts the daemon and lists the accounts (none)",
           listed.returncode == 0 and "No accounts yet" in listed.stderr,
@@ -258,6 +351,7 @@ def main() -> int:
           (answer.stdout or answer.stderr).strip())
     check("the upgrade leaves the user's files as they were", digests(STATE) == state,
           str(sorted(digests(STATE))))
+    users_files_stay("the upgrade")
 
     listed = {path for name in NAMES for path in package_files(name)
               if not Path(path).is_dir() or "asya-drive" in path}
@@ -271,6 +365,7 @@ def main() -> int:
     check("removal removes every file of the packages", not left and not strays,
           ", ".join(left + strays))
     check("removal leaves the user's files", digests(STATE) == state)
+    users_files_stay("removal")
     gone = version_on_bus()
     check("after removal nothing answers on the bus", gone.returncode != 0, gone.stderr.strip())
     failed = as_user("systemctl", "--user", "--failed", "--no-legend", "--plain").stdout

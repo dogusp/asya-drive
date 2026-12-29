@@ -3,6 +3,26 @@
 .SH NAME
 asya-drive-cli \- command line of the Asya Drive cloud drive client
 .SH SYNOPSIS
+.B asya-drive-cli add
+.RI [ SERVICE ]
+.RB [ \-\-client
+.IR FILE " | "
+.B \-\-client\-id
+.IR ID " | "
+.B \-\-client\-of
+.IR ACCOUNT ]
+.RB [ \-\-device\-code ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli sign-in
+.RI [ ACCOUNT ]
+.RB [ \-\-client
+.IR FILE " | "
+.B \-\-client\-id
+.IR ID ]
+.RB [ \-\-device\-code ]
+.RB [ \-\-json ]
+.br
 .B asya-drive-cli accounts
 .RB [ \-\-json ]
 .br
@@ -13,10 +33,135 @@ asya-drive-cli \- command line of the Asya Drive cloud drive client
 .IR N ]
 .RB [ \-\-json ]
 .br
+.B asya-drive-cli setup
+.RI [ ACCOUNT ]
+.RI [ FOLDER ]
+.RB [ \-\-exclude
+.IR PATH "]... "
+.RB [ \-\-as
+.IR ADDRESS ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli setup
+.RI [ ACCOUNT ]
+.B \-\-both\-ways
+.RB [ \-\-as
+.IR ADDRESS ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli choose
+.RI [ ACCOUNT ]
+.RB [ \-\-exclude
+.IR PATH "]... "
+.RB [ \-\-include
+.IR PATH "]... "
+.RB [ \-\-preview
+.IR ID ]
+.RB [ \-\-as
+.IR ADDRESS ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli status
+.RI [ ACCOUNT ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli issues
+.RI [ ACCOUNT ]
+.RB [ \-\-dismiss ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli conflicts
+.RI [ ACCOUNT ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli conflicts
+.RI [ ACCOUNT ]
+.B \-\-keep drive\fR|\fPcomputer \-\-conflict
+.I ID
+.RB [ \-\-as\-shown
+.IR ID ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli conflicts
+.RI [ ACCOUNT ]
+.B \-\-keep both
+.RB { \-\-conflict
+.IR ID " | \c"
+.BI \-\-up\-to " ID" }
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli documents
+.RI [ ACCOUNT ]
+.RB [ \-\-bring\-back " | " \-\-trash " | " \-\-restore ]
+.RB [ \-\-only
+.IR PATH "]... "
+.RB [ \-\-list
+.IR ID ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli web-page
+.RI [ ACCOUNT ]
+.RI [ PATH ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli pause
+.RI [ ACCOUNT ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli resume
+.RI [ ACCOUNT ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli review
+.RI [ ACCOUNT ]
+.RB [ \-\-bring\-back " | " \-\-keep\-here " | " \-\-delete ]
+.RB [ \-\-stop
+.IR ID ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli locate
+.RI [ ACCOUNT ]
+.RI [ FOLDER
+.RB [ \-\-new\-drive "] | " \-\-download\-again " | " \-\-same\-folder
+.RB [ \-\-files
+.IR N ]]
+.RB [ \-\-as
+.IR ADDRESS ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli use-new-drive
+.RI [ ACCOUNT ]
+.RB [ \-\-drive
+.IR ID ]
+.RB [ \-\-as
+.IR ADDRESS ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli sync-anyway
+.RI [ ACCOUNT ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli settings
+.RI [ NAME
+.BR on | off ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli quit
+.RB [ \-\-json ]
+.br
 .B asya-drive-cli
 .RB [ \-\-help " | " \-\-version ]
 .SH DESCRIPTION
-Shows your accounts and the folders on their drives. It asks the Asya Drive service,
+Adds accounts, shows them and the folders on their drives, sets up the folder an account is synced with,
+and shows how syncing goes. It asks the Asya Drive service,
 .BR asya-drived (1),
 which is started when it is not running, and works without a desktop.
 .PP
@@ -28,6 +173,32 @@ Control characters, and characters that hide themselves or turn the direction of
 as escapes such as
 .BR \eu{202e} .
 .SH COMMANDS
+.TP
+.B add
+Add an account. The sign-in page opens in the browser, and its address is printed for another one. A
+browser on another device ends at a page that does not open there: paste the address of that page at the
+prompt, and nowhere else.
+.I SERVICE
+is where the account is, such as
+.BR onedrive ,
+and may be left out when there is only one to choose. A Google account needs a client that you make at Google, once; without one of the
+options below, the command leads you through that. Afterwards
+.B setup
+chooses the folder to sync with.
+.IP
+With
+.B \-\-device\-code
+an address and a code are shown instead, to enter on any device; only for OneDrive, and only for as long as
+the command runs. Prefer the browser: such codes are what fraud uses, and many organisations refuse them.
+The code is for you alone. Nobody else should ever ask you for it, and one that somebody sends you lets
+them in as you.
+.TP
+.B sign-in
+Sign an account in again, as when its sign-in has ended. With one of the options the account gets
+another client. When a Google account only gets another secret for the client it has, that is tried and
+saved without signing in again.
+.B \-\-device\-code
+works here too. Only the same account can sign in again; another one is refused and nothing changes.
 .TP
 .B accounts
 List the accounts with their state and id.
@@ -44,13 +215,356 @@ is the folder, such as
 without it, the top level. Without
 .I ACCOUNT
 it has to start with a slash.
+.TP
+.B setup
+Choose the folder on this computer an account is synced with, and start syncing it both ways: what is
+added, changed or deleted in the folder is changed on the drive too, and the other way round. Deleted
+files go to the trash here and to the recycle bin on OneDrive.
+.I FOLDER
+is a full path; without it, the one the service proposes, such as
+.IR ~/OneDrive .
+What is in the folder already is merged: files that are in both places and differ are both kept,
+what is only in the folder is uploaded, and nothing is overwritten. The address the account is signed in
+as is shown first: make sure that it is yours, as the files go to its drive. The folder is looked at first, and what was found is shown before the
+question whether to go on. When the account has to be set up again, that includes the folders of the drive that
+are not in the folder, or that nobody can tell which these are: they are downloaded unless
+.B \-\-exclude
+leaves them out. Without a terminal to ask at,
+.B \-\-yes
+is needed. For an account that has a folder and only downloads,
+.B setup
+without
+.I FOLDER
+and
+.B \-\-exclude
+asks whether changes are to go both ways from now on; both sides are merged first. With
+.B \-\-yes
+it does that only when
+.B \-\-both\-ways
+is given too.
+.TP
+.B choose
+Choose which folders of the drive are kept on this computer.
+.B \-\-exclude
+leaves a folder out:
+it goes to the trash here and stays on the drive. New files in it and those that were changed here are uploaded first.
+Files the drive does not take, links among them, stay where they are and no longer sync; so does everything
+new or changed when the account only downloads.
+.B \-\-include
+takes a folder back: it is downloaded again. What neither option names stays as it is.
+What the choice does is shown before the question. While the account is paused, signed out or offline, a
+folder that was left out waits here;
+.B status
+says so. Nothing is ever deleted on the drive by this command.
+.TP
+.B status
+Show how syncing goes: the state of the account, its folder, what is on its way, which folders are still to
+leave this computer, and how many files
+do not sync. Without
+.IR ACCOUNT ,
+of all accounts.
+.TP
+.B issues
+List the files that do not sync, and why. What is only news is listed too: files that were changed at the
+moment they went to the trash, with where they are there, until they have left the trash; and for a
+Google account files that changed in two places at the same moment, that went to the trash with their
+folder, or that are no longer in the drive. While that isn't known yet, as when the account has been paused
+since the background service started, it says so; in JSON
+.B known
+is false then.
+.B \-\-dismiss
+ends the news that was listed.
+.TP
+.B conflicts
+List the files that changed here and on the drive at the same time. Both versions are kept: the drive's
+under the file's name, this computer's as a copy beside it. With
+.B \-\-keep drive
+or
+.B \-\-keep computer
+only that version stays, under the file's name. The other goes to the trash, and to the drive's recycle bin
+where it is there. Both are shown first, and the command asks. If one of them changed since it was shown,
+nothing is done. While the account is paused, offline or signed out it is done once it syncs again. With
+.B \-\-keep both
+no file is touched: the conflict leaves the list, without a question. A conflict of which a file was moved
+while the account doesn't sync can't be listed until it syncs again; the list says how many there are.
+.TP
+.B documents
+Google documents have no file to download: the folder holds a link to each. Show the documents whose link
+was deleted here, and the links whose document is in the trash on Google Drive. With
+.B \-\-bring\-back
+the deleted links are made again. With
+.B \-\-trash
+the documents go to the trash on Google Drive, which deletes them for good after 30 days; it shows
+them and asks first. With
+.B \-\-restore
+the documents come out of that trash, and the folder of one that went there too, with everything that went
+with it. An answer reaches no document that was not listed.
+.TP
+.B web\-page
+Print the address where a file that
+.B issues
+lists is seen on Google Drive, or its folder where the name is the matter. Without
+.IR PATH ,
+the address of the trash there. Nothing is opened.
+.TP
+.B pause
+Stop syncing an account until it is resumed, over restarts too.
+.TP
+.B resume
+Go on syncing an account.
+.TP
+.B review
+When syncing stopped because one sync would delete very many files: show them all, with the answers
+there are. With
+.BR \-\-bring\-back ,
+.B \-\-keep\-here
+or
+.B \-\-delete
+it asks and then does that. The answer holds for exactly these files: if they are others by then,
+nothing is done. The first answer holds. Until it is carried out, as while the drive can't be reached,
+.B review
+says so.
+.TP
+.B locate
+When the sync folder is missing, or another one is at its place: go on with
+.IR FOLDER .
+If that is the folder that was synced before, syncing goes on at once. Any other folder is treated as a new
+one, after a question: both sides are merged, nothing on the drive is deleted, and files deleted since the
+last sync may come back. Without
+.I FOLDER
+it asks about the one that is at the place of the sync folder. When the account's drive was replaced as
+well,
+.I FOLDER
+is merged with the new drive, as with
+.BR use-new-drive ,
+and
+.B \-\-yes
+is enough only together with
+.BR \-\-new\-drive .
+.TP
+.B use-new-drive
+When the account has another drive than the one it was set up with, as when an organisation made it anew:
+merge the sync folder with that one. Nothing is deleted on either side, and files in the folder are uploaded
+when the account syncs both ways. Folders chosen not to be kept were on the old drive, so every folder
+syncs. The new drive is shown with an id; with
+.B \-\-yes
+it has to be named with
+.BR \-\-drive .
+.TP
+.B sync-anyway
+Sync the files over 10 MB that wait for an unmetered network on this one. It holds until all of them are
+synced, or the computer leaves the metered network.
+.TP
+.B settings
+Show the settings, or turn one on or off:
+.B start\-at\-login
+starts Asya Drive when you log in,
+.B tray
+shows its icon in the desktop's tray, and
+.B wait\-on\-metered
+has files over 10 MB wait while the network is metered. It fails when the desktop does not allow it.
+.TP
+.B quit
+Stop the service, and the window with it. Nothing syncs until it is started again: at the next login, by
+the window, or by any other command.
 .SH OPTIONS
+.TP
+.BI \-\-client " FILE"
+For
+.BR add " and " sign\-in
+of a Google account: the file of the client, as Google offers it with \(lqDownload JSON\(rq. Delete the file
+afterwards: whoever has it has your secret.
+.TP
+.BI \-\-client\-id " ID"
+For
+.BR add " and " sign\-in :
+the ID of a client of your own. For a Google account its secret is asked for, and not shown; without a
+terminal it is the first line of the input. It is no option because other programs can read those.
+.TP
+.BI \-\-client\-of " ACCOUNT"
+For
+.BR add :
+use the client this Google account has. A client made for one's own use works only for the account that
+made it.
+.TP
+.B \-\-device\-code
+For
+.B add
+and
+.B sign\-in
+with OneDrive: show an address and a code to enter there on any device, instead of a page in the browser.
 .TP
 .BI \-\-depth " N"
 How many levels of folders to show, 1 to 200; 1 when left out.
 .TP
+.BI \-\-exclude " PATH"
+For
+.BR setup :
+a folder on the drive not to keep on this computer, such as
+.IR /Pictures .
+May be given again. Folders chosen before are left out as well. For
+.BR choose :
+the same, for an account that is set up.
+.TP
+.BI \-\-include " PATH"
+For
+.BR choose :
+a folder on the drive to keep on this computer, with everything in it that no
+.B \-\-exclude
+of the same command leaves out. May be given again.
+.TP
+.BI \-\-preview " ID"
+For
+.BR choose :
+do only what the command showed with this id. Needed with
+.BR \-\-yes ,
+so that the answer is for the folders and files that were shown: when others would go by now, nothing is
+changed.
+.TP
+.B \-\-both\-ways
+For
+.B setup
+of an account that has a folder and only downloads: from now on what is changed in the folder is
+changed on the drive too.
+.TP
+.B \-\-bring\-back
+For
+.BR review :
+restore the files on the side they disappeared from. For
+.BR documents :
+make the deleted links again.
+.TP
+.B \-\-trash
+For
+.BR documents :
+move the documents whose links were deleted to the trash on Google Drive.
+.TP
+.B \-\-restore
+For
+.BR documents :
+take the documents out of the trash on Google Drive.
+.TP
+.BI \-\-only " PATH"
+For
+.BR documents :
+only the document with this link, as the command shows it. May be given again.
+.TP
+.BI \-\-list " ID"
+For
+.BR documents :
+only if the documents are still the ones that were shown with this id. Needed with
+.B \-\-trash
+and
+.BR \-\-yes .
+.TP
+.BI \-\-keep " VERSION"
+For
+.BR conflicts :
+which version stays,
+.BR drive ,
+.B computer
+or
+.BR both .
+.TP
+.BI \-\-conflict " ID"
+For
+.BR conflicts :
+the one with this number, as the command shows it.
+.TP
+.BI \-\-up\-to " ID"
+For
+.BR conflicts :
+this one and every older one that can be listed, with
+.BR "\-\-keep both" .
+The command shows which those were.
+.TP
+.BI \-\-as\-shown " ID"
+For
+.BR conflicts :
+only if both versions are still the ones that were shown with this id. Needed with
+.BR \-\-yes .
+.TP
+.B \-\-keep\-here
+For
+.BR review :
+keep the files on this computer, no longer synced. Offered for an account that only downloads.
+.TP
+.B \-\-delete
+For
+.BR review :
+delete the files on the other side too. They go to the trash, or to the drive's recycle bin.
+.TP
+.BI \-\-stop " ID"
+For
+.BR review :
+answer only the stop with this id, as
+.B review
+shows it. Needed with
+.BR \-\-yes .
+.TP
+.B \-\-download\-again
+For
+.BR locate :
+create the sync folder again and download everything into it.
+.TP
+.B \-\-same\-folder
+For
+.BR locate :
+go on with the folder that is there, which only lost the file
+.IR .asya\-drive\-root .
+Files that are missing in it count as deleted by you, so the number of files it holds is shown first.
+.TP
+.BI \-\-files " N"
+For
+.B locate \-\-same\-folder\fR:
+go on only when the folder holds this many files. Needed with
+.BR \-\-yes .
+A folder with more files than are counted cannot be agreed to with
+.BR \-\-yes :
+the question has to be answered at a terminal.
+.TP
+.B \-\-new\-drive
+For
+.B locate
+with a
+.I FOLDER
+when the account's drive was replaced: agree to the new drive too. It holds for whichever drive the
+account has at that moment. Needed with
+.B \-\-yes
+then.
+.TP
+.BI \-\-drive " ID"
+For
+.BR use\-new\-drive :
+use only the new drive with this id, as the command shows it. Needed with
+.BR \-\-yes .
+.TP
+.BI \-\-as " ADDRESS"
+For
+.BR setup ", " choose ", " locate
+and
+.BR use\-new\-drive :
+do nothing unless the account is signed in as this address. The files go to that account's drive, so a
+script that adds
+.B \-\-yes
+should give it: nobody reads there which address is shown. Whether letters are capitals makes no
+difference.
+.TP
+.BR \-y ", " \-\-yes
+For
+.BR setup ", " choose ", " review ", " locate
+and
+.BR use\-new\-drive :
+do not ask.
+.TP
+.B \-\-dismiss
+For
+.BR issues :
+once they are listed, say no more of the files listed that were changed as they went to the trash.
+One that came later is told the next time.
+.TP
 .B \-\-json
-Print JSON for scripts.
+Print JSON for scripts. Times are in seconds since 1970, sizes in bytes.
 .TP
 .BR \-h ", " \-\-help
 Show a short help and exit.
@@ -88,6 +602,18 @@ Two levels of the only account's documents:
 .PP
 .RS
 asya\-drive\-cli folders /Documents \-\-depth 2
+.RE
+.PP
+Sync the only account with a folder, without its pictures and without being asked:
+.PP
+.RS
+asya\-drive\-cli setup /srv/onedrive \-\-exclude /Pictures \-\-yes
+.RE
+.PP
+Take the pictures back later, all but the raw ones:
+.PP
+.RS
+asya\-drive\-cli choose \-\-include /Pictures \-\-exclude /Pictures/Raw
 .RE
 .SH SEE ALSO
 .BR asya-drive (1),

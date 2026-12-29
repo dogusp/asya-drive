@@ -10,14 +10,23 @@ if [ "$(id -u)" = 0 ]; then
     install -d -o builder -g builder /home/builder/work /run/user/1000
     cp -R /sources/flatpak/. /home/builder/work/
     chown -R builder:builder /home/builder/work
+    # Where the window shows, when run.sh was asked for a visible one.
+    screen=()
+    if [ -n "${ASYA_DRIVE_TEST_SCREEN+set}" ]; then
+        screen=(ASYA_DRIVE_TEST_SCREEN="$ASYA_DRIVE_TEST_SCREEN"
+            ASYA_DRIVE_DESKTOP_DISPLAY="${ASYA_DRIVE_DESKTOP_DISPLAY:-}")
+    fi
     # Flatpak asks the system bus about sessions; without one it only warns.
     setpriv --reuid=builder --regid=builder --init-groups env -i \
         PATH=/usr/bin:/bin HOME=/home/builder USER=builder LANG=C.UTF-8 \
         XDG_RUNTIME_DIR=/run/user/1000 JOBS="${JOBS:-4}" \
         SOURCE_DATE_EPOCH="$(cat /sources/SOURCE_DATE_EPOCH)" \
         VERSION="$(cat /sources/VERSION)" \
-        dbus-run-session -- bash "$0"
+        "${screen[@]}" dbus-run-session -- bash "$0"
     cp /home/builder/work/*.flatpak /out/
+    # Container root is not this user in a visible run (run.sh's keep-id): give the bundle to the
+    # owner of the folder.
+    chown --reference=/out /out/*.flatpak
     exit 0
 fi
 

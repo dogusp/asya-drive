@@ -7,7 +7,8 @@ by run.sh. It starts the user manager of `tester`, whose session bus is dbus-bro
 packaging/systemd/asya-drived.service as a package installs it (root-owned, in
 /usr/local/lib/systemd/user, with the mounted binary) and
 packaging/dbus/io.github.dogusp.AsyaDrive.Daemon.service for that user, and checks, with
-`busctl --user`, `systemctl --user` and the window run offscreen:
+`busctl --user`, `systemctl --user` and the window, which gets no key or click (hidden, or shown on
+the desktop: screen.py):
 
 1. the unit loads on this systemd with every sandbox option, and the journal has no complaint
    about it;
@@ -47,6 +48,10 @@ import sys
 import time
 import traceback
 from pathlib import Path
+
+# The folder run.sh mounts read-only; `python3 -I` leaves it out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import screen  # noqa: E402
 
 USER = "tester"
 UID = 1000
@@ -236,18 +241,20 @@ def stop_process(process: subprocess.Popen) -> None:
 
 
 class Window:
-    """The window, offscreen, with its log."""
+    """The window, with its log."""
 
     count = 0
     # Every window started and not yet closed, so a failed scenario closes them all.
     open_windows: list[Window] = []
+    # Where it shows (screen.py); set by `main`.
+    platform: dict[str, str] = {}
 
     def __init__(self, extra_env: dict | None = None) -> None:
         Window.count += 1
         self.log = OUT / f"window-{Window.count:02d}.log"
         self.seen = 0
         env = user_env()
-        env.update({"QT_QPA_PLATFORM": "offscreen", "ASYA_DRIVE_LOG": "info,asya_drive=debug"})
+        env.update({**self.platform, "ASYA_DRIVE_LOG": "info,asya_drive=debug"})
         env.update(extra_env or {})
         with open(self.log, "w") as stream:
             os.chown(self.log, UID, UID)
@@ -805,6 +812,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.parse_args()  # takes no options: anything else is a wrong command line (exit 2)
     refuse_outside_container()
+    try:
+        Window.platform = screen.window_environment(screen.desktop())
+    except screen.ScreenError as problem:
+        print(f"systemd_checks.py: {problem}", file=sys.stderr)
+        return 2
     OUT.mkdir(parents=True, exist_ok=True)
     os.chown(OUT, UID, UID)
     status = 0

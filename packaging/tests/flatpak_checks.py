@@ -9,7 +9,10 @@ One check states a gap: the window does not accept the daemon yet, because the h
 proves it inside a sandbox is not built (ARCHITECTURE §4, `Hello` and `Prove`). It fails when the
 window starts accepting it, so that this file and the documents are changed with it.
 
-Usage: flatpak_checks.py VERSION. Exit status: 0 every check passed, 1 a check failed.
+The window is hidden or shown on the desktop, as screen.py says.
+
+Usage: flatpak_checks.py VERSION. Exit status: 0 every check passed, 1 a check failed, 2 the
+screen asked for cannot be had.
 """
 
 from __future__ import annotations
@@ -22,6 +25,10 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+# The folder run.sh mounts read-only; `python3 -I` leaves it out.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import screen  # noqa: E402
 
 APP_ID = "io.github.dogusp.AsyaDrive"
 EXPORTS = Path.home() / ".local/share/flatpak/exports/share"
@@ -58,12 +65,21 @@ def permissions() -> dict[tuple[str, str], set[str]]:
             if (section, key) != ("Context", "features")}
 
 
-def window_log(seconds: float) -> str:
+def window_command(on: str | None) -> tuple[list[str], dict[str, str]]:
+    """The command that runs the window, and what it adds to its environment. The display is told
+    to `flatpak run` itself, which gives the sandbox that socket under a name of its own; only
+    Qt's platform is passed on."""
+    environment = screen.window_environment(on)
+    platform = environment.pop("QT_QPA_PLATFORM")
+    return (["flatpak", "run", "--user", f"--env=QT_QPA_PLATFORM={platform}",
+             "--env=ASYA_DRIVE_LOG=info,asya_drive=debug", APP_ID], environment)
+
+
+def window_log(seconds: float, on: str | None) -> str:
+    command, environment = window_command(on)
     with tempfile.TemporaryFile("w+") as log:
-        window = subprocess.Popen(
-            ["flatpak", "run", "--user", "--env=QT_QPA_PLATFORM=offscreen",
-             "--env=ASYA_DRIVE_LOG=info,asya_drive=debug", APP_ID],
-            stdout=log, stderr=subprocess.STDOUT)
+        window = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                                  env={**os.environ, **environment})
         time.sleep(seconds)
         running = window.poll() is None
         run("flatpak", "kill", APP_ID)
@@ -75,6 +91,9 @@ def window_log(seconds: float) -> str:
 
 
 def main(version: str) -> int:
+    on = screen.desktop()
+    if on is not None:
+        screen.check_reachable(on)
     if os.environ.get("ASYA_DRIVE_FLATPAK_BUS") != "1":
         # A session bus that knows the exported services, as the login of a Flatpak user has.
         # Flatpak's own tools need the system's data folders behind it.
@@ -106,7 +125,7 @@ def main(version: str) -> int:
     check("the session bus starts the daemon in its sandbox, which answers its version",
           f'"{version}"' in answer.stdout, (answer.stdout + answer.stderr).strip())
 
-    log = window_log(15)
+    log = window_log(15, on)
     refused = re.findall(r"NotOurs\((\w+)", log)
     accepted = re.search(r'passed the check.*verification="(\w+)"', log)
     check("KNOWN GAP: the window does not accept the daemon in a sandbox yet (ARCHITECTURE §4)",
@@ -119,4 +138,8 @@ def main(version: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(*sys.argv[1:]))
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except screen.ScreenError as error:
+        print(f"flatpak_checks.py: {error}", file=sys.stderr)
+        sys.exit(2)
