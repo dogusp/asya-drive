@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": 404,
+    "message": "File not found: 1FileAaaaaaaaaaaaaaaaaaaaaaaaaaaaa.",
+    "errors": [
+      { "domain": "global", "reason": "notFound", "message": "File not found: 1FileAaaaaaaaaaaaaaaaaaaaaaaaaaaaa." }
+    ]
+  }
+}

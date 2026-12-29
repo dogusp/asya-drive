@@ -1,0 +1,20 @@
+{
+  "id": "ROOTFOLDERID",
+  "name": "My Drive",
+  "mimeType": "application/vnd.google-apps.folder",
+  "version": "12",
+  "createdTime": "2020-01-01T00:00:00.000Z",
+  "modifiedTime": "2020-01-01T00:00:00.000Z",
+  "trashed": false,
+  "explicitlyTrashed": false,
+  "ownedByMe": true,
+  "capabilities": {
+    "canAddChildren": true,
+    "canListChildren": true,
+    "canDownload": true,
+    "canModifyContent": true,
+    "canMoveItemWithinDrive": false,
+    "canRename": false,
+    "canTrash": false
+  }
+}

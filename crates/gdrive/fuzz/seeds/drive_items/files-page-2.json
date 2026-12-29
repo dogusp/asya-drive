@@ -1,0 +1,42 @@
+{
+  "incompleteSearch": false,
+  "files": [
+    {
+      "id": "1ShortcutCccccccccccccccccccccccc",
+      "name": "notes",
+      "mimeType": "application/vnd.google-apps.shortcut",
+      "parents": ["ROOT"],
+      "version": "2",
+      "trashed": false,
+      "explicitlyTrashed": false,
+      "ownedByMe": true,
+      "shortcutDetails": {
+        "targetId": "1FileAaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "targetMimeType": "text/plain"
+      }
+    },
+    {
+      "id": "1SharedDddddddddddddddddddddddddd",
+      "name": "from a colleague.pdf",
+      "mimeType": "application/pdf",
+      "size": "10",
+      "md5Checksum": "0cc175b9c0f1b6a831c399e269772661",
+      "version": "5",
+      "trashed": false,
+      "explicitlyTrashed": false,
+      "ownedByMe": false
+    },
+    {
+      "id": "0B2OldEeeeeeeeeeeeeeeeeeeeeee",
+      "name": "old.txt",
+      "mimeType": "text/plain",
+      "parents": ["ROOT", "0B3FolderFfffffffffffffffff"],
+      "size": "1",
+      "md5Checksum": "0cc175b9c0f1b6a831c399e269772661",
+      "version": "7",
+      "trashed": false,
+      "explicitlyTrashed": false,
+      "ownedByMe": true
+    }
+  ]
+}

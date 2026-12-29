@@ -1,0 +1,6 @@
+{
+  "access_token": "ya29.fake-1",
+  "expires_in": 3920,
+  "scope": "https://www.googleapis.com/auth/drive",
+  "token_type": "Bearer"
+}

@@ -1,0 +1,39 @@
+{
+  "kind": "drive#changeList",
+  "newStartPageToken": "4713",
+  "changes": [
+    {
+      "kind": "drive#change",
+      "changeType": "file",
+      "time": "2026-05-03T08:00:00.000Z",
+      "removed": true,
+      "fileId": "1FileAaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "kind": "drive#change",
+      "changeType": "file",
+      "time": "2026-05-03T08:00:01.000Z",
+      "removed": false,
+      "fileId": "0B2OldEeeeeeeeeeeeeeeeeeeeeee",
+      "file": {
+        "id": "0B2OldEeeeeeeeeeeeeeeeeeeeeee",
+        "name": "old.txt",
+        "mimeType": "text/plain",
+        "parents": ["ROOTFOLDERID"],
+        "size": "1",
+        "md5Checksum": "0cc175b9c0f1b6a831c399e269772661",
+        "version": "8",
+        "trashed": true,
+        "explicitlyTrashed": true,
+        "ownedByMe": true
+      }
+    },
+    {
+      "kind": "drive#change",
+      "changeType": "drive",
+      "time": "2026-05-03T08:00:02.000Z",
+      "removed": false,
+      "driveId": "0AMadeUpSharedDrive"
+    }
+  ]
+}

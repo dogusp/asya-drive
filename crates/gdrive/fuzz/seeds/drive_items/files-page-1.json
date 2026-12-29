@@ -1,0 +1,43 @@
+{
+  "nextPageToken": "~!!~AI9FV7T-made-up_page.token==",
+  "incompleteSearch": false,
+  "files": [
+    {
+      "id": "1FileAaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "notes.txt",
+      "mimeType": "text/plain",
+      "parents": ["ROOT"],
+      "size": "3",
+      "md5Checksum": "900150983cd24fb0d6963f7d28e17f72",
+      "version": "31",
+      "headRevisionId": "0B1RevisionAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaPQ",
+      "createdTime": "2026-05-01T10:00:00.000Z",
+      "modifiedTime": "2026-05-02T11:12:13.456Z",
+      "trashed": false,
+      "explicitlyTrashed": false,
+      "ownedByMe": true,
+      "capabilities": {
+        "canAddChildren": false,
+        "canListChildren": false,
+        "canDownload": true,
+        "canModifyContent": true,
+        "canMoveItemWithinDrive": true,
+        "canRename": true,
+        "canTrash": true
+      }
+    },
+    {
+      "id": "1DocBbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "Plan 24/12",
+      "mimeType": "application/vnd.google-apps.document",
+      "parents": ["ROOT"],
+      "size": "1024",
+      "version": "9",
+      "createdTime": "2026-05-01T10:00:00.000Z",
+      "modifiedTime": "2026-05-02T11:12:13.456Z",
+      "trashed": false,
+      "explicitlyTrashed": false,
+      "ownedByMe": true
+    }
+  ]
+}

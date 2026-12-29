@@ -1,0 +1,57 @@
+[package]
+name = "asya-drive-gdrive"
+description = "Google Drive through its API v3: signing in with the user's own client, the account's My Drive (first listing and changes), typed items, downloads checked by MD5, uploads that resume, renames, moves and the trash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# For this crate's own integration tests only: `GoogleDrive::for_tests` points the client at a
+# fake Google server on a loopback address. No shipped program enables it, which CI checks, and
+# even with it only `http://127.0.0.1`, `http://[::1]` and `http://localhost` addresses are
+# accepted (src/endpoints.rs).
+test-endpoints = ["asya-drive-auth/test-endpoints"]
+# The parsers of untrusted input, for the fuzz targets (`fuzz/`) and the property tests. No
+# shipped program enables it.
+fuzzing = []
+
+[dependencies]
+# The HTTPS client, the throttle, bounded bodies and the access token's type, shared by the
+# providers.
+asya-drive-auth.workspace = true
+# The `Authorization` header is handed to the HTTP client as `Bytes` that own a zeroising buffer.
+bytes = "1.12"
+# The boundary of a request in two parts comes from the operating system's random numbers.
+getrandom = { version = "0.4.4", features = ["std"] }
+# MD5, the hash Google gives for every file with content (`md5Checksum`). It finds damaged and mixed
+# content; it is no protection against somebody who forges files, and is not used as one. From the
+# RustCrypto project, as `sha2` is.
+md-5 = { version = "0.11.0", default-features = false }
+# The HTTPS client, which asya-drive-auth builds (rustls alone; the reasons are in its Cargo.toml).
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
+secrecy = "0.10.3"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
+tracing.workspace = true
+url = "2.5.9"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+# The crate itself with the test-only features, for the integration tests in `tests/`.
+asya-drive-gdrive = { path = ".", features = ["test-endpoints", "fuzzing"] }
+# The ID tokens of the fake sign-in.
+base64 = "0.23.1"
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+# Recorded answers of Google's, in the shapes its documentation gives.
+wiremock = "0.6.5"
+
+[lints]
+workspace = true
