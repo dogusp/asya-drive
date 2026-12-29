@@ -70,5 +70,33 @@ class UsersFiles(unittest.TestCase):
         self.assertEqual(self.changed(), "")
 
 
+class State(unittest.TestCase):
+    """The daemon's own folder, which the packages may not touch either."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name)
+        (self.state / "accounts.toml").write_text("version = 1\n")
+        self.settings = self.state / "settings.json"
+        self.settings.write_text('{"show_tray": false, "login": {"on": null}}')
+        self.before = checks.state_files(self.state)
+
+    def lost(self) -> str:
+        return checks.lost(self.before, checks.state_files(self.state))
+
+    def test_the_daemons_own_notes_are_no_loss(self):
+        self.settings.write_text('{"login": {"on": true}, "show_tray": false}')
+        (self.state / "window.toml").write_text("width = 820\n")
+        self.assertEqual(self.lost(), "")
+
+    def test_what_the_user_chose_and_every_file_is_noticed(self):
+        self.settings.write_text('{"show_tray": true, "login": {"on": null}}')
+        self.assertEqual(self.lost(), "settings.json")
+        self.settings.unlink()
+        (self.state / "accounts.toml").write_text("")
+        self.assertEqual(self.lost(), "accounts.toml, settings.json")
+
+
 if __name__ == "__main__":
     unittest.main()

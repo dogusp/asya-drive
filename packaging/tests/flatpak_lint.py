@@ -14,6 +14,10 @@ EXPECTED = {
     "finish-args-home-filesystem-access":
         "sync folders are anywhere in home (ARCHITECTURE §9); Flathub grants this by exception, "
         "asked for with the submission",
+    "appid-url-not-reachable":
+        "the linter looks for github.com/dogusp/asyadrive, and the repository is asya-drive; the "
+        "owner chooses before the submission between another app id and Flathub's exception "
+        "(docs/ROADMAP.md)",
 }
 
 

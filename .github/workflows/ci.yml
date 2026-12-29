@@ -149,8 +149,12 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --no-deps
 
+      # Sync folders are refused on the container's overlay, so the tests' temporary folders are on the
+      # volume too. All failures come in one run.
       - name: Test
-        run: cargo test --locked --workspace
+        env:
+          TMPDIR: /srv/local-tests/ci
+        run: cargo test --locked --workspace --no-fail-fast
 
       - name: Check with the declared minimum Rust
         run: cargo "+$MSRV" check --locked --workspace --all-targets
@@ -233,8 +237,12 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --locked --workspace --no-deps
 
+      # Sync folders are refused on the container's overlay, so the tests' temporary folders are on the
+      # volume too. All failures come in one run.
       - name: Test
-        run: cargo test --locked --workspace
+        env:
+          TMPDIR: /srv/local-tests/ci
+        run: cargo test --locked --workspace --no-fail-fast
 
       # The development bypass of the owner check exists only with debug assertions and the
       # `dev-unchecked-daemon` feature together (ARCHITECTURE §4). Built in release with the

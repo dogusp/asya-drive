@@ -75,13 +75,13 @@ Requires:       (%{qt_gui} >= %{qt_version} with %{qt_gui} < %{qt_next}~)
 Requires:       (%{qt_qml} >= %{qt_version} with %{qt_qml} < %{qt_next}~)
 
 %description
-Asya Drive is a free cloud drive client for Linux, the same on every distribution
-and every desktop, for OneDrive and Google Drive.
+Asya Drive is a free cloud drive client for Linux, the same on every
+distribution and every desktop, for OneDrive and Google Drive.
 
-This is an early development version. It keeps a folder on this computer in step
-with your cloud drive, both ways: what you add, change or delete on one side is
-added, changed or deleted on the other too. Deleted files go to the trash here,
-and to the recycle bin on OneDrive or the trash on Google Drive.
+This is an early development version. It keeps a folder on this computer in
+step with your cloud drive, both ways: what you add, change or delete on one
+side is added, changed or deleted on the other too. Deleted files go to the
+trash here, and to the recycle bin on OneDrive or the trash on Google Drive.
 
 This package holds the window.
 

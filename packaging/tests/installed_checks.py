@@ -26,6 +26,7 @@ Exit status: 0 every check passed, 1 a check failed, 2 the harness could not run
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -190,6 +191,23 @@ def digests(folder: Path) -> dict[str, str]:
             for p in sorted(folder.rglob("*")) if p.is_file() and not p.is_symlink()}
 
 
+def state_files(folder: Path) -> dict[str, str]:
+    """`digests` of the daemon's folder. What it last heard about starting at login is its own note,
+    which it renews at every start: that part of its settings is left out."""
+    found = digests(folder)
+    settings = folder / "settings.json"
+    if settings.is_file():
+        kept = json.loads(settings.read_text())
+        kept.pop("login", None)
+        found["settings.json"] = json.dumps(kept, sort_keys=True)
+    return found
+
+
+def lost(before: dict[str, str], now: dict[str, str]) -> str:
+    """The files of `before` that are gone or changed. The daemon may have made others since."""
+    return ", ".join(name for name, content in before.items() if now.get(name) != content)
+
+
 def make_users_files(home: Path, uid: int, gid: int) -> None:
     """Makes USERS_FILES in `home`, and an empty folder and a link in the sync folder, all owned
     by the user."""
@@ -335,7 +353,7 @@ def main() -> int:
     check("the daemon keeps its state in the user's folder", STATE.is_dir(), str(STATE))
     # A stand-in for what a user has there: the packages may never touch this folder.
     (STATE / "packaging-test").write_text("kept\n")
-    state = digests(STATE)
+    state = state_files(STATE)
 
     install(*[file_of(PACKAGES / "upgrade", name) for name in NAMES])
     check("the upgrade is installed", any(
@@ -349,8 +367,8 @@ def main() -> int:
     answer = version_on_bus()
     check("the daemon answers after the upgrade", answer.returncode == 0,
           (answer.stdout or answer.stderr).strip())
-    check("the upgrade leaves the user's files as they were", digests(STATE) == state,
-          str(sorted(digests(STATE))))
+    changed = lost(state, state_files(STATE))
+    check("the upgrade leaves the user's files as they were", not changed, changed)
     users_files_stay("the upgrade")
 
     listed = {path for name in NAMES for path in package_files(name)
@@ -364,7 +382,8 @@ def main() -> int:
                  "/var/log/*").stdout.splitlines()
     check("removal removes every file of the packages", not left and not strays,
           ", ".join(left + strays))
-    check("removal leaves the user's files", digests(STATE) == state)
+    changed = lost(state, state_files(STATE))
+    check("removal leaves the user's files", not changed, changed)
     users_files_stay("removal")
     gone = version_on_bus()
     check("after removal nothing answers on the bus", gone.returncode != 0, gone.stderr.strip())

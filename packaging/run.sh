@@ -193,7 +193,7 @@ installed_test() {
     # The desktop's socket belongs to this user, so a visible run maps them to the container's
     # test user; root in the container still does the rest.
     local user=()
-    [ ${#screen[@]} -eq 0 ] || user=(--userns=keep-id:uid=1001,gid=1001 --user root)
+    [ ${#screen[@]} -eq 0 ] || user=("--userns=keep-id:uid=1001,gid=1001" --user root)
     # SYS_PTRACE: the daemon hides itself (it is not dumpable), and the checks, as the container's
     # root, look at which file it runs.
     supervise podman run --detach --name "$container" --systemd=always \
@@ -235,7 +235,7 @@ for target in "${targets[@]}"; do
         # is tens of thousands of small files, which a container's layered file system writes
         # many times slower.
         user=()
-        [ ${#screen[@]} -eq 0 ] || user=(--userns=keep-id:uid=1000,gid=1000 --user root)
+        [ ${#screen[@]} -eq 0 ] || user=("--userns=keep-id:uid=1000,gid=1000" --user root)
         supervise "${run[@]}" --privileged --volume /home/builder "${user[@]}" "${screen[@]}" \
             "$image" bash /packaging/containers/build-flatpak.sh
     else

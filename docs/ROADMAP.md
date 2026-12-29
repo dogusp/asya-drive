@@ -529,3 +529,6 @@ changed, once"). They are closed together before the first release.
   `release`, protect the `v*` tags and set the variable `RELEASES_ENABLED`; decide whether .rpm and
   .deb also come from a repository that updates them (COPR, openSUSE Build Service, a PPA), which
   needs an account and a signing key in your name; submit the Flatpak to Flathub.
+  Before that, choose its app id: Flathub looks for the project at github.com/dogusp/asyadrive, from
+  `io.github.dogusp.AsyaDrive`, and the repository is `asya-drive`. Either Flathub makes an exception, or the
+  id becomes `io.github.dogusp.asya-drive` before anybody has installed anything.

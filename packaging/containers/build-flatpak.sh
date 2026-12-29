@@ -36,7 +36,7 @@ flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/fl
 flatpak-builder --user --install-deps-from=flathub --install-deps-only --disable-rofiles-fuse \
     build "$id.yml"
 flatpak install --user --noninteractive flathub org.flatpak.Builder
-echo "runtime: $(flatpak info --user --show-commit org.kde.Platform//6.11)"
+echo "runtime: $(flatpak info --user --show-commit org.kde.Platform//6.12)"
 
 # Downloads first; then the build itself, which has no network inside its sandbox.
 flatpak-builder --user --download-only build "$id.yml"

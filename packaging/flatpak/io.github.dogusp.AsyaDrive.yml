@@ -7,12 +7,12 @@ id: io.github.dogusp.AsyaDrive
 # KDE's runtime for its Qt, as a library: nothing of the desktop is used. One branch is one Qt
 # minor version, which the window needs (ARCHITECTURE §9).
 runtime: org.kde.Platform
-runtime-version: '6.11'
+runtime-version: '6.12'
 sdk: org.kde.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
   # lld, which cxx-qt links the window with.
-  - org.freedesktop.Sdk.Extension.llvm21
+  - org.freedesktop.Sdk.Extension.llvm22
 command: asya-drive
 finish-args:
   # Talking to the provider.
@@ -34,7 +34,7 @@ modules:
   - name: asya-drive
     buildsystem: simple
     build-options:
-      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm21/bin
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
       env:
         RUSTFLAGS: -Cdebuginfo=2 -Cstrip=none
     build-commands:
