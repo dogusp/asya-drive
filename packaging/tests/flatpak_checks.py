@@ -31,6 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import screen  # noqa: E402
 
 APP_ID = "io.github.dogusp.AsyaDrive"
+# What KDE's runtime lets every app talk to.
+RUNTIME_NAMES = ("com.canonical.AppMenu.Registrar", "org.kde.kconfig.notify",
+                 "org.kde.KGlobalSettings")
 EXPORTS = Path.home() / ".local/share/flatpak/exports/share"
 PERMISSIONS = {
     ("Context", "shared"): {"network", "ipc"},
@@ -61,11 +64,15 @@ def permissions() -> dict[tuple[str, str], set[str]]:
     parser.read_string(run("flatpak", "info", "--user", "--show-permissions", APP_ID).stdout)
     given = {(section, key): {item for item in value.split(";") if item}
              for section in parser.sections() for key, value in parser[section].items()}
-    # The KDE runtime's own defaults, in every app built on it: features, and reading one file
-    # that --filesystem=home gives anyway. What else it gives, the manifest takes back ("none").
+    # The KDE runtime's own defaults, in every app built on it: features, reading one file that
+    # --filesystem=home gives anyway, and three names on the session bus. Flathub's linter does not let
+    # a manifest take names back, so they are named here and nothing more is let through.
     given.pop(("Context", "features"), None)
     given.get(("Context", "filesystems"), set()).discard("xdg-config/kdeglobals:ro")
-    return {name: values for name, values in given.items() if values != {"none"}}
+    for name in RUNTIME_NAMES:
+        if given.get(("Session Bus Policy", name)) == {"talk"}:
+            del given["Session Bus Policy", name]
+    return given
 
 
 def window_command(on: str | None) -> tuple[list[str], dict[str, str]]:

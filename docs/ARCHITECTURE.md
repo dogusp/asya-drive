@@ -3642,8 +3642,10 @@ milestone W2 is done when a crash at every single step loses nothing on NTFS and
 | `--talk-name=org.kde.StatusNotifierWatcher` | the tray icon; the item registers under its unique bus name, so no wildcard `--own-name` |
 | `--system-talk-name=org.freedesktop.login1` | `PrepareForSleep`, to scan after resume, and the delay inhibitor that lets transfers pause first (§8) |
 
-KDE's runtime adds permissions of its own to every app: three names of KDE's on the session bus, which the
-manifest takes back (`--no-talk-name`), and reading `kdeglobals`, which lies in home anyway.
+KDE's runtime adds permissions of its own to every app: talking to three names on the session bus
+(`com.canonical.AppMenu.Registrar`, `org.kde.kconfig.notify`, `org.kde.KGlobalSettings`), and reading
+`kdeglobals`, which lies in home anyway. Asya Drive uses none of them. The manifest cannot take them back:
+Flathub's linter refuses `--no-talk-name` (tried 2026-12-30). The package's check knows these and no others.
 
 Notifications, background running, trash, metered network and the light/dark preference go through
 portals and need no permission. Flathub's linter is run on this list before the first submission.

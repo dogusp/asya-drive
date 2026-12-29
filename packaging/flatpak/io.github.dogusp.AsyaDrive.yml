@@ -30,10 +30,6 @@ finish-args:
   - --talk-name=org.kde.StatusNotifierWatcher
   # PrepareForSleep, to scan after resume.
   - --system-talk-name=org.freedesktop.login1
-  # KDE's runtime gives these to every app on it. Asya Drive uses nothing of the desktop.
-  - --no-talk-name=com.canonical.AppMenu.Registrar
-  - --no-talk-name=org.kde.kconfig.notify
-  - --no-talk-name=org.kde.KGlobalSettings
 modules:
   - name: asya-drive
     buildsystem: simple
