@@ -773,6 +773,7 @@ fn what_was_chosen_is_not_left_without_a_question() {
     for (leave, to) in [
         (Input::Act(Action::Back), Screen::Account),
         (Input::Act(Action::OpenSettings), Screen::Settings),
+        (Input::Act(Action::OpenAbout), Screen::Settings),
         (Input::Act(Action::AddAccount), Screen::AddAccount),
     ] {
         let mut daemon = Daemon::on_folders();

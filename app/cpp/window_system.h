@@ -81,4 +81,12 @@ bool largest_available_size(std::int32_t& width, std::int32_t& height);
 // False without a window or a screen, or when the screen is empty (Qt's placeholder).
 bool window_screen_available_size(std::int32_t& width, std::int32_t& height);
 
+// Whether the desktop can draw a window's title bar: on X11 the window manager does; a Wayland
+// compositor that can has zxdg_decoration_manager_v1. False elsewhere.
+bool desktop_draws_title_bars();
+
+// Whether see-through parts of a window show what lies behind it. On X11 only while a compositor
+// owns the screen's _NET_WM_CM_S<n> selection (EWMH); true elsewhere.
+bool composited();
+
 } // namespace asya_drive

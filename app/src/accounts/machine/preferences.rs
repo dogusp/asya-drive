@@ -22,7 +22,7 @@ use super::{
 use crate::{
     accounts::{
         preferences::{self, Request},
-        view::{Action, Button, SettingsView, Switch},
+        view::{Action, Button, SettingsView, Switch, tabs},
     },
     appearance::Choice,
     text::details_from_outside,
@@ -583,7 +583,7 @@ impl Machine {
         }
         match asked.page {
             Some(Wanted::AddAccount) => self.add_account(),
-            Some(Wanted::Settings) => self.open_settings(),
+            Some(Wanted::Settings) => self.open_settings(tabs::GENERAL),
             page => self.open_requested_account(page, asked.account, asked.sign_in),
         }
     }

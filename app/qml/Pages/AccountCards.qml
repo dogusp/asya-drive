@@ -31,6 +31,7 @@ ListView {
     activeFocusOnTab: false
     onMovementStarted: follows = false
     T.ScrollBar.vertical: ScrollBar {
+        edge: Theme.windowBand
         onPressedChanged: if (pressed) list.follows = false
     }
 

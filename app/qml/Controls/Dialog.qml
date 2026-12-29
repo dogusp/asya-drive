@@ -29,18 +29,28 @@ T.Dialog {
         scroller.reveal(item, item)
     }
 
+    // The window's title bar, which stays free: the window can be moved and closed meanwhile.
+    readonly property int above: parent?.Window.window?.pageTop ?? 0
+
     parent: T.Overlay.overlay
     x: Math.round((parent.width - width) / 2)
-    y: Math.round((parent.height - height) / 2)
+    y: above + Math.round((parent.height - above - height) / 2)
     width: Math.min(sheetWidth, parent.width - 2 * Theme.space6)
-    height: Math.min(sheet.implicitHeight, parent.height - 2 * Theme.space6)
+    height: Math.min(sheet.implicitHeight, parent.height - above - 2 * Theme.space6)
     padding: 0
     modal: true
     focus: true
     closePolicy: T.Popup.NoAutoClose
 
-    T.Overlay.modal: Rectangle {
-        color: Theme.scrim
+    T.Overlay.modal: Item {
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: dialog.parent?.Window.window?.frameWidth ?? 0
+            anchors.topMargin: dialog.above
+            bottomLeftRadius: Theme.windowCorner
+            bottomRightRadius: Theme.windowCorner
+            color: Theme.scrim
+        }
 
         Behavior on opacity {
             NumberAnimation { duration: Theme.slow }

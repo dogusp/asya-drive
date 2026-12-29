@@ -102,6 +102,8 @@ pub enum Action {
     AddAccount,
     /// Settings.
     OpenSettings,
+    /// Settings › About.
+    OpenAbout,
     /// Esc and Alt+Left: back, or stop what the page is doing.
     Back,
     /// F5, **Try again** on the account page and its Storage card.
@@ -301,6 +303,7 @@ impl Action {
     pub const ALL: &'static [Self] = &[
         Self::AddAccount,
         Self::OpenSettings,
+        Self::OpenAbout,
         Self::Back,
         Self::CheckNow,
         Self::Unlock,
@@ -419,6 +422,7 @@ impl Action {
         match self {
             Self::AddAccount => "addAccount",
             Self::OpenSettings => "openSettings",
+            Self::OpenAbout => "openAbout",
             Self::Back => "back",
             Self::CheckNow => "checkNow",
             Self::Unlock => "unlock",

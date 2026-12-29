@@ -519,10 +519,10 @@ async fn a_signal_closes_the_window_and_its_size_is_remembered() {
             .await
             .unwrap();
         let saved = std::fs::read_to_string(state.path().join("asya-drive/window.toml")).unwrap();
-        // The default size, 820×600, opened fitted to the 800-pixel-wide screen and never
-        // resized: what is remembered is still 820×600, not the fitted size.
+        // The default size, 820×640, opened fitted to the 800-pixel-wide screen and never
+        // resized: what is remembered is still 820×640, not the fitted size.
         assert!(saved.contains("width = 820"), "{saved}");
-        assert!(saved.contains("height = 600"), "{saved}");
+        assert!(saved.contains("height = 640"), "{saved}");
     }
 }
 
@@ -920,8 +920,8 @@ fn without_a_bus_the_window_opens_alone() {
 }
 
 /// The size the window opens with: the remembered one, shrunk to the tests' screen (800×800,
-/// hidden or visible: `screen::HIDDEN_SIZE`), never below the minimum; the defaults (820×600, so
-/// 800×600) when the file is broken or a value out of range.
+/// hidden or visible: `screen::HIDDEN_SIZE`), never below the minimum; the defaults (820×640, so
+/// 800×640) when the file is broken or a value out of range.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_window_opens_with_its_remembered_size_fitted_to_the_screen() {
     let cases = [
@@ -932,8 +932,8 @@ async fn the_window_opens_with_its_remembered_size_fitted_to_the_screen() {
             true,
         ),
         ("width = 1500\nheight = 1000\n", 800, 800, false),
-        ("width = [\n", 800, 600, false),
-        ("width = 100\nheight = 100\n", 800, 600, false),
+        ("width = [\n", 800, 640, false),
+        ("width = 100\nheight = 100\n", 800, 640, false),
     ];
     for (file, width, height, maximized) in cases {
         let bus = TestBus::builder().start_or_fail();

@@ -25,6 +25,8 @@ Rectangle {
     height: (stacked ? row.height + Theme.space2 + cancelSetup.height
                      : Math.max(filled ? row.height : 0, cancelSetup.height)) + 2 * Theme.space4
     color: Theme.surface
+    bottomLeftRadius: Theme.windowCorner
+    bottomRightRadius: Theme.windowCorner
 
     Rectangle {
         width: parent.width

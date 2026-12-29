@@ -807,6 +807,27 @@ fn an_account_removed_elsewhere_gives_its_place_to_the_next() {
 }
 
 #[test]
+fn about_opens_settings_at_its_last_tab() {
+    let mut daemon = Daemon::with(1);
+    daemon.act(Action::OpenAbout);
+    assert_eq!(daemon.screen(), Screen::Settings);
+    assert_eq!(daemon.view().tab, tabs::ABOUT);
+    // Settings asked for while it is open stays where it is; About goes there from any tab.
+    daemon.act(Action::OpenSettings);
+    assert_eq!(daemon.view().tab, tabs::ABOUT);
+    daemon.input(Input::Tab(tabs::GENERAL));
+    daemon.act(Action::OpenAbout);
+    assert_eq!(daemon.view().tab, tabs::ABOUT);
+    daemon.act(Action::Back);
+    daemon.act(Action::OpenSettings);
+    assert_eq!(daemon.view().tab, tabs::GENERAL);
+
+    let mut nobody = Daemon::with(0);
+    nobody.act(Action::OpenAbout);
+    assert_eq!(nobody.screen(), Screen::Welcome, "there is nothing to set");
+}
+
+#[test]
 fn settings_without_accounts_leaves_for_welcome() {
     let mut daemon = Daemon::with(1);
     daemon.act(Action::OpenSettings);

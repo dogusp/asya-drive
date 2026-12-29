@@ -115,6 +115,10 @@ mod ffi {
         fn largest_available_size(width: &mut i32, height: &mut i32) -> bool;
         /// See `window_system.h`.
         fn window_screen_available_size(width: &mut i32, height: &mut i32) -> bool;
+        /// See `window_system.h`.
+        fn desktop_draws_title_bars() -> bool;
+        /// See `window_system.h`.
+        fn composited() -> bool;
     }
 }
 
@@ -277,6 +281,20 @@ pub fn largest_available_size() -> Option<(i32, i32)> {
 pub fn window_screen_available_size() -> Option<(i32, i32)> {
     let (mut width, mut height) = (0, 0);
     ffi::window_screen_available_size(&mut width, &mut height).then_some((width, height))
+}
+
+/// Whether the desktop can draw a window's title bar: a window manager on X11 does, a Wayland
+/// compositor says so (KDE Plasma's does, GNOME's does not).
+#[must_use]
+pub fn desktop_draws_title_bars() -> bool {
+    ffi::desktop_draws_title_bars()
+}
+
+/// Whether see-through parts of the window show what lies behind it. Only an X11 desktop without
+/// a compositor shows black there.
+#[must_use]
+pub fn composited() -> bool {
+    ffi::composited()
 }
 
 #[cfg(test)]

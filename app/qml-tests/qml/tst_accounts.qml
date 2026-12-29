@@ -71,7 +71,7 @@ TestCase {
 
     // The Workspace.
     function work() {
-        const item = app.contentItem.children[0].item
+        const item = app.page
         return item && item.pane !== undefined ? item : null
     }
 
@@ -184,6 +184,21 @@ TestCase {
         verify(done(), done() ? "" : seen() + "\n" + new Error().stack.split("\n").slice(1, 4).join("\n"))
     }
 
+    // Waits until the rows of a list stand still, and gives the middle of `button` in the window: a click
+    // that decides something is refused while they move.
+    function restingPlace(button) {
+        const place = () => button.mapToItem(app.contentItem, button.width / 2, button.height / 2)
+        let before = place()
+        until(() => {
+            waitForPolish(app)
+            const now = place()
+            const still = now.x === before.x && now.y === before.y && !work().pane.item.unsettled
+            before = now
+            return still
+        }, () => "the rows still move")
+        return before
+    }
+
     function says(name, text) {
         until(() => plain(find(name)?.text) === text,
               () => name + " reads: " + plain(find(name)?.text) + "\nwanted: " + text)
@@ -219,6 +234,16 @@ TestCase {
             names.push(now.objectName === "input" ? now.parent.parent.objectName : now.objectName)
             keyClick(Qt.Key_Tab)
         } while (app.activeFocusItem !== first && names.length < 40)
+        // A dialog keeps the focus inside.
+        if (work()?.dialogOpen) {
+            verify(!names.includes("menuButton") && !names.includes("close"))
+            return names
+        }
+        // The title bar's are the same on every page, one after the other.
+        const bar = (find("sidebarToggle") ? ["sidebarToggle"] : [])
+            .concat(["menuButton", "minimise", "maximise", "close"])
+        const at = names.indexOf(bar[0])
+        compare(names.splice(at, bar.length), bar)
         return names
     }
 
@@ -1791,7 +1816,7 @@ TestCase {
         // The row of the reader is on screen, and stays through news of the list.
         const place = () => view.currentItem.mapToItem(view, 0, 0).y
         const before = place()
-        verify(before >= 0 && before < view.height)
+        verify(before >= 0 && before < view.height, before + " of " + view.height)
         const last = () => view.model.data(view.model.index(view.count - 1, 0), Qt.UserRole)?.kind
         verify(last() !== "group")
         const read = calls("SyncIssueItems(")
@@ -1896,16 +1921,21 @@ TestCase {
         const page = work().pane.item
         const button = item("rowButton", find("row2"))
         waitForPolish(app)
-        const at = button.mapToItem(app.contentItem, button.width / 2, button.height / 2)
+        const at = restingPlace(button)
+        // However slow this computer is.
+        page.resting = 1000000
+        page.longest = 1000000
         mouseClick(app.contentItem, at.x, at.y)
         tryCompare(page.view, "count", 4)
         verify(page.guarded)
         const next = item("rowButton", find("row2"))
-        verify(next.contains(next.mapFromItem(app.contentItem, at.x, at.y)))
+        tryVerify(() => next.contains(next.mapFromItem(app.contentItem, at.x, at.y)))
         mouseClick(app.contentItem, at.x, at.y)
         wait(200)
         compare(calls("AnswerDeletedLinks("), 1)
         // A moment later it is.
+        page.resting = 1
+        page.longest = 1
         tryCompare(page, "guarded", false)
         mouseClick(app.contentItem, at.x, at.y)
         tryVerify(() => calls("AnswerDeletedLinks(") === 2)
@@ -2052,7 +2082,10 @@ TestCase {
         app.height = 700
         waitForPolish(app)
         const button = ofCard(0, "keepBoth")
-        const at = button.mapToItem(app.contentItem, button.width / 2, button.height / 2)
+        const at = restingPlace(button)
+        // However slow this computer is.
+        page.resting = 1000000
+        page.longest = 1000000
         mouseClick(app.contentItem, at.x, at.y)
         tryCompare(page.view, "count", 3)
         verify(page.guarded)
@@ -2074,7 +2107,7 @@ TestCase {
         // However slow this computer is.
         card.settling = 1000000
         const button = ofCard(0, "keep0")
-        const at = button.mapToItem(app.contentItem, button.width / 2, button.height / 2)
+        const at = restingPlace(button)
         tell("conflict 1 2 newer")
         tryVerify(() => card.stamp === "g2n")
         mouseClick(app.contentItem, at.x, at.y)
@@ -2124,6 +2157,33 @@ TestCase {
         return top >= -1 && top + target.height <= page.view.height - page.covered + 1
     }
 
+    // A card that grows while one of its buttons has the keyboard does not push it off the page.
+    function test_a_button_stays_in_view_while_its_card_grows() {
+        inTwoPlaces("Google_Drive", 3)
+        app.width = 640
+        app.height = 480
+        waitForPolish(app)
+        keyClick(Qt.Key_Down)
+        tryVerify(() => rowWithFocus() === 0)
+        for (const name of ["show0", "keep0", "show1", "keep1", "keepBoth"]) {
+            keyClick(Qt.Key_Tab)
+            tryVerify(() => ofCard(0, name)?.activeFocus)
+        }
+        const button = ofCard(0, "keepBoth")
+        tryVerify(() => inView(button))
+        const height = button.mapToItem(work().pane.item.view.contentItem, 0, 0).y
+        Theme.textScale = 1.5
+        tryVerify(() => button.mapToItem(work().pane.item.view.contentItem, 0, 0).y > height + 40)
+        tryVerify(() => inView(button))
+        // The user looks at something else: then nothing pulls the page back.
+        work().pane.item.view.contentY = 0
+        verify(!inView(button))
+        Theme.textScale = 1.3
+        waitForPolish(app)
+        wait(50)
+        compare(work().pane.item.view.contentY, 0)
+    }
+
     // Where a card is taller than the page, the page follows the keyboard inside it.
     function test_the_button_with_the_keyboard_is_in_view_data() {
         return [{tag: "1", scale: 1}, {tag: "1.5", scale: 1.5}]
@@ -2160,7 +2220,13 @@ TestCase {
         tell("fail ReviewConflict")
         keyClick(Qt.Key_Return)
         tryVerify(() => work().toast.open && work().pane.item.covered > 0)
-        tryVerify(() => inView(ofCard(1, "keepBoth")))
+        until(() => inView(ofCard(1, "keepBoth")), () => {
+            const page = work().pane.item
+            const button = ofCard(1, "keepBoth")
+            return "the button is at " + button.mapToItem(page.view, 0, 0).y + " to "
+                + button.mapToItem(page.view, 0, button.height).y + " of " + page.view.height + ", "
+                + page.covered + " covered, focus " + button.activeFocus
+        })
     }
 
     // The guard is for the pointer: a key is for the button that has the keyboard, wherever it is.
@@ -2788,15 +2854,15 @@ TestCase {
 
     // Names nobody would choose: they end in "…", or wrap, and push nothing out of the window.
     function test_long_paths_stay_inside() {
-        const long = "/srv/" + "averylongfoldername".repeat(12) + "/OneDrive"
+        const longPath = "/srv/" + "averylongfoldername".repeat(12) + "/OneDrive"
         tell("accounts Personal")
-        tell("folder 1 " + long)
+        tell("folder 1 " + longPath)
         open()
         says("statusTitle", "Up to date")
         app.width = 640
         app.height = 480
         nothingLeaves(work(), app.contentItem)
-        compare(find("folderPath").text, long)
+        compare(find("folderPath").text, longPath)
         verify(find("folderPath").truncated)
         tell("shows failed")
         click(find("primary"))
@@ -2875,6 +2941,9 @@ TestCase {
         // Whichever account a test before had open.
         keyClick(Qt.Key_1, Qt.ControlModifier)
         focused("account0")
+        // Once more, and for one there is not: neither leads anywhere, nor takes the focus later.
+        keyClick(Qt.Key_1, Qt.ControlModifier)
+        keyClick(Qt.Key_9, Qt.ControlModifier)
         // A state that only a newer daemon knows offers nothing to press.
         tell("state 1 unknown")
         tryVerify(() => find("primary") === null)
@@ -3282,7 +3351,7 @@ TestCase {
         compare(work().toast.text, "Address copied")
 
         TestSupport.runDaemon(false)
-        tryVerify(() => app.contentItem.children[0].item?.title === "Asya Drive stopped")
+        tryVerify(() => app.page?.title === "Asya Drive stopped")
         compare(TestSupport.runDaemon(true), "")
         tryVerify(() => work() !== null, 10000)
         const toast = work().toast
@@ -3415,7 +3484,8 @@ TestCase {
         // Shift+Tab leaves the list backwards.
         focused("account2")
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-        focused("primary")
+        focused("close")
+        find("primary").forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         focused("sidebarSettings")
         keyClick(Qt.Key_Return)
@@ -3659,8 +3729,10 @@ TestCase {
     function test_the_settings_of_the_app_with_the_keyboard_alone() {
         open("Personal")
         toTab(0)
-        compare(stops(), ["tab0", "login", "tray", "appearance", "quit", "account0", "sidebarAdd",
-                          "sidebarSettings"])
+        // The title bar's switch is there where the desktop has one to offer.
+        const offered = app.memory.desktopBarOffered ? ["desktopBar"] : []
+        compare(stops(), ["tab0", "login", "tray", "appearance", ...offered, "quit", "account0",
+                          "sidebarAdd", "sidebarSettings"])
         nothingIsCut()
         const login = find("login")
         compare(login.Accessible.role, Accessible.CheckBox)
@@ -4408,7 +4480,7 @@ TestCase {
         tell("list-fails")
         app = appComponent.createObject(testCase)
         app.requestActivate()
-        const page = () => app.contentItem.children[0].item
+        const page = () => app.page
         tryVerify(() => page()?.title === "Asya Drive can't load your accounts", 10000)
         const retry = item("tryAgain", app.contentItem)
         tryVerify(() => retry.activeFocus)
@@ -4435,7 +4507,7 @@ TestCase {
         click(find("primary"))
         dialogIs("Sign in to Work")
         TestSupport.runDaemon(false)
-        tryVerify(() => app.contentItem.children[0].item?.title === "Asya Drive stopped")
+        tryVerify(() => app.page?.title === "Asya Drive stopped")
         compare(TestSupport.runDaemon(true), "")
         tell("accounts Personal Work")
         tryVerify(() => work() !== null && (find("account1")?.selected ?? false), 10000)
@@ -4649,6 +4721,8 @@ TestCase {
         find("signInPrimary").forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Return)
         says("signInTitle", "Continue in your browser")
+        // The page has placed the focus: from here on it is ours.
+        focused("signInCancel")
         const asking = shows("googleAnswers")
         asking.forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Space)
@@ -4827,5 +4901,199 @@ TestCase {
         click(find("secondary"))
         dialogIs("Use your own client ID")
         nothingLeaves(work().dialog.contentItem, work().dialog.contentItem)
+    }
+
+    // ---- The title bar (DESIGN §4.6) --------------------------------------------------------
+
+    function test_the_window_draws_its_title_bar() {
+        open("Personal")
+        verify(app.ownBar)
+        verify(app.flags & Qt.FramelessWindowHint)
+        compare(app.pageTop, Theme.titleArea + Theme.lineWidth)
+        compare(find("windowTitle").text, "Asya Drive")
+        const right = name => {
+            const circle = findChild(find(name), "circle")
+            return app.width - circle.mapToItem(app.contentItem, circle.width, 0).x
+        }
+        // The circle of Close stands as far from the right as from the top.
+        const top = findChild(find("close"), "circle").mapToItem(app.contentItem, 0, 0).y
+        compare(right("close"), Theme.titleCircleInset + Theme.lineWidth)
+        compare(top, Theme.titleCircleInset + Theme.lineWidth)
+        verify(right("minimise") > right("maximise") && right("maximise") > right("close"))
+        // What is pressed there is Close, up to where the window is resized.
+        const at = find("close").mapToItem(app.contentItem, find("close").width - 1, 1)
+        compare(at.x, app.width - Theme.resizeBand - 1)
+        const usual = app.width
+        // A double click on the empty space, and Maximise. Qt Test sets the time stamps of two clicks
+        // 500 ms apart, more than a double click may take, so only the first of them is a real one: it
+        // gives the point with which the handler then reports the double click.
+        const taps = app.titleBar.taps
+        let point = null
+        const tapped = at => point = at
+        taps.tapped.connect(tapped)
+        const area = find("dragArea")
+        mouseClick(area, area.width / 2, area.height / 2)
+        taps.tapped.disconnect(tapped)
+        verify(point !== null, "a click on the empty space comes to the handler")
+        compare(app.visibility, Window.Windowed)
+        const seen = []
+        const noted = () => seen.push(app.visibility + " " + app.width + "x" + app.height)
+        app.visibilityChanged.connect(noted)
+        app.widthChanged.connect(noted)
+        for (const [how, enlarge] of [["double click", () => taps.doubleTapped(point, Qt.LeftButton)],
+                                      ["Maximise", () => click(find("maximise"))]]) {
+            seen.push(how)
+            enlarge()
+            // Qt says so at once; the size comes when the compositor has done it.
+            until(() => app.visibility === Window.Maximized && app.width > usual,
+                  () => "not maximised: " + seen.join(", "))
+            compare(find("maximise").text, "Restore")
+            compare(app.frameWidth, 0)
+            compare(app.corner, 0)
+            compare(Theme.windowBand, 0)
+            click(find("maximise"))
+            until(() => app.visibility === Window.Windowed && app.width === usual,
+                  () => "not restored: " + seen.join(", "))
+            compare(app.corner, Theme.radiusWindow)
+        }
+        app.visibilityChanged.disconnect(noted)
+        app.widthChanged.disconnect(noted)
+    }
+
+    function test_the_window_closes_while_a_dialog_is_open() {
+        open("Personal")
+        keyClick("?", Qt.ControlModifier)
+        tryVerify(() => work().dialog.opened)
+        verify(!find("menuButton").enabled)
+        verify(!find("sidebarToggle").enabled)
+        // The dialog and what dims the window begin under the title bar.
+        verify(work().dialog.y >= app.pageTop)
+        mouseClick(find("close"))
+        tryVerify(() => !app.visible)
+    }
+
+    function test_the_main_menu() {
+        open("Personal Work")
+        const menu = app.titleBar.menu
+        // With the mouse nothing is marked, and the button closes it again.
+        click(find("menuButton"))
+        tryVerify(() => menu.opened)
+        compare(menu.currentIndex, -1)
+        mouseClick(find("menuButton"))
+        tryVerify(() => !menu.visible)
+        // With the keyboard the first line has the focus, and what had it before gets it back.
+        const before = app.activeFocusItem
+        keyClick(Qt.Key_F10)
+        focused("menuCheck")
+        verify(findChild(app.activeFocusItem, "focusRing").visible)
+        keyClick(Qt.Key_Down)
+        focused("menuAdd")
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Up)
+        focused("menuAbout")
+        keyClick(Qt.Key_Home)
+        focused("menuCheck")
+        keyClick(Qt.Key_End)
+        focused("menuAbout")
+        keyClick("k")
+        focused("menuShortcuts")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !menu.visible)
+        compare(app.activeFocusItem, before)
+        keyClick(Qt.Key_F10)
+        focused("menuCheck")
+        keyClick(Qt.Key_F10)
+        tryVerify(() => !menu.visible)
+        // A press elsewhere closes it, too.
+        click(find("menuButton"))
+        tryVerify(() => menu.opened)
+        mouseClick(app.contentItem, app.width / 2, app.height - 40)
+        tryVerify(() => !menu.visible)
+
+        keyClick(Qt.Key_F10)
+        focused("menuCheck")
+        keyClick("a")
+        keyClick("a")
+        focused("menuAbout")
+        keyClick(Qt.Key_Return)
+        tryCompare(work().accounts, "screen", "settings")
+        compare(work().accounts.tab, 3)
+        tryVerify(() => !menu.visible)
+        // Nothing to check again there.
+        keyClick(Qt.Key_F10)
+        focused("menuAdd")
+        keyClick(Qt.Key_End)
+        keyClick(Qt.Key_Up)
+        focused("menuShortcuts")
+        keyClick(Qt.Key_Return)
+        tryVerify(() => work().dialog.opened)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !work().dialog.visible)
+    }
+
+    function test_the_first_run_has_a_menu_and_no_sidebar_to_hide() {
+        open("")
+        compare(find("sidebarToggle"), null)
+        keyClick(Qt.Key_F10)
+        focused("menuAdd")
+        keyClick(Qt.Key_Down)
+        focused("menuShortcuts")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !app.titleBar.menu.visible)
+    }
+
+    function test_the_sidebar_is_hidden_and_shown() {
+        open("Personal Work")
+        const sidebar = find("sidebar")
+        const pane = find("pane")
+        verify(sidebar.visible)
+        keyClick(Qt.Key_F9)
+        verify(!sidebar.visible)
+        compare(pane.width, app.width - 2 * app.frameWidth)
+        compare(find("sidebarToggle").text, "Show the sidebar")
+        // The focus was in it, and is on something the user can see.
+        tryVerify(() => app.activeFocusItem?.visible && !sidebar.activeFocus)
+        // Another account shows all the same.
+        keyClick("2", Qt.ControlModifier)
+        tryCompare(work().accounts, "current", 1)
+        tryVerify(() => app.activeFocusItem?.visible && !sidebar.activeFocus)
+        // The next window has it hidden as well.
+        app.destroy()
+        app = null
+        wait(0)
+        open()
+        verify(find("sidebar"), "only a window that closes writes what is remembered")
+        click(find("sidebarToggle"))
+        compare(find("sidebar"), null)
+        click(find("sidebarToggle"))
+        verify(find("sidebar"))
+    }
+
+    function test_the_desktops_title_bar() {
+        open("Personal")
+        const memory = app.memory
+        click(find("sidebarSettings"))
+        shows("appearance")
+        compare(find("titleBarRow") !== null, memory.desktopBarOffered)
+        if (!memory.desktopBarOffered) {
+            memory.useDesktopBar(true)
+            verify(app.ownBar, "a desktop that has none is not asked for it")
+            return
+        }
+        click(find("desktopBar"))
+        tryVerify(() => !app.ownBar)
+        verify(!(app.flags & Qt.FramelessWindowHint))
+        compare(app.frameWidth, 0)
+        compare(find("windowTitle"), null)
+        compare(find("close"), null)
+        // The two buttons stay, the menu's at the edge.
+        verify(find("sidebarToggle"))
+        const menu = find("menuButton")
+        compare(menu.mapToItem(app.contentItem, menu.width, 0).x, app.width - Theme.space2)
+        tryVerify(() => app.visible)
+        click(find("desktopBar"))
+        tryVerify(() => app.ownBar)
+        verify(app.flags & Qt.FramelessWindowHint)
+        tryVerify(() => find("close"))
     }
 }

@@ -28,7 +28,7 @@ use crate::{
         format::Clock,
         service::Service,
         tree::{TOP, Tree, Turned},
-        view::{Action, Button, ChooseView, Line, ListRow, Look, Once},
+        view::{Action, Button, ChooseView, Line, ListRow, Look, Once, tabs},
     },
     text::{details_from_outside, from_outside, isolated},
 };
@@ -62,6 +62,8 @@ pub(super) enum Goes {
     Account(String),
     /// To Settings.
     Settings,
+    /// To Settings › About.
+    About,
     /// To adding an account.
     AddAccount,
     /// To the page a notification asked for.
@@ -423,7 +425,8 @@ impl Machine {
             // The page that was asked for opens by itself now.
             Goes::Back | Goes::Requested => {}
             Goes::Account(id) => self.show_account(&id),
-            Goes::Settings => self.open_settings(),
+            Goes::Settings => self.open_settings(tabs::GENERAL),
+            Goes::About => self.open_settings(tabs::ABOUT),
             Goes::AddAccount => self.add_account(),
         }
     }

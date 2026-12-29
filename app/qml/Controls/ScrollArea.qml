@@ -122,7 +122,9 @@ Flickable {
     interactive: contentHeight > height
     clip: true
 
-    T.ScrollBar.vertical: ScrollBar {}
+    T.ScrollBar.vertical: ScrollBar {
+        edge: Theme.windowBand
+    }
 
     ColumnLayout {
         id: column

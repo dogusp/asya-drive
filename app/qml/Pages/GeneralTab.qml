@@ -8,6 +8,8 @@ ScrollArea {
 
     required property QtObject accounts
     readonly property var settings: accounts.settings
+    // The window's memory; null for none.
+    property QtObject memory: null
 
     objectName: "general"
     paddingTop: Theme.space5
@@ -64,6 +66,32 @@ ScrollArea {
                 current: tab.settings.appearance
                 placeholder: "Not known"
                 onChosen: index => tab.accounts.chooseAppearance(index)
+            }
+        }
+
+        Divider {
+            visible: titleBarRow.visible
+        }
+
+        // The window's own setting; the desktop may have no title bar to offer (GNOME on Wayland).
+        SettingRow {
+            id: titleBarRow
+
+            objectName: "titleBarRow"
+            accounts: tab.accounts
+            visible: tab.memory?.desktopBarOffered ?? false
+            label: "Use the desktop's title bar"
+            description: "Its frame and buttons in place of Asya Drive's own."
+            onWordsClicked: titleBar.flip()
+
+            Switch {
+                id: titleBar
+
+                objectName: "desktopBar"
+                name: titleBarRow.label
+                description: titleBarRow.spoken
+                on: tab.memory?.desktopBar ?? false
+                onTurned: on => tab.memory.useDesktopBar(on)
             }
         }
     }

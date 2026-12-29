@@ -645,6 +645,8 @@ FocusScope {
         anchors.bottom: parent.bottom
         height: bar.height + (noteRow.visible ? noteRow.height + Theme.space3 : 0)
         color: Theme.surface
+        bottomLeftRadius: Theme.windowCorner
+        bottomRightRadius: Theme.windowCorner
 
         Rectangle {
             width: parent.width

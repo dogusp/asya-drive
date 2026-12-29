@@ -100,6 +100,41 @@ const wl_registry_listener registry_listener = {
     registry_global_remove,
 };
 
+void decoration_global(void* data, wl_registry*, std::uint32_t, const char* interface,
+                       std::uint32_t)
+{
+    if (std::strcmp(interface, "zxdg_decoration_manager_v1") == 0)
+        *static_cast<bool*>(data) = true;
+}
+
+const wl_registry_listener decoration_listener = {
+    decoration_global,
+    registry_global_remove,
+};
+
+// Whether the compositor has zxdg_decoration_manager_v1, asked on an event queue of its own.
+bool wayland_draws_title_bars()
+{
+    auto* wayland = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+    wl_display* display = wayland != nullptr ? wayland->display() : nullptr;
+    wl_event_queue* queue = display != nullptr ? wl_display_create_queue(display) : nullptr;
+    if (queue == nullptr)
+        return false;
+    bool draws = false;
+    if (auto* wrapper = static_cast<wl_display*>(wl_proxy_create_wrapper(display))) {
+        wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(wrapper), queue);
+        if (wl_registry* registry = wl_display_get_registry(wrapper)) {
+            wl_registry_add_listener(registry, &decoration_listener, &draws);
+            if (wl_display_roundtrip_queue(display, queue) < 0)
+                draws = false;
+            wl_registry_destroy(registry);
+        }
+        wl_proxy_wrapper_destroy(wrapper);
+    }
+    wl_event_queue_destroy(queue);
+    return draws;
+}
+
 // Activates `window` with `token` through xdg-activation-v1, bound for this one activation on
 // an event queue of its own and released before returning. False when this is not Wayland, the
 // compositor has no xdg-activation, or the window has no surface yet.
@@ -414,6 +449,32 @@ bool window_screen_available_size(std::int32_t& width, std::int32_t& height)
 {
     QWindow* window = attached();
     return window != nullptr && size_of(window->screen(), width, height);
+}
+
+bool desktop_draws_title_bars()
+{
+    return is_x11() || (is_wayland() && wayland_draws_title_bars());
+}
+
+bool composited()
+{
+    if (!is_x11())
+        return true;
+    auto* x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    xcb_connection_t* connection = x11 != nullptr ? x11->connection() : nullptr;
+    if (connection == nullptr)
+        return false;
+    const auto screen =
+        reinterpret_cast<quintptr>(native()->nativeResourceForIntegration("x11screen"));
+    const QByteArray name = "_NET_WM_CM_S" + QByteArray::number(static_cast<qulonglong>(screen));
+    const xcb_atom_t selection = intern(connection, name.constData());
+    if (selection == XCB_ATOM_NONE)
+        return false;
+    xcb_get_selection_owner_reply_t* reply = xcb_get_selection_owner_reply(
+        connection, xcb_get_selection_owner(connection, selection), nullptr);
+    const bool owned = reply != nullptr && reply->owner != XCB_WINDOW_NONE;
+    std::free(reply);
+    return owned;
 }
 
 } // namespace asya_drive

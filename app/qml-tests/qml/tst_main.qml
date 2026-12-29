@@ -47,6 +47,8 @@ TestCase {
             property var reports: []
             property int screenChanges: 0
             property int shownCalls: 0
+            // The desktop draws the title bar.
+            property bool desktopBar: false
 
             function report(width, height, visibility) {
                 reports = reports.concat([[width, height, visibility]])
@@ -101,7 +103,7 @@ TestCase {
         const window = createTemporaryObject(mainComponent, testCase, { status: fake })
         compare(window.title, "Asya Drive")
         compare(window.width, 820)
-        compare(window.height, 600)
+        compare(window.height, 640)
         compare(window.minimumWidth, 640)
         compare(window.minimumHeight, 480)
     }
@@ -181,11 +183,11 @@ TestCase {
     function test_each_state_shows_its_page() {
         const fake = createTemporaryObject(fakeComponent, testCase)
         const window = shown(createTemporaryObject(mainComponent, testCase, { status: fake }))
-        tryVerify(() => window.contentItem.children[0].item?.Accessible.name === "Connecting to Asya Drive…")
+        tryVerify(() => window.page?.Accessible.name === "Connecting to Asya Drive…")
 
         // Running without its accounts yet: still connecting (tst_accounts.qml has the rest).
         fake.phase = DaemonStatus.Running
-        compare(window.contentItem.children[0].item?.Accessible.name, "Connecting to Asya Drive…")
+        compare(window.page?.Accessible.name, "Connecting to Asya Drive…")
 
         fake.problem = "It didn't answer in time."
         fake.phase = DaemonStatus.Stopped
@@ -212,7 +214,7 @@ TestCase {
 
         fake.problem = "It didn't answer in time."
         fake.phase = DaemonStatus.NotAnswering
-        tryVerify(() => window.contentItem.children[0].item?.Accessible.name === "Asya Drive isn't answering")
+        tryVerify(() => window.page?.Accessible.name === "Asya Drive isn't answering")
         const retry = pageText(window, "tryAgain")
         compare(retry.text, "Try again")
         tryVerify(() => retry.activeFocus)
@@ -230,23 +232,23 @@ TestCase {
         fake.problem = "It wasn't started by your session's systemd as asya-drived.service."
         fake.body = isnt
         fake.phase = DaemonStatus.NotOurService
-        tryVerify(() => window.contentItem.children[0].item?.Accessible.name
+        tryVerify(() => window.page?.Accessible.name
                   === "Asya Drive can't trust its background service")
-        compare(window.contentItem.children[0].item.body, isnt)
-        compare(window.contentItem.children[0].item.Accessible.description, isnt + " "
+        compare(window.page.body, isnt)
+        compare(window.page.Accessible.description, isnt + " "
                 + "It wasn't started by your session's systemd as asya-drived.service.")
         const couldNot = "Asya Drive couldn't make sure the program answering in its place is the "
                          + "Asya Drive service installed on this system, so this window sends it "
                          + "nothing: no sign-in, no settings."
         fake.body = couldNot
         fake.problem = "The check didn't finish in time: systemd or the message bus didn't answer."
-        compare(window.contentItem.children[0].item.body, couldNot)
+        compare(window.page.body, couldNot)
         fake.body = isnt
         fake.problem = "It wasn't started by your session's systemd as asya-drived.service."
         const check = pageText(window, "tryAgain")
         compare(check.text, "Try again")
         tryVerify(() => check.activeFocus)
-        verify(window.contentItem.children[0].item.announcement.endsWith(
+        verify(window.page.announcement.endsWith(
                    "It wasn't started by your session's systemd as asya-drived.service."))
         keyClick(Qt.Key_Space)
         compare(fake.startRequests, 4)
@@ -269,7 +271,10 @@ TestCase {
     function test_tab_shows_the_focus_ring_on_a_page_with_one_control(data) {
         const fake = createTemporaryObject(fakeComponent, testCase,
                                            { phase: DaemonStatus.Stopped })
-        const window = shown(createTemporaryObject(mainComponent, testCase, { status: fake }))
+        // With its own title bar the window has more controls.
+        const memory = createTemporaryObject(fakeMemoryComponent, testCase, { desktopBar: true })
+        const window = shown(createTemporaryObject(mainComponent, testCase,
+                                                   { status: fake, memory: memory }))
         tryVerify(() => pageText(window, "startAgain") !== null)
         const button = pageText(window, "startAgain")
         const ring = findChild(button, "focusRing")
@@ -289,6 +294,24 @@ TestCase {
 
         keyClick(Qt.Key_Space)
         compare(fake.startRequests, 1)
+    }
+
+    // From the page's one control Tab goes round through the window buttons.
+    function test_tab_reaches_the_window_buttons() {
+        const fake = createTemporaryObject(fakeComponent, testCase,
+                                           { phase: DaemonStatus.Stopped })
+        const window = shown(createTemporaryObject(mainComponent, testCase, { status: fake }))
+        tryVerify(() => pageText(window, "startAgain")?.activeFocus)
+        for (const name of ["minimise", "maximise", "close", "startAgain"]) {
+            keyClick(Qt.Key_Tab)
+            const button = pageText(window, name)
+            verify(button.activeFocus, name)
+            verify(findChild(button, "focusRing").visible, name)
+        }
+        // There is nothing a menu could do while Asya Drive does not run.
+        verify(!pageText(window, "menuButton").visible)
+        keyClick(Qt.Key_F10)
+        verify(!window.titleBar.menu.visible)
     }
 
     // Ctrl+Tab and Alt+Tab are not focus keys (Qt's own rule): the page's focus stays as it
@@ -324,7 +347,7 @@ TestCase {
               problem: "cannot start the window's background thread: Resource temporarily unavailable" })
         const window = shown(createTemporaryObject(mainComponent, testCase, { status: fake }))
         tryVerify(() => pageText(window, "tryAgain") !== null)
-        const page = window.contentItem.children[0].item
+        const page = window.page
         const button = pageText(window, "tryAgain")
         announcements.target = page
         announcements.clear()

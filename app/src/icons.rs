@@ -1,6 +1,7 @@
 //! The window's icons: Lucide's (ISC licence, `resources/icons/LICENSE`), bundled as their
 //! original SVG files and turned here into one SVG path string each, which the `Icon` control
-//! strokes with a `Theme` colour (DESIGN §2: 2 px stroke, tinted from `Theme`).
+//! strokes with a `Theme` colour (DESIGN §2: 2 px stroke, tinted from `Theme`). The four signs of the
+//! window buttons are our own, on the same grid.
 //!
 //! Lucide icons are outlines on a 24×24 grid made of a few element kinds; each becomes path
 //! commands with the same geometry, so the whole icon is one stroked path. An element this
@@ -57,13 +58,20 @@ pub const ICONS: &[(&str, &str)] = &[
         "hard-drive",
         include_str!("../resources/icons/hard-drive.svg"),
     ),
+    ("info", include_str!("../resources/icons/info.svg")),
+    ("keyboard", include_str!("../resources/icons/keyboard.svg")),
     (
         "key-round",
         include_str!("../resources/icons/key-round.svg"),
     ),
     ("log-in", include_str!("../resources/icons/log-in.svg")),
+    ("menu", include_str!("../resources/icons/menu.svg")),
     ("minus", include_str!("../resources/icons/minus.svg")),
     ("notebook", include_str!("../resources/icons/notebook.svg")),
+    (
+        "panel-left",
+        include_str!("../resources/icons/panel-left.svg"),
+    ),
     ("pause", include_str!("../resources/icons/pause.svg")),
     ("plus", include_str!("../resources/icons/plus.svg")),
     (
@@ -82,6 +90,22 @@ pub const ICONS: &[(&str, &str)] = &[
     ),
     ("unplug", include_str!("../resources/icons/unplug.svg")),
     ("users", include_str!("../resources/icons/users.svg")),
+    (
+        "window-close",
+        include_str!("../resources/icons/window-close.svg"),
+    ),
+    (
+        "window-maximise",
+        include_str!("../resources/icons/window-maximise.svg"),
+    ),
+    (
+        "window-minimise",
+        include_str!("../resources/icons/window-minimise.svg"),
+    ),
+    (
+        "window-restore",
+        include_str!("../resources/icons/window-restore.svg"),
+    ),
 ];
 
 /// Why an SVG file could not be turned into path data.

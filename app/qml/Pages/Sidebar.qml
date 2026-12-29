@@ -11,6 +11,8 @@ FocusScope {
     Accessible.role: Accessible.Pane
     Accessible.name: "Sidebar"
 
+    readonly property alias count: list.count
+
     // The keyboard is on an account. (A name of the form `onAccounts` would be a signal handler to QML.)
     readonly property bool atAccounts: list.activeFocus
 
@@ -47,6 +49,7 @@ FocusScope {
     Rectangle {
         anchors.fill: parent
         color: Theme.ground
+        bottomLeftRadius: Theme.windowCorner
 
         Rectangle {
             anchors.right: parent.right

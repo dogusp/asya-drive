@@ -11,6 +11,13 @@ FocusScope {
     required property QtObject accounts
     // The window was activated a moment ago: dialogs take no key yet.
     property bool keysHeld: false
+    // The user hid the sidebar.
+    property bool sidebarHidden: false
+    // The window's memory, for Settings; null for none.
+    property QtObject memory: null
+
+    // The focus would go to the sidebar, which is hidden.
+    signal sidebarMissed(int reason)
 
     readonly property bool dialogOpen: accounts.dialog.kind !== ""
     readonly property alias pane: pane
@@ -89,7 +96,12 @@ FocusScope {
             enabled: !workspace.dialogOpen && workspace.accounts.sidebar
             sequence: "Ctrl+" + (index + 1)
             onActivated: {
-                workspace.landing = true
+                // Only for a page that comes: the wish would else wait for whichever page is next. One
+                // for a page that is on its way stays.
+                if (index >= sidebar.count)
+                    return
+                if (index !== workspace.accounts.current || workspace.accounts.screen !== "account")
+                    workspace.landing = true
                 workspace.accounts.showAccount(index)
             }
         }
@@ -113,6 +125,8 @@ FocusScope {
     property bool landing: false
 
     onPlaceChanged: Qt.callLater(workspace.arrive)
+    // A question comes before the page, which may not come at all.
+    onDialogOpenChanged: if (dialogOpen) landing = false
     Component.onCompleted: Qt.callLater(workspace.arrive)
 
     // The pages of adding an account.
@@ -123,6 +137,7 @@ FocusScope {
     function arrive() {
         if (place === placeBefore || place === "loading")
             return
+        waits = null
         const from = placeBefore
         placeBefore = place
         // The Folder step belongs to the flow; opened from an account's page it is no flow.
@@ -133,14 +148,21 @@ FocusScope {
         if (dialogOpen)
             return
         if (inFlow(from) && place === beforeFlow
-                && accounts.sidebar) {
+                && sidebar.visible) {
             // The setup was cancelled: back to where it was started.
             sidebar.focusAdd(Qt.OtherFocusReason)
-        } else if (from === "" && accounts.screen === "account") {
+        } else if (from === "" && accounts.screen === "account" && sidebar.visible) {
             sidebar.focusAccount(Qt.OtherFocusReason)
         } else if (asked || !(accounts.screen === "account" && sidebar.atAccounts)) {
             workspace.land(Qt.OtherFocusReason)
         }
+    }
+
+    function focusSidebar(reason) {
+        if (accounts.sidebar && sidebarHidden)
+            sidebarMissed(reason)
+        else
+            sidebar.focusAccount(reason)
     }
 
     // How much of the page's bottom the toast covers.
@@ -153,21 +175,21 @@ FocusScope {
             reason = cameBy
         if (pane.item?.land(reason))
             return
-        sidebar.focusAccount(reason)
+        focusSidebar(reason)
         if (accounts.screen === "account" && !accounts.account.ready)
-            waitsAt = focusItem
+            waits = place
     }
 
-    // The account is still being read, and with it which buttons its page has. The focus waits on this
-    // row, and goes on to them unless the user went elsewhere.
-    property Item waitsAt: null
+    // The account of this place is still being read, and with it which buttons its page has. The focus
+    // waits in the sidebar (or on its button), and goes on to them unless the user went elsewhere.
+    property var waits: null
     readonly property bool accountReady: accounts.account.ready
     onAccountReadyChanged: if (accountReady) Qt.callLater(workspace.landWaiting)
 
     function landWaiting() {
-        const waited = waitsAt
-        waitsAt = null
-        if (waited !== null && focusItem === waited && !dialogOpen && accounts.screen === "account")
+        const waited = waits
+        waits = null
+        if (waited === place && !dialogOpen && (sidebar.visible ? sidebar.atAccounts : !pane.activeFocus))
             pane.item?.land(Qt.OtherFocusReason)
     }
 
@@ -250,7 +272,7 @@ FocusScope {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        visible: workspace.accounts.sidebar
+        visible: workspace.accounts.sidebar && !workspace.sidebarHidden
         accounts: workspace.accounts
     }
 
@@ -449,7 +471,8 @@ FocusScope {
         SettingsPage {
             accounts: workspace.accounts
             covered: workspace.covered
-            onLeftForward: sidebar.focusAccount(Qt.TabFocusReason)
+            memory: workspace.memory
+            onLeftForward: workspace.focusSidebar(Qt.TabFocusReason)
         }
     }
 }

@@ -20,8 +20,8 @@ designed on the same day by the same rules.
 3. **Undo instead of "Are you sure?".** Actions that can be undone show Undo in a toast and wait
    before they touch anything (§4.5). A confirmation dialog is used only where undo is impossible
    (signing out, starting a folder again from scratch, leaving unsaved folder choices).
-4. **At home on GNOME and KDE Plasma without copying either.** Our own controls, the desktop's own
-   window frame, folder chooser, notifications and password store.
+4. **At home on GNOME and KDE Plasma without copying either.** Our own controls, the desktop's own folder
+   chooser, notifications and password store.
 5. **The window and notifications are enough.** The tray icon is a shortcut; stock GNOME has none.
 6. **Plain words.** No "sync root", "delta", "token", "tenant" or "OAuth" in the interface.
    "Sync" is the verb; "folder", "this computer", "OneDrive", "trash", "recycle bin" are the nouns.
@@ -39,12 +39,9 @@ Each with its date and one line of reasoning. Headlines are mirrored in `CLAUDE.
 - **Inter, bundled**, with the type scale of §3.2: text measures the same on every distribution.
 - **Radius 8 for controls, 10 for cards; controls 38 px high; spacing on a 4 px grid**: calm,
   roomy desktop proportions between GNOME's and Plasma's.
-- **The window frame is drawn by the desktop** (KWin's server-side decorations on Plasma, Qt's
-  Wayland decoration plugin on GNOME, the window manager on X11). On GNOME Qt picks its Adwaita
-  decoration plugin by itself (checked with M0 on GNOME Shell 51): it follows dark mode and shows
-  only a close button, as GNOME does; Fedora installs it with GNOME and Debian 13's `qt6-wayland`
-  ships it, so the packages need not depend on it: the frame matches every other
-  window on that desktop, and we draw no title bar of our own.
+- **The window draws its own title bar, as Asya Mail does** (the owner, 2026-12-29; until then the desktop
+  drew the frame): the same product on every desktop, with a place for the main menu. Who wants the
+  desktop's frame can have it, where the desktop draws one (§4.6).
 - **Accounts in a 236 px left sidebar with a status dot each; the main pane shows the selected
   account** (§4.2, §5): status header (icon, title, one-line detail, Pause, Open folder), cards for
   folder and storage, recent activity. Several accounts read at a glance, like a mail client's
@@ -52,7 +49,7 @@ Each with its date and one line of reasoning. Headlines are mirrored in `CLAUDE.
 - **The safety stop** (§6): "nothing was deleted" first, two choices (bring them back, or move them
   to the provider's recycle bin), the file list, Esc changes nothing.
 - **The tray is only a shortcut** (§11.2); the window and notifications suffice.
-- **Default window about 820×600, resizable**: a status window, not a workspace.
+- **Default window about 820×640, resizable**: a status window, not a workspace.
 - **No file browser in the app**: browsing files is the file manager's job; the remote folder tree
   exists only for selective sync.
 - **English only** (the owner's decision): no translations and no language setting; every string
@@ -671,8 +668,9 @@ while another one waits), `typeAhead` 1 s (letters typed in a tree within it bel
 
 ### 4.1 Frame and size
 
-- The frame and title ("Asya Drive") are the desktop's. The window title does not change per page.
-- Default 820×600; minimum 640×480; remembers size and maximised state (kept by the window's Rust
+- The window draws its title bar and frame (§4.6). The window title, "Asya Drive", does not change per
+  page.
+- Default 820×640 (600 until 2026-12-29, when the title bar came into the window); minimum 640×480; remembers size and maximised state (kept by the window's Rust
   side under `$XDG_STATE_HOME/asya-drive/`, never in the daemon's database).
 - **What is remembered, and how** (2026-12-15). The window's Rust side keeps
   `$XDG_STATE_HOME/asya-drive/window.toml` (in the Flatpak, the sandbox's own state folder): `width`
@@ -915,7 +913,7 @@ announced. Focus is always visible (`focusRing`), including on list rows.
 | Preferences | separate dialog, applies at once | separate window, often Apply/OK | page in the window, applies at once |
 | Preferences shortcut | Ctrl+, | Ctrl+Shift+, | both |
 | Menus | primary menu in the header bar | menu bar | none needed |
-| Window frame | client-side header bar | server-side title bar | the desktop's own |
+| Window frame | client-side header bar | server-side title bar | our own title bar (§4.6) |
 | Tray | none | system tray | a shortcut only (§11.2) |
 | Sizes | decimal (GB = 10⁹) | binary (GiB) | the provider's, 1024-based labelled GB (§14) |
 
@@ -1070,6 +1068,38 @@ These rules apply to every "What the daemon provides" table below. Names there a
   (2026-12-22: and stops waiting for one of its background work as soon as the user signs in, signs
   out or unlocks, so theirs never waits behind it);
   a second request while one is showing waits for it.
+
+### 4.6 The title bar
+
+Decided by the owner on 2026-12-29: title bar, window buttons and the menu beside them as in Asya Mail. The
+look and the behaviour are the same; the code is our own.
+
+- **From left to right**, 44 high on `ground` over a 1 px `line`: the sidebar's button ("Hide the
+  sidebar" / "Show the sidebar", `F9`; only while there are accounts), "Asya Drive" in `small` `muted`,
+  empty space, the main menu's button (`F10`), and Minimise, Maximise or Restore, and Close.
+- **The window buttons** are circles of 24 with a sign of 12, 3 apart, 10 from the top and 10 from the
+  right: `text` at 9 % opacity, 16 % under the pointer, 20 % pressed. No red Close: calm. The whole corner
+  can be pressed, not only the circles. A click leaves the keyboard focus where it was.
+- **Empty space** drags the window; a double click maximises or restores it.
+- **The main menu** has what belongs to the whole program: Check again (`F5`, on an account's page), Add
+  account (`Ctrl+N`), Settings (`Ctrl+,`), Keyboard shortcuts (`Ctrl+?`) and About Asya Drive. Before the first
+  account Settings and About are off. Quit is not in it: it stops syncing, and Settings says so beside the
+  button.
+- **While a dialog is open** the title bar stays free of its shade: the window can be moved, minimised and
+  closed. Its two buttons wait for the dialog. The dialog has its place under the title bar.
+- **The frame**: 1 px `lineStrong`, corners of 8. Maximised and full-screen windows have neither. On X11
+  without a compositor see-through corners would show black, so they are square there; whether there is one
+  is asked again when the window becomes active or changes its state, not in between.
+- **Resizing** uses a band of 6 px inside the window's edges and 16 px along both edges at each corner.
+  It lies inside because Qt cannot tell a Wayland compositor that a margin outside does not belong to the
+  window; snapping and tiling would be off by it. The scroll bars of the pages keep clear of it.
+- **Use the desktop's title bar** (Settings › General, off): the desktop draws frame and buttons, and ours
+  becomes a tool bar with the two buttons. Offered on X11 and where a Wayland compositor has
+  `zxdg_decoration_manager_v1` (Plasma); GNOME has none, and the row is not there. It is the window's own
+  setting, kept in `window.toml` as `desktop-title-bar`, as is `sidebar-hidden`.
+- **The keyboard**: `Tab` goes from the page through the title bar to the sidebar. With the sidebar hidden,
+  its button takes the focus the sidebar would have had.
+- No shadow and no window menu on a right click: Qt has no public way to either on Wayland.
 
 ## 5. The account page
 
@@ -3024,6 +3054,7 @@ the control's own fill; minimum target `pointerTarget`; text is plain text.
 | 12.17 | **Spinner** | `spinnerSmall` or `spinnerLarge`, a 2 px `accent` arc | one turn per `spinnerTurn`; reduced motion: a still ring, the text beside it does the talking |
 | 12.18 | **TabBar** | text tabs, `body` 600, active tab `text` with a `tabUnderline` `accent` underline, inactive `muted` | Left/Right move, Ctrl+PageUp/PageDown from anywhere on the page |
 | 12.19 | **TextPreview** (2026-12-29) | `subtle` fill, `radiusControl`, padding `space3`, `small` text that wraps; at most `detailsLines` lines tall, then it scrolls | one tab stop, on the line read last, which has the `selected` fill; Up/Down, Page Up/Down, Home and End move on; at the first and the last line the dialog scrolls on; each line is a list item, an empty one is read as "Empty line" |
+| 12.20 | **Menu** | at least 276 wide, `surface`, 1 px `lineStrong`, `radiusCard`, `shadow`; rows of 32 with an icon, the words and the keys at the right | Up, Down, Tab, Home, End and first letters move, Enter chooses, Esc or a press outside closes; opened from the keyboard the first row has the ring; the focus goes back to where it was |
 
 ## 13. Motion
 

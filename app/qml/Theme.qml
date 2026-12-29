@@ -21,6 +21,10 @@ QtObject {
     }
 
     property int choice: Theme.FollowSystem
+    // The radius of the window's corners inside its frame, and how far the band it is resized by
+    // reaches in (DESIGN §4.6); 0 for both with the desktop's frame. `Main.qml` alone writes them.
+    property int windowCorner: 0
+    property int windowBand: 0
     property bool highContrast: Appearance.highContrast
     property bool reducedMotion: Appearance.reducedMotion
     property real textScale: Appearance.textScale
@@ -69,6 +73,10 @@ QtObject {
     readonly property color dangerLine: dark ? "#6E3A34" : "#EDB7B1"
     readonly property color hoverOverlay: Qt.rgba(text.r, text.g, text.b, 0.06)
     readonly property color pressedOverlay: Qt.rgba(text.r, text.g, text.b, 0.12)
+    // The circle of a window button.
+    readonly property color titleButton: Qt.rgba(text.r, text.g, text.b, 0.09)
+    readonly property color titleButtonHover: Qt.rgba(text.r, text.g, text.b, 0.16)
+    readonly property color titleButtonPressed: Qt.rgba(text.r, text.g, text.b, 0.20)
     readonly property color scrim: Qt.rgba(0, 0, 0, dark ? 0.5 : 0.32)
     readonly property color shadow: Qt.rgba(0, 0, 0, dark ? 0.5 : 0.28)
     // The neutral avatar (DESIGN §4.2).
@@ -271,9 +279,22 @@ QtObject {
 
     // The window (DESIGN §4.1).
     readonly property int windowWidth: 820
-    readonly property int windowHeight: 600
+    readonly property int windowHeight: 640
     readonly property int windowMinWidth: 640
     readonly property int windowMinHeight: 480
+    // The title bar the window draws itself (DESIGN §4.6).
+    readonly property int titleArea: 44
+    readonly property int titleCircle: 24
+    readonly property int titleCircleGap: 3
+    readonly property int titleCircleInset: 10
+    readonly property int titleSign: 12
+    readonly property real titleSignStroke: 1.4
+    readonly property int radiusWindow: 8
+    readonly property int resizeBand: 6
+    readonly property int resizeCorner: 16
+    readonly property int menuWidth: 276
+    readonly property int menuPadding: 6
+    readonly property int menuRowHeight: 32
     // Narrower than this, cards stack and a page header's buttons move under its text.
     readonly property int wideLayout: 760
 

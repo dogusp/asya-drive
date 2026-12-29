@@ -56,7 +56,7 @@ pub struct Size {
 /// and `Theme.windowHeight`).
 pub const DEFAULT_SIZE: Size = Size {
     width: 820,
-    height: 600,
+    height: 640,
 };
 
 /// The smallest size of the window (DESIGN §2; `Theme.windowMinWidth`,
@@ -78,6 +78,10 @@ pub struct WindowState {
     /// Light or dark, as the daemon said last: the window opens that way instead of changing its
     /// colours once the daemon has answered.
     pub appearance: Choice,
+    /// Whether the desktop draws the title bar instead of the window (DESIGN §4.6).
+    pub desktop_bar: bool,
+    /// Whether the sidebar is hidden.
+    pub sidebar_hidden: bool,
 }
 
 impl Default for WindowState {
@@ -87,6 +91,8 @@ impl Default for WindowState {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            desktop_bar: false,
+            sidebar_hidden: false,
         }
     }
 }
@@ -148,15 +154,18 @@ pub fn parse(bytes: &[u8]) -> WindowState {
             .filter(|value| (minimum..=SIDE_LIMIT).contains(value))
             .unwrap_or(default)
     };
+    let flag = |key: &str| {
+        document
+            .get(key)
+            .and_then(toml_edit::Item::as_bool)
+            .unwrap_or(false)
+    };
     WindowState {
         size: Size {
             width: side("width", MINIMUM_SIZE.width, defaults.size.width),
             height: side("height", MINIMUM_SIZE.height, defaults.size.height),
         },
-        maximized: document
-            .get("maximized")
-            .and_then(toml_edit::Item::as_bool)
-            .unwrap_or(defaults.maximized),
+        maximized: flag("maximized"),
         account: document
             .get("account")
             .and_then(toml_edit::Item::as_str)
@@ -167,6 +176,8 @@ pub fn parse(bytes: &[u8]) -> WindowState {
             .and_then(toml_edit::Item::as_str)
             .and_then(Choice::from_name)
             .unwrap_or(defaults.appearance),
+        desktop_bar: flag("desktop-title-bar"),
+        sidebar_hidden: flag("sidebar-hidden"),
     }
 }
 
@@ -188,6 +199,12 @@ pub fn render(state: &WindowState) -> String {
         text.push_str("appearance = \"");
         text.push_str(state.appearance.name());
         text.push_str("\"\n");
+    }
+    if state.desktop_bar {
+        text.push_str("desktop-title-bar = true\n");
+    }
+    if state.sidebar_hidden {
+        text.push_str("sidebar-hidden = true\n");
     }
     text
 }
@@ -617,6 +634,28 @@ pub fn remembered_appearance() -> Choice {
         .map_or(Choice::FollowSystem, |tracker| tracker.state.appearance)
 }
 
+/// The user wants the desktop's title bar, or the window's own.
+pub fn use_desktop_bar(desktop: bool) {
+    if let Some(tracker) = CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        tracker.state.desktop_bar = desktop;
+    }
+}
+
+/// The user hid the sidebar, or shows it again.
+pub fn hide_sidebar(hidden: bool) {
+    if let Some(tracker) = CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        tracker.state.sidebar_hidden = hidden;
+    }
+}
+
 /// When the window has closed: writes what [`begin`] and [`report`] followed, if a window was
 /// restored, to the state [`home`]. A failure is logged; nothing else happens.
 pub fn save_current() {
@@ -668,6 +707,24 @@ mod tests {
     }
 
     #[test]
+    fn the_title_bar_and_the_sidebar_are_kept() {
+        for (desktop_bar, sidebar_hidden) in [(true, false), (false, true), (true, true)] {
+            let state = WindowState {
+                desktop_bar,
+                sidebar_hidden,
+                ..WindowState::default()
+            };
+            assert_eq!(parse(render(&state).as_bytes()), state);
+        }
+        let usual = render(&WindowState::default());
+        assert!(!usual.contains("title-bar") && !usual.contains("sidebar"));
+        assert_eq!(
+            parse(b"desktop-title-bar = 1\nsidebar-hidden = \"yes\"\n"),
+            WindowState::default()
+        );
+    }
+
+    #[test]
     fn every_key_is_checked_on_its_own() {
         assert_eq!(
             parse(b"width = 1000\nheight = 700\nmaximized = true\naccount = \"0123abcd\"\n"),
@@ -676,6 +733,7 @@ mod tests {
                 maximized: true,
                 account: Some("0123abcd".to_owned()),
                 appearance: Choice::FollowSystem,
+                ..WindowState::default()
             }
         );
         // Out of range, of the wrong type, missing: that key's default only.
@@ -686,6 +744,7 @@ mod tests {
                 maximized: false,
                 account: None,
                 appearance: Choice::FollowSystem,
+                ..WindowState::default()
             }
         );
         assert_eq!(parse(b"width = 32769\nheight = 479").size, DEFAULT_SIZE);
@@ -751,6 +810,7 @@ mod tests {
             maximized: true,
             account: Some("0123456789abcdef0123456789abcdef".to_owned()),
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         assert_eq!(parse(render(&state).as_bytes()), state);
         let without = WindowState::default();
@@ -820,6 +880,7 @@ mod tests {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         });
         tracker.report(900, 650, Visibility::FullScreen);
         tracker.report(1280, 800, Visibility::FullScreen);
@@ -843,6 +904,7 @@ mod tests {
             maximized: true,
             account: Some("abc".to_owned()),
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         for reports in [
             &[(1000, 700), (1280, 770)][..],
@@ -887,6 +949,7 @@ mod tests {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         save(&state_home, &state).unwrap();
         assert_eq!(load(&state_home), state);
@@ -917,7 +980,7 @@ mod tests {
         std::fs::write(folder.join(FILE), "width = 900\n").unwrap();
         std::fs::set_permissions(folder.join(FILE), std::fs::Permissions::from_mode(0o644))
             .unwrap();
-        assert_eq!(load(home.path()).size, size(900, 600));
+        assert_eq!(load(home.path()).size, size(900, 640));
         save(home.path(), &WindowState::default()).unwrap();
         assert_eq!(mode(&folder), 0o700);
         assert_eq!(mode(&folder.join(FILE)), 0o600);
@@ -949,7 +1012,7 @@ mod tests {
         let cut = text.rfind('\n').unwrap() + 1;
         text.truncate(cut);
         std::fs::write(folder.join(FILE), &text).unwrap();
-        assert_eq!(load(home.path()).size, size(900, 600));
+        assert_eq!(load(home.path()).size, size(900, 640));
     }
 
     #[test]
@@ -1093,6 +1156,7 @@ mod tests {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         let opened = fit(remembered.size, Some(size(1280, 770)));
         let mut tracker = Tracker::opened(remembered.clone(), opened);
@@ -1132,6 +1196,7 @@ mod tests {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         let mut tracker = Tracker::opened(remembered.clone(), size(1280, 800));
         tracker.report(1280, 800, Visibility::Windowed);
@@ -1169,6 +1234,7 @@ mod tests {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         let mut tracker = Tracker::opened(normal.clone(), size(900, 640));
         tracker.report(900, 640, Visibility::Windowed);
@@ -1185,6 +1251,7 @@ mod tests {
             maximized: true,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         let mut tracker = Tracker::opened(maximised.clone(), size(900, 640));
         tracker.report(900, 640, Visibility::Windowed);
@@ -1204,6 +1271,7 @@ mod tests {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         let mut tracker = Tracker::opened(large.clone(), size(1280, 800));
         tracker.report(1280, 800, Visibility::Windowed);
@@ -1235,6 +1303,7 @@ mod tests {
                 maximized: true,
                 account: None,
                 appearance: Choice::FollowSystem,
+                ..WindowState::default()
             }
         );
     }
@@ -1248,6 +1317,7 @@ mod tests {
             maximized: false,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         let mut tracker = Tracker::opened(large.clone(), size(1280, 800));
         tracker.shown();
@@ -1269,6 +1339,7 @@ mod tests {
             maximized: true,
             account: None,
             appearance: Choice::FollowSystem,
+            ..WindowState::default()
         };
         let mut tracker = Tracker::opened(remembered.clone(), size(1280, 770));
         assert_eq!(tracker.refit(Some(size(1920, 1150))), None);
@@ -1307,7 +1378,7 @@ mod tests {
             assert_eq!(load(home.path()), WindowState::default(), "{mode:o}");
         }
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(load(home.path()).size, size(900, 600));
+        assert_eq!(load(home.path()).size, size(900, 640));
         // Writing makes it private again, and then it is read.
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
         save(home.path(), &WindowState::default()).unwrap();
@@ -1335,7 +1406,7 @@ mod tests {
             maximized in any::<bool>(),
             account in proptest::option::of("[A-Za-z0-9_-]{1,64}"),
         ) {
-            let state = WindowState { size: Size { width, height }, maximized, account, appearance: Choice::FollowSystem };
+            let state = WindowState { size: Size { width, height }, maximized, account, appearance: Choice::FollowSystem, ..WindowState::default() };
             prop_assert_eq!(parse(render(&state).as_bytes()), state);
         }
 
@@ -1354,7 +1425,7 @@ mod tests {
             shown_at in 0_usize..40,
             reports in proptest::collection::vec((0_i32..6000, 0_i32..6000, 0_i32..7), 0..40),
         ) {
-            let remembered = WindowState { size: Size { width, height }, maximized: false, account: None, appearance: Choice::FollowSystem };
+            let remembered = WindowState { size: Size { width, height }, maximized: false, account: None, appearance: Choice::FollowSystem, ..WindowState::default() };
             let opened = fit(remembered.size, Some(Size { width: area.0, height: area.1 }));
             let mut tracker = Tracker::opened(remembered.clone(), opened);
             let mut given = vec![remembered.size];

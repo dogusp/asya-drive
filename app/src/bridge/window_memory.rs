@@ -18,6 +18,16 @@ pub(crate) mod qobject {
         #[qproperty(i32, width, READ, NOTIFY)]
         #[qproperty(i32, height, READ, NOTIFY)]
         #[qproperty(bool, maximized, READ, CONSTANT)]
+        #[qproperty(bool, desktop_bar, cxx_name = "desktopBar", READ, NOTIFY)]
+        #[qproperty(
+            bool,
+            desktop_bar_offered,
+            cxx_name = "desktopBarOffered",
+            READ,
+            CONSTANT
+        )]
+        #[qproperty(bool, sidebar_hidden, cxx_name = "sidebarHidden", READ, NOTIFY)]
+        #[qproperty(bool, composited, READ, NOTIFY)]
         type WindowMemory = super::WindowMemoryRust;
 
         /// The window's size (logical pixels) or visibility (`Window.visibility`) changed.
@@ -35,16 +45,43 @@ pub(crate) mod qobject {
         /// (before it, the window system's, as it maps the window).
         #[qinvokable]
         fn shown(self: &WindowMemory);
+
+        /// Settings: the desktop is to draw the title bar, or the window.
+        #[qinvokable]
+        #[cxx_name = "useDesktopBar"]
+        fn use_desktop_bar(self: Pin<&mut WindowMemory>, desktop: bool);
+
+        /// The sidebar is to be hidden, or shown again.
+        #[qinvokable]
+        #[cxx_name = "hideSidebar"]
+        fn hide_sidebar(self: Pin<&mut WindowMemory>, hidden: bool);
+
+        /// Asks again whether what is see-through shows what lies behind the window: on X11 a
+        /// compositor can start or end at any time.
+        #[qinvokable]
+        #[cxx_name = "lookForCompositor"]
+        fn look_for_compositor(self: Pin<&mut WindowMemory>);
     }
 
     impl cxx_qt::Initialize for WindowMemory {}
 }
 
 /// The Rust side of `WindowMemory`: what the window opens with.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a property of its own; they are no states of one thing"
+)]
 pub struct WindowMemoryRust {
     width: i32,
     height: i32,
     maximized: bool,
+    /// The desktop draws the title bar: the user wants it, and the desktop can.
+    desktop_bar: bool,
+    /// The desktop can draw it.
+    desktop_bar_offered: bool,
+    sidebar_hidden: bool,
+    /// See-through parts of the window show what is behind it.
+    composited: bool,
 }
 
 impl Default for WindowMemoryRust {
@@ -59,6 +96,10 @@ impl From<&WindowState> for WindowMemoryRust {
             width: side(state.size.width),
             height: side(state.size.height),
             maximized: state.maximized,
+            desktop_bar: state.desktop_bar,
+            desktop_bar_offered: false,
+            sidebar_hidden: state.sidebar_hidden,
+            composited: true,
         }
     }
 }
@@ -95,10 +136,15 @@ impl cxx_qt::Initialize for qobject::WindowMemory {
             maximized = remembered.maximized,
             "the window opens with its remembered size"
         );
+        let offered = super::window_system::desktop_draws_title_bars();
         *self.as_mut().rust_mut() = WindowMemoryRust {
             width: side(opened.width),
             height: side(opened.height),
             maximized: remembered.maximized,
+            desktop_bar: remembered.desktop_bar && offered,
+            desktop_bar_offered: offered,
+            sidebar_hidden: remembered.sidebar_hidden,
+            composited: super::window_system::composited(),
         };
         window_state::begin(remembered, opened);
     }
@@ -126,6 +172,34 @@ impl qobject::WindowMemory {
     fn shown(&self) {
         tracing::debug!("the window's first frame is shown");
         window_state::shown();
+    }
+
+    fn use_desktop_bar(mut self: Pin<&mut Self>, desktop: bool) {
+        if self.desktop_bar == desktop || !self.desktop_bar_offered {
+            return;
+        }
+        window_state::use_desktop_bar(desktop);
+        self.as_mut().rust_mut().desktop_bar = desktop;
+        self.as_mut().desktop_bar_changed();
+    }
+
+    fn hide_sidebar(mut self: Pin<&mut Self>, hidden: bool) {
+        if self.sidebar_hidden == hidden {
+            return;
+        }
+        window_state::hide_sidebar(hidden);
+        self.as_mut().rust_mut().sidebar_hidden = hidden;
+        self.as_mut().sidebar_hidden_changed();
+    }
+
+    fn look_for_compositor(mut self: Pin<&mut Self>) {
+        let composited = super::window_system::composited();
+        if self.composited == composited {
+            return;
+        }
+        tracing::debug!(composited, "a compositor started or ended");
+        self.as_mut().rust_mut().composited = composited;
+        self.as_mut().composited_changed();
     }
 
     fn screen_changed(mut self: Pin<&mut Self>) {

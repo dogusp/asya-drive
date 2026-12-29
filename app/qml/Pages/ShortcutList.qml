@@ -10,6 +10,8 @@ ColumnLayout {
         { name: "General", shortcuts: [
             ["Settings", "Ctrl+,"],
             ["Keyboard shortcuts", "Ctrl+?"],
+            ["Main menu", "F10"],
+            ["Show or hide the sidebar", "F9"],
             ["Move between the sidebar and the page", "F6"],
             ["Back", "Esc"],
             ["Undo, while a message offers it", "Ctrl+Z"],

@@ -1893,7 +1893,8 @@ impl Machine {
         }
         match action {
             Action::AddAccount => self.add_account(),
-            Action::OpenSettings => self.open_settings(),
+            Action::OpenSettings => self.open_settings(tabs::GENERAL),
+            Action::OpenAbout => self.open_settings(tabs::ABOUT),
             Action::Back => self.back(),
             Action::CheckNow => self.check_current(),
             Action::Unlock => {
@@ -2113,17 +2114,26 @@ impl Machine {
         self.attempt = self.first_attempt();
     }
 
-    fn open_settings(&mut self) {
+    /// Settings, at its first tab or at About. Settings that is open stays at its tab, unless About is
+    /// asked for.
+    fn open_settings(&mut self, tab: usize) {
         // Not on the first run: there is nothing to set (DESIGN §15.6).
-        if self.dialog.is_some() || self.accounts.is_empty() || self.page == Page::Settings {
+        if self.dialog.is_some() || self.accounts.is_empty() {
             return;
         }
-        if self.keeps(Goes::Settings) {
+        let about = tab == tabs::ABOUT;
+        if self.page == Page::Settings {
+            if about {
+                self.tab = tab;
+            }
+            return;
+        }
+        if self.keeps(if about { Goes::About } else { Goes::Settings }) {
             return;
         }
         self.leave_flow();
         self.page = Page::Settings;
-        self.tab = tabs::GENERAL;
+        self.tab = tab;
     }
 
     fn show_account(&mut self, id: &str) {

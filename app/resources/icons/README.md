@@ -35,10 +35,14 @@ contrast.
 | `folder.svg` | a folder: added, to be checked, shown in the file manager | `f0d92b94b797a8ab7d4c4ae33c3236c47f64068351b4e14bdb5014ee42898a39` |
 | `folder-x.svg` | a sync folder that can't be used | `aa28f65bee85fbe8fb44cd46b8674c8b14b637bce9f518d647f2936c7c2faceb` |
 | `hard-drive.svg` | the disk of the sync folder | `324363c40f54e4ca843de0ad1d023b063b70a26a83bb2e0a9e9f4aad9af37378` |
+| `info.svg` | About Asya Drive in the main menu | `bc977a64eb96f3e9c1041ffd09a3fceb70e3e65c02b571f76064062ed31f3cb9` |
+| `keyboard.svg` | the keyboard shortcuts in the main menu | `f509925ca81964ed06251ad4702e989bb81a566ffc74d15c2226b4f07ded67be` |
 | `key-round.svg` | the password store and its keyrings | `f8cdea843754ed360e36b04bf6aa2c2b3610935dd39ffc685a36c4d0a05be248` |
 | `log-in.svg` | signed out, signing in | `80c1d2a429824e86166775e3f81e84bd9e5630ed5da85d209eb87d91ccd3e936` |
+| `menu.svg` | the main menu | `af6491988ac1ba30dc5414f485bc48713e957e1edb0fbef4a0dd8691c3c21598` |
 | `minus.svg` | the dash of a box that is partly checked | `a0c743ab6dbf545d8a6e19ef3874f48ede686ce68d25e231bd81f540d97b1f19` |
 | `notebook.svg` | a OneNote notebook among the folders | `03c9f3fa8ead15c1f64c7dd4269d4c0376d1e88f7c534acbbb716f2995942821` |
+| `panel-left.svg` | showing and hiding the sidebar | `029f67b9e3eeb7ddf7c7c499b174c50388725e8ea50d4ea59ed7dbaf8d61cb82` |
 | `pause.svg` | syncing is paused | `f122ec4ea7f5693a0b1baafa9c708b53980dc87b4aacb297c6e6f71c1a4c115c` |
 | `plus.svg` | Add account | `7f6af73bf1ff6c4bca3f18351c8d1bdec6749c0c2530c4de5da85d520c21df17` |
 | `refresh-cw.svg` | syncing, a file that was updated | `2e10dd403c85a24f163d59fc6151aa21147fe9402e1305dfc8979208caee8944` |
@@ -49,6 +53,10 @@ contrast.
 | `unplug.svg` | no session bus | `469819bc5dbdb54f9c1ccc06415f45c73b995b567016f07fb560af1eeeb0cf2e` |
 | `users.svg` | a shared folder among the folders | `eeed488a1ec95ba730dd69996536fb65061d6ea273afb2429ae47e65eebf401c` |
 | `LICENSE` | | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` |
+
+`window-minimise.svg`, `window-maximise.svg`, `window-restore.svg` and `window-close.svg` are not
+Lucide's. They are the signs of the window buttons, drawn for Asya Drive on the same grid and under its
+own licence, because Lucide's fill their grid too differently to stand beside each other this small.
 
 A new icon is added by copying its SVG from the same release, adding it to `ICONS` in
 `app/src/icons.rs` and to this table.

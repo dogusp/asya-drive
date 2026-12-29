@@ -8,6 +8,10 @@ T.AbstractButton {
     id: control
 
     required property string iconName
+    // The keys that do the same, for the tooltip and screen readers; empty for none.
+    property string shortcut
+    // It looks pressed: what it opened is open.
+    property bool lit: false
 
     implicitWidth: Theme.pointerTarget
     implicitHeight: Theme.pointerTarget
@@ -27,7 +31,7 @@ T.AbstractButton {
 
     background: Rectangle {
         radius: Theme.radiusControl
-        color: control.down ? Theme.pressedOverlay
+        color: control.down || control.lit ? Theme.pressedOverlay
             : (control.hovered ? Theme.hoverOverlay : Theme.none)
 
         FocusRing {
@@ -37,10 +41,11 @@ T.AbstractButton {
     }
 
     ToolTip {
-        text: control.text
+        text: control.shortcut !== "" ? control.text + " (" + control.shortcut + ")" : control.text
         visible: control.hovered || control.visualFocus
     }
 
     Accessible.role: Accessible.Button
     Accessible.name: text
+    Accessible.description: shortcut
 }

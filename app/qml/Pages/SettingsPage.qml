@@ -9,6 +9,8 @@ FocusScope {
     required property QtObject accounts
     // How much of the page's bottom a toast covers.
     property real covered: 0
+    // The window's memory, for the title bar's switch; null for none.
+    property QtObject memory: null
 
     // Tab went past the last control of the page.
     signal leftForward()
@@ -95,6 +97,7 @@ FocusScope {
         GeneralTab {
             accounts: page.accounts
             covered: page.covered
+            memory: page.memory
         }
     }
 

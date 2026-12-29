@@ -28,6 +28,8 @@ FocusScope {
     // Rows on screen have just moved: for a moment a click may be meant for another one. In a list that
     // never rests it is not so for good.
     readonly property bool guarded: moving.running && most.running
+    // The rows have not come to rest since the last of those moves.
+    readonly property bool unsettled: moving.running
     // How long the list has to rest, and how long clicks wait for that at most.
     property int resting: Theme.keyGuard
     property int longest: Theme.guardMost
@@ -139,6 +141,7 @@ FocusScope {
         begins = false
         view.positionViewAtIndex(row, ListView.Contain)
         page.reveal(view.itemAtIndex(row))
+        following = true
     }
 
     // Scrolls until `item`, a row or something in one, is in view and clear of a toast. Of what is taller
@@ -180,16 +183,37 @@ FocusScope {
     // What was clicked stays under the pointer, and a row itself is shown as the keyboard comes to it.
     function showFocused() {
         if (page.parent && focusedItem && focusedItem !== view.currentItem?.stop
+                && focusedItem.focusReason !== Qt.MouseFocusReason) {
+            reveal(focusedItem)
+            following = true
+        }
+    }
+
+    // What has the keyboard was in view when the page last scrolled: then it stays there while rows grow,
+    // by a line that appears over a button for one, or as those above it get their real heights. One the
+    // user has scrolled away from does not.
+    property bool following: false
+
+    function focusShows() {
+        if (!focusedItem)
+            return false
+        const top = focusedItem.mapToItem(view, 0, 0).y
+        return top >= -1 && top + focusedItem.height <= view.height - page.covered + 1
+    }
+
+    function follow() {
+        // What was put off until now may come after the page was taken away.
+        if (page.Window.window && following && focusedItem
                 && focusedItem.focusReason !== Qt.MouseFocusReason)
             reveal(focusedItem)
     }
 
     // A toast came over the button with the keyboard. One the user has scrolled away from stays there.
     function uncover() {
-        if (!page.parent || page.covered === 0 || !focusedItem)
+        if (!page.Window.window || page.covered === 0 || !focusedItem)
             return
         const bottom = focusedItem.mapToItem(view, 0, focusedItem.height).y
-        if (bottom > view.height - page.covered && bottom <= view.height)
+        if (following || (bottom > view.height - page.covered && bottom <= view.height))
             showFocused()
     }
 
@@ -266,7 +290,7 @@ FocusScope {
     // `action` is empty for a row's first button, which can be taken back.
     function unlessMoved(action, act) {
         const decides = decisive.includes(action)
-        if ((Window.activeFocusItem?.keyed ?? false) || !(decides ? moving.running : page.guarded))
+        if ((Window.activeFocusItem?.keyed ?? false) || !(decides ? page.unsettled : page.guarded))
             act()
         else if (decides)
             page.accounts.act("listMoved")
@@ -373,10 +397,15 @@ FocusScope {
         keyNavigationEnabled: false
         // The page scrolls to a row when the keyboard goes there, not when rows come and go.
         highlightFollowsCurrentItem: false
-        onContentYChanged: reporting.start()
+        onContentYChanged: {
+            page.following = page.focusShows()
+            reporting.start()
+        }
         onHeightChanged: reporting.start()
         onMovementStarted: page.begins = false
+        onContentHeightChanged: Qt.callLater(page.follow)
         T.ScrollBar.vertical: ScrollBar {
+            edge: Theme.windowBand
             onPressedChanged: if (pressed) page.begins = false
         }
 

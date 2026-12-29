@@ -1,4 +1,4 @@
-// The window: the desktop's own frame, one page at a time, picked by what the Rust side knows
+// The window: its title bar and frame (DESIGN §4.6), one page at a time, picked by what the Rust side knows
 // about the daemon (DESIGN §4, §4.5) and, while it runs, about the accounts (§15).
 import QtQuick
 import io.github.dogusp.AsyaDrive
@@ -14,9 +14,9 @@ Window {
 
     // The size and state the window opens with, with the shape of WindowMemory: `width`,
     // `height`, `maximized`, `report(width, height, visibility)`, which hears every change, and
-    // `screenChanged()`, after which `width` and `height` may change, and `shown()`, once, after
-    // the first frame. App.qml gives the real one
-    // (DESIGN §4.1: remembered, fitted to the screen); without one the window opens at its
+    // `screenChanged()`, after which `width` and `height` may change, `shown()`, once, after the
+    // first frame, and the title bar's and the sidebar's part (see WindowMemory). App.qml gives the
+    // real one (DESIGN §4.1: remembered, fitted to the screen); without one the window opens at its
     // default size and nothing is remembered.
     property QtObject memory: null
 
@@ -29,7 +29,27 @@ Window {
     height: memory?.height ?? Theme.windowHeight
     minimumWidth: Theme.windowMinWidth
     minimumHeight: Theme.windowMinHeight
-    color: Theme.surface
+
+    // ---- The frame (DESIGN §4.6) --------------------------------------------------------------
+
+    // The window draws its title bar and frame itself, unless the user wants the desktop's.
+    readonly property bool ownBar: !(memory?.desktopBar ?? false)
+    // A maximised or full-screen window touches the screen's edges and has no frame.
+    readonly property bool floating: ownBar && visibility !== Window.Maximized
+                                     && visibility !== Window.FullScreen
+    readonly property int frameWidth: floating ? Theme.lineWidth : 0
+    // Without a compositor see-through corners would show black.
+    readonly property int corner: floating && (memory?.composited ?? true) ? Theme.radiusWindow : 0
+    // Where the pages begin.
+    readonly property int pageTop: frameWidth + Theme.titleArea
+    // The page that shows, and the accounts' one while it does.
+    readonly property alias page: page.item
+    readonly property Item workspace: page.sourceComponent === workspaceComponent ? page.item : null
+    readonly property alias titleBar: titleBar
+
+    flags: ownBar ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
+    // See-through from the start, which a window cannot become later: the frame fills it.
+    color: Theme.none
     visibility: (memory?.maximized ?? false) ? Window.Maximized : Window.Windowed
 
     function reportSize() {
@@ -38,7 +58,10 @@ Window {
 
     onWidthChanged: reportSize()
     onHeightChanged: reportSize()
-    onVisibilityChanged: reportSize()
+    onVisibilityChanged: {
+        reportSize()
+        window.memory?.lookForCompositor?.()
+    }
     onScreenChanged: window.memory?.screenChanged()
 
     // Once, after the first frame: sizes from then on are the user's (DESIGN §4.1). The
@@ -56,6 +79,7 @@ Window {
 
     // The daemon keeps notifications about what the user looks at to itself (DESIGN §4.5).
     onActiveChanged: {
+        window.memory?.lookForCompositor?.()
         window.accounts?.setFocused(window.active)
         if (window.active)
             activation.restart()
@@ -88,6 +112,19 @@ Window {
         restoreMode: Binding.RestoreNone
     }
 
+    Binding {
+        target: Theme
+        property: "windowCorner"
+        value: Math.max(0, window.corner - window.frameWidth)
+        restoreMode: Binding.RestoreNone
+    }
+    Binding {
+        target: Theme
+        property: "windowBand"
+        value: window.floating ? Theme.resizeBand - window.frameWidth : 0
+        restoreMode: Binding.RestoreNone
+    }
+
     // Asya Drive quits, from here, the tray or the command line: the window goes with it (§4.5).
     Connections {
         target: window.accounts
@@ -108,10 +145,41 @@ Window {
         onActivated: window.close()
     }
 
+    Rectangle {
+        objectName: "frame"
+        anchors.fill: parent
+        color: Theme.surface
+        radius: window.corner
+        border.width: window.frameWidth
+        border.color: Theme.lineStrong
+
+        // Under the title bar, which draws no ground itself.
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: window.frameWidth
+            height: Theme.titleArea
+            color: Theme.ground
+            topLeftRadius: Theme.windowCorner
+            topRightRadius: Theme.windowCorner
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Theme.lineWidth
+                color: Theme.line
+            }
+        }
+    }
+
     Loader {
         id: page
 
         anchors.fill: parent
+        anchors.margins: window.frameWidth
+        anchors.topMargin: window.pageTop
         focus: true
         sourceComponent: {
             switch (window.status?.phase) {
@@ -120,7 +188,7 @@ Window {
                 switch (window.accounts?.screen ?? "loading") {
                 case "loading": return connecting
                 case "unavailable": return unavailable
-                default: return workspace
+                default: return workspaceComponent
                 }
             case DaemonStatus.Stopped:
             case DaemonStatus.Starting: return stopped
@@ -164,6 +232,32 @@ Window {
         }
     }
 
+    // Above everything, dialogs and what dims the window behind them included (Qt lays those at
+    // 1,000,001): the window can always be moved, resized and closed.
+    TitleBar {
+        id: titleBar
+
+        objectName: "titleBar"
+        z: 2000000
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: window.frameWidth
+        hostWindow: window
+        own: window.ownBar
+        band: Theme.windowBand
+        workspace: window.workspace
+        sidebarHidden: window.memory?.sidebarHidden ?? false
+        onSidebarToggled: window.memory?.hideSidebar(!sidebarHidden)
+    }
+
+    ResizeBand {
+        z: titleBar.z + 1
+        anchors.fill: parent
+        visible: window.floating
+        hostWindow: window
+    }
+
     Component {
         id: connecting
 
@@ -182,12 +276,15 @@ Window {
     }
 
     Component {
-        id: workspace
+        id: workspaceComponent
 
         Workspace {
             focus: true
             accounts: window.accounts
             keysHeld: activation.running
+            memory: window.memory
+            sidebarHidden: titleBar.sidebarHidden
+            onSidebarMissed: reason => titleBar.land(reason)
         }
     }
 

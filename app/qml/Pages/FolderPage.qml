@@ -269,6 +269,8 @@ FocusScope {
         height: (stacked ? forward.height + Theme.space2 + cancel.height
                          : Math.max(forward.height, cancel.height)) + 2 * Theme.space4
         color: Theme.surface
+        bottomLeftRadius: Theme.windowCorner
+        bottomRightRadius: Theme.windowCorner
 
         Rectangle {
             width: parent.width

@@ -521,7 +521,7 @@ def owner_in_a_container(session: Session) -> None:
 def size_memory(session: Session) -> None:
     window, managed = started(session)
     opened = session.size(managed)
-    check("the window opens at the default size", opened == (820, 600), f"{opened}")
+    check("the window opens at the default size", opened == (820, 640), f"{opened}")
     # As when the user drags the frame's edge: the window manager resizes the window.
     flags = (1 << 10) | (1 << 11) | (2 << 12)
     session.client_message(managed, "_NET_MOVERESIZE_WINDOW", [flags, 0, 0, 900, 640])
