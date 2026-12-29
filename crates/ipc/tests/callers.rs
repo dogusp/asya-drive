@@ -17,9 +17,9 @@ use asya_drive_ipc::{
     testing::{FakeAccount, FakeBackend, FakeState, FakeSyncing, FakeTree},
     types::{
         AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, DriveAdoption, FolderCheck, FolderRefusal, RemoteFolderPage,
-        RemoteSubfolder, SafetyStop, SignInStep, SignOutResult, SignOutStep, StopAnswer,
-        StopChoice, StopReason, StopSide, StorageLevel,
+        AccountSummary, DriveAdoption, FolderCheck, FolderRefusal, PASTED_ADDRESS_MAX,
+        PastedAddress, RemoteFolderPage, RemoteSubfolder, SafetyStop, SignInStep, SignOutResult,
+        SignOutStep, StopAnswer, StopChoice, StopReason, StopSide, StorageLevel,
     },
 };
 use asya_drive_test_bus::TestBus;
@@ -37,10 +37,10 @@ fn account() -> FakeAccount {
             provider: "onedrive".to_owned(),
             kind: AccountKind::Personal,
             email: "ada@example.com".to_owned(),
-            state: AccountState::SetupNotFinished,
-            setup_finished: false,
+            state: AccountState::UpToDate,
+            setup_finished: true,
         },
-        status: AccountStatus::new(AccountState::SetupNotFinished, "ada@example.com".to_owned()),
+        status: AccountStatus::new(AccountState::UpToDate, "ada@example.com".to_owned()),
         storage: AccountStorage {
             used: Some(1),
             total: Some(10),
@@ -48,6 +48,8 @@ fn account() -> FakeAccount {
             updated_at: Some(1_700_000_000),
             checking: false,
             last_error: None,
+            used_in_drive: None,
+            used_in_trash: None,
         },
         details: AccountDetails {
             client_id: "ad35f57e-0000-0000-0000-000000000000".to_owned(),
@@ -69,6 +71,7 @@ fn stop() -> SafetyStop {
         limit_files: 50,
         retention_days: None,
         choices: vec![StopChoice::KeepHere, StopChoice::ApplyDeletions],
+        answered: false,
     }
 }
 
@@ -97,6 +100,7 @@ async fn daemon() -> (TestBus, zbus::Connection, Arc<FakeBackend>) {
                 files: 1,
                 excluded_folders: 0,
                 drive_token: FakeSyncing::TOKEN.to_owned(),
+                drive: None,
             }),
             stops: vec![(stop(), Vec::new())],
             ..FakeSyncing::default()
@@ -130,9 +134,12 @@ type Called = (&'static str, bool, String);
 /// Calls every method.
 async fn call_every_method(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     let mut called = call_account_methods(proxy).await;
+    called.extend(call_client_methods(proxy).await);
     called.extend(call_folder_methods(proxy).await);
+    called.extend(call_selection_methods(proxy).await);
     called.extend(call_setup_methods(proxy).await);
     called.extend(call_syncing_methods(proxy).await);
+    called.extend(call_conflict_methods(proxy).await);
     called
 }
 
@@ -187,6 +194,15 @@ async fn call_account_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
             outcome(proxy.sign_in_address(ACCOUNT).await),
         ),
         (
+            "SubmitSignInAddress",
+            true,
+            outcome(
+                proxy
+                    .submit_sign_in_address(ACCOUNT, "http://127.0.0.1:1/")
+                    .await,
+            ),
+        ),
+        (
             "ReauthenticateAccount",
             true,
             outcome(proxy.reauthenticate_account(ACCOUNT).await),
@@ -215,6 +231,63 @@ async fn call_account_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
             "ReportView",
             true,
             outcome(proxy.report_view(ACCOUNT, "account", true).await),
+        ),
+    ]
+}
+
+/// A descriptor that holds `text`, as a client passes a secret.
+fn descriptor(text: &str) -> std::os::fd::OwnedFd {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(text.as_bytes()).unwrap();
+    reader.into()
+}
+
+/// The user's own clients at Google, and the sign-ins with a device code.
+async fn call_client_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
+    let file = descriptor("{}");
+    let secret = descriptor("GOCSPX-made-up");
+    let draft = FakeState::DRAFT;
+    vec![
+        (
+            "ReadClientFile",
+            true,
+            outcome(proxy.read_client_file(zbus::Fd::from(&file)).await),
+        ),
+        (
+            "CheckClient",
+            true,
+            outcome(proxy.check_client("1-a", zbus::Fd::from(&secret)).await),
+        ),
+        (
+            "UseClientOf",
+            true,
+            outcome(proxy.use_client_of(ACCOUNT).await),
+        ),
+        (
+            "BeginSignInWithClient",
+            true,
+            outcome(proxy.begin_sign_in_with_client("google", draft).await),
+        ),
+        (
+            "SetClient",
+            true,
+            outcome(proxy.set_client(ACCOUNT, draft).await),
+        ),
+        (
+            "GooglePage",
+            true,
+            outcome(proxy.google_page("", draft, "enable_api").await),
+        ),
+        ("DropClient", true, outcome(proxy.drop_client(draft).await)),
+        (
+            "BeginDeviceSignIn",
+            true,
+            outcome(proxy.begin_device_sign_in("onedrive", "").await),
+        ),
+        (
+            "ReauthenticateWithDeviceCode",
+            true,
+            outcome(proxy.reauthenticate_with_device_code(ACCOUNT, "").await),
         ),
     ]
 }
@@ -261,6 +334,88 @@ async fn call_folder_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     ]
 }
 
+/// Choosing folders after the setup, and a change that waits.
+async fn call_selection_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
+    let change = FakeTree::CHANGE;
+    vec![
+        (
+            "ListRemoteOthers",
+            true,
+            outcome(proxy.list_remote_others(ACCOUNT, "", "", "", 1).await),
+        ),
+        (
+            "PreviewSelection",
+            true,
+            outcome(proxy.preview_selection(ACCOUNT, &["A!2"], &[], "").await),
+        ),
+        (
+            "ApplySelection",
+            true,
+            outcome(proxy.apply_selection(ACCOUNT, &["A!2"], &[], 8).await),
+        ),
+        (
+            "PendingSelection",
+            true,
+            outcome(proxy.pending_selection(ACCOUNT).await),
+        ),
+        (
+            "HoldPendingChange",
+            true,
+            outcome(proxy.hold_pending_change(change).await),
+        ),
+        (
+            "ReleasePendingChange",
+            true,
+            outcome(proxy.release_pending_change(change).await),
+        ),
+        (
+            "CommitPendingChange",
+            true,
+            outcome(proxy.commit_pending_change(change).await),
+        ),
+        (
+            "ApplySelection",
+            true,
+            outcome(proxy.apply_selection(ACCOUNT, &[], &["A!2"], 8).await),
+        ),
+        (
+            "CancelPendingChange",
+            true,
+            outcome(proxy.cancel_pending_change(change).await),
+        ),
+    ]
+}
+
+/// Files that changed in two places.
+async fn call_conflict_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
+    vec![
+        (
+            "Conflicts",
+            true,
+            outcome(proxy.conflicts(ACCOUNT, 0, 1).await),
+        ),
+        (
+            "KeepConflictVersion",
+            true,
+            outcome(
+                proxy
+                    .keep_conflict_version(ACCOUNT, 1, "0a", "remote", 0)
+                    .await,
+            ),
+        ),
+        (
+            "ReviewConflict",
+            true,
+            outcome(proxy.review_conflict(ACCOUNT, 1, 0).await),
+        ),
+        (
+            "ReviewConflicts",
+            true,
+            outcome(proxy.review_conflicts(ACCOUNT, &[1], 0).await),
+        ),
+    ]
+}
+
 /// Setting the sync folder up.
 async fn call_setup_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     vec![
@@ -297,7 +452,7 @@ async fn call_setup_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
         (
             "ContinueWithFolder",
             true,
-            outcome(proxy.continue_with_folder(ACCOUNT).await),
+            outcome(proxy.continue_with_folder(ACCOUNT, 12, false).await),
         ),
         (
             "PrepareAdoptDrive",
@@ -313,12 +468,26 @@ async fn call_setup_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
                     .await,
             ),
         ),
+        (
+            "AdoptDriveInFolder",
+            true,
+            outcome(
+                proxy
+                    .adopt_drive_in_folder(ACCOUNT, FakeSyncing::TOKEN)
+                    .await,
+            ),
+        ),
     ]
 }
 
 /// What syncs, and what does not.
 async fn call_syncing_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     vec![
+        (
+            "SyncBothWays",
+            true,
+            outcome(proxy.sync_both_ways(ACCOUNT).await),
+        ),
         (
             "SyncRootStatus",
             false,
@@ -358,6 +527,31 @@ async fn call_syncing_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
             true,
             outcome(proxy.dismiss_sync_issues(ACCOUNT, "in_use").await),
         ),
+        (
+            "DismissTrashNotices",
+            true,
+            outcome(proxy.dismiss_trash_notices(ACCOUNT, 1).await),
+        ),
+        (
+            "DismissNotices",
+            true,
+            outcome(proxy.dismiss_notices(ACCOUNT, "overtaken", 1).await),
+        ),
+        (
+            "AnswerDeletedLinks",
+            true,
+            outcome(
+                proxy
+                    .answer_deleted_links(ACCOUNT, &["1AbC"], "trash")
+                    .await,
+            ),
+        ),
+        (
+            "RestoreDocuments",
+            true,
+            outcome(proxy.restore_documents(ACCOUNT, &["1AbC"]).await),
+        ),
+        ("WebPage", true, outcome(proxy.web_page(ACCOUNT, "").await)),
         (
             "SafetyStops",
             false,
@@ -436,7 +630,7 @@ async fn call_from_another_program(bus: &TestBus, test: &str, mode: &str) -> Vec
         .filter_map(|line| line.split_once(" = "))
         .map(|(method, outcome)| (method.to_owned(), outcome.to_owned()))
         .collect();
-    assert_eq!(outcomes.len(), 25, "{stdout}");
+    assert_eq!(outcomes.len(), 78, "{stdout}");
     outcomes
 }
 
@@ -486,6 +680,7 @@ async fn our_own_program_may_make_every_call() {
         details: Some("Asya Drive error: sign_in_again\n".to_owned()),
         organisation: Some("Example".to_owned()),
         admin_consent_address: None,
+        project: None,
     };
     let problem = proxy.account_problem(ACCOUNT).await.unwrap();
     assert_eq!(problem, fake.state().problem);
@@ -519,13 +714,19 @@ async fn our_own_program_may_make_every_call() {
         [("onedrive".to_owned(), "OneDrive".to_owned())]
     );
 
-    let mut syncing = call_setup_methods(&proxy).await;
+    let mut syncing = call_client_methods(&proxy).await;
+    syncing.extend(call_selection_methods(&proxy).await);
+    syncing.extend(call_setup_methods(&proxy).await);
     syncing.extend(call_syncing_methods(&proxy).await);
+    syncing.extend(call_conflict_methods(&proxy).await);
     for (method, _, outcome) in &syncing {
         assert_eq!(outcome, "ok", "{method}");
     }
 
     let state = fake.state();
+    // The secret came through its descriptor, and no message or record of a call has it.
+    assert_eq!(state.received, ["{}", "GOCSPX-made-up"]);
+    assert!(!state.calls.iter().any(|call| call.contains("GOCSPX")));
     assert_eq!(state.calls.len(), 25 + syncing.len(), "{:?}", state.calls);
     // The name was trimmed before the core saw it, and every own call names its caller.
     assert!(
@@ -551,6 +752,10 @@ async fn a_caller_that_left_during_its_call_is_forgotten() {
         ("BeginSignIn", vec!["onedrive", ""]),
         ("ReauthenticateAccount", vec![ACCOUNT]),
         ("SetClientId", vec![ACCOUNT, ""]),
+        ("BeginDeviceSignIn", vec!["onedrive", ""]),
+        ("ReauthenticateWithDeviceCode", vec![ACCOUNT, ""]),
+        ("BeginSignInWithClient", vec!["google", FakeState::DRAFT]),
+        ("SetClient", vec![ACCOUNT, FakeState::DRAFT]),
         ("ReportView", vec![ACCOUNT, "account"]),
     ] {
         let release = Arc::new(tokio::sync::Notify::new());
@@ -651,12 +856,22 @@ async fn a_caller_whose_process_cannot_be_read_may_not_call_at_all() {
 }
 
 /// The methods only our own window and CLI may call.
-const OWN_ONLY: [&str; 30] = [
+const OWN_ONLY: &[&str] = &[
     "AccountProblem",
     "BeginSignIn",
+    "BeginDeviceSignIn",
     "CancelSignIn",
     "SignInAddress",
+    "SubmitSignInAddress",
+    "ReadClientFile",
+    "CheckClient",
+    "UseClientOf",
+    "DropClient",
+    "BeginSignInWithClient",
+    "SetClient",
+    "GooglePage",
     "ReauthenticateAccount",
+    "ReauthenticateWithDeviceCode",
     "SetClientId",
     "RenameAccount",
     "SignOut",
@@ -668,6 +883,14 @@ const OWN_ONLY: [&str; 30] = [
     "ListUnusableItems",
     "Selection",
     "SetSelection",
+    "ListRemoteOthers",
+    "PreviewSelection",
+    "ApplySelection",
+    "PendingSelection",
+    "HoldPendingChange",
+    "ReleasePendingChange",
+    "CommitPendingChange",
+    "CancelPendingChange",
     "DismissTreeNotice",
     "ProposedSyncRoot",
     "CheckSyncRoot",
@@ -678,8 +901,19 @@ const OWN_ONLY: [&str; 30] = [
     "ContinueWithFolder",
     "PrepareAdoptDrive",
     "AdoptReplacedDrive",
+    "AdoptDriveInFolder",
+    "SyncBothWays",
     "SyncIssueItems",
+    "Conflicts",
+    "KeepConflictVersion",
+    "ReviewConflict",
+    "ReviewConflicts",
     "DismissSyncIssues",
+    "DismissTrashNotices",
+    "DismissNotices",
+    "AnswerDeletedLinks",
+    "RestoreDocuments",
+    "WebPage",
     "SafetyStopFiles",
     "ResolveSafetyStop",
 ];
@@ -729,6 +963,7 @@ async fn arguments_are_checked_before_the_core_sees_them() {
         name(proxy.cancel_sign_out("x").await),
         "io.github.dogusp.AsyaDrive.Error.UnknownSignOut"
     );
+    arguments_of_a_client_are_checked(&proxy).await;
     let unknown_folder = "io.github.dogusp.AsyaDrive.Error.UnknownFolder";
     for (folder, after_name, after_id, limit, expected) in [
         ("", "", "", 0, invalid),
@@ -767,20 +1002,110 @@ async fn arguments_are_checked_before_the_core_sees_them() {
     assert!(fake.state().calls.is_empty(), "{:?}", fake.state().calls);
 }
 
-/// The part of `arguments_are_checked_before_the_core_sees_them` about syncing.
-async fn arguments_of_syncing_are_checked(proxy: &DaemonProxy<'_>) {
-    let name = |outcome: String| {
-        let rest = outcome.strip_prefix("io.github.dogusp.AsyaDrive.Error.");
-        rest.unwrap_or(&outcome)
-            .split(':')
-            .next()
-            .unwrap()
-            .to_owned()
+/// The part of `arguments_are_checked_before_the_core_sees_them` about the clients made at Google.
+async fn arguments_of_a_client_are_checked(proxy: &DaemonProxy<'_>) {
+    let name = |result: zbus::Result<()>| match result {
+        Err(zbus::Error::MethodError(name, _, _)) => name.to_string(),
+        other => panic!("{other:?}"),
     };
+    let invalid = "io.github.dogusp.AsyaDrive.Error.InvalidArgument";
+    let unknown_client = "io.github.dogusp.AsyaDrive.Error.UnknownClient";
+    assert_eq!(
+        name(
+            proxy
+                .begin_sign_in_with_client("google", "x")
+                .await
+                .map(drop)
+        ),
+        unknown_client
+    );
+    assert_eq!(
+        name(proxy.set_client(ACCOUNT, "").await.map(drop)),
+        unknown_client
+    );
+    assert_eq!(
+        name(proxy.google_page("", "", "sign_in").await.map(drop)),
+        invalid
+    );
+    assert_eq!(name(proxy.drop_client("../x").await), unknown_client);
+    let long = descriptor("");
+    assert_eq!(
+        name(
+            proxy
+                .check_client(&"a".repeat(5000), zbus::Fd::from(&long))
+                .await
+                .map(drop)
+        ),
+        invalid
+    );
+    let long_id = "a".repeat(65);
+    for begun in [
+        proxy.begin_device_sign_in("onedrive", &long_id).await,
+        proxy.begin_device_sign_in(&"a".repeat(500), "").await,
+        proxy
+            .reauthenticate_with_device_code(ACCOUNT, &long_id)
+            .await,
+    ] {
+        assert_eq!(name(begun.map(drop)), invalid);
+    }
+    let begun = proxy.reauthenticate_with_device_code("../x", "").await;
+    assert_eq!(
+        name(begun.map(drop)),
+        "io.github.dogusp.AsyaDrive.Error.UnknownAccount"
+    );
+    let answer = proxy
+        .submit_sign_in_address(ACCOUNT, &"a".repeat(PASTED_ADDRESS_MAX + 1))
+        .await
+        .unwrap();
+    assert_eq!(answer, PastedAddress::NotTheAddress);
+}
+
+/// The name of our error in an outcome.
+fn error_name(outcome: &str) -> String {
+    let rest = outcome.strip_prefix("io.github.dogusp.AsyaDrive.Error.");
+    let rest = rest.unwrap_or(outcome);
+    rest.split(':').next().unwrap().to_owned()
+}
+
+/// The part of `arguments_of_syncing_are_checked` about a safety stop and files that are shown.
+async fn arguments_about_files_are_checked(proxy: &DaemonProxy<'_>) {
+    for (called, expected) in [
+        (
+            outcome(proxy.safety_stop_files(ACCOUNT, "x", 0, 1, "name").await),
+            "UnknownStop",
+        ),
+        (
+            outcome(proxy.safety_stop_files(ACCOUNT, STOP, 0, 1, "date").await),
+            "InvalidArgument",
+        ),
+        (
+            outcome(proxy.resolve_safety_stop(ACCOUNT, STOP, "delete").await),
+            "InvalidArgument",
+        ),
+        (
+            outcome(proxy.show_in_folder(ACCOUNT, "../.ssh", "").await),
+            "InvalidArgument",
+        ),
+        (
+            outcome(proxy.show_in_folder(ACCOUNT, "/etc", "").await),
+            "InvalidArgument",
+        ),
+    ] {
+        assert_eq!(error_name(&called), expected);
+    }
+}
+
+/// The part of `arguments_are_checked_before_the_core_sees_them` about syncing.
+#[allow(clippy::too_many_lines, reason = "one method after another")]
+async fn arguments_of_syncing_are_checked(proxy: &DaemonProxy<'_>) {
     let token = FakeSyncing::TOKEN;
     let long = "a".repeat(20_000);
     for (called, expected) in [
         (outcome(proxy.pause("x").await), "UnknownAccount"),
+        (
+            outcome(proxy.sync_both_ways("../x").await),
+            "UnknownAccount",
+        ),
         (
             outcome(proxy.finish_setup(ACCOUNT, "x", &[]).await),
             "UnknownCheck",
@@ -795,6 +1120,10 @@ async fn arguments_of_syncing_are_checked(proxy: &DaemonProxy<'_>) {
         ),
         (
             outcome(proxy.adopt_replaced_drive(ACCOUNT, "../x").await),
+            "UnknownCheck",
+        ),
+        (
+            outcome(proxy.adopt_drive_in_folder(ACCOUNT, "x").await),
             "UnknownCheck",
         ),
         (
@@ -842,28 +1171,42 @@ async fn arguments_of_syncing_are_checked(proxy: &DaemonProxy<'_>) {
             "InvalidArgument",
         ),
         (
-            outcome(proxy.safety_stop_files(ACCOUNT, "x", 0, 1, "name").await),
-            "UnknownStop",
-        ),
-        (
-            outcome(proxy.safety_stop_files(ACCOUNT, STOP, 0, 1, "date").await),
+            outcome(proxy.dismiss_trash_notices(ACCOUNT, -1).await),
             "InvalidArgument",
         ),
         (
-            outcome(proxy.resolve_safety_stop(ACCOUNT, STOP, "delete").await),
+            outcome(proxy.dismiss_notices(ACCOUNT, "overtaken", -1).await),
+            "InvalidArgument",
+        ),
+        // It stays until its cause is gone.
+        (
+            outcome(proxy.dismiss_notices(ACCOUNT, "refused", 1).await),
             "InvalidArgument",
         ),
         (
-            outcome(proxy.show_in_folder(ACCOUNT, "../.ssh", "").await),
+            outcome(proxy.answer_deleted_links(ACCOUNT, &[], "trash").await),
             "InvalidArgument",
         ),
         (
-            outcome(proxy.show_in_folder(ACCOUNT, "/etc", "").await),
+            outcome(proxy.answer_deleted_links(ACCOUNT, &["a b"], "trash").await),
+            "InvalidArgument",
+        ),
+        (
+            outcome(proxy.answer_deleted_links(ACCOUNT, &["1AbC"], "all").await),
+            "InvalidArgument",
+        ),
+        (
+            outcome(proxy.restore_documents(ACCOUNT, &["1AbC", ""]).await),
+            "InvalidArgument",
+        ),
+        (
+            outcome(proxy.web_page(ACCOUNT, "../ a").await),
             "InvalidArgument",
         ),
     ] {
-        assert_eq!(name(called), expected);
+        assert_eq!(error_name(&called), expected);
     }
+    arguments_about_files_are_checked(proxy).await;
     // Answers, as they are what a person sees.
     let check = proxy.check_sync_root(ACCOUNT, &long).await.unwrap();
     assert_eq!(check, FolderCheck::refused(FolderRefusal::UnusablePath));
@@ -917,6 +1260,7 @@ async fn changes_of_syncing_are_told_to_everyone() {
         Event::SyncProgressChanged(ACCOUNT.to_owned()),
         Event::ActivityChanged(ACCOUNT.to_owned()),
         Event::SyncIssuesChanged(ACCOUNT.to_owned()),
+        Event::ConflictsChanged(ACCOUNT.to_owned()),
     ] {
         emit(&daemon, event).await.unwrap();
     }
@@ -924,6 +1268,7 @@ async fn changes_of_syncing_are_told_to_everyone() {
         "SyncProgressChanged",
         "ActivityChanged",
         "SyncIssuesChanged",
+        "ConflictsChanged",
     ] {
         let signal = tokio::time::timeout(TIMEOUT, signals.next())
             .await

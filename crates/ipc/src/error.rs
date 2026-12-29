@@ -107,6 +107,9 @@ pub enum DaemonError {
     UnknownAccount(String),
     /// No sign-in has this id, or it belongs to another connection.
     UnknownSignIn(String),
+    /// No client is kept under this id for this connection (`BeginSignInWithClient`, `SetClient`,
+    /// `GooglePage`): it was used, dropped, or never given.
+    UnknownClient(String),
     /// No sign-out has this id, or it belongs to another connection.
     UnknownSignOut(String),
     /// An argument is out of its bounds: a malformed client id, an unknown provider, page or
@@ -132,13 +135,28 @@ pub enum DaemonError {
     NoSyncRoot(String),
     /// `FinishSetup`: the account has a sync folder, and nothing asks for another setup.
     HasSyncRoot(String),
-    /// `FinishSetup`, `UseSyncRoot`, `AdoptReplacedDrive`: no check gave this token to this
-    /// connection, or it was used or is too old. Check again.
+    /// `FinishSetup`, `UseSyncRoot`, `AdoptReplacedDrive`, `AdoptDriveInFolder`: no check gave this
+    /// token to this connection, or it was used or is too old. Check again. `SaveDiagnostics`: no
+    /// report was prepared under this id for this connection. Prepare it again.
     UnknownCheck(String),
     /// `SafetyStopFiles`: the account has no such safety stop any more.
     UnknownStop(String),
-    /// `PrepareAdoptDrive`, `AdoptReplacedDrive`: the account's drive was not replaced.
+    /// `HoldPendingChange` and its like: no change of this connection waits under this id. It was made
+    /// already, taken back, or never was.
+    UnknownChange(String),
+    /// `PrepareAdoptDrive`, `AdoptReplacedDrive`, `AdoptDriveInFolder`: the account's drive was not
+    /// replaced.
     NotReplaced(String),
+    /// `AnswerDeletedLinks`, `RestoreDocuments`, `RetrySyncIssues`: nothing syncs the account at the moment,
+    /// so nobody could take the call: it is paused or signed out, its setup is not finished, or its folder can't be
+    /// used. For the first two also while it is not known what waits ([`SyncIssues::known`]). Nothing was
+    /// done; `AccountStatus` says why.
+    ///
+    /// [`SyncIssues::known`]: crate::types::SyncIssues::known
+    NotSyncing(String),
+    /// `RestoreDocuments`: the account only downloads, so nothing is changed on its drive, and the documents
+    /// stay in the trash there. `SyncBothWays` changes that.
+    OnlyDownloads(String),
     /// Something on the daemon's side failed (its account list could not be written).
     Failed(String),
 }
@@ -154,6 +172,7 @@ impl DaemonError {
             "NotAllowed" => Self::NotAllowed(message),
             "UnknownAccount" => Self::UnknownAccount(message),
             "UnknownSignIn" => Self::UnknownSignIn(message),
+            "UnknownClient" => Self::UnknownClient(message),
             "UnknownSignOut" => Self::UnknownSignOut(message),
             "InvalidArgument" => Self::InvalidArgument(message),
             "Busy" => Self::Busy(message),
@@ -165,7 +184,10 @@ impl DaemonError {
             "HasSyncRoot" => Self::HasSyncRoot(message),
             "UnknownCheck" => Self::UnknownCheck(message),
             "UnknownStop" => Self::UnknownStop(message),
+            "UnknownChange" => Self::UnknownChange(message),
             "NotReplaced" => Self::NotReplaced(message),
+            "NotSyncing" => Self::NotSyncing(message),
+            "OnlyDownloads" => Self::OnlyDownloads(message),
             "Failed" => Self::Failed(message),
             _ => return None,
         })
@@ -222,6 +244,7 @@ mod tests {
             DaemonError::NotAllowed(text()),
             DaemonError::UnknownAccount(text()),
             DaemonError::UnknownSignIn(text()),
+            DaemonError::UnknownClient(text()),
             DaemonError::UnknownSignOut(text()),
             DaemonError::InvalidArgument(text()),
             DaemonError::Busy(text()),
@@ -233,7 +256,10 @@ mod tests {
             DaemonError::HasSyncRoot(text()),
             DaemonError::UnknownCheck(text()),
             DaemonError::UnknownStop(text()),
+            DaemonError::UnknownChange(text()),
             DaemonError::NotReplaced(text()),
+            DaemonError::NotSyncing(text()),
+            DaemonError::OnlyDownloads(text()),
             DaemonError::Failed(text()),
         ];
         let mut names = std::collections::HashSet::new();

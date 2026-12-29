@@ -5,6 +5,7 @@
 use std::{
     collections::HashSet,
     future::Future,
+    os::fd::OwnedFd,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -25,14 +26,18 @@ use crate::{
     error::DaemonError,
     types::{
         ACTIVATION_TOKEN_MAX, AccountDetails, AccountProblem, AccountStatus, AccountStorage,
-        AccountSummary, ActivityPage, AdoptResult, DriveAdoption, EXCLUDED_MAX, FOLDER_PATH_MAX,
-        FolderCheck, FolderRefusal, FolderTreeStatus, FolderTreeSummary, FoundFolder, ISSUE_ID_MAX,
-        ITEM_NAME_MAX, IssueGroup, IssuePage, IssueSection, PAGE_MAX, PATH_BYTES_MAX,
-        PATH_LEVELS_MAX, PROVIDER_ONEDRIVE, PROVIDER_ONEDRIVE_NAME, Page, RemoteFolderPage,
-        RenameResult, SafetyStop, SecretStoreState, Selection, SetupAnswer, ShowResult, SignInStep,
-        SignOutData, SignOutStep, StepData, StopAnswer, StopChoice, StopFilePage, StopSort,
-        SyncIssues, SyncProgress, SyncRootStatus, UnusableItemPage, WhenStoreUnreachable, is_id,
-        is_item_id, is_relative_path,
+        AccountSummary, ActivityPage, AdoptResult, Appearance, CONFLICTS_MAX, ChangeOutcome,
+        ChangeStep, ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DOCUMENTS_MAX,
+        DiagnosticsPreview, DriveAdoption, EXCLUDED_MAX, FOLDER_PATH_MAX, FolderCheck,
+        FolderRefusal, FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, ISSUE_ID_MAX,
+        ITEM_NAME_MAX, IssueGroup, IssuePage, IssueSection, KeptVersion, LinkAnswer, PAGE_MAX,
+        PASTED_ADDRESS_MAX, PATH_BYTES_MAX, PATH_LEVELS_MAX, PROVIDER_ONEDRIVE,
+        PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PendingSelection, RemoteFolderPage,
+        RemoteOtherPage, RenameResult, RequestedPage, SafetyStop, SecretStoreState, Selection,
+        SelectionAnswer, SelectionPreview, Settings, SetupAnswer, ShowResult, SignInStep,
+        SignOutData, SignOutStep, StartAtLogin, StepData, StopAnswer, StopChoice, StopFilePage,
+        StopSort, SyncIssues, SyncProgress, SyncRootStatus, UNDO_HOLD_LIMIT, UnusableItemPage,
+        WhenStoreUnreachable, is_id, is_item_id, is_relative_path,
     },
 };
 
@@ -88,6 +93,32 @@ pub trait Backend: Send + Sync + 'static {
         provider: String,
         client_id: Option<String>,
     ) -> BoxFuture<'_, Result<String, DaemonError>>;
+    /// Starts adding an account with a device code: the caller shows an address and a code, and the user
+    /// signs in on another device. Returns the sign-in's id. `client_id` is `None` for the built-in one.
+    ///
+    /// Such codes are what phishing abuses, so nothing but the command line starts this, and only when
+    /// its user asks for it (ARCHITECTURE §5).
+    fn begin_device_sign_in(
+        &self,
+        caller: OwnedUniqueName,
+        provider: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let _ = (caller, provider, client_id);
+        no_device_codes()
+    }
+    /// Starts signing an account in again with a device code; returns the sign-in's id. `client_id` is
+    /// `None` for the one the account has; another one is kept only when the sign-in succeeds as the same
+    /// account.
+    fn reauthenticate_with_device_code(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let _ = (caller, account, client_id);
+        no_device_codes()
+    }
     /// Stops a sign-in the caller started.
     fn cancel_sign_in(
         &self,
@@ -100,6 +131,17 @@ pub trait Backend: Send + Sync + 'static {
         caller: OwnedUniqueName,
         id: String,
     ) -> BoxFuture<'_, Result<String, DaemonError>>;
+    /// Goes on with a sign-in the caller started from the address its browser ended at, on another
+    /// device.
+    fn submit_sign_in_address(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<PastedAddress, DaemonError>> {
+        let _ = (caller, id, address);
+        no_google()
+    }
     /// Starts signing an account in again; returns the sign-in's id.
     fn reauthenticate_account(
         &self,
@@ -141,6 +183,91 @@ pub trait Backend: Send + Sync + 'static {
         page: Page,
         focused: bool,
     ) -> BoxFuture<'_, Result<(), DaemonError>>;
+
+    /// The providers accounts can be added for, `(id, name)`, in the order to offer them. It does not
+    /// change while the backend runs.
+    fn providers(&self) -> Vec<(String, String)> {
+        vec![(
+            PROVIDER_ONEDRIVE.to_owned(),
+            PROVIDER_ONEDRIVE_NAME.to_owned(),
+        )]
+    }
+
+    // The user's own clients at Google (DESIGN §18.11), with defaults as below. A draft is bound to its
+    // `caller`, and forgotten with it.
+
+    /// Reads the client file behind `file` and keeps what it says as a draft.
+    fn read_client_file(
+        &self,
+        caller: OwnedUniqueName,
+        file: OwnedFd,
+    ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
+        let _ = (caller, file);
+        no_google()
+    }
+    /// Checks a client as it was typed, its secret read from `secret` to the end, and keeps it as a
+    /// draft when both are right.
+    fn check_client(
+        &self,
+        caller: OwnedUniqueName,
+        client_id: String,
+        secret: OwnedFd,
+    ) -> BoxFuture<'_, Result<ClientCheck, DaemonError>> {
+        let _ = (caller, client_id, secret);
+        no_google()
+    }
+    /// Keeps the client `account` signs in with as a draft.
+    fn use_client_of(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
+        let _ = (caller, account);
+        no_google()
+    }
+    /// Forgets a draft of the caller's; one that is gone already is no error.
+    fn drop_client(
+        &self,
+        caller: OwnedUniqueName,
+        draft: String,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = (caller, draft);
+        no_google()
+    }
+    /// Starts adding an account with a client of the user's own; returns the sign-in's id.
+    fn begin_sign_in_with_client(
+        &self,
+        caller: OwnedUniqueName,
+        provider: String,
+        draft: String,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let _ = (caller, provider, draft);
+        no_google()
+    }
+    /// Gives an account the client of a draft: another secret of the client it has is tried and then
+    /// saved, another client needs a sign-in. Returns the sign-in's id. What the account has stays
+    /// until the new one works.
+    fn set_client(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        draft: String,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let _ = (caller, account, draft);
+        no_google()
+    }
+    /// The address of a page of Google's, for the project of the account or the draft where the page
+    /// takes one.
+    fn google_page(
+        &self,
+        caller: OwnedUniqueName,
+        account: Option<String>,
+        draft: Option<String>,
+        page: GooglePage,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let _ = (caller, account, draft, page);
+        no_google()
+    }
 
     // The folder tree. These answer "failed" unless a backend has a tree, so that a stand-in
     // for tests of something else need not; the daemon's core implements all of them, and its
@@ -207,6 +334,65 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (account, excluded);
         no_tree()
     }
+    /// At most `limit` of the items of a folder (`None`: the top level) that cannot be chosen or cannot
+    /// come down as they are, after the one with this name and id.
+    fn list_remote_others(
+        &self,
+        account: String,
+        folder: Option<String>,
+        after: Option<(String, String)>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<RemoteOtherPage, DaemonError>> {
+        let _ = (account, folder, after, limit);
+        no_tree()
+    }
+    /// What it would do to leave out `excluded`, but nothing at or below the folders `include`. `check`
+    /// is the token of the folder the caller had checked for an account without one.
+    fn preview_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        check: Option<String>,
+    ) -> BoxFuture<'_, Result<SelectionPreview, DaemonError>> {
+        let _ = (caller, account, excluded, include, check);
+        no_tree()
+    }
+    /// Leaves out `excluded`, but nothing at or below the folders `include`, once `grace` seconds are
+    /// over (0: at once; at most [`UNDO_HOLD_LIMIT`]). What waits belongs to `caller`, and is dropped
+    /// with it.
+    fn apply_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<SelectionAnswer, DaemonError>> {
+        let _ = (caller, account, excluded, include, grace);
+        no_tree()
+    }
+    /// The choice of `caller` for the account that still waits.
+    fn pending_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<PendingSelection, DaemonError>> {
+        let _ = (caller, account);
+        no_tree()
+    }
+    /// What `caller` says of the change `id` it made, which still waits. A
+    /// [`Commit`](ChangeStep::Commit) answers once the change is made.
+    fn pending_change(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        step: ChangeStep,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = (caller, id, step);
+        Box::pin(std::future::ready(Err(no_change())))
+    }
     /// The user has seen the tree's notice.
     fn dismiss_tree_notice(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
         let _ = account;
@@ -272,12 +458,18 @@ pub trait Backend: Send + Sync + 'static {
         let _ = account;
         no_syncing()
     }
-    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6).
+    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6). `files` is how
+    /// many files the user was told it holds ([`crate::types::FolderCheck::files`]): with another number nothing
+    /// is done, as the missing ones would count as deleted by the user. The number is no proof that they are the
+    /// same files. `more` says that the user knows that there are more than were counted, and agreed to go on
+    /// with those too ([`crate::types::FolderCheck::more`]); without it nothing is done in such a folder.
     fn continue_with_folder(
         &self,
         account: String,
+        files: u64,
+        more: bool,
     ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
-        let _ = account;
+        let _ = (account, files, more);
         no_syncing()
     }
     /// What syncing with the drive that replaced the account's means (DESIGN §5.4).
@@ -297,6 +489,23 @@ pub trait Backend: Send + Sync + 'static {
         drive_token: String,
     ) -> BoxFuture<'_, Result<AdoptResult, DaemonError>> {
         let _ = (caller, account, drive_token);
+        no_syncing()
+    }
+    /// Syncs the folder `check_token` was given for with the drive that replaced the account's, as a
+    /// merge (DESIGN §5.4).
+    fn adopt_drive_in_folder(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: String,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        let _ = (caller, account, check_token);
+        no_syncing()
+    }
+    /// The user agreed that what they change in the account's folder reaches the drive, which only
+    /// downloaded so far. Both sides are merged first, with nothing deleted.
+    fn sync_both_ways(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = account;
         no_syncing()
     }
     /// The disk and the trash of the account's folder (DESIGN §5.3).
@@ -323,7 +532,7 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (account, before, limit);
         no_syncing()
     }
-    /// What does not sync, counted by group (DESIGN §10.5).
+    /// What does not sync, counted by group (DESIGN §10.5), and whether that is known.
     fn sync_issues(&self, account: String) -> BoxFuture<'_, Result<SyncIssues, DaemonError>> {
         let _ = account;
         no_syncing()
@@ -342,7 +551,7 @@ pub trait Backend: Send + Sync + 'static {
         no_syncing()
     }
     /// Tries a group's files again in the next sync, never sooner than Microsoft allows (DESIGN
-    /// §10.5).
+    /// §10.5); [`DaemonError::NotSyncing`] while nothing syncs the account.
     fn retry_sync_issues(
         &self,
         account: String,
@@ -360,8 +569,107 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (account, group);
         no_syncing()
     }
-    /// What waits for the user's decision, in the order to look at it; empty when nothing does (DESIGN
-    /// §6).
+    /// The user has read what is said of the files that were changed as they went to the trash, up to
+    /// those since `until` (DESIGN §10.6).
+    fn dismiss_trash_notices(
+        &self,
+        account: String,
+        until: i64,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = (account, until);
+        no_syncing()
+    }
+    /// The same for `group`, one that is a notice ([`IssueGroup::is_notice`]) (DESIGN §18.8).
+    fn dismiss_notices(
+        &self,
+        account: String,
+        group: IssueGroup,
+        until: i64,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = (account, group, until);
+        no_syncing()
+    }
+    /// At most `limit` files that changed in two places and are not marked as reviewed, the newest first,
+    /// before the one named (DESIGN §10.5).
+    fn conflicts(
+        &self,
+        account: String,
+        before: Option<u64>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<ConflictPage, DaemonError>> {
+        let _ = (account, before, limit);
+        no_syncing()
+    }
+    /// Keeps only `keep` of a conflict that was shown as `generation`, once `grace` seconds are over, as
+    /// [`apply_selection`](Self::apply_selection) (DESIGN §10.2).
+    fn keep_conflict_version(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflict: u64,
+        generation: String,
+        keep: KeptVersion,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        let _ = (caller, account, conflict, generation, keep, grace);
+        no_syncing()
+    }
+    /// Keeps both versions of a conflict, in the same way (DESIGN §10.2).
+    fn review_conflict(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflict: u64,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        let _ = (caller, account, conflict, grace);
+        no_syncing()
+    }
+    /// The same for all of `conflicts` (DESIGN §10.2). One that is gone is passed over.
+    fn review_conflicts(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflicts: Vec<u64>,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        let _ = (caller, account, conflicts, grace);
+        no_syncing()
+    }
+    /// The user's answer for the documents `items`, whose links they deleted here; for how many of them
+    /// it is taken (DESIGN §18.8); [`DaemonError::NotSyncing`] when nobody could take it.
+    fn answer_deleted_links(
+        &self,
+        account: String,
+        items: Vec<String>,
+        answer: LinkAnswer,
+    ) -> BoxFuture<'_, Result<u32, DaemonError>> {
+        let _ = (account, items, answer);
+        no_syncing()
+    }
+    /// Takes the documents `items` out of the drive's trash; for how many of them that is tried (DESIGN
+    /// §18.8); [`DaemonError::NotSyncing`] when nobody could, [`DaemonError::OnlyDownloads`] for an account that
+    /// changes nothing on its drive.
+    fn restore_documents(
+        &self,
+        account: String,
+        items: Vec<String>,
+    ) -> BoxFuture<'_, Result<u32, DaemonError>> {
+        let _ = (account, items);
+        no_syncing()
+    }
+    /// The address where `item`, one of the files that do not sync, is seen in a browser; `None`: the
+    /// drive's trash (DESIGN §18.8).
+    fn web_page(
+        &self,
+        account: String,
+        item: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let _ = (account, item);
+        no_syncing()
+    }
+    /// What waits for the user's decision, in the order to look at it, and what is answered until
+    /// that is carried out ([`SafetyStop::answered`]); empty when there is nothing (DESIGN §6).
     fn safety_stops(&self, account: String) -> BoxFuture<'_, Result<Vec<SafetyStop>, DaemonError>> {
         let _ = account;
         no_syncing()
@@ -400,7 +708,6 @@ pub trait Backend: Send + Sync + 'static {
         no_syncing()
     }
     /// Opens the account's folder in the file manager (DESIGN §5.8); `activation_token` may be empty.
-    ///
     fn open_sync_root(
         &self,
         account: String,
@@ -420,12 +727,94 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (account, path, activation_token);
         no_syncing()
     }
+    /// Lets the account's large files go on the metered network there is now, until all are done or the
+    /// network is not known to be metered any more.
+    fn sync_anyway(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = account;
+        no_syncing()
+    }
+
+    // The daemon's life on the desktop. A backend without settings answers as its defaults do.
+
+    /// The settings.
+    fn settings(&self) -> BoxFuture<'_, Result<Settings, DaemonError>> {
+        no_settings()
+    }
+    /// Turns starting at login on or off, and gives what is known of it a moment later.
+    fn set_start_at_login(&self, on: bool) -> BoxFuture<'_, Result<StartAtLogin, DaemonError>> {
+        let _ = on;
+        no_settings()
+    }
+    /// Shows the tray icon, or takes it away.
+    fn set_show_tray(&self, shown: bool) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = shown;
+        no_settings()
+    }
+    /// Keeps whether the window is light or dark.
+    fn set_appearance(&self, appearance: Appearance) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = appearance;
+        no_settings()
+    }
+    /// Whether large files wait on a metered network.
+    fn set_pause_on_metered(&self, on: bool) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = on;
+        no_settings()
+    }
+    /// The page that was asked for, once.
+    fn take_requested_page(&self) -> BoxFuture<'_, Result<RequestedPage, DaemonError>> {
+        no_settings()
+    }
+    /// Prepares a report for "Save diagnostics", with the names of files, folders and accounts if
+    /// `include_names`; it is kept for `caller` until it leaves the bus.
+    fn prepare_diagnostics(
+        &self,
+        caller: OwnedUniqueName,
+        include_names: bool,
+    ) -> BoxFuture<'_, Result<DiagnosticsPreview, DaemonError>> {
+        let _ = (caller, include_names);
+        no_settings()
+    }
+    /// Writes the archive of a report `caller` prepared into `file`.
+    fn save_diagnostics(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        file: OwnedFd,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = (caller, id, file);
+        no_settings()
+    }
+    /// Stops the daemon, once this was answered.
+    fn quit(&self) -> BoxFuture<'_, Result<(), DaemonError>> {
+        no_settings()
+    }
+}
+
+/// The answer of a backend that keeps no settings.
+fn no_settings<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DaemonError>> {
+    Box::pin(std::future::ready(Err(DaemonError::Failed(
+        "this daemon keeps no settings".to_owned(),
+    ))))
 }
 
 /// The answer of a backend that syncs nothing.
 fn no_syncing<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DaemonError>> {
     Box::pin(std::future::ready(Err(DaemonError::Failed(
         "this daemon syncs nothing".to_owned(),
+    ))))
+}
+
+/// The answer of a backend that knows no Google accounts.
+fn no_google<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DaemonError>> {
+    Box::pin(std::future::ready(Err(DaemonError::Failed(
+        "this daemon has no Google accounts".to_owned(),
+    ))))
+}
+
+/// The answer of a backend that signs in through a browser only.
+fn no_device_codes<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DaemonError>> {
+    Box::pin(std::future::ready(Err(DaemonError::Failed(
+        "this daemon has no sign-in with a device code".to_owned(),
     ))))
 }
 
@@ -446,13 +835,19 @@ pub struct About {
     pub redirect_uri: String,
 }
 
-/// The longest client id accepted, in bytes; a GUID is 36.
+/// The longest client id of Microsoft's accepted, in bytes; a GUID is 36.
 const CLIENT_ID_MAX: usize = 64;
+/// The longest text taken as a Google client's ID, in bytes. Google's have about 72; a longer one, as
+/// when something else was pasted, is said to be malformed by whoever checks it.
+const GOOGLE_CLIENT_ID_MAX: usize = 4096;
 /// The longest account name accepted before it is checked, in bytes: 64 characters of 4 bytes,
 /// with room for the spaces trimming removes.
 const NAME_BYTES_MAX: usize = 1024;
 /// The longest provider id accepted, in bytes.
 const PROVIDER_MAX: usize = 64;
+
+/// The longest text that names the versions of a conflict, in bytes.
+const GENERATION_MAX: usize = 128;
 
 /// The object the daemon serves at [`OBJECT_PATH`], implementing [`crate::INTERFACE`].
 ///
@@ -680,6 +1075,17 @@ fn account_id(account: &str) -> Result<String, DaemonError> {
     }
 }
 
+/// Checks the shape of a client draft's id.
+fn draft_id(draft: &str) -> Result<String, DaemonError> {
+    if is_id(draft) {
+        Ok(draft.to_owned())
+    } else {
+        Err(DaemonError::UnknownClient(
+            "no client is kept under this id".to_owned(),
+        ))
+    }
+}
+
 /// Checks a folder id's shape; empty is `None`.
 fn item_id(id: &str) -> Result<Option<String>, DaemonError> {
     if id.is_empty() {
@@ -743,6 +1149,86 @@ fn excluded_folders(excluded: Vec<String>) -> Result<Vec<String>, DaemonError> {
     Ok(excluded)
 }
 
+/// Checks a list of folders to include: as [`excluded_folders`].
+fn included_folders(include: Vec<String>) -> Result<Vec<String>, DaemonError> {
+    if include.len() > EXCLUDED_MAX {
+        return Err(DaemonError::InvalidArgument(format!(
+            "at most {EXCLUDED_MAX} folders can be included at a time"
+        )));
+    }
+    excluded_folders(include)
+}
+
+/// Checks the shape of a change's id.
+fn change_id(id: &str) -> Result<String, DaemonError> {
+    if is_id(id) {
+        Ok(id.to_owned())
+    } else {
+        Err(no_change())
+    }
+}
+
+/// Checks how long a change is to wait.
+fn grace_period(grace: u32) -> Result<u32, DaemonError> {
+    if grace > UNDO_HOLD_LIMIT {
+        return Err(DaemonError::InvalidArgument(format!(
+            "a change waits {UNDO_HOLD_LIMIT} seconds at the most"
+        )));
+    }
+    Ok(grace)
+}
+
+/// Checks the id of a conflict; whether there is one is the core's to find out.
+fn conflict_id(id: u64) -> Result<u64, DaemonError> {
+    if id == 0 || i64::try_from(id).is_err() {
+        return Err(DaemonError::InvalidArgument(
+            "no conflict has this id".to_owned(),
+        ));
+    }
+    Ok(id)
+}
+
+/// Checks the conflicts a call names: how many, and each id.
+fn conflict_ids(ids: Vec<u64>) -> Result<Vec<u64>, DaemonError> {
+    if !(1..=CONFLICTS_MAX).contains(&ids.len()) {
+        return Err(DaemonError::InvalidArgument(format!(
+            "name 1 to {CONFLICTS_MAX} conflicts at a time"
+        )));
+    }
+    ids.into_iter().map(conflict_id).collect()
+}
+
+/// Checks the shape of what names both versions of a conflict.
+fn generation(text: &str) -> Result<String, DaemonError> {
+    let is_one = !text.is_empty()
+        && text.len() <= GENERATION_MAX
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    if is_one {
+        Ok(text.to_owned())
+    } else {
+        Err(DaemonError::InvalidArgument(
+            "that names no version of a conflict".to_owned(),
+        ))
+    }
+}
+
+fn no_change() -> DaemonError {
+    DaemonError::UnknownChange("no change waits under this id".to_owned())
+}
+
+/// The entry a page goes on after, from its name and its id; both empty: from the first.
+fn entry_after(name: &str, id: &str) -> Result<Option<(String, String)>, DaemonError> {
+    match (name, item_id(id)?) {
+        ("", None) => Ok(None),
+        (name, Some(id)) if !name.is_empty() && name.len() <= ITEM_NAME_MAX => {
+            Ok(Some((name.to_owned(), id)))
+        }
+        _ => Err(DaemonError::InvalidArgument(
+            "the entry to go on after needs its name and its id".to_owned(),
+        )),
+    }
+}
+
 /// Checks a path inside a sync folder.
 fn relative_path(path: &str) -> Result<String, DaemonError> {
     if is_relative_path(path) {
@@ -764,6 +1250,33 @@ fn issue_id(id: &str) -> Result<Option<String>, DaemonError> {
     Ok((!id.is_empty()).then(|| id.to_owned()))
 }
 
+/// Checks the documents a call names: how many, and the shape of each id.
+fn documents(items: Vec<String>) -> Result<Vec<String>, DaemonError> {
+    if !(1..=DOCUMENTS_MAX).contains(&items.len()) {
+        return Err(DaemonError::InvalidArgument(format!(
+            "name 1 to {DOCUMENTS_MAX} documents at a time"
+        )));
+    }
+    if !items.iter().all(|id| is_item_id(id)) {
+        return Err(no_document());
+    }
+    Ok(items)
+}
+
+fn no_document() -> DaemonError {
+    DaemonError::InvalidArgument("no item has this id".to_owned())
+}
+
+/// Checks up to when the user has read something.
+fn read_until(until: i64) -> Result<i64, DaemonError> {
+    if until < 0 {
+        return Err(DaemonError::InvalidArgument(
+            "the time is before 1970".to_owned(),
+        ));
+    }
+    Ok(until)
+}
+
 /// The activation token, when it is one: showing a folder does not depend on it.
 fn usable_token(token: &str) -> Option<String> {
     let usable = !token.is_empty()
@@ -773,8 +1286,8 @@ fn usable_token(token: &str) -> Option<String> {
 }
 
 /// Refuses the value a choice this version does not know reads as.
-fn known<T: PartialEq>(value: T, unknown: T, what: &str) -> Result<T, DaemonError> {
-    if value == unknown {
+fn known<T: PartialEq>(value: T, unknown: &T, what: &str) -> Result<T, DaemonError> {
+    if value == *unknown {
         Err(DaemonError::InvalidArgument(format!("unknown {what}")))
     } else {
         Ok(value)
@@ -810,17 +1323,10 @@ impl DaemonInterface {
         self.about.version.clone()
     }
 
-    /// The providers accounts can be added for, `(id, name)`: OneDrive only in phase 1.
+    /// The providers accounts can be added for, `(id, name)`.
     #[zbus(property(emits_changed_signal = "const"))]
-    #[expect(
-        clippy::unused_self,
-        reason = "a D-Bus property is a method of the interface object"
-    )]
     fn providers(&self) -> Vec<(String, String)> {
-        vec![(
-            PROVIDER_ONEDRIVE.to_owned(),
-            PROVIDER_ONEDRIVE_NAME.to_owned(),
-        )]
+        self.backend.providers()
     }
 
     /// The redirect address of the client id dialogs (DESIGN §9.4).
@@ -938,6 +1444,28 @@ impl DaemonInterface {
         Ok(id)
     }
 
+    /// Starts adding an account with a device code (ARCHITECTURE §5, "Device codes"); `client_id` empty
+    /// for the built-in one. Own. Only the caller is told the code.
+    async fn begin_device_sign_in(
+        &self,
+        provider: &str,
+        client_id: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<String, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        if provider.len() > PROVIDER_MAX {
+            return Err(DaemonError::InvalidArgument("unknown provider".to_owned()));
+        }
+        let client_id = self::client_id(client_id)?;
+        let id = self
+            .backend
+            .begin_device_sign_in(caller.clone(), provider.to_owned(), client_id)
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(id)
+    }
+
     /// Stops a sign-in this connection started (DESIGN §7.8). Own.
     async fn cancel_sign_in(
         &self,
@@ -971,6 +1499,155 @@ impl DaemonInterface {
         self.backend.sign_in_address(caller, id.to_owned()).await
     }
 
+    /// Goes on with a sign-in this connection started from `address`, where the browser of another device
+    /// ended (ARCHITECTURE §5, "Machines without a browser"). Own. The address holds a code that is
+    /// worth nothing without what the daemon keeps of the attempt; it goes into no log all the same.
+    async fn submit_sign_in_address(
+        &self,
+        id: &str,
+        address: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<PastedAddress, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        if !is_id(id) {
+            return Err(DaemonError::UnknownSignIn(
+                "no sign-in has this id".to_owned(),
+            ));
+        }
+        if address.len() > PASTED_ADDRESS_MAX {
+            return Ok(PastedAddress::NotTheAddress);
+        }
+        self.backend
+            .submit_sign_in_address(caller, id.to_owned(), address.to_owned())
+            .await
+    }
+
+    /// Reads the file of a client the user made at Google (DESIGN §18.3). Own.
+    async fn read_client_file(
+        &self,
+        file: zbus::OwnedFd,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ClientDraft, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let draft = self
+            .backend
+            .read_client_file(caller.clone(), file.into())
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(draft)
+    }
+
+    /// Checks a client of Google's as it was typed; the secret comes through a pipe or a file in memory,
+    /// and an empty one checks the ID alone (DESIGN §18.3). Own.
+    async fn check_client(
+        &self,
+        client_id: &str,
+        secret: zbus::OwnedFd,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ClientCheck, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        if client_id.len() > GOOGLE_CLIENT_ID_MAX {
+            return Err(DaemonError::InvalidArgument(
+                "that isn't a client id".to_owned(),
+            ));
+        }
+        let check = self
+            .backend
+            .check_client(caller.clone(), client_id.to_owned(), secret.into())
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(check)
+    }
+
+    /// Keeps the client `account` signs in with for another account (DESIGN §18.3). Own; its secret is
+    /// not given out.
+    async fn use_client_of(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ClientDraft, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let draft = self
+            .backend
+            .use_client_of(caller.clone(), account_id(account)?)
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(draft)
+    }
+
+    /// Forgets a client kept for this connection. Own.
+    async fn drop_client(
+        &self,
+        draft: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend.drop_client(caller, draft_id(draft)?).await
+    }
+
+    /// Starts adding an account with a client of the user's own (DESIGN §18.3). Own.
+    async fn begin_sign_in_with_client(
+        &self,
+        provider: &str,
+        draft: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<String, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        if provider.len() > PROVIDER_MAX {
+            return Err(DaemonError::InvalidArgument("unknown provider".to_owned()));
+        }
+        let id = self
+            .backend
+            .begin_sign_in_with_client(caller.clone(), provider.to_owned(), draft_id(draft)?)
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(id)
+    }
+
+    /// Gives an account another client of the user's own, or its client another secret (DESIGN §18.7).
+    /// Own.
+    async fn set_client(
+        &self,
+        account: &str,
+        draft: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<String, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let id = self
+            .backend
+            .set_client(caller.clone(), account, draft_id(draft)?)
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(id)
+    }
+
+    /// The fixed address of a page of Google's, with the project of `account` or `draft` (either may be
+    /// empty) where the page takes it (DESIGN §18.3). Own.
+    async fn google_page(
+        &self,
+        account: &str,
+        draft: &str,
+        page: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<String, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = (!account.is_empty())
+            .then(|| account_id(account))
+            .transpose()?;
+        let draft = (!draft.is_empty()).then(|| draft_id(draft)).transpose()?;
+        let page = choice(page, "page of Google's")?;
+        self.backend.google_page(caller, account, draft, page).await
+    }
+
     /// Starts signing an account in again (DESIGN §5.4). Own.
     async fn reauthenticate_account(
         &self,
@@ -982,6 +1659,26 @@ impl DaemonInterface {
         let id = self
             .backend
             .reauthenticate_account(caller.clone(), account_id(account)?)
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(id)
+    }
+
+    /// Starts signing an account in again with a device code (ARCHITECTURE §5, "Device codes");
+    /// `client_id` empty for the one it has. Own. Only the caller is told the code.
+    async fn reauthenticate_with_device_code(
+        &self,
+        account: &str,
+        client_id: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<String, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let client_id = self::client_id(client_id)?;
+        let id = self
+            .backend
+            .reauthenticate_with_device_code(caller.clone(), account, client_id)
             .await?;
         self.forget_if_gone(connection, &caller).await;
         Ok(id)
@@ -1128,17 +1825,7 @@ impl DaemonInterface {
         let account = account_id(account)?;
         let folder = item_id(folder)?;
         let limit = page_limit(limit)?;
-        let after = match (after_name, item_id(after_id)?) {
-            ("", None) => None,
-            (name, Some(id)) if !name.is_empty() && name.len() <= ITEM_NAME_MAX => {
-                Some((name.to_owned(), id))
-            }
-            _ => {
-                return Err(DaemonError::InvalidArgument(
-                    "the entry to go on after needs its name and its id".to_owned(),
-                ));
-            }
-        };
+        let after = entry_after(after_name, after_id)?;
         self.backend
             .list_remote_folders(account, folder, after, limit)
             .await
@@ -1199,6 +1886,148 @@ impl DaemonInterface {
         let account = account_id(account)?;
         let excluded = excluded_folders(excluded)?;
         self.backend.set_selection(account, excluded).await
+    }
+
+    /// What of a folder (empty: the top level) cannot be chosen or cannot come down as it is, at most
+    /// `limit` after the one named (DESIGN §19.5). Own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "two of them are zbus's, not the caller's"
+    )]
+    async fn list_remote_others(
+        &self,
+        account: &str,
+        folder: &str,
+        after_name: &str,
+        after_id: &str,
+        limit: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<RemoteOtherPage, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let folder = item_id(folder)?;
+        let limit = page_limit(limit)?;
+        // Some of them have no name.
+        let after = match item_id(after_id)? {
+            Some(id) if after_name.is_empty() => Some((String::new(), id)),
+            _ => entry_after(after_name, after_id)?,
+        };
+        self.backend
+            .list_remote_others(account, folder, after, limit)
+            .await
+    }
+
+    /// What a choice of folders would do (DESIGN §8.4). Own.
+    async fn preview_selection(
+        &self,
+        account: &str,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        check_token: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<SelectionPreview, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let excluded = excluded_folders(excluded)?;
+        let include = included_folders(include)?;
+        let check = if check_token.is_empty() {
+            None
+        } else {
+            Some(given_token(check_token)?)
+        };
+        self.backend
+            .preview_selection(caller, account, excluded, include, check)
+            .await
+    }
+
+    /// Replaces the excluded folders of an account after `grace` seconds (DESIGN §19.4). Own.
+    async fn apply_selection(
+        &self,
+        account: &str,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        grace: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<SelectionAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let excluded = excluded_folders(excluded)?;
+        let include = included_folders(include)?;
+        let grace = grace_period(grace)?;
+        let answer = self
+            .backend
+            .apply_selection(caller.clone(), account, excluded, include, grace)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        answer
+    }
+
+    /// The choice of folders of this connection that still waits. Own.
+    async fn pending_selection(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<PendingSelection, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend
+            .pending_selection(caller, account_id(account)?)
+            .await
+    }
+
+    /// Stops the time of a change that waits (DESIGN §4.5). Own, and only its maker's.
+    async fn hold_pending_change(
+        &self,
+        id: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend
+            .pending_change(caller, change_id(id)?, ChangeStep::Hold)
+            .await
+    }
+
+    /// Lets the time of a change that waits go on. Own, and only its maker's.
+    async fn release_pending_change(
+        &self,
+        id: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend
+            .pending_change(caller, change_id(id)?, ChangeStep::Release)
+            .await
+    }
+
+    /// Makes a change that waits now, and answers once it is made. Own, and only its maker's.
+    async fn commit_pending_change(
+        &self,
+        id: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend
+            .pending_change(caller, change_id(id)?, ChangeStep::Commit)
+            .await
+    }
+
+    /// Takes a change that waits back. Own, and only its maker's.
+    async fn cancel_pending_change(
+        &self,
+        id: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend
+            .pending_change(caller, change_id(id)?, ChangeStep::Cancel)
+            .await
     }
 
     /// The user has seen what `FolderTreeStatus` gives as `notice`. Own.
@@ -1326,16 +2155,19 @@ impl DaemonInterface {
         self.backend.download_again(account_id(account)?).await
     }
 
-    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6). Own.
+    /// Goes on with the account's folder, which lost only Asya Drive's marker and holds `files` files, as
+    /// the user was told, or `more` than could be counted (DESIGN §5.6). Own.
     async fn continue_with_folder(
         &self,
         account: &str,
+        files: u64,
+        more: bool,
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<SetupAnswer, DaemonError> {
         self.admit(connection, &header, true).await?;
         self.backend
-            .continue_with_folder(account_id(account)?)
+            .continue_with_folder(account_id(account)?, files, more)
             .await
     }
 
@@ -1374,6 +2206,40 @@ impl DaemonInterface {
             .await?;
         self.forget_if_gone(connection, &caller).await;
         Ok(answer)
+    }
+
+    /// Syncs the folder a check gave `check_token` for with the drive that replaced the account's, as a
+    /// merge (DESIGN §5.4). Own.
+    async fn adopt_drive_in_folder(
+        &self,
+        account: &str,
+        check_token: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<SetupAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let answer = self
+            .backend
+            .adopt_drive_in_folder(
+                caller.clone(),
+                account_id(account)?,
+                given_token(check_token)?,
+            )
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(answer)
+    }
+
+    /// The user agreed that what they change in the account's folder reaches the drive, which only
+    /// downloaded so far. Both sides are merged first, with nothing deleted. Own.
+    async fn sync_both_ways(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.sync_both_ways(account_id(account)?).await
     }
 
     /// The disk and the trash of the account's folder (DESIGN §5.3). Any admitted caller.
@@ -1449,16 +2315,104 @@ impl DaemonInterface {
         self.backend
             .sync_issue_items(
                 account_id(account)?,
-                known(choice(group, "group")?, IssueGroup::Unknown, "group")?,
+                known(choice(group, "group")?, &IssueGroup::Unknown, "group")?,
                 known(
                     choice(section, "section")?,
-                    IssueSection::Unknown,
+                    &IssueSection::Unknown,
                     "section",
                 )?,
                 issue_id(after_id)?,
                 page_limit(limit)?,
             )
             .await
+    }
+
+    /// At most `limit` files that changed in two places and are not marked as reviewed, the newest first,
+    /// before the one named (0: from the newest) (DESIGN §10.5). Own: it has their names.
+    async fn conflicts(
+        &self,
+        account: &str,
+        before: u64,
+        limit: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ConflictPage, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let before = match before {
+            0 => None,
+            before => Some(conflict_id(before)?),
+        };
+        self.backend
+            .conflicts(account_id(account)?, before, page_limit(limit)?)
+            .await
+    }
+
+    /// Keeps one version of a conflict alone, after `grace` seconds (DESIGN §10.2). Own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "two of them are zbus's, not the caller's"
+    )]
+    async fn keep_conflict_version(
+        &self,
+        account: &str,
+        conflict: u64,
+        generation: &str,
+        keep: &str,
+        grace: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ConflictAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let (account, conflict) = (account_id(account)?, conflict_id(conflict)?);
+        let generation = self::generation(generation)?;
+        let keep = known(choice(keep, "version")?, &KeptVersion::Unknown, "version")?;
+        let grace = grace_period(grace)?;
+        let answer = self
+            .backend
+            .keep_conflict_version(caller.clone(), account, conflict, generation, keep, grace)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        answer
+    }
+
+    /// Keeps both versions of a conflict, after `grace` seconds (DESIGN §10.2). Own.
+    async fn review_conflict(
+        &self,
+        account: &str,
+        conflict: u64,
+        grace: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ConflictAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let (account, conflict) = (account_id(account)?, conflict_id(conflict)?);
+        let grace = grace_period(grace)?;
+        let answer = self
+            .backend
+            .review_conflict(caller.clone(), account, conflict, grace)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        answer
+    }
+
+    /// Keeps both versions of all of `conflicts`, after `grace` seconds (DESIGN §10.2). Own.
+    async fn review_conflicts(
+        &self,
+        account: &str,
+        conflicts: Vec<u64>,
+        grace: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ConflictAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let (account, conflicts) = (account_id(account)?, conflict_ids(conflicts)?);
+        let grace = grace_period(grace)?;
+        let answer = self
+            .backend
+            .review_conflicts(caller.clone(), account, conflicts, grace)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        answer
     }
 
     /// Tries a group's files again in the next sync, never sooner than Microsoft allows (DESIGN
@@ -1474,7 +2428,7 @@ impl DaemonInterface {
         self.backend
             .retry_sync_issues(
                 account_id(account)?,
-                known(choice(group, "group")?, IssueGroup::Unknown, "group")?,
+                known(choice(group, "group")?, &IssueGroup::Unknown, "group")?,
             )
             .await
     }
@@ -1491,13 +2445,108 @@ impl DaemonInterface {
         self.backend
             .dismiss_sync_issues(
                 account_id(account)?,
-                known(choice(group, "group")?, IssueGroup::Unknown, "group")?,
+                known(choice(group, "group")?, &IssueGroup::Unknown, "group")?,
             )
             .await
     }
 
-    /// What waits for the user's decision, in the order to look at it; empty when nothing does (DESIGN
-    /// §6). Any admitted caller.
+    /// The user has read what is said of the files that were changed as they went to the trash: those
+    /// since `until` or before are told no more, one that came later still is (DESIGN §10.6). `until` is
+    /// the newest time that was shown; a later one counts as the newest there is. Own.
+    async fn dismiss_trash_notices(
+        &self,
+        account: &str,
+        until: i64,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend
+            .dismiss_trash_notices(account_id(account)?, read_until(until)?)
+            .await
+    }
+
+    /// The same for any group that is a notice (DESIGN §18.8). Own.
+    async fn dismiss_notices(
+        &self,
+        account: &str,
+        group: &str,
+        until: i64,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let group: IssueGroup = choice(group, "group")?;
+        if !group.is_notice() {
+            return Err(DaemonError::InvalidArgument(
+                "this group stays until its cause is gone".to_owned(),
+            ));
+        }
+        self.backend
+            .dismiss_notices(account, group, read_until(until)?)
+            .await
+    }
+
+    /// The user's answer for the documents `items`, whose links they deleted here (DESIGN §18.8). It holds
+    /// for those the files that do not sync have under `link_deleted` at this moment, and no others: how
+    /// many these are. `NotSyncing` when nobody could take it. Own: it can move documents to the drive's trash.
+    async fn answer_deleted_links(
+        &self,
+        account: &str,
+        items: Vec<String>,
+        answer: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<u32, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend
+            .answer_deleted_links(
+                account_id(account)?,
+                documents(items)?,
+                known(choice(answer, "answer")?, &LinkAnswer::Unknown, "answer")?,
+            )
+            .await
+    }
+
+    /// Takes the documents `items` out of the drive's trash, with the folders above them that are in it
+    /// (DESIGN §18.8). It holds for those under `link_in_trash` at this moment, and no others: how many
+    /// these are. One that the drive does not give back goes on being told. Own.
+    async fn restore_documents(
+        &self,
+        account: &str,
+        items: Vec<String>,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<u32, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend
+            .restore_documents(account_id(account)?, documents(items)?)
+            .await
+    }
+
+    /// The address where `item`, one of the files that do not sync, is seen in a browser, or its folder
+    /// where its name is the matter; the drive's trash when it is empty (DESIGN §18.8). It is built from
+    /// the checked id, and the caller opens it. Own.
+    async fn web_page(
+        &self,
+        account: &str,
+        item: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<String, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        if !(item.is_empty() || is_item_id(item)) {
+            return Err(no_document());
+        }
+        let item = (!item.is_empty()).then(|| item.to_owned());
+        self.backend.web_page(account, item).await
+    }
+
+    /// What waits for the user's decision, in the order to look at it, and what is answered until
+    /// that is carried out ([`SafetyStop::answered`]); empty when there is nothing (DESIGN §6). Any admitted
+    /// caller.
     async fn safety_stops(
         &self,
         account: &str,
@@ -1550,7 +2599,7 @@ impl DaemonInterface {
         let account = account_id(account)?;
         let choice = known(
             self::choice(choice, "answer")?,
-            StopChoice::Unknown,
+            &StopChoice::Unknown,
             "answer",
         )?;
         if !is_id(stop) {
@@ -1618,6 +2667,129 @@ impl DaemonInterface {
             .await
     }
 
+    /// Lets the account's large files go on the metered network there is now (DESIGN §5.4). Any
+    /// admitted caller.
+    async fn sync_anyway(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, false).await?;
+        self.backend.sync_anyway(account_id(account)?).await
+    }
+
+    /// The settings that hold for the whole of Asya Drive (DESIGN §9.7). Any admitted caller.
+    async fn settings(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<Settings, DaemonError> {
+        self.admit(connection, &header, false).await?;
+        self.backend.settings().await
+    }
+
+    /// Turns starting at login on or off (DESIGN §9.2). Any admitted caller.
+    async fn set_start_at_login(
+        &self,
+        on: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<StartAtLogin, DaemonError> {
+        self.admit(connection, &header, false).await?;
+        self.backend.set_start_at_login(on).await
+    }
+
+    /// Shows the tray icon or takes it away (DESIGN §9.2). Any admitted caller.
+    async fn set_show_tray(
+        &self,
+        shown: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, false).await?;
+        self.backend.set_show_tray(shown).await
+    }
+
+    /// Keeps whether the window is light or dark (DESIGN §9.2). Any admitted caller.
+    async fn set_appearance(
+        &self,
+        appearance: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, false).await?;
+        let appearance = known(
+            choice(appearance, "appearance")?,
+            &Appearance::Unknown,
+            "appearance",
+        )?;
+        self.backend.set_appearance(appearance).await
+    }
+
+    /// Whether large files wait on a metered network (DESIGN §9.3). Any admitted caller.
+    async fn set_pause_on_metered(
+        &self,
+        on: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, false).await?;
+        self.backend.set_pause_on_metered(on).await
+    }
+
+    /// The page a notification or the tray asked the window for, once. Own callers only.
+    async fn take_requested_page(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<RequestedPage, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.take_requested_page().await
+    }
+
+    /// What "Save diagnostics" would save, to be read before it is (DESIGN §9.5). Own callers only: with
+    /// the names it tells what an account syncs.
+    async fn prepare_diagnostics(
+        &self,
+        include_names: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<DiagnosticsPreview, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let preview = self
+            .backend
+            .prepare_diagnostics(caller.clone(), include_names)
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(preview)
+    }
+
+    /// Writes the archive of a report this connection prepared into the file the user chose. Own callers
+    /// only.
+    async fn save_diagnostics(
+        &self,
+        id: &str,
+        file: zbus::OwnedFd,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let id = given_token(id)?;
+        self.backend.save_diagnostics(caller, id, file.into()).await
+    }
+
+    /// Stops the daemon: `Quitting` is sent, and nothing syncs until it is started again (DESIGN §4.5).
+    /// Own callers only.
+    async fn quit(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.quit().await
+    }
+
     /// The list of accounts changed: one was added, removed, renamed or changed state. Ids
     /// only (none here); read `ListAccounts` again.
     #[zbus(signal)]
@@ -1645,6 +2817,22 @@ impl DaemonInterface {
     #[zbus(signal)]
     async fn sync_issues_changed(emitter: &SignalEmitter<'_>, account: &str) -> zbus::Result<()>;
 
+    /// What `Conflicts` gives for `account` changed. Ids only; at most twice a second from syncing.
+    #[zbus(signal)]
+    async fn conflicts_changed(emitter: &SignalEmitter<'_>, account: &str) -> zbus::Result<()>;
+
+    /// `Settings` changed. Nothing is carried: read it again.
+    #[zbus(signal)]
+    async fn settings_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// The user asked for a page of the window: an open one takes it with `TakeRequestedPage`.
+    #[zbus(signal)]
+    async fn page_requested(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    /// The user quit Asya Drive: the daemon stops now, and the window with it.
+    #[zbus(signal)]
+    async fn quitting(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
     /// A step of the sign-in `id`; sent only to the connection that started it.
     #[zbus(signal)]
     async fn sign_in_progress(
@@ -1661,6 +2849,14 @@ impl DaemonInterface {
         id: &str,
         step: &str,
         data: SignOutData,
+    ) -> zbus::Result<()>;
+
+    /// The change `id`, which waited, ended; sent only to the connection that made it.
+    #[zbus(signal)]
+    async fn pending_change_finished(
+        emitter: &SignalEmitter<'_>,
+        id: &str,
+        outcome: ChangeOutcome,
     ) -> zbus::Result<()>;
 }
 
@@ -1679,6 +2875,14 @@ pub enum Event {
     ActivityChanged(String),
     /// `SyncIssuesChanged(account)`, to every listener: ids only.
     SyncIssuesChanged(String),
+    /// `ConflictsChanged(account)`, to every listener: ids only.
+    ConflictsChanged(String),
+    /// `SettingsChanged`, to every listener.
+    SettingsChanged,
+    /// `PageRequested`, to every listener: which page is told only to our own window.
+    PageRequested,
+    /// `Quitting`, to every listener.
+    Quitting,
     /// `SignInProgress`, only to the connection `to`: it may carry e-mail addresses and
     /// Microsoft's messages, which are own-only (DESIGN §4.5).
     SignInProgress {
@@ -1697,6 +2901,15 @@ pub enum Event {
         id: String,
         /// The step.
         step: SignOutStep,
+    },
+    /// `PendingChangeFinished`, only to the connection `to`.
+    PendingChangeFinished {
+        /// The connection that made the change.
+        to: OwnedUniqueName,
+        /// The change's id.
+        id: String,
+        /// How it ended.
+        outcome: ChangeOutcome,
     },
 }
 
@@ -1724,6 +2937,12 @@ pub async fn emit(connection: &Connection, event: Event) -> zbus::Result<()> {
         Event::SyncIssuesChanged(account) => {
             DaemonInterface::sync_issues_changed(&emitter, &account).await
         }
+        Event::ConflictsChanged(account) => {
+            DaemonInterface::conflicts_changed(&emitter, &account).await
+        }
+        Event::SettingsChanged => DaemonInterface::settings_changed(&emitter).await,
+        Event::PageRequested => DaemonInterface::page_requested(&emitter).await,
+        Event::Quitting => DaemonInterface::quitting(&emitter).await,
         Event::SignInProgress { to, id, step } => {
             let emitter = emitter.set_destination(BusName::from(to));
             let (step, data) = step.to_wire();
@@ -1733,6 +2952,10 @@ pub async fn emit(connection: &Connection, event: Event) -> zbus::Result<()> {
             let emitter = emitter.set_destination(BusName::from(to));
             let (step, data) = step.to_wire();
             DaemonInterface::sign_out_progress(&emitter, &id, &step, data).await
+        }
+        Event::PendingChangeFinished { to, id, outcome } => {
+            let emitter = emitter.set_destination(BusName::from(to));
+            DaemonInterface::pending_change_finished(&emitter, &id, outcome).await
         }
     }
 }
@@ -2008,12 +3231,35 @@ mod tests {
     }
 
     #[test]
+    fn arguments_about_conflicts_are_bounded() {
+        assert_eq!(super::conflict_id(1).unwrap(), 1);
+        for unknown in [0, u64::MAX, i64::MAX.unsigned_abs() + 1] {
+            assert!(super::conflict_id(unknown).is_err(), "{unknown}");
+        }
+        assert!(super::conflict_ids(vec![1; super::CONFLICTS_MAX]).is_ok());
+        for ids in [Vec::new(), vec![1, 0], vec![1; super::CONFLICTS_MAX + 1]] {
+            assert!(super::conflict_ids(ids).is_err());
+        }
+        assert!(super::generation(&"0a".repeat(32)).is_ok());
+        for odd in ["", "a b", "a\nb", "é", &"a".repeat(129)] {
+            assert!(super::generation(odd).is_err(), "{odd}");
+        }
+        assert_eq!(super::grace_period(60).unwrap(), 60);
+        assert!(super::grace_period(61).is_err());
+    }
+
+    #[test]
     fn arguments_of_syncing_are_bounded() {
         assert!(super::given_token("0123456789abcdef0123456789abcdef").is_ok());
         assert!(super::given_token("").is_err());
         assert_eq!(super::issue_id("").unwrap(), None);
         assert!(super::issue_id(&"a".repeat(super::ISSUE_ID_MAX)).is_ok());
         assert!(super::issue_id(&"a".repeat(super::ISSUE_ID_MAX + 1)).is_err());
+        let many = |count| vec!["1AbC".to_owned(); count];
+        assert!(super::documents(many(super::DOCUMENTS_MAX)).is_ok());
+        assert!(super::documents(many(super::DOCUMENTS_MAX + 1)).is_err());
+        assert!(super::documents(Vec::new()).is_err());
+        assert!(super::documents(vec!["1AbC".to_owned(), "a b".to_owned()]).is_err());
         assert_eq!(super::usable_token("t").as_deref(), Some("t"));
         for unusable in ["", "a\nb", "é", &"a".repeat(513)] {
             assert_eq!(super::usable_token(unusable), None);
@@ -2048,9 +3294,19 @@ mod tests {
         "CheckSecretStore",
         "UnlockKeyring",
         "BeginSignIn",
+        "BeginDeviceSignIn",
         "CancelSignIn",
         "SignInAddress",
+        "SubmitSignInAddress",
+        "ReadClientFile",
+        "CheckClient",
+        "UseClientOf",
+        "DropClient",
+        "BeginSignInWithClient",
+        "SetClient",
+        "GooglePage",
         "ReauthenticateAccount",
+        "ReauthenticateWithDeviceCode",
         "SetClientId",
         "RenameAccount",
         "SignOut",
@@ -2063,6 +3319,14 @@ mod tests {
         "ListUnusableItems",
         "Selection",
         "SetSelection",
+        "ListRemoteOthers",
+        "PreviewSelection",
+        "ApplySelection",
+        "PendingSelection",
+        "HoldPendingChange",
+        "ReleasePendingChange",
+        "CommitPendingChange",
+        "CancelPendingChange",
         "DismissTreeNotice",
         "ProposedSyncRoot",
         "CheckSyncRoot",
@@ -2073,13 +3337,24 @@ mod tests {
         "ContinueWithFolder",
         "PrepareAdoptDrive",
         "AdoptReplacedDrive",
+        "AdoptDriveInFolder",
+        "SyncBothWays",
         "SyncRootStatus",
         "SyncProgress",
         "Activity",
         "SyncIssues",
         "SyncIssueItems",
+        "Conflicts",
+        "KeepConflictVersion",
+        "ReviewConflict",
+        "ReviewConflicts",
         "RetrySyncIssues",
         "DismissSyncIssues",
+        "DismissTrashNotices",
+        "DismissNotices",
+        "AnswerDeletedLinks",
+        "RestoreDocuments",
+        "WebPage",
         "SafetyStops",
         "SafetyStopFiles",
         "ResolveSafetyStop",
@@ -2087,6 +3362,16 @@ mod tests {
         "Resume",
         "OpenSyncRoot",
         "ShowInFolder",
+        "SyncAnyway",
+        "Settings",
+        "SetStartAtLogin",
+        "SetShowTray",
+        "SetAppearance",
+        "SetPauseOnMetered",
+        "TakeRequestedPage",
+        "PrepareDiagnostics",
+        "SaveDiagnostics",
+        "Quit",
     ];
 
     #[test]
@@ -2110,7 +3395,12 @@ mod tests {
                 "AccountChanged",
                 "AccountsChanged",
                 "ActivityChanged",
+                "ConflictsChanged",
                 "FolderTreeChanged",
+                "PageRequested",
+                "PendingChangeFinished",
+                "Quitting",
+                "SettingsChanged",
                 "SignInProgress",
                 "SignOutProgress",
                 "SyncIssuesChanged",
@@ -2129,7 +3419,13 @@ mod tests {
         let id = "0123456789abcdef0123456789abcdef";
         let send = async |body: &(dyn erased::Body + Sync)| body.send(client, method).await;
         match method {
-            "ListAccounts" | "CheckSecretStore" | "UnlockKeyring" => send(&()).await,
+            "ListAccounts" | "CheckSecretStore" | "UnlockKeyring" | "Settings"
+            | "TakeRequestedPage" | "Quit" => send(&()).await,
+            "SetStartAtLogin" | "SetShowTray" | "SetPauseOnMetered" | "PrepareDiagnostics" => {
+                send(&(true,)).await
+            }
+            "SaveDiagnostics" => send(&(id, zbus::Fd::from(&std::io::stdin()))).await,
+            "SetAppearance" => send(&("dark",)).await,
             "AccountStatus"
             | "AccountStorage"
             | "AccountDetails"
@@ -2137,38 +3433,68 @@ mod tests {
             | "CheckNow"
             | "CancelSignIn"
             | "SignInAddress"
+            | "UseClientOf"
+            | "DropClient"
             | "ReauthenticateAccount"
             | "CancelSignOut"
             | "FolderTreeStatus"
             | "FolderTreeSummary"
             | "Selection"
+            | "PendingSelection"
+            | "HoldPendingChange"
+            | "ReleasePendingChange"
+            | "CommitPendingChange"
+            | "CancelPendingChange"
             | "DismissTreeNotice"
             | "ProposedSyncRoot"
             | "DownloadAgain"
-            | "ContinueWithFolder"
             | "PrepareAdoptDrive"
+            | "SyncBothWays"
             | "SyncRootStatus"
             | "SyncProgress"
             | "SyncIssues"
             | "SafetyStops"
+            | "SyncAnyway"
             | "Pause"
             | "Resume" => send(&(id,)).await,
             "CheckSyncRoot" | "LocateSyncRoot" => send(&(id, "~/OneDrive")).await,
             "FinishSetup" => send(&(id, id, [].as_slice() as &[&str])).await,
-            "UseSyncRoot" | "AdoptReplacedDrive" => send(&(id, id)).await,
-            "Activity" => send(&(id, 0_u64, 10_u32)).await,
+            "UseSyncRoot" | "AdoptReplacedDrive" | "AdoptDriveInFolder" | "SetClient" => {
+                send(&(id, id)).await
+            }
+            "ContinueWithFolder" => send(&(id, 12_u64, false)).await,
+            "Activity" | "Conflicts" => send(&(id, 0_u64, 10_u32)).await,
             "SyncIssueItems" => send(&(id, "in_use", "fix", "", 10_u32)).await,
+            "KeepConflictVersion" => send(&(id, 1_u64, id, "remote", 8_u32)).await,
+            "ReviewConflict" => send(&(id, 1_u64, 8_u32)).await,
+            "ReviewConflicts" => send(&(id, [1_u64].as_slice(), 8_u32)).await,
             "RetrySyncIssues" | "DismissSyncIssues" => send(&(id, "in_use")).await,
+            "DismissTrashNotices" => send(&(id, 1_i64)).await,
+            "DismissNotices" => send(&(id, "overtaken", 1_i64)).await,
+            "AnswerDeletedLinks" => send(&(id, ["1AbC"].as_slice(), "trash")).await,
+            "RestoreDocuments" => send(&(id, ["1AbC"].as_slice())).await,
+            "WebPage" | "OpenSyncRoot" => send(&(id, "")).await,
             "SafetyStopFiles" => send(&(id, id, 0_u32, 10_u32, "name")).await,
             "ResolveSafetyStop" => send(&(id, id, "keep_here")).await,
-            "OpenSyncRoot" => send(&(id, "")).await,
             "ShowInFolder" => send(&(id, "a/b", "")).await,
-            "ListRemoteFolders" => send(&(id, "", "", "", 10_u32)).await,
+            "ListRemoteFolders" | "ListRemoteOthers" => send(&(id, "", "", "", 10_u32)).await,
+            "PreviewSelection" => {
+                send(&(id, ["A!1"].as_slice(), [].as_slice() as &[&str], "")).await
+            }
+            "ApplySelection" => {
+                send(&(id, ["A!1"].as_slice(), [].as_slice() as &[&str], 8_u32)).await
+            }
             "FindRemoteFolder" => send(&(id, ["Documents"].as_slice())).await,
             "ListUnusableItems" => send(&(id, "", 10_u32)).await,
             "SetSelection" => send(&(id, ["A!1"].as_slice())).await,
-            "BeginSignIn" => send(&("onedrive", "")).await,
-            "SetClientId" => send(&(id, "")).await,
+            "BeginSignIn" | "BeginDeviceSignIn" => send(&("onedrive", "")).await,
+            "ReauthenticateWithDeviceCode" | "SetClientId" | "SubmitSignInAddress" => {
+                send(&(id, "")).await
+            }
+            "ReadClientFile" => send(&(zbus::Fd::from(&std::io::stdin()),)).await,
+            "CheckClient" => send(&("", zbus::Fd::from(&std::io::stdin()))).await,
+            "BeginSignInWithClient" => send(&("google", id)).await,
+            "GooglePage" => send(&(id, "", "clients")).await,
             "RenameAccount" => send(&(id, "Personal")).await,
             "SignOut" => send(&(id, "refuse")).await,
             "ReportView" => send(&(id, "account", true)).await,

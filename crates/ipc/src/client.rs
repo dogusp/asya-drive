@@ -3,6 +3,7 @@
 //! it runs.
 
 use std::{
+    os::fd::BorrowedFd,
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -22,11 +23,14 @@ use crate::{
     error::{SERVICE_ANSWERS, error_name},
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
-        ActivityPage, AdoptResult, DriveAdoption, FolderCheck, FolderTreeStatus, FolderTreeSummary,
-        FoundFolder, IssueGroup, IssuePage, IssueSection, Page, RemoteFolderPage, RenameResult,
-        SafetyStop, SecretStoreState, Selection, SetupAnswer, ShowResult, SignOutData, StepData,
-        StopAnswer, StopChoice, StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus,
-        UnusableItemPage, WhenStoreUnreachable,
+        ActivityPage, AdoptResult, Appearance, ChangeOutcome, ChangeStep, ClientCheck, ClientDraft,
+        ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption, FolderCheck,
+        FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, IssueGroup, IssuePage,
+        IssueSection, KeptVersion, LinkAnswer, Page, PastedAddress, PendingSelection,
+        RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
+        SecretStoreState, Selection, SelectionAnswer, SelectionPreview, Settings, SetupAnswer,
+        ShowResult, SignOutData, StartAtLogin, StepData, StopAnswer, StopChoice, StopFilePage,
+        StopSort, SyncIssues, SyncProgress, SyncRootStatus, UnusableItemPage, WhenStoreUnreachable,
     },
 };
 
@@ -92,6 +96,18 @@ pub trait Daemon {
     #[zbus(no_autostart)]
     fn begin_sign_in(&self, provider: &str, client_id: &str) -> zbus::Result<String>;
 
+    /// Starts adding an account with a device code; `client_id` empty for the built-in one.
+    #[zbus(no_autostart)]
+    fn begin_device_sign_in(&self, provider: &str, client_id: &str) -> zbus::Result<String>;
+
+    /// Starts signing an account in again with a device code; `client_id` empty for the one it has.
+    #[zbus(no_autostart)]
+    fn reauthenticate_with_device_code(
+        &self,
+        account: &str,
+        client_id: &str,
+    ) -> zbus::Result<String>;
+
     /// Stops a sign-in this connection started.
     #[zbus(no_autostart)]
     fn cancel_sign_in(&self, id: &str) -> zbus::Result<()>;
@@ -99,6 +115,38 @@ pub trait Daemon {
     /// The address of a sign-in this connection started.
     #[zbus(no_autostart)]
     fn sign_in_address(&self, id: &str) -> zbus::Result<String>;
+
+    /// Goes on with a sign-in from the address the browser of another device ended at.
+    #[zbus(no_autostart)]
+    fn submit_sign_in_address(&self, id: &str, address: &str) -> zbus::Result<PastedAddress>;
+
+    /// Reads the file of a client made at Google.
+    #[zbus(no_autostart)]
+    fn read_client_file(&self, file: zbus::Fd<'_>) -> zbus::Result<ClientDraft>;
+
+    /// Checks a client of Google's as it was typed.
+    #[zbus(no_autostart)]
+    fn check_client(&self, client_id: &str, secret: zbus::Fd<'_>) -> zbus::Result<ClientCheck>;
+
+    /// Keeps the client an account signs in with for another one.
+    #[zbus(no_autostart)]
+    fn use_client_of(&self, account: &str) -> zbus::Result<ClientDraft>;
+
+    /// Forgets a client kept for this connection.
+    #[zbus(no_autostart)]
+    fn drop_client(&self, draft: &str) -> zbus::Result<()>;
+
+    /// Starts adding an account with a client of the user's own.
+    #[zbus(no_autostart)]
+    fn begin_sign_in_with_client(&self, provider: &str, draft: &str) -> zbus::Result<String>;
+
+    /// Gives an account another client of the user's own, or its client another secret.
+    #[zbus(no_autostart)]
+    fn set_client(&self, account: &str, draft: &str) -> zbus::Result<String>;
+
+    /// The address of a page of Google's.
+    #[zbus(no_autostart)]
+    fn google_page(&self, account: &str, draft: &str, page: &str) -> zbus::Result<String>;
 
     /// Starts signing an account in again.
     #[zbus(no_autostart)]
@@ -164,6 +212,57 @@ pub trait Daemon {
     #[zbus(no_autostart)]
     fn set_selection(&self, account: &str, excluded: &[&str]) -> zbus::Result<()>;
 
+    /// A page of what of a folder cannot be chosen, or cannot come down as it is.
+    #[zbus(no_autostart)]
+    fn list_remote_others(
+        &self,
+        account: &str,
+        folder: &str,
+        after_name: &str,
+        after_id: &str,
+        limit: u32,
+    ) -> zbus::Result<RemoteOtherPage>;
+
+    /// What a choice of folders would do.
+    #[zbus(no_autostart)]
+    fn preview_selection(
+        &self,
+        account: &str,
+        excluded: &[&str],
+        include: &[&str],
+        check_token: &str,
+    ) -> zbus::Result<SelectionPreview>;
+
+    /// Replaces the excluded folders after `grace` seconds.
+    #[zbus(no_autostart)]
+    fn apply_selection(
+        &self,
+        account: &str,
+        excluded: &[&str],
+        include: &[&str],
+        grace: u32,
+    ) -> zbus::Result<SelectionAnswer>;
+
+    /// This connection's choice of folders that still waits.
+    #[zbus(no_autostart)]
+    fn pending_selection(&self, account: &str) -> zbus::Result<PendingSelection>;
+
+    /// Stops the time of a change that waits.
+    #[zbus(no_autostart)]
+    fn hold_pending_change(&self, id: &str) -> zbus::Result<()>;
+
+    /// Lets it go on.
+    #[zbus(no_autostart)]
+    fn release_pending_change(&self, id: &str) -> zbus::Result<()>;
+
+    /// Makes a change that waits now.
+    #[zbus(no_autostart)]
+    fn commit_pending_change(&self, id: &str) -> zbus::Result<()>;
+
+    /// Takes a change that waits back.
+    #[zbus(no_autostart)]
+    fn cancel_pending_change(&self, id: &str) -> zbus::Result<()>;
+
     /// The user has seen the tree's notice.
     #[zbus(no_autostart)]
     fn dismiss_tree_notice(&self, account: &str) -> zbus::Result<()>;
@@ -202,9 +301,15 @@ pub trait Daemon {
     #[zbus(no_autostart)]
     fn download_again(&self, account: &str) -> zbus::Result<SetupAnswer>;
 
-    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6).
+    /// Goes on with the account's folder, which lost only Asya Drive's marker and holds `files` files
+    /// (DESIGN §5.6).
     #[zbus(no_autostart)]
-    fn continue_with_folder(&self, account: &str) -> zbus::Result<SetupAnswer>;
+    fn continue_with_folder(
+        &self,
+        account: &str,
+        files: u64,
+        more: bool,
+    ) -> zbus::Result<SetupAnswer>;
 
     /// What syncing with the drive that replaced the account's means (DESIGN §5.4).
     #[zbus(no_autostart)]
@@ -213,6 +318,16 @@ pub trait Daemon {
     /// Syncs the account's folder with the drive `drive_token` names, as a merge (DESIGN §5.4).
     #[zbus(no_autostart)]
     fn adopt_replaced_drive(&self, account: &str, drive_token: &str) -> zbus::Result<AdoptResult>;
+
+    /// Syncs the folder a check gave `check_token` for with the drive that replaced the account's, as a
+    /// merge (DESIGN §5.4).
+    #[zbus(no_autostart)]
+    fn adopt_drive_in_folder(&self, account: &str, check_token: &str) -> zbus::Result<SetupAnswer>;
+
+    /// The user agreed that what they change in the account's folder reaches the drive, which only
+    /// downloaded so far. Both sides are merged first, with nothing deleted.
+    #[zbus(no_autostart)]
+    fn sync_both_ways(&self, account: &str) -> zbus::Result<()>;
 
     /// The disk and the trash of the account's folder (DESIGN §5.3).
     #[zbus(no_autostart)]
@@ -243,6 +358,40 @@ pub trait Daemon {
         limit: u32,
     ) -> zbus::Result<IssuePage>;
 
+    /// At most `limit` files that changed in two places and are not marked as reviewed, the newest first,
+    /// before the one named (0: from the newest) (DESIGN §10.5).
+    #[zbus(no_autostart)]
+    fn conflicts(&self, account: &str, before: u64, limit: u32) -> zbus::Result<ConflictPage>;
+
+    /// Keeps one version of a conflict alone, after `grace` seconds (DESIGN §10.2).
+    #[zbus(no_autostart)]
+    fn keep_conflict_version(
+        &self,
+        account: &str,
+        conflict: u64,
+        generation: &str,
+        keep: &str,
+        grace: u32,
+    ) -> zbus::Result<ConflictAnswer>;
+
+    /// Keeps both versions of a conflict, after `grace` seconds (DESIGN §10.2).
+    #[zbus(no_autostart)]
+    fn review_conflict(
+        &self,
+        account: &str,
+        conflict: u64,
+        grace: u32,
+    ) -> zbus::Result<ConflictAnswer>;
+
+    /// The same for all of `conflicts` (DESIGN §10.2).
+    #[zbus(no_autostart)]
+    fn review_conflicts(
+        &self,
+        account: &str,
+        conflicts: &[u64],
+        grace: u32,
+    ) -> zbus::Result<ConflictAnswer>;
+
     /// Tries a group's files again in the next sync, never sooner than Microsoft allows (DESIGN
     /// §10.5).
     #[zbus(no_autostart)]
@@ -252,8 +401,35 @@ pub trait Daemon {
     #[zbus(no_autostart)]
     fn dismiss_sync_issues(&self, account: &str, group: &str) -> zbus::Result<()>;
 
-    /// What waits for the user's decision, in the order to look at it; empty when nothing does (DESIGN
-    /// §6).
+    /// The user has read what is said of the files that were changed as they went to the trash, up to
+    /// those since `until`, in seconds since 1970 (DESIGN §10.6).
+    #[zbus(no_autostart)]
+    fn dismiss_trash_notices(&self, account: &str, until: i64) -> zbus::Result<()>;
+
+    /// The same for any group that is a notice (DESIGN §18.8).
+    #[zbus(no_autostart)]
+    fn dismiss_notices(&self, account: &str, group: &str, until: i64) -> zbus::Result<()>;
+
+    /// The user's answer for documents whose links they deleted here (DESIGN §18.8).
+    #[zbus(no_autostart)]
+    fn answer_deleted_links(
+        &self,
+        account: &str,
+        items: &[&str],
+        answer: &str,
+    ) -> zbus::Result<u32>;
+
+    /// Takes documents out of the drive's trash (DESIGN §18.8).
+    #[zbus(no_autostart)]
+    fn restore_documents(&self, account: &str, items: &[&str]) -> zbus::Result<u32>;
+
+    /// The address where a file that does not sync is seen in a browser; the drive's trash when `item` is
+    /// empty (DESIGN §18.8).
+    #[zbus(no_autostart)]
+    fn web_page(&self, account: &str, item: &str) -> zbus::Result<String>;
+
+    /// What waits for the user's decision, in the order to look at it, and what is answered until
+    /// that is carried out ([`SafetyStop::answered`]); empty when there is nothing (DESIGN §6).
     #[zbus(no_autostart)]
     fn safety_stops(&self, account: &str) -> zbus::Result<Vec<SafetyStop>>;
 
@@ -301,6 +477,58 @@ pub trait Daemon {
         activation_token: &str,
     ) -> zbus::Result<ShowResult>;
 
+    /// Lets the account's large files go on the metered network there is now (DESIGN §5.4).
+    #[zbus(no_autostart)]
+    fn sync_anyway(&self, account: &str) -> zbus::Result<()>;
+
+    /// The settings (DESIGN §9.7).
+    #[zbus(no_autostart)]
+    fn settings(&self) -> zbus::Result<Settings>;
+
+    /// Turns starting at login on or off (DESIGN §9.2).
+    #[zbus(no_autostart)]
+    fn set_start_at_login(&self, on: bool) -> zbus::Result<StartAtLogin>;
+
+    /// Shows the tray icon or takes it away (DESIGN §9.2).
+    #[zbus(no_autostart)]
+    fn set_show_tray(&self, shown: bool) -> zbus::Result<()>;
+
+    /// Keeps whether the window is `system`, `light` or `dark` (DESIGN §9.2).
+    #[zbus(no_autostart)]
+    fn set_appearance(&self, appearance: &str) -> zbus::Result<()>;
+
+    /// Whether large files wait on a metered network (DESIGN §9.3).
+    #[zbus(no_autostart)]
+    fn set_pause_on_metered(&self, on: bool) -> zbus::Result<()>;
+
+    /// The page the window was asked for, once.
+    #[zbus(no_autostart)]
+    fn take_requested_page(&self) -> zbus::Result<RequestedPage>;
+
+    /// What "Save diagnostics" would save.
+    #[zbus(no_autostart)]
+    fn prepare_diagnostics(&self, include_names: bool) -> zbus::Result<DiagnosticsPreview>;
+
+    /// Writes a prepared report into a file.
+    #[zbus(no_autostart)]
+    fn save_diagnostics(&self, id: &str, file: zbus::Fd<'_>) -> zbus::Result<()>;
+
+    /// Stops the daemon (DESIGN §4.5).
+    #[zbus(no_autostart)]
+    fn quit(&self) -> zbus::Result<()>;
+
+    /// The settings changed.
+    #[zbus(signal)]
+    fn settings_changed(&self) -> zbus::Result<()>;
+
+    /// The window is asked for a page.
+    #[zbus(signal)]
+    fn page_requested(&self) -> zbus::Result<()>;
+
+    /// The user quit Asya Drive.
+    #[zbus(signal)]
+    fn quitting(&self) -> zbus::Result<()>;
+
     /// The list of accounts changed.
     #[zbus(signal)]
     fn accounts_changed(&self) -> zbus::Result<()>;
@@ -325,6 +553,10 @@ pub trait Daemon {
     #[zbus(signal)]
     fn sync_issues_changed(&self, account: String) -> zbus::Result<()>;
 
+    /// The files that changed in two places changed.
+    #[zbus(signal)]
+    fn conflicts_changed(&self, account: String) -> zbus::Result<()>;
+
     /// A step of a sign-in this connection started.
     #[zbus(signal)]
     fn sign_in_progress(&self, id: String, step: String, data: StepData) -> zbus::Result<()>;
@@ -332,6 +564,10 @@ pub trait Daemon {
     /// A step of a sign-out this connection started.
     #[zbus(signal)]
     fn sign_out_progress(&self, id: String, step: String, data: SignOutData) -> zbus::Result<()>;
+
+    /// A change this connection made, and that waited, ended.
+    #[zbus(signal)]
+    fn pending_change_finished(&self, id: String, outcome: ChangeOutcome) -> zbus::Result<()>;
 }
 
 /// Whether [`connect`] may make the bus start the daemon through D-Bus activation.
@@ -636,6 +872,39 @@ impl DaemonClient {
             .await
     }
 
+    /// Starts adding an account with a device code: [`SignInStep::DeviceCode`](crate::types::SignInStep)
+    /// then says what the user enters where. Returns the sign-in's id. Subscribe to `SignInProgress` first.
+    ///
+    /// Only for the command line, when its user asked for it (ARCHITECTURE §5).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::begin_sign_in`]; `InvalidArgument` for a provider without such codes too.
+    pub async fn begin_device_sign_in(
+        &self,
+        provider: &str,
+        client_id: Option<&str>,
+    ) -> Result<String, Error> {
+        let arguments = (provider, client_id.unwrap_or_default());
+        self.call("BeginDeviceSignIn", &arguments).await
+    }
+
+    /// Starts signing `account` in again with a device code, as [`DaemonClient::begin_device_sign_in`];
+    /// `client_id` is `None` for the one it has.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::begin_device_sign_in`]; `UnknownAccount`, and `Busy` while the account signs in
+    /// or out.
+    pub async fn reauthenticate_with_device_code(
+        &self,
+        account: &str,
+        client_id: Option<&str>,
+    ) -> Result<String, Error> {
+        let arguments = (account, client_id.unwrap_or_default());
+        self.call("ReauthenticateWithDeviceCode", &arguments).await
+    }
+
     /// Stops a sign-in this connection started.
     ///
     /// # Errors
@@ -652,6 +921,106 @@ impl DaemonClient {
     /// As [`DaemonClient::cancel_sign_in`].
     pub async fn sign_in_address(&self, id: &str) -> Result<String, Error> {
         self.call("SignInAddress", &(id,)).await
+    }
+
+    /// Goes on with a sign-in this connection started from `address`, where the browser of another
+    /// device ended.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::cancel_sign_in`].
+    pub async fn submit_sign_in_address(
+        &self,
+        id: &str,
+        address: &str,
+    ) -> Result<PastedAddress, Error> {
+        self.call("SubmitSignInAddress", &(id, address)).await
+    }
+
+    /// Reads the file of a client made at Google. The daemon keeps the client for this connection
+    /// until it is used or dropped.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::list_accounts`]; what is wrong with the file is in the answer.
+    pub async fn read_client_file(&self, file: BorrowedFd<'_>) -> Result<ClientDraft, Error> {
+        self.call("ReadClientFile", &(zbus::Fd::from(file),)).await
+    }
+
+    /// Checks a client of Google's as it was typed. The daemon reads the secret from `secret` to its
+    /// end: a pipe or a file in memory, never a file on the disk. An empty one checks the ID alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::list_accounts`]; what is wrong with either is in the answer.
+    pub async fn check_client(
+        &self,
+        client_id: &str,
+        secret: BorrowedFd<'_>,
+    ) -> Result<ClientCheck, Error> {
+        self.call("CheckClient", &(client_id, zbus::Fd::from(secret)))
+            .await
+    }
+
+    /// Keeps the client `account` signs in with, to add another account with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`]; `Failed` when the password store does not give it.
+    pub async fn use_client_of(&self, account: &str) -> Result<ClientDraft, Error> {
+        self.call("UseClientOf", &(account,)).await
+    }
+
+    /// Forgets a client the daemon keeps for this connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::list_accounts`].
+    pub async fn drop_client(&self, draft: &str) -> Result<(), Error> {
+        self.call("DropClient", &(draft,)).await
+    }
+
+    /// Starts adding an account of `provider` with the client kept under `draft`; returns the
+    /// sign-in's id. The draft goes once the sign-in succeeded, and stays after a failure. Subscribe to `SignInProgress` first.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::begin_sign_in`]; `UnknownClient` for a draft that is not ours.
+    pub async fn begin_sign_in_with_client(
+        &self,
+        provider: &str,
+        draft: &str,
+    ) -> Result<String, Error> {
+        self.call("BeginSignInWithClient", &(provider, draft)).await
+    }
+
+    /// Gives `account` the client kept under `draft`; returns the sign-in's id. When only the secret
+    /// is another, the attempt ends with [`SignInStep::Saved`](crate::types::SignInStep::Saved).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::reauthenticate_account`]; `UnknownClient` for a draft that is not ours.
+    pub async fn set_client(&self, account: &str, draft: &str) -> Result<String, Error> {
+        self.call("SetClient", &(account, draft)).await
+    }
+
+    /// The address of a page of Google's, with the project of `account` or `draft` where the page takes
+    /// one.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`]; `UnknownClient` for a draft that is not ours.
+    pub async fn google_page(
+        &self,
+        account: Option<&str>,
+        draft: Option<&str>,
+        page: GooglePage,
+    ) -> Result<String, Error> {
+        self.call(
+            "GooglePage",
+            &(account.unwrap_or_default(), draft.unwrap_or_default(), page),
+        )
+        .await
     }
 
     /// Starts signing `account` in again; returns the sign-in's id.
@@ -816,6 +1185,87 @@ impl DaemonClient {
         self.call("SetSelection", &(account, excluded)).await
     }
 
+    /// At most `limit` of the items of `folder` (`None`: the top level) that cannot be chosen or cannot
+    /// come down as they are, after the one with this name and id (`None`: from the first) (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::list_remote_folders`].
+    pub async fn list_remote_others(
+        &self,
+        account: &str,
+        folder: Option<&str>,
+        after: Option<(&str, &str)>,
+        limit: u32,
+    ) -> Result<RemoteOtherPage, Error> {
+        let (name, id) = after.unwrap_or_default();
+        let body = (account, folder.unwrap_or_default(), name, id, limit);
+        self.call("ListRemoteOthers", &body).await
+    }
+
+    /// What it would do to leave out `excluded`, but nothing at or below the folders `include`;
+    /// `check_token` is that of the folder that was checked for an account without one (own). A newer one of
+    /// this connection for the account ends it.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::list_remote_folders`]; `UnknownFolder` when one of them is not a folder of the
+    /// tree, `UnknownCheck` for the token, `Failed` when a newer one took its place.
+    pub async fn preview_selection(
+        &self,
+        account: &str,
+        excluded: &[&str],
+        include: &[&str],
+        check_token: Option<&str>,
+    ) -> Result<SelectionPreview, Error> {
+        let body = (account, excluded, include, check_token.unwrap_or_default());
+        self.call("PreviewSelection", &body).await
+    }
+
+    /// Leaves out `excluded`, but nothing at or below the folders `include`, once `grace` seconds are
+    /// over: at most [`crate::types::UNDO_HOLD_LIMIT`], 0 for at once (own). What waits is dropped with
+    /// this connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::preview_selection`]; nothing is changed then.
+    pub async fn apply_selection(
+        &self,
+        account: &str,
+        excluded: &[&str],
+        include: &[&str],
+        grace: u32,
+    ) -> Result<SelectionAnswer, Error> {
+        let body = (account, excluded, include, grace);
+        self.call("ApplySelection", &body).await
+    }
+
+    /// The choice of folders of this connection that still waits (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`].
+    pub async fn pending_selection(&self, account: &str) -> Result<PendingSelection, Error> {
+        self.call("PendingSelection", &(account,)).await
+    }
+
+    /// Says `step` of the change `id`, which this connection made and which still waits (own). A
+    /// [`ChangeStep::Commit`] is answered once the change is made.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::list_accounts`]; `UnknownChange` when it does not wait any more; for a commit
+    /// also what the change failed with.
+    pub async fn pending_change(&self, id: &str, step: ChangeStep) -> Result<(), Error> {
+        let member = match step {
+            ChangeStep::Hold => "HoldPendingChange",
+            ChangeStep::Release => "ReleasePendingChange",
+            ChangeStep::Commit => "CommitPendingChange",
+            ChangeStep::Cancel => "CancelPendingChange",
+        };
+        self.call(member, &(id,)).await
+    }
+
     /// Tells the daemon the user has seen the notice of [`FolderTreeStatus`] (own).
     ///
     /// # Errors
@@ -849,8 +1299,8 @@ impl DaemonClient {
     ///
     /// # Errors
     ///
-    /// As [`DaemonClient::account_problem`]; `HasSyncRoot`, `UnknownCheck`; `InvalidArgument` for excluded folders while
-    /// nothing follows them yet (before M5).
+    /// As [`DaemonClient::account_problem`]; `HasSyncRoot`, `UnknownCheck`; `InvalidArgument` for
+    /// an excluded folder's id that is none.
     pub async fn finish_setup(
         &self,
         account: &str,
@@ -895,13 +1345,23 @@ impl DaemonClient {
         self.call("DownloadAgain", &(account,)).await
     }
 
-    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6) (own).
+    /// Goes on with the account's folder, which lost only Asya Drive's marker (DESIGN §5.6) (own). `files`
+    /// is what the user was told it holds, from [`DaemonClient::locate_sync_root`]: when it is another
+    /// number by now, nothing is done, and the answer is `Changed` with the check as it is now. The number
+    /// is no proof that they are the same files. `more` is that check's too, and only for a user who was told
+    /// that there are more files than were counted, and agreed.
     ///
     /// # Errors
     ///
     /// As [`DaemonClient::account_problem`]; `NoSyncRoot`.
-    pub async fn continue_with_folder(&self, account: &str) -> Result<SetupAnswer, Error> {
-        self.call("ContinueWithFolder", &(account,)).await
+    pub async fn continue_with_folder(
+        &self,
+        account: &str,
+        files: u64,
+        more: bool,
+    ) -> Result<SetupAnswer, Error> {
+        self.call("ContinueWithFolder", &(account, files, more))
+            .await
     }
 
     /// What syncing with the drive that replaced the account's means (DESIGN §5.4) (own).
@@ -925,6 +1385,34 @@ impl DaemonClient {
     ) -> Result<AdoptResult, Error> {
         self.call("AdoptReplacedDrive", &(account, drive_token))
             .await
+    }
+
+    /// Syncs the folder a check gave `check_token` for with the drive that replaced the account's, as a
+    /// merge: for when the account's own folder is not where it was (DESIGN §5.4) (own). `Changed` with a
+    /// new check when the folder, or the drive, is another one by then.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NotReplaced`, `UnknownCheck`.
+    pub async fn adopt_drive_in_folder(
+        &self,
+        account: &str,
+        check_token: &str,
+    ) -> Result<SetupAnswer, Error> {
+        self.call("AdoptDriveInFolder", &(account, check_token))
+            .await
+    }
+
+    /// The user agreed that what they change in the account's folder reaches the drive, which only
+    /// downloaded so far ([`SyncRootStatus::two_way`]). Both sides are merged first, with nothing deleted;
+    /// for an account that syncs both ways it does nothing (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; `Busy` while the account's files are in the
+    /// middle of something long, and `Failed` when it cannot be kept: nothing changed then.
+    pub async fn sync_both_ways(&self, account: &str) -> Result<(), Error> {
+        self.call("SyncBothWays", &(account,)).await
     }
 
     /// The disk and the trash of the account's folder (DESIGN §5.3).
@@ -961,7 +1449,8 @@ impl DaemonClient {
             .await
     }
 
-    /// What does not sync, counted by group (DESIGN §10.5).
+    /// What does not sync, counted by group (DESIGN §10.5). Without [`SyncIssues::known`] an empty list
+    /// does not say that every file syncs.
     ///
     /// # Errors
     ///
@@ -991,12 +1480,80 @@ impl DaemonClient {
         .await
     }
 
+    /// At most `limit` files that changed in two places and are not marked as reviewed, the newest first,
+    /// before the one with the id `before` (DESIGN §10.5) (own). Go on with [`ConflictPage::next`] until
+    /// there is none: a page can be short.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; `Failed` while the sync folder cannot be used or
+    /// its setup is not finished; `Busy` when its disk does not answer.
+    pub async fn conflicts(
+        &self,
+        account: &str,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<ConflictPage, Error> {
+        self.call("Conflicts", &(account, before.unwrap_or_default(), limit))
+            .await
+    }
+
+    /// Keeps only `keep` of a conflict that was shown with this `generation`, once `grace` seconds are over:
+    /// at most [`crate::types::UNDO_HOLD_LIMIT`], 0 for at once (DESIGN §10.2) (own). What waits is dropped
+    /// with this connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; `Busy` when the folder's disk does not answer.
+    pub async fn keep_conflict_version(
+        &self,
+        account: &str,
+        (conflict, generation): (u64, &str),
+        keep: KeptVersion,
+        grace: u32,
+    ) -> Result<ConflictAnswer, Error> {
+        let body = (account, conflict, generation, keep, grace);
+        self.call("KeepConflictVersion", &body).await
+    }
+
+    /// Keeps both versions of a conflict, in the same way (own). No file is touched.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`.
+    pub async fn review_conflict(
+        &self,
+        account: &str,
+        conflict: u64,
+        grace: u32,
+    ) -> Result<ConflictAnswer, Error> {
+        self.call("ReviewConflict", &(account, conflict, grace))
+            .await
+    }
+
+    /// The same for all of `conflicts`, at least one and at most [`crate::types::CONFLICTS_MAX`]: those
+    /// that were shown, so that none is marked unseen (own). One that is gone is passed over.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::review_conflict`].
+    pub async fn review_conflicts(
+        &self,
+        account: &str,
+        conflicts: &[u64],
+        grace: u32,
+    ) -> Result<ConflictAnswer, Error> {
+        self.call("ReviewConflicts", &(account, conflicts, grace))
+            .await
+    }
+
     /// Tries a group's files again in the next sync, never sooner than Microsoft allows (DESIGN
     /// §10.5).
     ///
     /// # Errors
     ///
-    /// As [`DaemonClient::account_status`]; `NoSyncRoot`.
+    /// As [`DaemonClient::account_status`]; `NoSyncRoot`; `NotSyncing` while nothing syncs the account, as
+    /// when it is paused: nothing is tried then.
     pub async fn retry_sync_issues(&self, account: &str, group: IssueGroup) -> Result<(), Error> {
         self.call("RetrySyncIssues", &(account, group)).await
     }
@@ -1010,8 +1567,79 @@ impl DaemonClient {
         self.call("DismissSyncIssues", &(account, group)).await
     }
 
-    /// What waits for the user's decision, in the order to look at it; empty when nothing does (DESIGN
-    /// §6).
+    /// The user has read what is said of the files that were changed as they went to the trash
+    /// ([`IssueGroup::ChangedInTrash`]): those since `until` or before are told no more. `until` is the
+    /// newest time that was shown, so that one that came later is not dismissed unread (DESIGN §10.6)
+    /// (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; `InvalidArgument` for a time before 1970.
+    pub async fn dismiss_trash_notices(&self, account: &str, until: i64) -> Result<(), Error> {
+        self.call("DismissTrashNotices", &(account, until)).await
+    }
+
+    /// The same for `group`, any that is a notice ([`IssueGroup::is_notice`]) (DESIGN §18.8) (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; `InvalidArgument` for another group and for a
+    /// time before 1970.
+    pub async fn dismiss_notices(
+        &self,
+        account: &str,
+        group: IssueGroup,
+        until: i64,
+    ) -> Result<(), Error> {
+        self.call("DismissNotices", &(account, group, until)).await
+    }
+
+    /// The user's `answer` for the documents `items` ([`IssueItem::item`](crate::types::IssueItem::item)),
+    /// whose links they deleted here: for how many of them it is taken. Those are the ones that
+    /// [`IssueGroup::LinkDeleted`] has at this moment, never one that came later (DESIGN §18.8) (own). 0 says
+    /// that none of them waits for an answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; `NotSyncing` when nobody could take the answer, as
+    /// while the account is paused or signed out: the documents may still wait; `InvalidArgument` for no document, for more than
+    /// [`DOCUMENTS_MAX`](crate::types::DOCUMENTS_MAX), and for an id that is none.
+    pub async fn answer_deleted_links(
+        &self,
+        account: &str,
+        items: &[&str],
+        answer: LinkAnswer,
+    ) -> Result<u32, Error> {
+        self.call("AnswerDeletedLinks", &(account, items, answer))
+            .await
+    }
+
+    /// Takes the documents `items` out of the drive's trash: for how many of them that is tried. Those are
+    /// the ones that [`IssueGroup::LinkInTrash`] has at this moment; one that the drive does not give back
+    /// stays there (DESIGN §18.8) (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::answer_deleted_links`]; `OnlyDownloads` for an account that changes nothing on its
+    /// drive.
+    pub async fn restore_documents(&self, account: &str, items: &[&str]) -> Result<u32, Error> {
+        self.call("RestoreDocuments", &(account, items)).await
+    }
+
+    /// The address where `item`, one of the files that do not sync, is seen in a browser, or its folder
+    /// where its name is the matter; the drive's trash for `None` (DESIGN §18.8) (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; `InvalidArgument` for an item that is not among
+    /// those files, and for an account that is not Google's.
+    pub async fn web_page(&self, account: &str, item: Option<&str>) -> Result<String, Error> {
+        self.call("WebPage", &(account, item.unwrap_or_default()))
+            .await
+    }
+
+    /// What waits for the user's decision, in the order to look at it, and what is answered until
+    /// that is carried out ([`SafetyStop::answered`]); empty when there is nothing (DESIGN §6).
     ///
     /// # Errors
     ///
@@ -1069,6 +1697,104 @@ impl DaemonClient {
     /// As [`DaemonClient::account_status`]; `NoSyncRoot`.
     pub async fn resume(&self, account: &str) -> Result<(), Error> {
         self.call("Resume", &(account,)).await
+    }
+
+    /// Lets the account's large files go on the metered network there is now (DESIGN §5.4).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`].
+    pub async fn sync_anyway(&self, account: &str) -> Result<(), Error> {
+        self.call("SyncAnyway", &(account,)).await
+    }
+
+    /// The settings that hold for the whole of Asya Drive (DESIGN §9.7).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`].
+    pub async fn settings(&self) -> Result<Settings, Error> {
+        self.call("Settings", &()).await
+    }
+
+    /// Turns starting at login on or off (DESIGN §9.2). [`crate::types::LoginAnswer::Asking`] when the
+    /// desktop takes longer than a moment.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`].
+    pub async fn set_start_at_login(&self, on: bool) -> Result<StartAtLogin, Error> {
+        self.call("SetStartAtLogin", &(on,)).await
+    }
+
+    /// Shows the tray icon or takes it away (DESIGN §9.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`].
+    pub async fn set_show_tray(&self, shown: bool) -> Result<(), Error> {
+        self.call("SetShowTray", &(shown,)).await
+    }
+
+    /// Keeps whether the window is light or dark (DESIGN §9.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`].
+    pub async fn set_appearance(&self, appearance: Appearance) -> Result<(), Error> {
+        self.call("SetAppearance", &(appearance,)).await
+    }
+
+    /// Whether large files wait on a metered network (DESIGN §9.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`].
+    pub async fn set_pause_on_metered(&self, on: bool) -> Result<(), Error> {
+        self.call("SetPauseOnMetered", &(on,)).await
+    }
+
+    /// The page a notification or the tray asked the window for, once (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`].
+    pub async fn take_requested_page(&self) -> Result<RequestedPage, Error> {
+        self.call("TakeRequestedPage", &()).await
+    }
+
+    /// What "Save diagnostics" would save, for the user to read (DESIGN §9.5), with the names of files,
+    /// folders and accounts if `include_names` (own). The daemon keeps it for this connection.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`].
+    pub async fn prepare_diagnostics(
+        &self,
+        include_names: bool,
+    ) -> Result<DiagnosticsPreview, Error> {
+        self.call("PrepareDiagnostics", &(include_names,)).await
+    }
+
+    /// Writes the archive of the report `id` into `file`, a regular file open for writing, in place of
+    /// what it holds (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `UnknownCheck` when the report is not kept any more: prepare
+    /// it again; `Failed` when the file cannot be written, which is empty then.
+    pub async fn save_diagnostics(&self, id: &str, file: BorrowedFd<'_>) -> Result<(), Error> {
+        self.call("SaveDiagnostics", &(id, zbus::Fd::from(file)))
+            .await
+    }
+
+    /// Stops the daemon, and the window with it (DESIGN §4.5) (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`].
+    pub async fn quit(&self) -> Result<(), Error> {
+        self.call("Quit", &()).await
     }
 
     /// Opens the account's folder in the file manager (DESIGN §5.8); `activation_token` may be empty.

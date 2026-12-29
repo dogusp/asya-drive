@@ -8,17 +8,27 @@
 //!
 //! Nothing here holds a token, a pre-authenticated address or file contents (ARCHITECTURE §4).
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use zbus::{DeserializeDict, SerializeDict, Type};
 
+mod conflicts;
+mod google;
+mod life;
+mod selection;
 mod syncing;
 
+pub use conflicts::*;
+pub use google::*;
+pub use life::*;
+pub use selection::*;
 pub use syncing::*;
 
-/// The one provider in phase 1.
+/// OneDrive.
 pub const PROVIDER_ONEDRIVE: &str = "onedrive";
 
-/// The provider's name as the window shows it.
+/// OneDrive's name as people read it.
 pub const PROVIDER_ONEDRIVE_NAME: &str = "OneDrive";
 
 /// The longest account id, sign-in id or sign-out id the daemon hands out or accepts, in bytes.
@@ -91,6 +101,9 @@ pub enum AccountState {
     Offline,
     /// Nothing can be said of the files yet ([`AccountStatus::phase`]).
     GettingReady,
+    /// Large files wait for a network that is not metered (`SyncProgress`); small changes still sync.
+    /// `SyncAnyway` lets them go.
+    Metered,
     /// Files are on their way (`SyncProgress`).
     Syncing,
     /// Both sides are in step, but for what `SyncIssues` counts.
@@ -126,8 +139,12 @@ pub enum StatusReason {
     PermissionsNotGranted,
     /// [`AccountState::SignedOut`]: Microsoft refuses the app registration the sign-in was
     /// issued to (`invalid_client`, `unauthorized_client`: a user's own client ID deleted or
-    /// changed), or answers the refresh with another lasting error.
+    /// changed), or answers the refresh with another lasting error. At Google
+    /// [`AccountStatus::client_problem`] says what is wrong with the user's client.
     ClientRefused,
+    /// [`AccountState::SignedOut`]: the sign-in was good for a limited time, which is over;
+    /// [`AccountStatus::expiry`] says whose.
+    Expired,
     /// [`AccountState::SecretStoreMissing`]: no Secret Service runs and none can be started.
     NotRunning,
     /// [`AccountState::SecretStoreMissing`]: it went away, did not answer in time, refused or
@@ -148,9 +165,9 @@ pub struct AccountSummary {
     pub id: String,
     /// The name the user sees ("Personal", the organisation's name), 1 to 64 characters.
     pub name: String,
-    /// The provider's id ([`PROVIDER_ONEDRIVE`]).
+    /// The provider's id ([`PROVIDER_ONEDRIVE`], [`PROVIDER_GOOGLE`]).
     pub provider: String,
-    /// Personal or work or school.
+    /// Personal or work or school; [`AccountKind::Unknown`] at Google, which does not say.
     pub kind: AccountKind,
     /// The e-mail address (or user principal name) Microsoft gives for the account.
     pub email: String,
@@ -178,8 +195,12 @@ pub struct AccountStatus {
     /// For [`AccountState::FolderProblem`]: what is wrong.
     pub folder_problem: Option<FolderProblem>,
     /// For [`AccountState::Waiting`]: [`TreeProblem::Throttled`], [`TreeProblem::Provider`],
-    /// [`TreeProblem::DriveNotFound`], [`TreeProblem::ChangesUnreadable`] or
-    /// [`TreeProblem::ListedTooOften`].
+    /// [`TreeProblem::DriveNotFound`], [`TreeProblem::ApiNotEnabled`],
+    /// [`TreeProblem::ProviderNotOffered`], [`TreeProblem::ChangesUnreadable`] or
+    /// [`TreeProblem::ListedTooOften`]. For [`AccountState::SetupNotFinished`]:
+    /// [`TreeProblem::ApiNotEnabled`] or [`TreeProblem::ProviderNotOffered`], which stand in the way of
+    /// choosing a folder. For [`AccountState::SignedOut`]: [`TreeProblem::ProviderNotOffered`], as then
+    /// signing in would not help.
     pub problem: Option<TreeProblem>,
     /// For [`AccountState::SetupAgain`]: what happened to Asya Drive's record of the account.
     pub notice: Option<TreeNotice>,
@@ -187,10 +208,34 @@ pub struct AccountStatus {
     pub retry_at: Option<i64>,
     /// When both sides were last found in step, in seconds since 1970; kept over restarts.
     pub last_sync: Option<i64>,
-    /// Files that do not sync before the user does something ([`IssueSection::Fix`]).
+    /// Files that do not sync before the user does something: those of [`IssueSection::Fix`] without
+    /// [`AccountStatus::files_to_review`]. This and the two after it are absent, which is not 0, while
+    /// [`SyncIssues::known`] is false.
     pub files_to_fix: Option<u64>,
+    /// Files of [`IssueSection::Fix`] that ask for an answer or tell what happened, while nothing in them
+    /// waits to sync, so that they are not among those that can't: [`IssueGroup::LinkDeleted`],
+    /// [`IssueGroup::LinkInTrash`], [`IssueGroup::LeftDrive`], [`IssueGroup::Overtaken`],
+    /// [`IssueGroup::TookAlong`] and [`IssueGroup::ChangedInTrash`]. Known when `files_to_fix` is.
+    pub files_to_review: Option<u64>,
     /// Files Asya Drive tries again by itself ([`IssueSection::Waiting`]).
     pub files_waiting: Option<u64>,
+    /// When the sign-in ends by itself, in seconds since 1970, if the provider said so.
+    pub sign_in_ends: Option<i64>,
+    /// Why it does (with [`AccountStatus::sign_in_ends`]), or did ([`StatusReason::Expired`]).
+    pub expiry: Option<Expiry>,
+    /// For [`StatusReason::ClientRefused`] at Google: which of [`codes`] says what is wrong with the
+    /// user's client.
+    pub client_problem: Option<String>,
+    /// Folders the user left out that are still on this computer, and go as soon as they can; absent
+    /// when there is none.
+    pub folders_leaving: Option<u64>,
+    /// What they wait for, when it is more than their turn.
+    pub leaving_waits_for: Option<LeavingWait>,
+    /// Files that changed in two places and that the user has not marked as reviewed: those `Conflicts`
+    /// gives. Absent when there is none.
+    pub conflicts: Option<u64>,
+    /// Those the user has marked so, and of which both versions are still there. Absent when there is none.
+    pub conflicts_reviewed: Option<u64>,
 }
 
 impl AccountStatus {
@@ -208,7 +253,15 @@ impl AccountStatus {
             retry_at: None,
             last_sync: None,
             files_to_fix: None,
+            files_to_review: None,
             files_waiting: None,
+            sign_in_ends: None,
+            expiry: None,
+            client_problem: None,
+            folders_leaving: None,
+            leaving_waits_for: None,
+            conflicts: None,
+            conflicts_reviewed: None,
         }
     }
 }
@@ -254,6 +307,8 @@ pub enum StorageError {
     NoDefaultKeyring,
     /// The OneDrive was replaced (accounts with a folder only; never in M1).
     DriveReplaced,
+    /// The daemon does not work with the account's provider: see [`TreeProblem::ProviderNotOffered`].
+    ProviderNotOffered,
     /// A reason this version does not know (sent by a newer daemon).
     #[serde(other)]
     Unknown,
@@ -275,6 +330,11 @@ pub struct AccountStorage {
     pub checking: bool,
     /// Why the last check failed or cannot run; absent when it succeeded.
     pub last_error: Option<StorageError>,
+    /// For a storage the drive shares with other services (Google's, with mail and photos): the bytes
+    /// of the drive's own files, without its trash.
+    pub used_in_drive: Option<u64>,
+    /// With [`AccountStorage::used_in_drive`]: the bytes in the drive's trash, which count too.
+    pub used_in_trash: Option<u64>,
 }
 
 /// What Settings › Accounts shows besides the name and the storage: `AccountDetails`' answer
@@ -282,9 +342,10 @@ pub struct AccountStorage {
 #[derive(Debug, Clone, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
 pub struct AccountDetails {
-    /// The client (application) id the account signs in with, `xxxxxxxx-xxxx-…`.
+    /// The client (application) id the account signs in with: `xxxxxxxx-xxxx-…` at Microsoft,
+    /// `….apps.googleusercontent.com` at Google.
     pub client_id: String,
-    /// Whether it is Asya Drive's built-in one; otherwise the user's own.
+    /// Whether it is Asya Drive's built-in one; otherwise the user's own, as always at Google.
     pub builtin_client_id: bool,
     /// The full path of the sync folder; absent while the account has none.
     pub path: Option<String>,
@@ -305,6 +366,8 @@ pub struct AccountProblem {
     /// For [`StatusReason::AdminConsentRequired`] only: the address an administrator approves
     /// Asya Drive at, built from fixed parts and validated GUIDs (DESIGN §7.3).
     pub admin_consent_address: Option<String>,
+    /// The ID of the Google project the account's client belongs to, when the client's file named it.
+    pub project: Option<String>,
 }
 
 /// What the password store can do right now (`CheckSecretStore`, DESIGN §7.8).
@@ -414,6 +477,33 @@ pub mod codes {
     pub const PROVIDER_ERROR: &str = "provider_error";
     /// The attempt was cancelled here (`CancelSignIn`, the window closed, the daemon stopping).
     pub const ABORTED: &str = "aborted";
+
+    // Google's (DESIGN §18.5, §18.7).
+
+    /// The user said no on Google's page.
+    pub const DECLINED: &str = "declined";
+    /// Google's page alone shows it: the project is in "Testing" and the account is not on its list.
+    pub const NOT_A_TEST_USER: &str = "not_a_test_user";
+    /// Google knows no client with this ID.
+    pub const CLIENT_NOT_FOUND: &str = "client_not_found";
+    /// The secret is not this client's.
+    pub const CLIENT_SECRET_WRONG: &str = "client_secret_wrong";
+    /// The client was deleted.
+    pub const CLIENT_DELETED: &str = "client_deleted";
+    /// The client is not of the type "Desktop app".
+    pub const CLIENT_TYPE_WRONG: &str = "client_type_wrong";
+    /// The client is for the members of an organisation.
+    pub const CLIENT_OF_ORGANISATION: &str = "client_of_organisation";
+    /// The client is for the account that made it alone.
+    pub const CLIENT_OF_ANOTHER_ACCOUNT: &str = "client_of_another_account";
+    /// The client worked before: its secret was replaced, or it is gone.
+    pub const CLIENT_SECRET_REPLACED_OR_GONE: &str = "client_secret_replaced_or_gone";
+    /// Signing in again: the password store does not have the client the account signs in with any more.
+    /// It has to be given again (`SetClient`).
+    pub const CLIENT_MISSING: &str = "client_missing";
+    /// The daemon does not work with the account's provider
+    /// ([`TreeProblem::ProviderNotOffered`](super::TreeProblem::ProviderNotOffered)).
+    pub const PROVIDER_NOT_OFFERED: &str = "provider_not_offered";
 }
 
 /// Why a sign-in failed, sent as `{code, details, …}` (DESIGN §7.3, §7.8): `code` picks the
@@ -446,8 +536,9 @@ pub struct SignInError {
     pub email: Option<String>,
 }
 
-/// A step of a sign-in, as `SignInProgress` sends it (DESIGN §7.8, §15.8).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A step of a sign-in, as `SignInProgress` sends it (DESIGN §7.8, §15.8). Its `Debug` leaves out the code
+/// of [`SignInStep::DeviceCode`], which signs somebody in.
+#[derive(Clone, PartialEq, Eq)]
 pub enum SignInStep {
     /// Checking the password store before the browser opens.
     CheckingStore,
@@ -457,11 +548,30 @@ pub enum SignInStep {
     CreatingKeyring,
     /// A sign-in page on `host` opened in the browser.
     BrowserOpened {
-        /// The page's host, `login.microsoftonline.com`.
+        /// The page's host, `login.microsoftonline.com` or `accounts.google.com`.
         host: String,
     },
     /// No browser could be opened: the window offers the address to copy (`SignInAddress`).
     BrowserFailed,
+    /// A sign-in with a device code waits for the user to enter `code` at `address`, on any device. Only
+    /// `BeginDeviceSignIn` and `ReauthenticateWithDeviceCode` lead here, never a sign-in of the window's.
+    DeviceCode {
+        /// The page, checked to be one of the provider's own.
+        address: String,
+        /// What the user enters there.
+        code: String,
+        /// Until when it is good, in seconds since 1970.
+        expires_at: i64,
+    },
+    /// `SetClient` with the client the account has: its new secret works and was saved. The attempt
+    /// has ended, unless [`SignInStep::BrowserOpened`] or [`SignInStep::BrowserFailed`] follows,
+    /// because the sign-in itself had ended too.
+    Saved {
+        /// The account's id.
+        account: String,
+        /// Whether the attempt goes on in the browser.
+        goes_on: bool,
+    },
     /// Signed in: the account exists (added or signed in again).
     Succeeded {
         /// Its id.
@@ -473,14 +583,15 @@ pub enum SignInStep {
     Unknown(String),
 }
 
-/// The keys `SignInProgress` sends with a step: `host` for `browser_opened`, `account_id` for
-/// `succeeded`, the [`SignInError`] keys for `failed` (DESIGN §15.8).
-#[derive(Debug, Clone, PartialEq, Eq, Default, SerializeDict, DeserializeDict, Type)]
+/// The keys `SignInProgress` sends with a step: `host` for `browser_opened`, `address`, `user_code` and
+/// `expires_at` for `device_code`, `account_id` for `succeeded`, the [`SignInError`] keys for `failed` (DESIGN §15.8).
+/// Its `Debug` says only whether there is a `user_code`.
+#[derive(Clone, PartialEq, Eq, Default, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
 pub struct StepData {
     /// `browser_opened`: the page's host.
     pub host: Option<String>,
-    /// `succeeded`: the account's id; `failed` with `already_added`: the account already added
+    /// `succeeded`, `saved`: the account's id; `failed` with `already_added`: the account already added
     /// ([`SignInError::account_id`]).
     pub account_id: Option<String>,
     /// `failed`: [`SignInError::code`].
@@ -501,6 +612,80 @@ pub struct StepData {
     pub other_email: Option<String>,
     /// `failed`: [`SignInError::email`].
     pub email: Option<String>,
+    /// `saved`: whether the attempt goes on in the browser.
+    pub goes_on: Option<bool>,
+    /// `device_code`: the page the code is entered at.
+    pub address: Option<String>,
+    /// `device_code`: the code.
+    pub user_code: Option<String>,
+    /// `device_code`: until when it is good, in seconds since 1970.
+    pub expires_at: Option<i64>,
+}
+
+/// What stands in a `Debug` text where a code is.
+struct Hidden;
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[hidden]")
+    }
+}
+
+impl fmt::Debug for SignInStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CheckingStore => f.write_str("CheckingStore"),
+            Self::WaitingForKeyring => f.write_str("WaitingForKeyring"),
+            Self::CreatingKeyring => f.write_str("CreatingKeyring"),
+            Self::BrowserOpened { host } => {
+                f.debug_struct("BrowserOpened").field("host", host).finish()
+            }
+            Self::BrowserFailed => f.write_str("BrowserFailed"),
+            Self::DeviceCode {
+                address,
+                code: _,
+                expires_at,
+            } => f
+                .debug_struct("DeviceCode")
+                .field("address", address)
+                .field("code", &Hidden)
+                .field("expires_at", expires_at)
+                .finish(),
+            Self::Saved { account, goes_on } => f
+                .debug_struct("Saved")
+                .field("account", account)
+                .field("goes_on", goes_on)
+                .finish(),
+            Self::Succeeded { account } => f
+                .debug_struct("Succeeded")
+                .field("account", account)
+                .finish(),
+            Self::Failed(error) => f.debug_tuple("Failed").field(error).finish(),
+            Self::Unknown(step) => f.debug_tuple("Unknown").field(step).finish(),
+        }
+    }
+}
+
+impl fmt::Debug for StepData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StepData")
+            .field("host", &self.host)
+            .field("account_id", &self.account_id)
+            .field("code", &self.code)
+            .field("details", &self.details)
+            .field("reason", &self.reason)
+            .field("organisation", &self.organisation)
+            .field("admin_consent_address", &self.admin_consent_address)
+            .field("retry_at", &self.retry_at)
+            .field("missing", &self.missing)
+            .field("other_email", &self.other_email)
+            .field("email", &self.email)
+            .field("goes_on", &self.goes_on)
+            .field("address", &self.address)
+            .field("user_code", &self.user_code.as_ref().map(|_| Hidden))
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl SignInStep {
@@ -520,6 +705,27 @@ impl SignInStep {
                 },
             ),
             Self::BrowserFailed => (name("browser_failed"), StepData::default()),
+            Self::DeviceCode {
+                address,
+                code,
+                expires_at,
+            } => (
+                name("device_code"),
+                StepData {
+                    address: Some(address.clone()),
+                    user_code: Some(code.clone()),
+                    expires_at: Some(*expires_at),
+                    ..StepData::default()
+                },
+            ),
+            Self::Saved { account, goes_on } => (
+                name("saved"),
+                StepData {
+                    account_id: Some(account.clone()),
+                    goes_on: Some(*goes_on),
+                    ..StepData::default()
+                },
+            ),
             Self::Succeeded { account } => (
                 name("succeeded"),
                 StepData {
@@ -530,7 +736,6 @@ impl SignInStep {
             Self::Failed(error) => (
                 name("failed"),
                 StepData {
-                    host: None,
                     account_id: error.account_id.clone(),
                     code: Some(error.code.clone()),
                     details: Some(error.details.clone()),
@@ -541,6 +746,7 @@ impl SignInStep {
                     missing: error.missing.clone(),
                     other_email: error.other_email.clone(),
                     email: error.email.clone(),
+                    ..StepData::default()
                 },
             ),
             Self::Unknown(step) => (step.clone(), StepData::default()),
@@ -549,7 +755,7 @@ impl SignInStep {
 
     /// The step a `SignInProgress` signal names. A step or a field it lacks is read as well as
     /// it can: an unknown step is [`SignInStep::Unknown`], a `failed` without a code is
-    /// `provider_error`.
+    /// `provider_error`. A `device_code` that lacks a part is unknown too: there is nothing to do with it.
     #[must_use]
     pub fn from_wire(step: &str, data: StepData) -> Self {
         match step {
@@ -560,6 +766,18 @@ impl SignInStep {
                 host: data.host.unwrap_or_default(),
             },
             "browser_failed" => Self::BrowserFailed,
+            "device_code" => match (data.address, data.user_code, data.expires_at) {
+                (Some(address), Some(code), Some(expires_at)) => Self::DeviceCode {
+                    address,
+                    code,
+                    expires_at,
+                },
+                _ => Self::Unknown(step.to_owned()),
+            },
+            "saved" => Self::Saved {
+                account: data.account_id.unwrap_or_default(),
+                goes_on: data.goes_on.unwrap_or(false),
+            },
             "succeeded" => Self::Succeeded {
                 account: data.account_id.unwrap_or_default(),
             },
@@ -739,6 +957,13 @@ pub enum TreeProblem {
     Provider,
     /// Microsoft says the drive is not there.
     DriveNotFound,
+    /// The Google Drive API is off for the project of the user's client. The daemon looks again by
+    /// itself.
+    ApiNotEnabled,
+    /// The daemon does not work with the account's provider: an older version than the one that added the
+    /// account, or one with Google Drive switched off. The account and its sign-in are kept as they are,
+    /// and nothing is sent.
+    ProviderNotOffered,
     /// Microsoft's list of changes could not be followed to its end several times in a row; the
     /// daemon rests for hours before it tries again, or until `CheckNow`.
     ChangesUnreadable,
@@ -820,7 +1045,8 @@ pub struct RemoteFolderPage {
     pub files: u64,
     /// Their bytes.
     pub file_bytes: u64,
-    /// Everything below it; absent until the drive was listed whole once.
+    /// Everything below it; absent until the drive was listed whole once, and while it is worked out again
+    /// after a change: `FolderTreeChanged` says when it is there.
     pub contents: Option<FolderContents>,
     /// A page of its subfolders, ordered by name (byte order), then id.
     pub subfolders: Vec<RemoteSubfolder>,
@@ -843,6 +1069,10 @@ pub struct FolderContents {
 /// A subfolder in a [`RemoteFolderPage`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own about the folder"
+)]
 pub struct RemoteSubfolder {
     /// Its id.
     pub id: String,
@@ -852,6 +1082,10 @@ pub struct RemoteSubfolder {
     pub has_subfolders: bool,
     /// Whether it, or a folder above it, is excluded.
     pub excluded: bool,
+    /// Whether an excluded folder is somewhere below it, while it is not excluded itself.
+    pub partly: bool,
+    /// Whether it is excluded and still on this computer: it goes as soon as it can.
+    pub leaving: bool,
     /// Everything below it; absent while that is not known.
     pub contents: Option<FolderContents>,
 }
@@ -920,16 +1154,20 @@ pub struct UnusableItem {
 pub enum UnusableReason {
     /// Its name is missing, too long or holds `/` or NUL.
     Name,
-    /// OneDrive does not say, or not in a usable way, which folder it is in.
+    /// The provider does not say, or not in a usable way, which folder it is in.
     Folder,
-    /// OneDrive says it is in another drive.
+    /// The provider says it is in another drive, or in none of the account's folders.
     OtherDrive,
-    /// The folder it is in was deleted, or OneDrive never listed it.
+    /// The folder it is in was deleted, or the provider never listed it.
     FolderMissing,
     /// The folders above it contain each other.
     Loop,
     /// It is too many folders deep.
     TooDeep,
+    /// A folder whose contents the account may not see (Google's limited access).
+    Hidden,
+    /// A file whose owner does not let others download it (at Google).
+    NotOffered,
     /// A reason this version does not know (sent by a newer daemon).
     #[serde(other)]
     Unknown,
@@ -1064,6 +1302,8 @@ mod tests {
                     name: "a\nb".to_owned(),
                     has_subfolders: true,
                     excluded: true,
+                    partly: true,
+                    leaving: true,
                     contents,
                 },
                 RemoteSubfolder::default(),
@@ -1111,6 +1351,13 @@ mod tests {
         let encoded = to_bytes(Context::new(LE, 0), &"from_a_newer_daemon").unwrap();
         let state: AccountState = encoded.deserialize().unwrap().0;
         assert_eq!(state, AccountState::Unknown);
+        // The same word wherever it is said.
+        let word = codes::PROVIDER_NOT_OFFERED;
+        let encoded = to_bytes(Context::new(LE, 0), &word).unwrap();
+        let problem: TreeProblem = encoded.deserialize().unwrap().0;
+        assert_eq!(problem, TreeProblem::ProviderNotOffered);
+        let error: StorageError = encoded.deserialize().unwrap().0;
+        assert_eq!(error, StorageError::ProviderNotOffered);
     }
 
     #[test]
@@ -1126,6 +1373,7 @@ mod tests {
                 "permissions_not_granted",
             ),
             (StatusReason::ClientRefused, "client_refused"),
+            (StatusReason::Expired, "expired"),
             (StatusReason::NotRunning, "not_running"),
             (StatusReason::NotAnswering, "not_answering"),
             (StatusReason::NoEncryption, "no_encryption"),
@@ -1143,6 +1391,14 @@ mod tests {
 
     #[test]
     fn a_syncing_status_survives_the_bus_and_an_older_one_is_read() {
+        // What a daemon of before sent: only these keys.
+        #[derive(SerializeDict, Type)]
+        #[zbus(signature = "a{sv}")]
+        struct Before {
+            state: AccountState,
+            email: String,
+        }
+
         let status = AccountStatus {
             phase: Some(Phase::Scanning),
             folder_problem: Some(FolderProblem::DiskNotConnected),
@@ -1151,18 +1407,19 @@ mod tests {
             retry_at: Some(1),
             last_sync: Some(2),
             files_to_fix: Some(3),
+            files_to_review: Some(9),
             files_waiting: Some(4),
+            sign_in_ends: Some(5),
+            expiry: Some(Expiry::TimeLimit),
+            client_problem: Some(codes::CLIENT_DELETED.to_owned()),
+            folders_leaving: Some(6),
+            leaving_waits_for: Some(LeavingWait::Paused),
+            conflicts: Some(7),
+            conflicts_reviewed: Some(8),
             ..AccountStatus::new(AccountState::Waiting, "ada@example.com".to_owned())
         };
         assert_eq!(round_trip(&status), status);
 
-        // What a daemon of before sent: only these keys.
-        #[derive(SerializeDict, Type)]
-        #[zbus(signature = "a{sv}")]
-        struct Before {
-            state: AccountState,
-            email: String,
-        }
         let before = Before {
             state: AccountState::KeyringLocked,
             email: "ada@example.com".to_owned(),
@@ -1191,6 +1448,8 @@ mod tests {
             updated_at: None,
             checking: true,
             last_error: Some(StorageError::Offline),
+            used_in_drive: Some(3),
+            used_in_trash: Some(1),
         };
         assert_eq!(round_trip(&storage), storage);
         let error = SignInError {
@@ -1200,6 +1459,23 @@ mod tests {
             ..SignInError::default()
         };
         assert_eq!(round_trip(&error), error);
+    }
+
+    /// Whoever sees the code can finish the sign-in as themselves: no log line may show it.
+    #[test]
+    fn a_device_code_is_in_no_debug_text() {
+        let step = SignInStep::DeviceCode {
+            address: "https://microsoft.com/devicelogin".to_owned(),
+            code: "FAKE1234".to_owned(),
+            expires_at: 1_797_000_900,
+        };
+        let (_, data) = step.to_wire();
+        for text in [format!("{step:?}"), format!("{data:?}")] {
+            assert!(!text.contains("FAKE1234"), "{text}");
+            assert!(text.contains("[hidden]"), "{text}");
+            assert!(text.contains("microsoft.com/devicelogin"), "{text}");
+        }
+        assert!(format!("{:?}", StepData::default()).contains("user_code: None"));
     }
 
     #[test]
@@ -1212,6 +1488,15 @@ mod tests {
                 host: "login.microsoftonline.com".to_owned(),
             },
             SignInStep::BrowserFailed,
+            SignInStep::DeviceCode {
+                address: "https://microsoft.com/devicelogin".to_owned(),
+                code: "FAKE1234".to_owned(),
+                expires_at: 1_797_000_900,
+            },
+            SignInStep::Saved {
+                account: "0123456789abcdef0123456789abcdef".to_owned(),
+                goes_on: true,
+            },
             SignInStep::Succeeded {
                 account: "0123456789abcdef0123456789abcdef".to_owned(),
             },
@@ -1227,6 +1512,14 @@ mod tests {
             let (name, data) = step.to_wire();
             assert_eq!(SignInStep::from_wire(&name, round_trip(&data)), step);
         }
+        let half = StepData {
+            user_code: Some("FAKE1234".to_owned()),
+            ..StepData::default()
+        };
+        assert_eq!(
+            SignInStep::from_wire("device_code", half),
+            SignInStep::Unknown("device_code".to_owned())
+        );
         let steps = [
             SignOutStep::WaitingForKeyring,
             SignOutStep::Finished {

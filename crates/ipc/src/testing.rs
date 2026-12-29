@@ -4,6 +4,8 @@
 
 use std::{
     collections::HashMap,
+    io::{Read as _, Write as _},
+    os::fd::OwnedFd,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -12,13 +14,18 @@ use zbus::names::OwnedUniqueName;
 use crate::{
     About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface,
     types::{
-        AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
-        ActivityEntry, ActivityPage, AdoptResult, DriveAdoption, FindResult, FolderCheck,
-        FolderCheckResult, FolderTreeStatus, FolderTreeSummary, FoundFolder, IssueGroup, IssueItem,
-        IssuePage, IssueSection, Page, RemoteFolderPage, RenameResult, SafetyStop,
-        SecretStoreAvailability, SecretStoreState, Selection, SetupAnswer, SetupResult, ShowResult,
-        StopAnswer, StopChoice, StopFile, StopFilePage, StopSort, SyncIssues, SyncProgress,
-        SyncRootStatus, UnusableItem, UnusableItemPage, WhenStoreUnreachable,
+        AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
+        AccountSummary, ActivityEntry, ActivityPage, AdoptResult, Appearance, ChangeStep,
+        ClientCheck, ClientDraft, Conflict, ConflictAnswer, ConflictPage, ConflictResult,
+        DiagnosticsPreview, DriveAdoption, FindResult, FolderCheck, FolderCheckResult,
+        FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, IssueGroup, IssueItem,
+        IssuePage, IssueSection, KeptVersion, LeavingWait, LinkAnswer, PROVIDER_ONEDRIVE,
+        PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PendingSelection, RemoteFolderPage,
+        RemoteOther, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
+        SecretStoreAvailability, SecretStoreState, Selection, SelectionAnswer, SelectionPreview,
+        SelectionResult, Settings, SetupAnswer, SetupResult, ShowResult, StartAtLogin, StopAnswer,
+        StopChoice, StopFile, StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus,
+        UnusableItem, UnusableItemPage, WhenStoreUnreachable,
     },
 };
 
@@ -46,6 +53,18 @@ pub struct FakeState {
     pub operation_id: String,
     /// The address `SignInAddress` returns.
     pub address: String,
+    /// What `Providers` says.
+    pub providers: Vec<(String, String)>,
+    /// What `ReadClientFile` and `UseClientOf` answer.
+    pub client: ClientDraft,
+    /// What `CheckClient` answers.
+    pub client_check: ClientCheck,
+    /// What was read from the descriptors `ReadClientFile` and `CheckClient` got, in order.
+    pub received: Vec<String>,
+    /// What `GooglePage` answers.
+    pub google_page: String,
+    /// What `SubmitSignInAddress` answers.
+    pub pasted: PastedAddress,
     /// Every call the core received, as `Member(arguments)`, the caller left out.
     pub calls: Vec<String>,
     /// The callers of the calls, in the same order.
@@ -61,6 +80,15 @@ pub struct FakeState {
     pub tree: FakeTree,
     /// Every account's syncing.
     pub syncing: FakeSyncing,
+    /// What `Settings` answers; the calls that set one change it.
+    pub settings: Settings,
+    /// What `SetStartAtLogin` answers in place of what was asked.
+    pub login: Option<StartAtLogin>,
+    /// What `TakeRequestedPage` gives, once.
+    pub requested: RequestedPage,
+    /// What `PrepareDiagnostics` answers; `SaveDiagnostics` writes the texts of its files, one after the
+    /// other, and knows no other report.
+    pub diagnostics: DiagnosticsPreview,
 }
 
 /// What the fake answers about syncing.
@@ -85,15 +113,136 @@ pub struct FakeSyncing {
     pub issues: SyncIssues,
     /// The files of each group and section, by id; `SyncIssueItems` cuts the pages.
     pub issue_items: HashMap<(IssueGroup, IssueSection), Vec<IssueItem>>,
+    /// The conflicts, the newest first; `Conflicts` cuts the pages.
+    pub conflicts: Vec<Conflict>,
+    /// What keeps the choices about them from being done.
+    pub conflicts_wait_for: Option<LeavingWait>,
+    /// How many more there are whose files are not found; the last page says so.
+    pub conflicts_not_found: u64,
+    /// What the calls that decide about conflicts answer instead of taking the choice.
+    pub conflicts_not_now: Option<ConflictResult>,
+    /// The choice about them that waits, under [`FakeSyncing::CHANGE`].
+    pub conflict_waiting: Option<FakeDecision>,
     /// The safety stops with their files, in the order as sorted by every choice.
     pub stops: Vec<(SafetyStop, Vec<StopFile>)>,
     /// What `OpenSyncRoot` and `ShowInFolder` answer.
     pub shown: ShowResult,
 }
 
+/// A choice about conflicts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FakeDecision {
+    /// Only this version of the conflict with this id is kept.
+    Keep(u64, KeptVersion),
+    /// Both versions of the conflict with this id are.
+    Review(u64),
+    /// Both versions of all of these are.
+    ReviewAll(Vec<u64>),
+}
+
+impl FakeDecision {
+    /// Whether it is about the conflict `id`.
+    fn is_about(&self, id: u64) -> bool {
+        match self {
+            Self::Keep(of, _) | Self::Review(of) => id == *of,
+            Self::ReviewAll(all) => all.contains(&id),
+        }
+    }
+}
+
 impl FakeSyncing {
     /// The token of every check that gives none of its own.
     pub const TOKEN: &'static str = "000000000000000000000000000000c1";
+
+    /// The id of the choice about conflicts that waits.
+    pub const CHANGE: &'static str = "000000000000000000000000000000e2";
+
+    /// Takes a choice about conflicts, or has it wait.
+    fn decide(&mut self, decision: FakeDecision, grace: u32) -> ConflictAnswer {
+        let about = self
+            .conflicts
+            .iter()
+            .filter(|conflict| decision.is_about(conflict.id));
+        let count = u64::try_from(about.count()).unwrap_or(u64::MAX);
+        let is_kept = matches!(decision, FakeDecision::Keep(..));
+        let (result, change) = if let Some(refusal) = self.conflicts_not_now {
+            (refusal, None)
+        } else if count == 0 && !matches!(decision, FakeDecision::ReviewAll(_)) {
+            (ConflictResult::Changed, None)
+        } else if grace == 0 {
+            self.decided(&decision);
+            (ConflictResult::Applied, None)
+        } else {
+            self.conflict_waiting = Some(decision);
+            (ConflictResult::Waiting, Some(Self::CHANGE.to_owned()))
+        };
+        ConflictAnswer {
+            result,
+            change,
+            count,
+            waits_for: self.conflicts_wait_for.filter(|_| is_kept),
+        }
+    }
+
+    /// Does what was decided: a version is on its way, or a conflict leaves the list.
+    fn decided(&mut self, decision: &FakeDecision) {
+        match decision {
+            FakeDecision::Keep(id, keep) => {
+                let known = self.conflicts.iter_mut().filter(|known| known.id == *id);
+                for conflict in known {
+                    conflict.under_way = Some(*keep);
+                    conflict.trouble = None;
+                }
+            }
+            FakeDecision::Review(_) | FakeDecision::ReviewAll(_) => {
+                self.conflicts.retain(|known| !decision.is_about(known.id));
+            }
+        }
+    }
+
+    /// What the maker of the choice that waits says of it.
+    fn step(&mut self, step: ChangeStep) -> Result<(), DaemonError> {
+        let Some(decision) = self.conflict_waiting.clone() else {
+            let text = "no change waits under this id".to_owned();
+            return Err(DaemonError::UnknownChange(text));
+        };
+        match step {
+            ChangeStep::Hold | ChangeStep::Release => return Ok(()),
+            ChangeStep::Commit => self.decided(&decision),
+            ChangeStep::Cancel => {}
+        }
+        self.conflict_waiting = None;
+        Ok(())
+    }
+
+    /// The user has read the notices of `group` up to `until`: they are over.
+    fn read(&mut self, group: IssueGroup, until: i64) {
+        self.keep(group, |item| item.since > until);
+    }
+
+    /// The user decided about `items` of `group`: they are over. How many there were.
+    fn settle(&mut self, group: IssueGroup, items: &[String]) -> u32 {
+        let is_named = |item: &IssueItem| item.item.as_ref().is_some_and(|id| items.contains(id));
+        self.keep(group, |item| !is_named(item))
+    }
+
+    /// Keeps the files of `group` that `stays` accepts, in every section, and counts them anew. How many
+    /// went.
+    fn keep(&mut self, group: IssueGroup, stays: impl Fn(&IssueItem) -> bool) -> u32 {
+        let mut gone = 0;
+        self.issues.groups.retain_mut(|known| {
+            if known.group != group {
+                return true;
+            }
+            let items = self.issue_items.entry((group, known.section)).or_default();
+            let before = items.len();
+            items.retain(&stays);
+            gone += before - items.len();
+            known.count = u64::try_from(items.len()).unwrap_or(u64::MAX);
+            known.count > 0
+        });
+        u32::try_from(gone).unwrap_or(u32::MAX)
+    }
 }
 
 impl Default for FakeSyncing {
@@ -107,11 +256,22 @@ impl Default for FakeSyncing {
                 details: None,
             },
             adoption: None,
-            root: SyncRootStatus::default(),
+            root: SyncRootStatus {
+                two_way: true,
+                ..SyncRootStatus::default()
+            },
             progress: SyncProgress::default(),
             activity: Vec::new(),
-            issues: SyncIssues::default(),
+            issues: SyncIssues {
+                known: true,
+                groups: Vec::new(),
+            },
             issue_items: HashMap::new(),
+            conflicts: Vec::new(),
+            conflicts_wait_for: None,
+            conflicts_not_found: 0,
+            conflicts_not_now: None,
+            conflict_waiting: None,
             stops: Vec::new(),
             shown: ShowResult::Shown,
         }
@@ -125,6 +285,9 @@ pub struct FakeTree {
     pub status: FolderTreeStatus,
     /// What `FolderTreeSummary` answers.
     pub summary: FolderTreeSummary,
+    /// The sizes are being worked out: `ListRemoteFolders` leaves them out until `FolderTreeSummary`, which
+    /// waits for them, was asked.
+    pub sizes_late: bool,
     /// The folders, the top level first, each with all of its subfolders in order;
     /// `ListRemoteFolders` cuts the pages. Empty: nothing was read yet (`TreeNotReady`).
     pub folders: Vec<RemoteFolderPage>,
@@ -134,6 +297,24 @@ pub struct FakeTree {
     pub unusable: Vec<UnusableItem>,
     /// The excluded folders.
     pub excluded: Vec<String>,
+    /// What `ListRemoteOthers` gives pages of, for every folder.
+    pub others: Vec<RemoteOther>,
+    /// What `PreviewSelection` answers.
+    pub preview: SelectionPreview,
+    /// What `ApplySelection` answers instead of taking the choice.
+    pub not_now: Option<SelectionResult>,
+    /// The choice that waits, under [`FakeTree::CHANGE`].
+    pub waiting: Option<Vec<String>>,
+}
+
+impl FakeTree {
+    /// The id of the change that waits.
+    pub const CHANGE: &'static str = "000000000000000000000000000000e1";
+}
+
+impl FakeState {
+    /// The id of the client drafts it gives.
+    pub const DRAFT: &'static str = "000000000000000000000000000000d7";
 }
 
 impl Default for FakeState {
@@ -147,6 +328,22 @@ impl Default for FakeState {
             operation_id: "00000000000000000000000000000001".to_owned(),
             address: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x"
                 .to_owned(),
+            providers: vec![(
+                PROVIDER_ONEDRIVE.to_owned(),
+                PROVIDER_ONEDRIVE_NAME.to_owned(),
+            )],
+            client: ClientDraft {
+                draft: Some(FakeState::DRAFT.to_owned()),
+                client_id: Some("1-a.apps.googleusercontent.com".to_owned()),
+                ..ClientDraft::default()
+            },
+            client_check: ClientCheck {
+                draft: Some(FakeState::DRAFT.to_owned()),
+                ..ClientCheck::default()
+            },
+            received: Vec::new(),
+            google_page: "https://console.cloud.google.com/auth/overview/personal".to_owned(),
+            pasted: PastedAddress::Taken,
             calls: Vec::new(),
             callers: Vec::new(),
             problem: AccountProblem::default(),
@@ -154,6 +351,23 @@ impl Default for FakeState {
             not_started: false,
             tree: FakeTree::default(),
             syncing: FakeSyncing::default(),
+            settings: Settings {
+                start_at_login: StartAtLogin {
+                    on: Some(true),
+                    ..StartAtLogin::default()
+                },
+                show_tray: true,
+                tray_available: Some(true),
+                appearance: Appearance::System,
+                pause_on_metered: true,
+                metered: Some(false),
+            },
+            login: None,
+            requested: RequestedPage::default(),
+            diagnostics: DiagnosticsPreview {
+                id: "000000000000000000000000000000e5".to_owned(),
+                files: Vec::new(),
+            },
         }
     }
 }
@@ -228,6 +442,42 @@ impl FakeBackend {
         self.record(caller, call);
         self.account(account, |_| ())?;
         pick(&mut self.state().syncing)
+    }
+
+    /// Records `call`, the user's decision about `items` of `group`, and takes it as the core does: only while
+    /// something syncs the account.
+    fn settled(
+        &self,
+        account: &str,
+        call: String,
+        group: IssueGroup,
+        items: &[String],
+    ) -> Result<u32, DaemonError> {
+        self.record(None, call);
+        let state = self.account(account, |known| known.status.state)?;
+        if matches!(
+            state,
+            AccountState::Paused
+                | AccountState::SignedOut
+                | AccountState::SetupNotFinished
+                | AccountState::SetupAgain
+                | AccountState::FolderProblem
+        ) {
+            return Err(DaemonError::NotSyncing(
+                "nothing syncs this account now".to_owned(),
+            ));
+        }
+        Ok(self.state().syncing.settle(group, items))
+    }
+
+    /// Reads `file` to its end, as the core does, and keeps it.
+    fn receive(&self, file: OwnedFd) {
+        let mut text = String::new();
+        #[expect(clippy::expect_used, reason = "test support: a failure fails the test")]
+        let _ = std::fs::File::from(file)
+            .read_to_string(&mut text)
+            .expect("cannot read the descriptor");
+        self.state().received.push(text);
     }
 
     fn checked(syncing: &FakeSyncing, path: &str) -> FolderCheck {
@@ -339,6 +589,37 @@ impl Backend for FakeBackend {
         held(hold, Ok(self.state().operation_id.clone()))
     }
 
+    fn begin_device_sign_in(
+        &self,
+        caller: OwnedUniqueName,
+        provider: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let client_id = client_id.unwrap_or_default();
+        self.record(
+            Some(&caller),
+            format!("BeginDeviceSignIn({provider}, {client_id})"),
+        );
+        let hold = self.state().hold.clone();
+        held(hold, Ok(self.state().operation_id.clone()))
+    }
+
+    fn reauthenticate_with_device_code(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let client_id = client_id.unwrap_or_default();
+        self.record(
+            Some(&caller),
+            format!("ReauthenticateWithDeviceCode({account}, {client_id})"),
+        );
+        let id = self.state().operation_id.clone();
+        let hold = self.state().hold.clone();
+        held(hold, self.account(&account, |_| id))
+    }
+
     fn cancel_sign_in(
         &self,
         caller: OwnedUniqueName,
@@ -355,6 +636,107 @@ impl Backend for FakeBackend {
     ) -> BoxFuture<'_, Result<String, DaemonError>> {
         self.record(Some(&caller), format!("SignInAddress({id})"));
         ready(Ok(self.state().address.clone()))
+    }
+
+    fn submit_sign_in_address(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<PastedAddress, DaemonError>> {
+        self.record(
+            Some(&caller),
+            format!("SubmitSignInAddress({id}, {address})"),
+        );
+        ready(Ok(self.state().pasted))
+    }
+
+    fn providers(&self) -> Vec<(String, String)> {
+        self.state().providers.clone()
+    }
+
+    fn read_client_file(
+        &self,
+        caller: OwnedUniqueName,
+        file: OwnedFd,
+    ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
+        self.record(Some(&caller), "ReadClientFile()".to_owned());
+        self.receive(file);
+        ready(Ok(self.state().client.clone()))
+    }
+
+    fn check_client(
+        &self,
+        caller: OwnedUniqueName,
+        client_id: String,
+        secret: OwnedFd,
+    ) -> BoxFuture<'_, Result<ClientCheck, DaemonError>> {
+        self.record(Some(&caller), format!("CheckClient({client_id})"));
+        self.receive(secret);
+        ready(Ok(self.state().client_check.clone()))
+    }
+
+    fn use_client_of(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
+        self.record(Some(&caller), format!("UseClientOf({account})"));
+        let client = self.state().client.clone();
+        ready(self.account(&account, |_| client))
+    }
+
+    fn drop_client(
+        &self,
+        caller: OwnedUniqueName,
+        draft: String,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.record(Some(&caller), format!("DropClient({draft})"));
+        ready(Ok(()))
+    }
+
+    fn begin_sign_in_with_client(
+        &self,
+        caller: OwnedUniqueName,
+        provider: String,
+        draft: String,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        self.record(
+            Some(&caller),
+            format!("BeginSignInWithClient({provider}, {draft})"),
+        );
+        let hold = self.state().hold.clone();
+        held(hold, Ok(self.state().operation_id.clone()))
+    }
+
+    fn set_client(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        draft: String,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        self.record(Some(&caller), format!("SetClient({account}, {draft})"));
+        let id = self.state().operation_id.clone();
+        let hold = self.state().hold.clone();
+        held(hold, self.account(&account, |_| id))
+    }
+
+    fn google_page(
+        &self,
+        caller: OwnedUniqueName,
+        account: Option<String>,
+        draft: Option<String>,
+        page: GooglePage,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        self.record(
+            Some(&caller),
+            format!(
+                "GooglePage({}, {}, {page:?})",
+                account.unwrap_or_default(),
+                draft.unwrap_or_default()
+            ),
+        );
+        ready(Ok(self.state().google_page.clone()))
     }
 
     fn reauthenticate_account(
@@ -461,7 +843,11 @@ impl Backend for FakeBackend {
         account: String,
     ) -> BoxFuture<'_, Result<FolderTreeSummary, DaemonError>> {
         self.record(None, format!("FolderTreeSummary({account})"));
-        let summary = self.state().tree.summary.clone();
+        let summary = {
+            let mut state = self.state();
+            state.tree.sizes_late = false;
+            state.tree.summary.clone()
+        };
         ready(self.account(&account, |_| summary))
     }
 
@@ -481,7 +867,10 @@ impl Backend for FakeBackend {
             ),
         );
         let busy = self.busy();
-        let folders = self.state().tree.folders.clone();
+        let (folders, sizes_late) = {
+            let state = self.state();
+            (state.tree.folders.clone(), state.tree.sizes_late)
+        };
         let page = self.account(&account, |_| ()).and_then(|()| {
             busy?;
             if folders.is_empty() {
@@ -500,6 +889,12 @@ impl Backend for FakeBackend {
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
             page.more = page.subfolders.len() > limit;
             page.subfolders.truncate(limit);
+            if sizes_late {
+                page.contents = None;
+                for subfolder in &mut page.subfolders {
+                    subfolder.contents = None;
+                }
+            }
             Ok(page)
         });
         ready(page)
@@ -580,6 +975,124 @@ impl Backend for FakeBackend {
         ready(known)
     }
 
+    fn list_remote_others(
+        &self,
+        account: String,
+        folder: Option<String>,
+        after: Option<(String, String)>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<RemoteOtherPage, DaemonError>> {
+        self.record(
+            None,
+            format!(
+                "ListRemoteOthers({account}, {}, {}, {limit})",
+                folder.as_deref().unwrap_or_default(),
+                after.as_ref().map_or("", |(_, id)| id)
+            ),
+        );
+        let mut others = self.state().tree.others.clone();
+        if let Some(after) = &after {
+            others.retain(|known| (&known.name, &known.id) > (&after.0, &after.1));
+        }
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = others.len() > limit;
+        others.truncate(limit);
+        ready(self.account(&account, |_| RemoteOtherPage { others, more }))
+    }
+
+    fn preview_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        check: Option<String>,
+    ) -> BoxFuture<'_, Result<SelectionPreview, DaemonError>> {
+        self.record(
+            Some(&caller),
+            format!(
+                "PreviewSelection({account}, {}, {}, {})",
+                excluded.join(" "),
+                include.join(" "),
+                check.as_deref().unwrap_or_default()
+            ),
+        );
+        let preview = self.state().tree.preview.clone();
+        ready(self.account(&account, |_| preview))
+    }
+
+    fn apply_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        excluded: Vec<String>,
+        include: Vec<String>,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<SelectionAnswer, DaemonError>> {
+        self.record(
+            Some(&caller),
+            format!(
+                "ApplySelection({account}, {}, {}, {grace})",
+                excluded.join(" "),
+                include.join(" ")
+            ),
+        );
+        let answer = self.account(&account, |_| ()).map(|()| {
+            let mut state = self.state();
+            let tree = &mut state.tree;
+            let (result, change) = if let Some(refusal) = tree.not_now {
+                (refusal, None)
+            } else if grace == 0 {
+                tree.waiting = None;
+                tree.excluded = excluded;
+                (SelectionResult::Applied, None)
+            } else {
+                tree.waiting = Some(excluded);
+                (SelectionResult::Waiting, Some(FakeTree::CHANGE.to_owned()))
+            };
+            SelectionAnswer { result, change }
+        });
+        let hold = self.state().hold.clone();
+        held(hold, answer)
+    }
+
+    fn pending_selection(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<PendingSelection, DaemonError>> {
+        self.record(Some(&caller), format!("PendingSelection({account})"));
+        let waiting = self.state().tree.waiting.clone();
+        ready(self.account(&account, |_| PendingSelection {
+            change: waiting.as_ref().map(|_| FakeTree::CHANGE.to_owned()),
+            excluded: waiting.unwrap_or_default(),
+        }))
+    }
+
+    fn pending_change(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        step: ChangeStep,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.record(Some(&caller), format!("PendingChange({id}, {step:?})"));
+        let mut state = self.state();
+        if id == FakeSyncing::CHANGE {
+            return ready(state.syncing.step(step));
+        }
+        let tree = &mut state.tree;
+        if id != FakeTree::CHANGE || tree.waiting.is_none() {
+            let text = "no change waits under this id".to_owned();
+            return ready(Err(DaemonError::UnknownChange(text)));
+        }
+        match step {
+            ChangeStep::Hold | ChangeStep::Release => {}
+            ChangeStep::Commit => tree.excluded = tree.waiting.take().unwrap_or_default(),
+            ChangeStep::Cancel => tree.waiting = None,
+        }
+        ready(Ok(()))
+    }
+
     fn dismiss_tree_notice(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
         self.record(None, format!("DismissTreeNotice({account})"));
         let known = self.account(&account, |_| ());
@@ -656,8 +1169,10 @@ impl Backend for FakeBackend {
     fn continue_with_folder(
         &self,
         account: String,
+        files: u64,
+        more: bool,
     ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
-        let call = format!("ContinueWithFolder({account})");
+        let call = format!("ContinueWithFolder({account}, {files}, {more})");
         ready(self.syncing(None, &account, call, |syncing| Ok(syncing.setup.clone())))
     }
 
@@ -694,6 +1209,34 @@ impl Backend for FakeBackend {
                 Some(_) => Ok(AdoptResult::Changed),
             },
         ))
+    }
+
+    fn adopt_drive_in_folder(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: String,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        let call = format!("AdoptDriveInFolder({account}, {check_token})");
+        ready(self.syncing(
+            Some(&caller),
+            &account,
+            call,
+            |syncing| match &syncing.adoption {
+                None => Err(DaemonError::NotReplaced(
+                    "the drive was not replaced".to_owned(),
+                )),
+                Some(_) => Ok(syncing.setup.clone()),
+            },
+        ))
+    }
+
+    fn sync_both_ways(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("SyncBothWays({account})");
+        ready(self.syncing(None, &account, call, |syncing| {
+            syncing.root.two_way = true;
+            Ok(())
+        }))
     }
 
     fn sync_root_status(
@@ -760,6 +1303,94 @@ impl Backend for FakeBackend {
         }))
     }
 
+    fn conflicts(
+        &self,
+        account: String,
+        before: Option<u64>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<ConflictPage, DaemonError>> {
+        let call = format!(
+            "Conflicts({account}, {}, {limit})",
+            before.unwrap_or_default()
+        );
+        ready(self.syncing(None, &account, call, |syncing| {
+            let mut conflicts = syncing.conflicts.clone();
+            conflicts.retain(|conflict| before.is_none_or(|before| conflict.id < before));
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            let more = conflicts.len() > limit;
+            conflicts.truncate(limit);
+            Ok(ConflictPage {
+                next: conflicts.last().filter(|_| more).map(|last| last.id),
+                conflicts,
+                not_found: if more { 0 } else { syncing.conflicts_not_found },
+                waits_for: syncing.conflicts_wait_for,
+            })
+        }))
+    }
+
+    fn keep_conflict_version(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflict: u64,
+        generation: String,
+        keep: KeptVersion,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        let call =
+            format!("KeepConflictVersion({account}, {conflict}, {generation}, {keep:?}, {grace})");
+        let answer = self.syncing(Some(&caller), &account, call, |syncing| {
+            let known = syncing.conflicts.iter().find(|known| known.id == conflict);
+            let refusal = match known {
+                Some(known) if known.generation != generation => Some(ConflictResult::Changed),
+                Some(known) if !known.offers.contains(&keep) => Some(ConflictResult::NotOffered),
+                _ => None,
+            };
+            if let Some(result) = refusal {
+                return Ok(ConflictAnswer {
+                    result,
+                    change: None,
+                    count: 1,
+                    waits_for: None,
+                });
+            }
+            Ok(syncing.decide(FakeDecision::Keep(conflict, keep), grace))
+        });
+        let hold = self.state().hold.clone();
+        held(hold, answer)
+    }
+
+    fn review_conflict(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflict: u64,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        let call = format!("ReviewConflict({account}, {conflict}, {grace})");
+        let answer = self.syncing(Some(&caller), &account, call, |syncing| {
+            Ok(syncing.decide(FakeDecision::Review(conflict), grace))
+        });
+        let hold = self.state().hold.clone();
+        held(hold, answer)
+    }
+
+    fn review_conflicts(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        conflicts: Vec<u64>,
+        grace: u32,
+    ) -> BoxFuture<'_, Result<ConflictAnswer, DaemonError>> {
+        let named: Vec<_> = conflicts.iter().map(u64::to_string).collect();
+        let call = format!("ReviewConflicts({account}, {}, {grace})", named.join(" "));
+        let answer = self.syncing(Some(&caller), &account, call, |syncing| {
+            Ok(syncing.decide(FakeDecision::ReviewAll(conflicts), grace))
+        });
+        let hold = self.state().hold.clone();
+        held(hold, answer)
+    }
+
     fn retry_sync_issues(
         &self,
         account: String,
@@ -780,6 +1411,71 @@ impl Backend for FakeBackend {
                 known.news &= known.group != group;
             }
             Ok(())
+        }))
+    }
+
+    fn dismiss_trash_notices(
+        &self,
+        account: String,
+        until: i64,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("DismissTrashNotices({account}, {until})");
+        ready(self.syncing(None, &account, call, |syncing| {
+            syncing.read(IssueGroup::ChangedInTrash, until);
+            Ok(())
+        }))
+    }
+
+    fn dismiss_notices(
+        &self,
+        account: String,
+        group: IssueGroup,
+        until: i64,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("DismissNotices({account}, {group:?}, {until})");
+        ready(self.syncing(None, &account, call, |syncing| {
+            syncing.read(group, until);
+            Ok(())
+        }))
+    }
+
+    fn answer_deleted_links(
+        &self,
+        account: String,
+        items: Vec<String>,
+        answer: LinkAnswer,
+    ) -> BoxFuture<'_, Result<u32, DaemonError>> {
+        let call = format!(
+            "AnswerDeletedLinks({account}, {}, {answer:?})",
+            items.join(" ")
+        );
+        ready(self.settled(&account, call, IssueGroup::LinkDeleted, &items))
+    }
+
+    fn restore_documents(
+        &self,
+        account: String,
+        items: Vec<String>,
+    ) -> BoxFuture<'_, Result<u32, DaemonError>> {
+        let call = format!("RestoreDocuments({account}, {})", items.join(" "));
+        if !self.state().syncing.root.two_way {
+            self.record(None, call);
+            return ready(Err(DaemonError::OnlyDownloads(
+                "the account only downloads".to_owned(),
+            )));
+        }
+        ready(self.settled(&account, call, IssueGroup::LinkInTrash, &items))
+    }
+
+    fn web_page(
+        &self,
+        account: String,
+        item: Option<String>,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let item = item.unwrap_or_default();
+        let call = format!("WebPage({account}, {item})");
+        ready(self.syncing(None, &account, call, |_| {
+            Ok(format!("https://drive.google.com/fake/{item}"))
         }))
     }
 
@@ -869,6 +1565,83 @@ impl Backend for FakeBackend {
             activation_token.unwrap_or_default()
         );
         ready(self.syncing(None, &account, call, |syncing| Ok(syncing.shown)))
+    }
+
+    fn sync_anyway(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("SyncAnyway({account})");
+        ready(self.syncing(None, &account, call, |_| Ok(())))
+    }
+
+    fn settings(&self) -> BoxFuture<'_, Result<Settings, DaemonError>> {
+        self.record(None, "Settings()".to_owned());
+        ready(Ok(self.state().settings.clone()))
+    }
+
+    fn set_start_at_login(&self, on: bool) -> BoxFuture<'_, Result<StartAtLogin, DaemonError>> {
+        self.record(None, format!("SetStartAtLogin({on})"));
+        let mut state = self.state();
+        let login = state.login.clone().unwrap_or(StartAtLogin {
+            on: Some(on),
+            ..StartAtLogin::default()
+        });
+        state.settings.start_at_login = login.clone();
+        ready(Ok(login))
+    }
+
+    fn set_show_tray(&self, shown: bool) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.record(None, format!("SetShowTray({shown})"));
+        self.state().settings.show_tray = shown;
+        ready(Ok(()))
+    }
+
+    fn set_appearance(&self, appearance: Appearance) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.record(None, format!("SetAppearance({appearance:?})"));
+        self.state().settings.appearance = appearance;
+        ready(Ok(()))
+    }
+
+    fn set_pause_on_metered(&self, on: bool) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.record(None, format!("SetPauseOnMetered({on})"));
+        self.state().settings.pause_on_metered = on;
+        ready(Ok(()))
+    }
+
+    fn take_requested_page(&self) -> BoxFuture<'_, Result<RequestedPage, DaemonError>> {
+        self.record(None, "TakeRequestedPage()".to_owned());
+        ready(Ok(std::mem::take(&mut self.state().requested)))
+    }
+
+    fn prepare_diagnostics(
+        &self,
+        caller: OwnedUniqueName,
+        include_names: bool,
+    ) -> BoxFuture<'_, Result<DiagnosticsPreview, DaemonError>> {
+        let call = format!("PrepareDiagnostics({include_names})");
+        self.record(Some(&caller), call);
+        ready(Ok(self.state().diagnostics.clone()))
+    }
+
+    fn save_diagnostics(
+        &self,
+        caller: OwnedUniqueName,
+        id: String,
+        file: OwnedFd,
+    ) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.record(Some(&caller), format!("SaveDiagnostics({id})"));
+        let prepared = self.state().diagnostics.clone();
+        if id != prepared.id {
+            let text = "no report was prepared under this id".to_owned();
+            return ready(Err(DaemonError::UnknownCheck(text)));
+        }
+        let texts = prepared.files.iter().map(|file| file.text.as_str());
+        let texts: String = texts.collect();
+        let written = std::fs::File::from(file).write_all(texts.as_bytes());
+        ready(written.map_err(|error| DaemonError::Failed(error.to_string())))
+    }
+
+    fn quit(&self) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.record(None, "Quit()".to_owned());
+        ready(Ok(()))
     }
 }
 

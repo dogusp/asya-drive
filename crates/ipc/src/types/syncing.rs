@@ -1,5 +1,5 @@
 //! What the interface carries about an account's sync folder: setting it up, what the engine is
-//! doing, what does not sync, and the safety stops (ARCHITECTURE §4, "Syncing on the interface").
+//! doing, what does not sync, and the safety stops (ARCHITECTURE §4, "The interface in M3").
 //!
 //! Paths inside the sync folder are given in two parts, `folder` (relative to the sync folder, empty
 //! for its top level) and `name`. Both are text for people: a name on the disk that is not UTF-8 has
@@ -13,6 +13,9 @@ pub const FOLDER_PATH_MAX: usize = 4095;
 
 /// The longest id of a file that does not sync, in bytes.
 pub const ISSUE_ID_MAX: usize = 16 * 1024;
+
+/// The most documents one `AnswerDeletedLinks` or `RestoreDocuments` names.
+pub const DOCUMENTS_MAX: usize = 10_000;
 
 /// The longest activation token used, in bytes; one that is longer or not printable ASCII is left
 /// out, as showing a folder does not depend on it.
@@ -67,6 +70,16 @@ pub enum FolderProblem {
     Unknown,
 }
 
+/// A folder of the drive that is not in the folder on this computer ([`FolderCheck::absent_folders`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AbsentFolder {
+    /// Its id on the drive, as `FinishSetup` takes it.
+    pub id: String,
+    /// The ids of the folders it is in, from the top down, without the drive's top folder: empty for one
+    /// that is directly in that.
+    pub above: Vec<String>,
+}
+
 /// Whether a folder can be the sync folder: the answer of `CheckSyncRoot` and `LocateSyncRoot`
 /// (DESIGN §7.4, §5.2).
 #[derive(Debug, Clone, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
@@ -84,6 +97,17 @@ pub struct FolderCheck {
     pub folders: Option<u64>,
     /// There are more: the count was ended at 100,000.
     pub more: Option<bool>,
+    /// Of `CheckSyncRoot`, when a setup has to be finished again and the folder holds something: the
+    /// drive's folders that are not in it, the topmost ones only, with their places. At most
+    /// [`EXCLUDED_MAX`](super::EXCLUDED_MAX), and fewer where their places alone would make a message of many
+    /// megabytes. The user most likely had left them out, so their ids are the choice to begin with, for
+    /// `FinishSetup`. What is new on the
+    /// drive, or cannot be told, is not among them; one that was renamed or moved meanwhile can be. Absent when
+    /// nothing can be told: until the drive was listed whole (`FolderTreeChanged`: check again), while it
+    /// changes, for another folder than the account's of before, and when that was never in step.
+    pub absent_folders: Option<Vec<AbsentFolder>>,
+    /// There may be more of them than [`absent_folders`](Self::absent_folders) has; absent with it.
+    pub absent_more: Option<bool>,
     /// Bytes free on its disk for this user.
     pub free_bytes: Option<u64>,
     /// The disk's size in bytes.
@@ -120,6 +144,8 @@ impl FolderCheck {
             files: None,
             folders: None,
             more: None,
+            absent_folders: None,
+            absent_more: None,
             free_bytes: None,
             disk_bytes: None,
             needed_bytes: None,
@@ -286,6 +312,9 @@ pub struct DriveAdoption {
     pub excluded_folders: u64,
     /// Names the new drive for `AdoptReplacedDrive`; valid as [`FolderCheck::check_token`].
     pub drive_token: String,
+    /// What the new drive is known by in every answer, for a script that agrees to no other: 16
+    /// hexadecimal digits that say nothing of the drive. Absent from a daemon older than this.
+    pub drive: Option<String>,
 }
 
 /// How `AdoptReplacedDrive` ended.
@@ -312,14 +341,19 @@ pub struct SyncRootStatus {
     pub disk_bytes: Option<u64>,
     /// Less than a tenth of the disk or 2 GB is free.
     pub low_space: bool,
-    /// Bytes Asya Drive put in the trash of this disk and that are still there, about.
-    pub trashed_bytes: u64,
+    /// Bytes Asya Drive put in the trash of this disk and that are still there, about; also while the
+    /// account is paused or signed out. Absent when nobody knows: no engine has said it since the service
+    /// started, and what the last one wrote down cannot be read.
+    pub trashed_bytes: Option<u64>,
     /// Why the trash cannot be used, while it cannot.
     pub trash_problem: Option<TrashProblem>,
     /// How many changes wait for the trash.
     pub trash_waiting: u64,
     /// A command for the user to run that makes a trash on this disk, when one does.
     pub trash_command: Option<String>,
+    /// Changes go both ways. Without it Asya Drive only downloads and what is changed here stays here,
+    /// until the user agrees to more (`SyncBothWays`).
+    pub two_way: bool,
 }
 
 /// Why the trash cannot take anything of a sync folder.
@@ -344,7 +378,7 @@ pub enum TrashProblem {
 pub struct SyncProgress {
     /// Files being downloaded or waiting for their turn.
     pub downloading: u64,
-    /// Files being uploaded or waiting for their turn; always 0 while Asya Drive only downloads (M3).
+    /// Files being uploaded or waiting for their turn.
     pub uploading: u64,
     /// Bytes all of these have left.
     pub bytes_left: u64,
@@ -352,7 +386,8 @@ pub struct SyncProgress {
     pub applying: u64,
     /// Files OneDrive is still asked about: whether they were really deleted.
     pub confirming: u64,
-    /// Files in step on both sides; absent while not known.
+    /// How many of [`total_files`](Self::total_files) are on this computer as OneDrive has them, or
+    /// with a change of the user's that is still to be uploaded; absent while not known.
     pub synced_files: Option<u64>,
     /// Files there are to sync; absent until OneDrive was listed whole once.
     pub total_files: Option<u64>,
@@ -360,6 +395,10 @@ pub struct SyncProgress {
     pub transfers: Vec<Transfer>,
     /// How many more there are.
     pub more_transfers: u64,
+    /// Files that wait for a network that is not metered, not counted above.
+    pub metered_files: u64,
+    /// Their bytes.
+    pub metered_bytes: u64,
 }
 
 /// A file on its way.
@@ -412,15 +451,18 @@ pub struct ActivityEntry {
     pub id: u64,
     /// What was done.
     pub kind: ActivityKind,
-    /// The file or folder; absent when [`count`](Self::count) is not 1.
+    /// The file or folder; absent when [`count`](Self::count) is not 1, but for
+    /// [`ActivityKind::RemovedHere`], which always has it.
     pub name: Option<String>,
     /// The folder it is in.
     pub folder: String,
-    /// How many files.
+    /// How many files; for [`ActivityKind::RemovedHere`] how many of the folder's stayed, links
+    /// and what cannot be read among them; 0 when it went whole.
     pub count: u64,
     /// When, in seconds since 1970; for several, the last of them.
     pub at: i64,
-    /// For [`ActivityKind::Moved`]: where it was, relative to the sync folder.
+    /// For [`ActivityKind::Moved`] and [`ActivityKind::MovedThere`]: where it was, relative to the
+    /// sync folder.
     pub moved_from: Option<String>,
     /// For [`ActivityKind::KeptBoth`]: the name the user's own version has now.
     pub other_name: Option<String>,
@@ -443,6 +485,28 @@ pub enum ActivityKind {
     Moved,
     /// Deleted on OneDrive, and moved to the trash here.
     Trashed,
+    /// A new file of this computer was uploaded.
+    Uploaded,
+    /// A newer version of this computer was uploaded.
+    UpdatedThere,
+    /// A folder of this computer was made on OneDrive.
+    FolderAddedThere,
+    /// Moved or renamed here, and so on OneDrive.
+    MovedThere,
+    /// Deleted here, and moved to OneDrive's recycle bin, or to the trash on Google Drive.
+    Recycled,
+    /// The folder it is in was deleted here, and was taken out of the trash on Google Drive again:
+    /// somebody had just put this into it.
+    Kept,
+    /// A folder the user left out, or that was moved into one on the drive, is no longer synced: what the
+    /// drive has of it went to the trash here, and only that. It is told once, at the end, with the
+    /// folder's name; nothing is told of what was in it.
+    RemovedHere,
+    /// Of a file that changed in two places only the drive's version was kept, as the user wanted. The name
+    /// is the file's.
+    KeptRemote,
+    /// The same, for this computer's version.
+    KeptLocal,
     /// Something this version does not know (sent by a newer daemon).
     #[serde(other)]
     Unknown,
@@ -452,6 +516,11 @@ pub enum ActivityKind {
 #[derive(Debug, Clone, PartialEq, Eq, Default, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
 pub struct SyncIssues {
+    /// Whether what does not sync is known. While it is false, [`groups`](Self::groups) may lack files, and
+    /// an empty one does not say that there are none: since the daemon started nothing has synced the
+    /// account yet, as while it is paused, signed out or offline from the start, or what is kept of it
+    /// cannot be read. `SyncIssuesChanged` comes when that changes.
+    pub known: bool,
     /// The groups that have files, in the order they are shown.
     pub groups: Vec<IssueCount>,
 }
@@ -469,6 +538,9 @@ pub struct IssueCount {
     pub count: u64,
     /// Since when the one that waits longest does, in seconds since 1970.
     pub oldest_at: Option<i64>,
+    /// Since when the one that joined last does, in seconds since 1970: what `DismissTrashNotices`
+    /// takes for all that are counted here.
+    pub newest_at: Option<i64>,
     /// When the first of them is tried again by itself, in seconds since 1970.
     pub retry_at: Option<i64>,
     /// The user has not seen it since a file joined it (`DismissSyncIssues`).
@@ -483,20 +555,64 @@ pub struct IssueCount {
 #[zbus(signature = "s")]
 #[serde(rename_all = "snake_case")]
 pub enum IssueGroup {
+    /// OneDrive cannot take their names, or has something else with that name: they are only here.
+    RenameHere,
     /// This computer cannot take their names.
     RenameThere,
     /// Something that does not sync is in their place.
     NameTakenHere,
+    /// They are only here, and named like a folder the user chose not to sync.
+    LikeUnsynced,
+    /// They are only here, in a folder the user chose not to sync.
+    OnlyHere,
+    /// They stayed in a folder the user chose not to sync, and changes only come from the drive: they are
+    /// only here, and are not uploaded.
+    StaysHere,
+    /// They stayed in a folder the user chose not to sync, as the drive gives nothing to compare them with:
+    /// nobody can say that both are the same.
+    NotCompared,
     /// They cannot be read.
     Unreadable,
+    /// They are larger than OneDrive takes.
+    TooLarge,
+    /// The user may not change them on OneDrive.
+    NoPermission,
+    /// Files of their size need a permission the user's organisation has not given. Tried again every
+    /// hour.
+    UploadPermission,
+    /// OneDrive does not take them; [`IssueItem::detail`] has what it said.
+    Refused,
     /// What OneDrive sends is not what it lists.
     NotAsListed,
     /// They could not be removed or replaced.
     StillHere,
+    /// They went to the trash and were changed at the last moment, or nobody could see whether they
+    /// were: the user's last change may be only there ([`IssueItem::trashed`]). They stay until they
+    /// have left the trash or the user has read it (`DismissTrashNotices`).
+    ChangedInTrash,
+    /// Somebody saved them on Google Drive in the very moment the new version from here arrived. The one
+    /// from here is in place, the other in the file's version history there. Told until the user has read
+    /// it (`DismissNotices`).
+    Overtaken,
+    /// Somebody put them into a folder on Google Drive while that went to the trash there, and they went
+    /// along. Told until the user has read it (`DismissNotices`).
+    TookAlong,
+    /// The links to these documents were deleted here. The documents stay on Google Drive until the user
+    /// says what they meant (`AnswerDeletedLinks`).
+    LinkDeleted,
+    /// Links that open documents which are in the trash on Google Drive (`RestoreDocuments`).
+    LinkInTrash,
+    /// They are no longer in the user's drive, though they may still exist. What is here stays, and does
+    /// not sync. Told until the user has read it (`DismissNotices`).
+    LeftDrive,
     /// Another program has them open.
     InUse,
+    /// Somebody has them open or checked out on OneDrive.
+    Locked,
     /// OneDrive is not ready to give them.
     TryLater,
+    /// OneDrive is full. They stay under [`IssueSection::Waiting`] however long that lasts.
+    Quota,
     /// Of a Live Photo only the still picture is here.
     LivePhoto,
     /// They differ from what OneDrive stores.
@@ -505,9 +621,57 @@ pub enum IssueGroup {
     NotSupported,
     /// OneDrive does not say where they belong.
     NoPlace,
+    /// Links.
+    Links,
+    /// Sockets, pipes and other things that are no files.
+    Special,
     /// Another disk begins there.
     OtherDisk,
+    /// As [`Overtaken`](Self::Overtaken), but Google's version history does not say whether anybody was.
+    /// Told until the user has read it (`DismissNotices`).
+    MaybeOvertaken,
+    /// Their owners do not let the account download them.
+    NotOffered,
+    /// Folders whose contents the account may not see.
+    HiddenContents,
+    /// They are in several folders of the drive at once, and shown in one here. They sync.
+    SeveralFolders,
+    /// Links that are copies: they open the document of another link, or of none any more.
+    LinkCopy,
+    /// Google documents, which only open in the browser: a link to each is here.
+    Documents,
+    /// The same of files the user's organisation encrypts.
+    Encrypted,
     /// A group this version does not know (sent by a newer daemon).
+    #[serde(other)]
+    Unknown,
+}
+
+impl IssueGroup {
+    /// Whether it tells of something until the user has read it, so that `DismissNotices` takes it.
+    #[must_use]
+    pub fn is_notice(self) -> bool {
+        matches!(
+            self,
+            Self::ChangedInTrash
+                | Self::Overtaken
+                | Self::TookAlong
+                | Self::MaybeOvertaken
+                | Self::LeftDrive
+        )
+    }
+}
+
+/// What the user wants of documents whose links they deleted here ([`IssueGroup::LinkDeleted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[zbus(signature = "s")]
+#[serde(rename_all = "snake_case")]
+pub enum LinkAnswer {
+    /// The links are made again.
+    BringBack,
+    /// The documents go to the trash on Google Drive.
+    Trash,
+    /// An answer this version does not know.
     #[serde(other)]
     Unknown,
 }
@@ -546,14 +710,23 @@ pub struct IssuePage {
 pub struct IssueItem {
     /// Names it for the next page and nothing else; at most [`ISSUE_ID_MAX`] bytes, not to be shown.
     pub id: String,
+    /// The item's id on the drive, where it has one and that is known: what `AnswerDeletedLinks`,
+    /// `RestoreDocuments` and `WebPage` take. Not to be shown.
+    pub item: Option<String>,
     /// Its name.
     pub name: String,
     /// The folder it is in.
     pub folder: String,
     /// Why, for the groups that have several reasons.
     pub reason: Option<IssueReason>,
+    /// For [`IssueReason::SameName`] and [`IssueReason::SameNameAsLink`]: how many items of the folder
+    /// have its name, this one included. Absent when nobody counted them.
+    pub same_name: Option<u64>,
     /// More that is known, as plain text for **Show details**.
     pub detail: Option<String>,
+    /// For [`IssueGroup::ChangedInTrash`]: its full path in the trash, to be shown; what of it is no
+    /// text is replaced. Absent when it could not be looked at there.
+    pub trashed: Option<String>,
     /// It is on this computer, and `ShowInFolder` takes its folder and name.
     pub local: bool,
     /// Since when, in seconds since 1970.
@@ -569,8 +742,21 @@ pub struct IssueItem {
 pub enum IssueReason {
     /// `rename_there`: the name cannot be used on this computer.
     Name,
-    /// `rename_there`: another item of its folder has the same name.
+    /// `rename_there`: the name has a `/`.
+    Slash,
+    /// `rename_there`: the name is empty.
+    Empty,
+    /// `rename_there`: the name is `.` or `..`.
+    Dots,
+    /// `rename_there`: the name has a character of the number 0.
+    Nul,
+    /// `rename_there`: the name is too long.
+    TooLong,
+    /// `rename_there`: another item of its folder has the same name ([`IssueItem::same_name`]).
     SameName,
+    /// `rename_there`: the link to a document is called what a file of its folder is called too
+    /// ([`IssueItem::same_name`]).
+    SameNameAsLink,
     /// `rename_there`: its whole path is too long.
     PathTooLong,
     /// `still_here`: the trash did not take it.
@@ -587,6 +773,17 @@ pub enum IssueReason {
     TooDeep,
     /// `no_place`: OneDrive says it is in another drive.
     OtherDrive,
+    /// `left_drive`, `link_copy`: Google Drive does not show it any more. It was deleted for good, or the
+    /// account lost its access: Google says the same of both.
+    Gone,
+    /// `link_in_trash`: the drive refused to take the document out of its trash. The user can do it there.
+    NotRestored,
+    /// `refused`: the drive takes it for malware or spam, and does not give it: it is only there, or what is
+    /// on this computer is an older version.
+    MalwareThere,
+    /// `refused`: the drive takes it for malware or spam, and did not take it: it, or its last change, is
+    /// only on this computer.
+    MalwareHere,
     /// A reason this version does not know (sent by a newer daemon).
     #[serde(other)]
     Unknown,
@@ -615,8 +812,13 @@ pub struct SafetyStop {
     /// How many days OneDrive's recycle bin keeps things, when known; for [`StopSide::Local`].
     pub retention_days: Option<u32>,
     /// The answers `ResolveSafetyStop` takes, the recommended one first; none when only looking again
-    /// helps (`CheckNow`).
+    /// helps (`CheckNow`), and none for one that is answered.
     pub choices: Vec<StopChoice>,
+    /// The user answered it, and that is being carried out, which can take as long as the drive cannot be
+    /// reached. The account's state is not [`AccountState::SafetyStop`](super::AccountState::SafetyStop)
+    /// then, and what is chosen meanwhile waits for [`LeavingWait::StopAnswer`](super::LeavingWait::StopAnswer).
+    /// It is gone when all is done; should a restart lose the answer, it waits for the user again.
+    pub answered: bool,
 }
 
 /// Where files disappeared.
@@ -624,9 +826,9 @@ pub struct SafetyStop {
 #[zbus(signature = "s")]
 #[serde(rename_all = "snake_case")]
 pub enum StopSide {
-    /// On this computer; never while Asya Drive only downloads (M3).
+    /// On this computer: they would be deleted on OneDrive.
     Local,
-    /// On OneDrive.
+    /// On OneDrive: they would be deleted here.
     Remote,
     /// A side this version does not know (sent by a newer daemon).
     #[serde(other)]
@@ -652,9 +854,10 @@ pub enum StopReason {
 #[zbus(signature = "s")]
 #[serde(rename_all = "snake_case")]
 pub enum StopChoice {
-    /// Bring the files back to the side they disappeared on; from M4.
+    /// Bring the files back to the side they disappeared on: download or upload them again.
     BringBack,
-    /// Keep them on this computer, no longer synced: while Asya Drive only downloads (M3).
+    /// Keep them on this computer, no longer synced: for an account that only downloads
+    /// ([`SyncRootStatus::two_way`]).
     KeepHere,
     /// Delete them on the other side too: into the trash, or OneDrive's recycle bin.
     ApplyDeletions,
@@ -770,6 +973,8 @@ mod tests {
 
     #[test]
     fn records_are_dictionaries_and_choices_strings() {
+        // Ten thousand of these are in one answer, so they are no dictionaries.
+        assert_eq!(*AbsentFolder::SIGNATURE, "(sas)");
         for (signature, expected) in [
             (FolderCheck::SIGNATURE, "a{sv}"),
             (SetupAnswer::SIGNATURE, "a{sv}"),
@@ -797,6 +1002,17 @@ mod tests {
             files: Some(3),
             folders: Some(0),
             more: Some(true),
+            absent_folders: Some(vec![
+                AbsentFolder {
+                    id: "A!1".to_owned(),
+                    above: Vec::new(),
+                },
+                AbsentFolder {
+                    id: "B!2".to_owned(),
+                    above: vec!["C!3".to_owned(), "D!4".to_owned()],
+                },
+            ]),
+            absent_more: Some(false),
             free_bytes: Some(u64::MAX),
             disk_bytes: Some(1),
             needed_bytes: Some(2),
@@ -830,6 +1046,8 @@ mod tests {
                 queued: true,
             }],
             total_files: Some(9),
+            metered_files: 3,
+            metered_bytes: 1 << 40,
             ..SyncProgress::default()
         };
         assert_eq!(round_trip(&progress), progress);
@@ -848,11 +1066,13 @@ mod tests {
         };
         assert_eq!(round_trip(&activity), activity);
         let issues = SyncIssues {
+            known: true,
             groups: vec![IssueCount {
                 group: IssueGroup::TryLater,
                 section: IssueSection::Fix,
                 count: 1,
                 oldest_at: Some(1),
+                newest_at: Some(2),
                 retry_at: None,
                 news: false,
             }],
@@ -861,10 +1081,13 @@ mod tests {
         let page = IssuePage {
             items: vec![IssueItem {
                 id: "a%2Fb".to_owned(),
+                item: Some("1AbC-_x".to_owned()),
                 name: "b".to_owned(),
                 folder: "a".to_owned(),
                 reason: Some(IssueReason::SameName),
+                same_name: Some(3),
                 detail: None,
+                trashed: Some("/home/ada/.local/share/Trash/files/b".to_owned()),
                 local: true,
                 since: 5,
                 retry_at: Some(6),
@@ -882,9 +1105,16 @@ mod tests {
             limit_percent: 10,
             limit_files: 50,
             retention_days: None,
-            choices: vec![StopChoice::KeepHere, StopChoice::ApplyDeletions],
+            choices: vec![StopChoice::BringBack, StopChoice::ApplyDeletions],
+            answered: true,
         };
         assert_eq!(round_trip(&vec![stop.clone()]), vec![stop]);
+        let root = SyncRootStatus {
+            trashed_bytes: Some(7),
+            two_way: true,
+            ..SyncRootStatus::default()
+        };
+        assert_eq!(round_trip(&root), root);
     }
 
     #[test]
@@ -896,6 +1126,32 @@ mod tests {
         assert_eq!(read, IssueGroup::Unknown);
         let read: FolderRefusal = encoded.deserialize().unwrap().0;
         assert_eq!(read, FolderRefusal::Unknown);
+        let read: LinkAnswer = encoded.deserialize().unwrap().0;
+        assert_eq!(read, LinkAnswer::Unknown);
+    }
+
+    /// Only what tells of something that happened can be read: every other group stays until its cause
+    /// is gone.
+    #[test]
+    fn a_notice_is_what_can_be_read() {
+        for group in [
+            IssueGroup::ChangedInTrash,
+            IssueGroup::Overtaken,
+            IssueGroup::TookAlong,
+            IssueGroup::MaybeOvertaken,
+            IssueGroup::LeftDrive,
+        ] {
+            assert!(group.is_notice(), "{group:?}");
+        }
+        for group in [
+            IssueGroup::LinkDeleted,
+            IssueGroup::LinkInTrash,
+            IssueGroup::Refused,
+            IssueGroup::Documents,
+            IssueGroup::Unknown,
+        ] {
+            assert!(!group.is_notice(), "{group:?}");
+        }
     }
 
     #[test]

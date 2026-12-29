@@ -42,7 +42,7 @@
 //! | Member | Kind | Signature | Who | Meaning |
 //! | --- | --- | --- | --- | --- |
 //! | `Version` | property, constant | `s` | any | the daemon's version, as in its `Cargo.toml` |
-//! | `Providers` | property, constant | `a(ss)` | any | `(id, name)` of the providers: `("onedrive", "OneDrive")` |
+//! | `Providers` | property, constant | `a(ss)` | any | `(id, name)` of the providers an account can be added of, in the order to offer them: `("onedrive", "OneDrive")`, and `("google", "Google Drive")` once it is offered |
 //! | `RedirectUri` | property, constant | `s` | any | the redirect address a user's own client id registers (`http://localhost`) |
 //! | `ListAccounts` | method | `() → aa{sv}` | any | [`types::AccountSummary`] per account, in the order added |
 //! | `AccountStatus` | method | `(s account) → a{sv}` | any | [`types::AccountStatus`] |
@@ -53,9 +53,19 @@
 //! | `CheckSecretStore` | method | `() → a{sv}` | any | [`types::SecretStoreState`] |
 //! | `UnlockKeyring` | method | `() → ()` | any | ask the store to unlock (or create) its default keyring; returns at once |
 //! | `BeginSignIn` | method | `(s provider, s client_id) → s id` | own | add an account; `client_id` empty for the built-in one |
+//! | `BeginDeviceSignIn` | method | `(s provider, s client_id) → s id` | own | add an account with a code entered on another device; for the command line, when its user asks for it; OneDrive only |
 //! | `CancelSignIn` | method | `(s id) → ()` | own | stop a sign-in this connection started |
 //! | `SignInAddress` | method | `(s id) → s` | own | the sign-in page's address, for **Copy sign-in address** |
+//! | `SubmitSignInAddress` | method | `(s id, s address) → s` | own | [`types::PastedAddress`]: go on with a sign-in from the address the browser of another device ended at |
+//! | `ReadClientFile` | method | `(h file) → a{sv}` | own | [`types::ClientDraft`]: read the file of a client made at Google; the client is kept for this connection |
+//! | `CheckClient` | method | `(s client_id, h secret) → a{sv}` | own | [`types::ClientCheck`]: the same for a client as it was typed, its secret read from the descriptor to its end; an empty one checks the ID alone |
+//! | `UseClientOf` | method | `(s account) → a{sv}` | own | [`types::ClientDraft`]: keep the client a Google account has, for another account |
+//! | `DropClient` | method | `(s draft) → ()` | own | forget a client kept for this connection |
+//! | `BeginSignInWithClient` | method | `(s provider, s draft) → s id` | own | add an account with the user's own client; the draft goes once the sign-in succeeded |
+//! | `SetClient` | method | `(s account, s draft) → s id` | own | give an account another client, or its client another secret; ends with `succeeded`, or with `saved` when only the secret is new |
+//! | `GooglePage` | method | `(s account, s draft, s page) → s` | own | the address of a [`types::GooglePage`]; account and draft (either may be empty) name the project |
 //! | `ReauthenticateAccount` | method | `(s account) → s id` | own | sign an account in again, as the same account only |
+//! | `ReauthenticateWithDeviceCode` | method | `(s account, s client_id) → s id` | own | sign an account in again with such a code, as the same account only; `client_id` empty for the one it has |
 //! | `SetClientId` | method | `(s account, s client_id) → s id` | own | sign in again with another client id (empty: built-in); kept only when it succeeds |
 //! | `RenameAccount` | method | `(s account, s name) → s` | own | [`types::RenameResult`] |
 //! | `SignOut` | method | `(s account, s when_store_unreachable) → s id` | own | `refuse` or `defer` ([`types::WhenStoreUnreachable`]) |
@@ -63,42 +73,75 @@
 //! | `ReportView` | method | `(s account, s page, b focused) → ()` | own | what the window shows ([`types::Page`]); `account` empty for none |
 //! | `FolderTreeStatus` | method | `(s account) → a{sv}` | any | [`types::FolderTreeStatus`]: how far the folder tree can be trusted, no names |
 //! | `FolderTreeSummary` | method | `(s account) → a{sv}` | own | [`types::FolderTreeSummary`]: folders, files and bytes, and what of them is kept |
-//! | `ListRemoteFolders` | method | `(s account, s folder, s after_name, s after_id, u limit) → a{sv}` | own | [`types::RemoteFolderPage`]: a folder (empty: the top level) and up to 500 of its subfolders, after the one named |
+//! | `ListRemoteFolders` | method | `(s account, s folder, s after_name, s after_id, u limit) → a{sv}` | own | [`types::RemoteFolderPage`]: a folder (empty: the top level) and up to 500 of its subfolders, after the one named; without `contents` when the sizes take long |
 //! | `FindRemoteFolder` | method | `(s account, as path) → a{sv}` | own | [`types::FoundFolder`]: the folder at a path a person typed |
 //! | `ListUnusableItems` | method | `(s account, s after_id, u limit) → a{sv}` | own | [`types::UnusableItemPage`]: what has no place in the tree, and why |
 //! | `Selection` | method | `(s account) → a{sv}` | own | [`types::Selection`]: the excluded folders' ids |
-//! | `SetSelection` | method | `(s account, as excluded) → ()` | own | replace them, at most 10,000, all or none; stored only, until M5 syncs by them |
+//! | `SetSelection` | method | `(s account, as excluded) → ()` | own | replace them at once, at most 10,000, all or none; `HasSyncRoot` once the account has a sync folder: `ApplySelection` changes them there |
+//! | `ListRemoteOthers` | method | `(s account, s folder, s after_name, s after_id, u limit) → a{sv}` | own | [`types::RemoteOtherPage`]: what of a folder has no check box or cannot come down as it is, up to 500, after the one named |
+//! | `PreviewSelection` | method | `(s account, as excluded, as include, s check_token) → a{sv}` | own | [`types::SelectionPreview`]: what a choice of folders would do; `include` as for `ApplySelection`, the token only for an account without a sync folder, and may be empty |
+//! | `ApplySelection` | method | `(s account, as excluded, as include, u grace) → a{sv}` | own | [`types::SelectionAnswer`]: replace the excluded folders, all or none, after `grace` seconds (0: at once, at most 60). `include`: folders at and below which nothing stays excluded. An excluded folder below another is passed over. It takes the place of this connection's choice for the account that still waits |
+//! | `PendingSelection` | method | `(s account) → a{sv}` | own | [`types::PendingSelection`]: this connection's choice that still waits |
+//! | `HoldPendingChange`, `ReleasePendingChange` | method | `(s id) → ()` | own | stop the time of a change that waits, and let it go on; it is made 60 seconds after it was asked for at the latest |
+//! | `CommitPendingChange` | method | `(s id) → ()` | own | make a change that waits now; the answer comes when it is made, or is the error it failed with |
+//! | `CancelPendingChange` | method | `(s id) → ()` | own | take a change that waits back |
 //! | `DismissTreeNotice` | method | `(s account) → ()` | own | the user has seen `FolderTreeStatus`' `notice` |
 //! | `ProposedSyncRoot` | method | `(s account) → s` | own | the path proposed for the sync folder |
-//! | `CheckSyncRoot` | method | `(s account, s path) → a{sv}` | own | [`types::FolderCheck`]: whether a folder can be the sync folder, with a `check_token` |
-//! | `FinishSetup` | method | `(s account, s check_token, as excluded) → a{sv}` | own | [`types::SetupAnswer`]: make the checked folder the sync folder and start syncing |
+//! | `CheckSyncRoot` | method | `(s account, s path) → a{sv}` | own | [`types::FolderCheck`]: whether a folder can be the sync folder, with a `check_token`; when a setup has to be finished again, also which folders of the drive are not in it |
+//! | `FinishSetup` | method | `(s account, s check_token, as excluded) → a{sv}` | own | [`types::SetupAnswer`]: make the checked folder the sync folder and start syncing, both ways: the user was told that |
 //! | `LocateSyncRoot` | method | `(s account, s path) → a{sv}` | own | [`types::FolderCheck`]: the sync folder found again (`same`, and it goes on), or another |
 //! | `UseSyncRoot` | method | `(s account, s check_token) → a{sv}` | own | [`types::SetupAnswer`]: sync with the checked folder in place of the account's, as a merge |
 //! | `DownloadAgain` | method | `(s account) → a{sv}` | own | [`types::SetupAnswer`]: download everything again into a folder that is gone or was emptied |
-//! | `ContinueWithFolder` | method | `(s account) → a{sv}` | own | [`types::SetupAnswer`]: go on with a folder that lost only its marker |
+//! | `ContinueWithFolder` | method | `(s account, t files, b more) → a{sv}` | own | [`types::SetupAnswer`]: go on with a folder that lost only its marker, and holds the number of files `LocateSyncRoot` told the user, with its `more` when the user agreed to files that were not counted; with anything else nothing is done (`changed`). The number is no proof that they are the same files |
 //! | `PrepareAdoptDrive` | method | `(s account) → a{sv}` | own | [`types::DriveAdoption`]: what syncing with the drive that replaced the account's means |
 //! | `AdoptReplacedDrive` | method | `(s account, s drive_token) → s` | own | [`types::AdoptResult`]: sync with that drive, as a merge |
-//! | `SyncRootStatus` | method | `(s account) → a{sv}` | any | [`types::SyncRootStatus`]: free space, and the trash |
+//! | `AdoptDriveInFolder` | method | `(s account, s check_token) → a{sv}` | own | [`types::SetupAnswer`]: sync with that drive in the folder that was checked, for when the account's own is not where it was; also a merge |
+//! | `SyncBothWays` | method | `(s account) → ()` | own | the user agreed that changes made here reach the drive, for an account that only downloaded; a merge first |
+//! | `SyncRootStatus` | method | `(s account) → a{sv}` | any | [`types::SyncRootStatus`]: free space, the trash, and whether changes go both ways |
 //! | `SyncProgress` | method | `(s account) → a{sv}` | any | [`types::SyncProgress`]: what syncs right now |
 //! | `Activity` | method | `(s account, t before, u limit) → a{sv}` | any | [`types::ActivityPage`]: what was done, the newest first, before that entry (0: from the newest) |
-//! | `SyncIssues` | method | `(s account) → a{sv}` | any | [`types::SyncIssues`]: what does not sync, counted by group, no names |
+//! | `SyncIssues` | method | `(s account) → a{sv}` | any | [`types::SyncIssues`]: what does not sync, counted by group, no names, and whether that is known |
 //! | `SyncIssueItems` | method | `(s account, s group, s section, s after_id, u limit) → a{sv}` | own | [`types::IssuePage`]: the files of one group |
-//! | `RetrySyncIssues` | method | `(s account, s group) → ()` | any | try a group again in the next sync |
+//! | `RetrySyncIssues` | method | `(s account, s group) → ()` | any | try a group again in the next sync; `NotSyncing` while nothing syncs the account |
 //! | `DismissSyncIssues` | method | `(s account, s group) → ()` | own | the user has seen a group's news |
-//! | `SafetyStops` | method | `(s account) → aa{sv}` | any | [`types::SafetyStop`] for each decision that waits, in the order to look at them |
+//! | `DismissTrashNotices` | method | `(s account, x until) → ()` | own | the user has read of the files changed as they went to the trash, up to the newest `since` shown; later ones stay |
+//! | `DismissNotices` | method | `(s account, s group, x until) → ()` | own | the same for any group that is a notice ([`types::IssueGroup::is_notice`]) |
+//! | `AnswerDeletedLinks` | method | `(s account, as items, s answer) → u` | own | a [`types::LinkAnswer`] for the documents with these ids, whose links were deleted here; how many of them `link_deleted` showed: it holds for no others, so 0 says that none of them waits; `NotSyncing` when nobody could take the answer, as while the account is paused |
+//! | `RestoreDocuments` | method | `(s account, as items) → u` | own | take the documents with these ids out of the trash on Google Drive; how many of them `link_in_trash` showed, and `NotSyncing`, as for `AnswerDeletedLinks`; `OnlyDownloads` for an account that changes nothing there |
+//! | `WebPage` | method | `(s account, s item) → s` | own | the address where an item of `SyncIssueItems` is seen on Google Drive, or its folder where its name is the matter; the drive's trash when empty |
+//! | `Conflicts` | method | `(s account, t before, u limit) → a{sv}` | own | [`types::ConflictPage`]: the files that changed in two places and are not marked as reviewed, the newest first, before that one (0: from the newest); go on with its `next` until there is none |
+//! | `KeepConflictVersion` | method | `(s account, t conflict, s generation, s keep, u grace) → a{sv}` | own | [`types::ConflictAnswer`]: keep one [`types::KeptVersion`] of a conflict alone, after `grace` seconds (0: at once, at most 60). `generation` is the conflict's as it was shown: with another one nothing is done, now and when the seconds are over. It takes the place of what this connection wanted of the same conflict and still waits |
+//! | `ReviewConflict` | method | `(s account, t conflict, u grace) → a{sv}` | own | [`types::ConflictAnswer`]: keep both versions of a conflict; no file is touched, and a version that was to be kept alone is not any more unless that was begun |
+//! | `ReviewConflicts` | method | `(s account, at conflicts, u grace) → a{sv}` | own | [`types::ConflictAnswer`]: the same for all of these, the ones that were shown; at most [`types::CONFLICTS_MAX`] |
+//! | `SafetyStops` | method | `(s account) → aa{sv}` | any | [`types::SafetyStop`] for each decision that waits, in the order to look at them, and one that is answered until that is carried out |
 //! | `SafetyStopFiles` | method | `(s account, s stop, u offset, u limit, s sort) → a{sv}` | own | [`types::StopFilePage`], sorted by [`types::StopSort`] |
 //! | `ResolveSafetyStop` | method | `(s account, s stop, s choice) → s` | own | [`types::StopAnswer`] to a [`types::StopChoice`], for exactly the stop's files |
 //! | `Pause`, `Resume` | method | `(s account) → ()` | any | stop syncing, over restarts too, and go on |
+//! | `SyncAnyway` | method | `(s account) → ()` | any | let large files go on a metered network until all are done or the network is not known to be metered |
+//! | `Settings` | method | `() → a{sv}` | any | [`types::Settings`]: what holds for the whole of Asya Drive |
+//! | `SetStartAtLogin` | method | `(b on) → a{sv}` | any | [`types::StartAtLogin`]; `asking` after a moment, and the answer then comes as `SettingsChanged` |
+//! | `SetShowTray` | method | `(b shown) → ()` | any | show the tray icon or not |
+//! | `SetAppearance` | method | `(s appearance) → ()` | any | [`types::Appearance`], kept for the window |
+//! | `SetPauseOnMetered` | method | `(b on) → ()` | any | whether large files wait on a metered network |
+//! | `TakeRequestedPage` | method | `() → a{sv}` | own | [`types::RequestedPage`]: what a notification or the tray wants shown; it is given once |
+//! | `PrepareDiagnostics` | method | `(b include_names) → a{sv}` | own | [`types::DiagnosticsPreview`]: the texts "Save diagnostics" would save, kept for this connection |
+//! | `SaveDiagnostics` | method | `(s id, h file) → ()` | own | write the archive of that report into a regular file, in place of what it holds; `UnknownCheck` when it is not kept any more |
+//! | `Quit` | method | `() → ()` | own | stop the daemon after `Quitting`, until it is started again |
 //! | `OpenSyncRoot` | method | `(s account, s activation_token) → s` | any | [`types::ShowResult`]: open the sync folder in the file manager |
 //! | `ShowInFolder` | method | `(s account, s path, s activation_token) → s` | any | [`types::ShowResult`]: show something in the sync folder there; it is never opened |
 //! | `AccountsChanged` | signal, to all | `()` | | the list changed: read `ListAccounts` again |
 //! | `AccountChanged` | signal, to all | `(s account)` | | an account's status, storage, details, safety stops, or its folder's disk and trash changed |
-//! | `FolderTreeChanged` | signal, to all | `(s account)` | | the tree, its status or the excluded folders changed; at most about once a second while a drive is listed |
+//! | `FolderTreeChanged` | signal, to all | `(s account)` | | the tree, its status or the excluded folders changed; at most about once a second while a drive is listed; also when sizes that took long are there. One that comes during `ListRemoteFolders` means: ask again after the reply |
 //! | `SyncProgressChanged` | signal, to all | `(s account)` | | `SyncProgress` changed; at most twice a second, as the two below |
 //! | `ActivityChanged` | signal, to all | `(s account)` | | something was done |
 //! | `SyncIssuesChanged` | signal, to all | `(s account)` | | the files that do not sync changed |
+//! | `ConflictsChanged` | signal, to all | `(s account)` | | something of what `Conflicts` gives changed, a generation included; at most twice a second from syncing |
+//! | `SettingsChanged` | signal, to all | `()` | | read `Settings` again |
+//! | `PageRequested` | signal, to all | `()` | | an open window takes the page with `TakeRequestedPage`; it also asks once when it starts |
+//! | `Quitting` | signal, to all | `()` | | the user quit Asya Drive: the window closes too |
 //! | `SignInProgress` | signal, to the caller only | `(s id, s step, a{sv} data)` | | [`types::SignInStep`] |
 //! | `SignOutProgress` | signal, to the caller only | `(s id, s step, a{sv} data)` | | [`types::SignOutStep`] |
+//! | `PendingChangeFinished` | signal, to the caller only | `(s id, a{sv} outcome)` | | [`types::ChangeOutcome`]: how a change that waited ended |
 //!
 //! Progress signals are sent with the destination set to the connection that started the
 //! operation (a unicast signal): they carry e-mail addresses and Microsoft's messages, which are
@@ -106,9 +149,9 @@
 //! digits ([`types::is_id`]); an operation id belongs to the connection that got it.
 //!
 //! The daemon's errors ([`DaemonError`]): `NotAllowed`, `UnknownAccount`, `UnknownSignIn`,
-//! `UnknownSignOut`, `InvalidArgument`, `Busy`, `TooManyAccounts`, `TooManySignIns`,
+//! `UnknownClient`, `UnknownSignOut`, `InvalidArgument`, `Busy`, `TooManyAccounts`, `TooManySignIns`,
 //! `UnknownFolder`, `TreeNotReady`, `NoSyncRoot`, `HasSyncRoot`, `UnknownCheck`, `UnknownStop`,
-//! `NotReplaced`, `Failed`, all under [`ERROR_PREFIX`].
+//! `UnknownChange`, `NotReplaced`, `Failed`, all under [`ERROR_PREFIX`].
 //!
 //! The interface carries names, states and progress, never tokens, pre-authenticated URLs or
 //! file contents. Every argument a method receives is untrusted input: ids are checked for their
