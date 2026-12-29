@@ -1220,8 +1220,11 @@ fn an_older_copy_goes_only_after_the_version_kept_again_is_there() {
 /// Neither of them is a proof that the drive has the version.
 #[test]
 fn an_older_copy_waits_for_a_kept_file_that_was_moved_over_another() {
-    let place = "b (conflict, laptop, 2023-11-15)";
     for world in kinds(160) {
+        // The day is the one where the test runs.
+        let day = crate::local_date(*world.now.lock().unwrap());
+        let place = format!("b (conflict, laptop, {day})");
+        let place = place.as_str();
         let (second, before) = world.put(ROOT, "b");
         let (mut world, first, mine, _) = conflicting(world);
         assert_eq!(want(&world, Keep::Here), KeepAnswer::Accepted);
