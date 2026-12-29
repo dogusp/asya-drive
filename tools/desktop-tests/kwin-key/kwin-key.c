@@ -15,10 +15,11 @@
 //   of the screen instead, out of the window's way (no hover). "press:NAME" and "release:NAME"
 //   press or release one key alone, and "wait:MS" waits, so a key can be held across others
 //   (for example "press:alt tab wait:2000 release:alt" shows the window switcher for 2 seconds).
-//   Keys still held when the program ends are released by KWin with the device.
+//   Keys still held when the program ends are released by KWin with the device. "click:X,Y" moves
+//   the pointer to that place of the screen and presses the left button there.
 //
 //   A chord's key names are joined by single '+' signs and none is empty ("ctrl++w", "+tab" and
-//   "tab+" are refused); wait:MS takes digits only, 0 to 60000.
+//   "tab+" are refused); wait:MS and click:X,Y take digits only, 0 to 60000.
 //
 // Exit status: 0 typed, 1 KWin or the protocol is missing or the connection to it failed (the
 // error is printed), 2 wrong command line (nothing is typed).
@@ -49,6 +50,7 @@ static const struct {
     {"shift", KEY_LEFTSHIFT}, {"alt", KEY_LEFTALT},     {"super", KEY_LEFTMETA},
     {"w", KEY_W},             {"q", KEY_Q},             {"n", KEY_N},
     {"comma", KEY_COMMA},     {"f5", KEY_F5},           {"f6", KEY_F6},
+    {"f9", KEY_F9},           {"f10", KEY_F10},
     {"up", KEY_UP},           {"down", KEY_DOWN},       {"left", KEY_LEFT},
     {"right", KEY_RIGHT},     {"slash", KEY_SLASH},
 };
@@ -76,18 +78,20 @@ static const struct wl_registry_listener REGISTRY_LISTENER = {on_global, on_glob
 // Moves the pointer far enough to reach the bottom right corner of any screen.
 #define PARK "park"
 #define PARK_DISTANCE 20000
-// The longest wait:MS, and its number of digits.
-#define MAX_WAIT_MS 60000L
-#define MAX_WAIT_DIGITS 5
+// The longest wait:MS and the furthest click:X,Y, and the number of their digits.
+#define MAX_NUMBER 60000L
+#define MAX_DIGITS 5
 
 // One command-line token, parsed.
-enum action { PARK_POINTER, PRESS, RELEASE, WAIT, CHORD };
+enum action { PARK_POINTER, CLICK, PRESS, RELEASE, WAIT, CHORD };
 
 struct step {
     enum action action;
     unsigned int codes[MAX_KEYS];
     int count;
     long wait_ms;
+    long x;
+    long y;
 };
 
 // The key code of the `length` characters at `name`; -1 when no key has that name.
@@ -110,11 +114,10 @@ static const char *after(const char *token, const char *prefix) {
     return strncmp(token, prefix, length) == 0 ? token + length : NULL;
 }
 
-// Parses the milliseconds of a "wait:MS" token: digits only, from 0 to MAX_WAIT_MS; -1 otherwise
+// Parses the `length` characters of a number: digits only, from 0 to MAX_NUMBER; -1 otherwise
 // (no sign, no spaces, nothing after the number).
-static long parse_wait(const char *text) {
-    size_t length = strlen(text);
-    if (length == 0 || length > MAX_WAIT_DIGITS) {
+static long parse_number(const char *text, size_t length) {
+    if (length == 0 || length > MAX_DIGITS) {
         return -1;
     }
     long value = 0;
@@ -124,7 +127,7 @@ static long parse_wait(const char *text) {
         }
         value = value * 10 + (text[i] - '0');
     }
-    return value <= MAX_WAIT_MS ? value : -1;
+    return value <= MAX_NUMBER ? value : -1;
 }
 
 // Parses a chord: key names joined by single '+' signs, none of them empty ("ctrl++w", "+tab"
@@ -165,10 +168,22 @@ static int parse_step(const char *token, struct step *step) {
     }
     if ((rest = after(token, "wait:")) != NULL) {
         step->action = WAIT;
-        step->wait_ms = parse_wait(rest);
+        step->wait_ms = parse_number(rest, strlen(rest));
         if (step->wait_ms < 0) {
             fprintf(stderr, "kwin-key: wait takes 0 to %ld milliseconds, in digits: %s\n",
-                    MAX_WAIT_MS, token);
+                    MAX_NUMBER, token);
+            return -1;
+        }
+        return 0;
+    }
+    if ((rest = after(token, "click:")) != NULL) {
+        const char *comma = strchr(rest, ',');
+        step->action = CLICK;
+        step->x = comma != NULL ? parse_number(rest, (size_t)(comma - rest)) : -1;
+        step->y = comma != NULL ? parse_number(comma + 1, strlen(comma + 1)) : -1;
+        if (step->x < 0 || step->y < 0) {
+            fprintf(stderr, "kwin-key: click takes two numbers, 0 to %ld, as in click:200,150: %s\n",
+                    MAX_NUMBER, token);
             return -1;
         }
         return 0;
@@ -222,6 +237,24 @@ static int play(struct wl_display *display, const struct step *steps, int count)
         case PARK_POINTER:
             org_kde_kwin_fake_input_pointer_motion(fake_input, wl_fixed_from_int(PARK_DISTANCE),
                                                    wl_fixed_from_int(PARK_DISTANCE));
+            if (roundtrip(display) != 0) {
+                return -1;
+            }
+            pause_ms(150);
+            break;
+        case CLICK:
+            org_kde_kwin_fake_input_pointer_motion_absolute(
+                fake_input, wl_fixed_from_int((int)step->x), wl_fixed_from_int((int)step->y));
+            if (roundtrip(display) != 0) {
+                return -1;
+            }
+            pause_ms(100);
+            org_kde_kwin_fake_input_button(fake_input, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
+            if (roundtrip(display) != 0) {
+                return -1;
+            }
+            pause_ms(50);
+            org_kde_kwin_fake_input_button(fake_input, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
             if (roundtrip(display) != 0) {
                 return -1;
             }

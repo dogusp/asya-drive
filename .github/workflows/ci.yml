@@ -1,4 +1,5 @@
-# Continuous integration: every push and every pull request, Linux only.
+# Continuous integration: every push and every pull request; Linux so far, Windows and
+# macOS come with ROADMAP W1.
 #
 # - debian-13: Debian 13 with its own Qt 6.8, the oldest Qt we support (ARCHITECTURE §9, §11),
 #              plus a check with the oldest Rust the workspace declares (`rust-version`).

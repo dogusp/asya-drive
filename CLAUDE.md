@@ -184,17 +184,22 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   was released under them. The project folder is `/work/my-dev/asya-drive` (moved from
   `/work/my-dev/my-drive` on 2026-12-28).
 - **OneDrive first, as a synced folder** (2026-12-14); files on demand in phase 3, through FUSE.
+- **OneDrive and Google Drive are both in the first release** (2026-12-29, the owner). Google Drive with a
+  client the user makes at Google themselves (ARCHITECTURE §5, DESIGN §18).
+- **The icon** (2026-12-29, the owner): a white folder with a blue cloud on it, on a tile in the accent blue.
+- **README, guide and pictures as in Asya Mail** (2026-12-29, the owner): the layout, not the code or the text.
+  The pictures show made-up data only (`tools/pictures`).
 - **Packaging** (2026-12-14; Windows `.exe` and macOS `.dmg` since 2026-12-29): Flatpak for sync-folder mode, with the
   permissions listed in ARCHITECTURE §9; .rpm and .deb for files on demand (FUSE is not allowed in
   Flatpak's sandbox).
 - **The look** (approved by the owner, 2026-12-15): our own controls with a blue accent, the
-  window frame drawn by the desktop, accounts in a sidebar, a status and settings window of about
-  820×600 that can be resized; no file browser in the app. Details and reasons in `docs/DESIGN.md`.
+  title bar drawn by the window as in Asya Mail (2026-12-29, the owner; DESIGN §4.6), accounts in a sidebar,
+  a status and settings window of about 820×640 that can be resized; no file browser in the app. Details and reasons in `docs/DESIGN.md`.
 - **Interface rules** (2026-12-15, `docs/DESIGN.md` §2): one window, pages and in-window dialogs,
   minimum 640×480; sentence case, Cancel left and the action right; settings apply at once, with
   Undo where something is removed; an extra `control` colour so control edges reach WCAG 3:1.
-- **Flows** (2026-12-15, `docs/DESIGN.md` §2): no provider step while OneDrive is the only
-  provider; an account exists from sign-in as "Setup not finished"; selective sync stores the
+- **Flows** (2026-12-15, `docs/DESIGN.md` §2): the provider step
+  shows as soon as there are two providers; an account exists from sign-in as "Setup not finished"; selective sync stores the
   excluded folders and waits 8 seconds with Undo before removing local copies; conflicts default
   to keeping both; the safety limit can be changed but never turned off.
 - **English only** (2026-12-15, the owner): no translations, no language setting (ARCHITECTURE §10).

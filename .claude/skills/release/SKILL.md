@@ -1,6 +1,6 @@
 ---
 name: release
-description: How Asya Drive is versioned, built in CI and released: GitHub Actions, Flatpak, .rpm and .deb, changelog, tags. Linux only. Read before changing CI or cutting a release.
+description: How Asya Drive is versioned, built in CI and released: GitHub Actions, Flatpak, .rpm and .deb, changelog, tags. Windows and macOS are still to come (ROADMAP W1 to W5). Read before changing CI or cutting a release.
 ---
 
 # CI and releases
@@ -8,7 +8,7 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
 ## CI (`.github/workflows/ci.yml`)
 - Triggers: every push and pull request; a newer run on the same ref cancels the older one.
   `permissions: contents: read`, checkout without persisted credentials.
-- Linux only. Two build jobs, each running `cargo fmt --all --check`,
+- Linux so far; Windows and macOS come with ROADMAP W1. Two build jobs, each running `cargo fmt --all --check`,
   `cargo clippy --locked --workspace --all-targets -- -D warnings`,
   `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps` and
   `cargo test --locked --workspace` with `QT_QPA_PLATFORM=offscreen` (CI has

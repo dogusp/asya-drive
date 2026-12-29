@@ -489,6 +489,13 @@ changed, once"). They are closed together before the first release.
   - A name being typed can be lost when Asya Drive is quit from the tray (DESIGN §2): the daemon could
     answer the calls that come for a short time after `Quitting`.
 
+**Seen once and not explained (2026-12-29).** In three runs of `tools/pictures` on the owner's Plasma, between
+22:06 and 22:13, no page that the stand-in daemon asked for opened (settings, conflicts, the safety stop, choosing
+folders): the window stayed on the account, though news of the account reached it. The same programs opened them in
+every run before, between and after. Tried without bringing it back: a busy processor, a build beside it, the
+window covered, other paths to the programs, a longer wait. The same way opens a page from a notification, so it
+stays on this list. The tool now stops with the window's log and its calls when a page does not open.
+
 ## Things the owner has to do by hand
 
 - ~~Register this app's own Entra app registration~~: done 2026-12-15, client id

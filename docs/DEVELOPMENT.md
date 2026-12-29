@@ -1,6 +1,7 @@
 # Development
 
-Asya Drive is built and run on Linux only. The owner develops on Fedora.
+Asya Drive is built and run on Linux so far; Windows and macOS are to come (ROADMAP, W1 to W5). The owner
+develops on Fedora.
 
 ## Tools
 
@@ -305,6 +306,20 @@ without a display.
 A new test that starts the window calls `screen::place(&mut command, size)` after it set its own
 variables and before it starts it, keeps the `Home` it returns until the program has ended, and sets no
 `QT_QPA_PLATFORM` itself; a test in `app/tests/screen.rs` fails when one forgets it.
+
+## The pictures
+
+`docs/pictures` holds the pictures of the README and the guide, light and dark, with accounts and files that
+are made up. Take them again when the look changes:
+
+```bash
+cargo build --locked -p asya-drive --features dev-unchecked-daemon
+cargo build --locked -p asya-drive --example fake_daemon
+python3 -I tools/pictures/pictures.py --keys path/to/kwin-key
+```
+
+`tools/pictures/pictures.py` says what it needs, and lists the scenes. Look at every picture before it is
+committed: nothing compares them.
 
 ## Tests that need a bus
 
