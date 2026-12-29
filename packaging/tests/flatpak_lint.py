@@ -20,6 +20,26 @@ EXPECTED = {
         "(docs/ROADMAP.md)",
 }
 
+# These hold only while nothing has been released: from the first version on they fail, so none goes
+# out without them.
+UNRELEASED = {
+    "appstream-failed-validation":
+        "the metainfo lists no release, as there is none yet; `package.py bump` writes the first",
+    "metainfo-missing-screenshots":
+        "their addresses name the release's tag, so they come with the first one",
+    "appstream-screenshots-not-mirrored-in-ostree":
+        "there are no screenshots yet, as above",
+}
+
+
+def expected(report: dict[str, list[str]]) -> dict[str, str]:
+    """What may be found in this report. That nothing was released is what appstreamcli says itself,
+    and then it may say nothing else."""
+    complaints = report.get("appstream", [])
+    if complaints and all(":releases-info-missing " in complaint for complaint in complaints):
+        return EXPECTED | UNRELEASED
+    return EXPECTED
+
 
 def main(kind: str, path: str) -> int:
     text = Path(path).read_text()
@@ -33,10 +53,11 @@ def main(kind: str, path: str) -> int:
     report = json.JSONDecoder().raw_decode(text[start:])[0]
     print(json.dumps(report, indent=1))
     findings = [*report.get("errors", []), *report.get("warnings", [])]
-    unexpected = [finding for finding in findings if finding not in EXPECTED]
+    known = expected(report)
+    unexpected = [finding for finding in findings if finding not in known]
     for finding in findings:
-        print(f"{'expected' if finding in EXPECTED else 'FAIL'}: {finding}: "
-              f"{EXPECTED.get(finding, 'not a known finding')}")
+        print(f"{'expected' if finding in known else 'FAIL'}: {finding}: "
+              f"{known.get(finding, 'not a known finding')}")
     return 1 if unexpected else 0
 
 
