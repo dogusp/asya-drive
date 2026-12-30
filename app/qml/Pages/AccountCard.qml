@@ -81,6 +81,8 @@ Item {
         rowSpacing: Theme.space2
 
         ColumnLayout {
+            // At least that much too: a long text beside it would take from it, and the rows would not line up.
+            Layout.minimumWidth: row.narrow ? 0 : sheet.width / 3
             Layout.preferredWidth: row.narrow ? -1 : sheet.width / 3
             Layout.maximumWidth: row.narrow ? Infinity : sheet.width / 3
             Layout.alignment: Qt.AlignTop

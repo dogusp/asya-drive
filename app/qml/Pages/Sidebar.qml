@@ -138,7 +138,7 @@ FocusScope {
             // The steps after the sign-in, and the pages an account's page leads to, are about that
             // account.
             selected: index === sidebar.accounts.current
-                      && ["account", "folder", "switchOn", "choose", "files", "activity",
+                      && ["account", "folder", "switchOn", "choose", "filesHere", "files", "activity",
                           "conflicts", "stop", "stopFiles"].includes(sidebar.accounts.screen)
             // The list is the stop for Tab, and gives the focus to its current row.
             focusPolicy: Qt.ClickFocus
