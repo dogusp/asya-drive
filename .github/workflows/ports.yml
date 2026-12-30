@@ -47,8 +47,9 @@ jobs:
   crates:
     name: ${{ matrix.part == 'ENGINE' && 'Engine' || 'Crates' }} (${{ matrix.system }})
     runs-on: ${{ matrix.system }}
-    # The engine's simulations write very many small files, which is slow on these machines.
-    timeout-minutes: ${{ matrix.part == 'ENGINE' && 120 || 45 }}
+    # The engine's simulations write very many small files, which is slow on these machines. The other crates took 40
+    # minutes on the Intel Mac when all went well, half an hour of them to build.
+    timeout-minutes: ${{ matrix.part == 'ENGINE' && 120 || 75 }}
     strategy:
       # What one system says is worth knowing whatever another one said.
       fail-fast: false

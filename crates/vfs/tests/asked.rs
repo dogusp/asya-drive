@@ -416,14 +416,20 @@ async fn a_mount_whose_connection_is_cut_has_ended() {
     if !possible() {
         return;
     }
-    if !Path::new("/sys/fs/fuse/connections").is_dir() {
-        eprintln!("SKIPPED: this system does not show its FUSE connections");
-        return;
-    }
     let (_program, daemon, _bus) = asked().await;
     let asks = mounter(&daemon);
     let folder = tempfile::tempdir().unwrap();
     let (served, id, place, _) = shown(&asks, folder.path(), Nothing).await;
+    // The folder is there also where nothing is mounted on it, as in most containers. Now it has ours, or shows none.
+    let shows_some = std::fs::read_dir("/sys/fs/fuse/connections")
+        .is_ok_and(|mut connections| connections.next().is_some());
+    if !shows_some {
+        eprintln!("SKIPPED: this system does not show its FUSE connections");
+        assert!(id.abort().is_err());
+        assert_eq!(served.end(&asks, id, LONG).await.unwrap(), Finished::Ended);
+        open_again(&place);
+        return;
+    }
     id.abort().unwrap();
     assert_eq!(served.wait(LONG), Finished::Ended);
     let look = place.join("a");

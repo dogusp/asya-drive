@@ -133,6 +133,8 @@ jobs:
         run: |
           chown -R ci:ci "$GITHUB_WORKSPACE" "$CARGO_HOME" "$RUSTUP_HOME"
           chown root:root /srv/local-tests
+          # A container has the folder and nothing in it; crates/vfs cuts a connection in it.
+          mount -t fusectl fusectl /sys/fs/fuse/connections
           install --directory --owner=ci --group=ci "$ASYA_DRIVE_LOCAL_TEST_DIR"
 
       - name: Format
@@ -274,6 +276,8 @@ jobs:
         run: |
           chown -R ci:ci "$GITHUB_WORKSPACE" "$CARGO_HOME" "$RUSTUP_HOME"
           chown root:root /srv/local-tests
+          # A container has the folder and nothing in it; crates/vfs cuts a connection in it.
+          mount -t fusectl fusectl /sys/fs/fuse/connections
           install --directory --owner=ci --group=ci "$ASYA_DRIVE_LOCAL_TEST_DIR"
 
       - name: Format
