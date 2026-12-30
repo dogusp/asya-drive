@@ -71,14 +71,14 @@ struct Known {
 }
 
 impl Mounts {
-    pub(super) fn new(session: &zbus::Connection, system: &System) -> Self {
+    pub(super) fn new(session: &zbus::Connection, system: &System, check: OwnerCheck) -> Self {
         match raise_file_limit() {
             Ok(limit) => debug!(?limit, "the limit of open files"),
             // The mount keeps to the limit there is.
             Err(error) => warn!(%error, "the limit of open files stays as it is"),
         }
         Self {
-            mounter: Mounter::new(session, OwnerCheck::for_this_program()),
+            mounter: Mounter::new(session, check),
             all: Mutex::default(),
             install: system.distribution.as_deref().and_then(install),
         }

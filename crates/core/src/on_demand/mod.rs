@@ -91,15 +91,19 @@ impl OnDemand {
         Self(Has::Not(WhenOpened::new(WhenOpenedResult::Flatpak)))
     }
 
-    /// Through mounts, for a daemon that owns its name on the bus of `session`: the mounting program checks that.
+    /// Through mounts, for a daemon that owns its name on the bus of `session`: the mounting program checks that, and
+    /// `check` is how this program checks the mounting program.
     /// It raises this process's limit of open files, as every file a program has open is one of the daemon's too.
     #[cfg(target_os = "linux")]
     #[must_use]
     pub fn mounted(
         session: &zbus::Connection,
         system: &asya_drive_desktop::system::System,
+        check: asya_drive_ipc::OwnerCheck,
     ) -> Self {
-        Self(Has::Means(Arc::new(mount::Mounts::new(session, system))))
+        Self(Has::Means(Arc::new(mount::Mounts::new(
+            session, system, check,
+        ))))
     }
 
     /// Through Windows' Cloud Files API. A content waits in the folder `spool` until all of it is here; it is made when it

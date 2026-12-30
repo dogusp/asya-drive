@@ -13,7 +13,9 @@ use asya_drive_core::{
     SessionBus, Timing,
 };
 use asya_drive_desktop::{Browser, Surroundings, tray::TrayBus};
-use asya_drive_ipc::{BUS_NAME, CallerPolicy, Error as IpcError, Event, Registration, emit, serve};
+use asya_drive_ipc::{
+    BUS_NAME, CallerPolicy, Error as IpcError, Event, OwnerCheck, Registration, emit, serve,
+};
 use asya_drive_log::chain;
 use asya_drive_secrets::SecretStore;
 use futures_util::StreamExt as _;
@@ -167,7 +169,9 @@ async fn start(bus: zbus::connection::Builder<'_>, setup: Setup) -> Result<Start
     if let Some(desktop) = setup.desktop {
         // Nothing is mounted before the core starts, which is after the name below is the daemon's.
         machine.on_demand = match desktop.surroundings {
-            Surroundings::Native => OnDemand::mounted(&connection, &machine.system),
+            Surroundings::Native => {
+                OnDemand::mounted(&connection, &machine.system, OwnerCheck::for_this_program())
+            }
             Surroundings::Flatpak => OnDemand::in_flatpak(),
         };
         machine.desktop = desktop.connect(connection.clone()).await;
