@@ -1571,6 +1571,7 @@ fn synced_and_never_listed(world: &World, path: &str, name: &str) -> usize {
         name: name.to_owned(),
         content: Some(number),
         history: vec![number],
+        follows: Vec::new(),
         altered: false,
         hashed: true,
         changed: 0,

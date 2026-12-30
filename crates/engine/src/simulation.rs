@@ -158,6 +158,9 @@ struct Node {
     content: Option<usize>,
     /// Every content it ever had.
     history: Vec<usize>,
+    /// What the file held, and those before it, that was deleted from this place before this one was made
+    /// there: whoever saves so makes a next version of it, and an engine takes it for that.
+    follows: Vec<usize>,
     /// What is sent is not what is described.
     altered: bool,
     /// Whether the drive gives a hash.
@@ -559,6 +562,13 @@ impl Cloud {
         assert!(self.used.insert(id.to_owned()), "{id} is used twice");
         let changed = self.touch();
         self.ever.extend(content);
+        let follows = self.gone.iter().rev().find(|gone| {
+            let node = &gone.node;
+            node.parent == parent && self.key(&node.name) == self.key(name)
+        });
+        let follows = follows
+            .filter(|gone| content.is_some() && gone.node.content.is_some())
+            .map(|gone| [&gone.node.follows[..], &gone.node.history].concat());
         self.nodes.insert(
             id.to_owned(),
             Node {
@@ -566,6 +576,7 @@ impl Cloud {
                 name: name.to_owned(),
                 content,
                 history: content.into_iter().collect(),
+                follows: follows.unwrap_or_default(),
                 altered: false,
                 hashed: true,
                 changed,
@@ -932,11 +943,13 @@ impl Cloud {
         files.any(|(_, node)| node.history.contains(&number))
     }
 
-    /// Whether a file has, or had, the content `number` after one of `earlier`: whoever moved the file with
-    /// that one has this one in it by now, once the engine brought it.
+    /// Whether a file has, or had, the content `number` after one of `earlier`, also when it was saved as a new
+    /// file in the place of a deleted one: whoever moved the file with that one has this one in it by now, once
+    /// the engine brought it.
     fn is_later(&self, number: usize, earlier: &BTreeSet<usize>) -> bool {
         self.nodes.values().any(|node| {
-            let mut before = node.history.iter().take_while(|&&at| at != number);
+            let versions = node.follows.iter().chain(&node.history);
+            let mut before = versions.take_while(|&&at| at != number);
             node.history.contains(&number) && before.any(|at| earlier.contains(at))
         })
     }
@@ -4063,6 +4076,13 @@ fn play_in(mut world: World, seed: u64) -> Result<(), String> {
 #[test]
 fn a_file_that_was_renamed_before_the_drives_version_came_stays_beside_its_successor() {
     play(2_143_838_864_455_847_576).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The same, where the drive's next version is a new file in the place of the deleted one.
+#[test]
+fn a_file_that_was_renamed_before_it_was_saved_anew_there_stays_beside_its_successor() {
+    let seed = 14_031_460_309_137_067_059;
+    play_in(World::google(seed), seed).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
 /// `ENGINE_SEED=1234 cargo test -p asya-drive-engine -- --ignored one_course --nocapture`.
