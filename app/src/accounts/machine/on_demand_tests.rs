@@ -161,6 +161,25 @@ fn a_service_without_it_looks_as_before_and_is_asked_once() {
     );
 }
 
+/// Also when something changes before it said that it does not know the question.
+#[test]
+fn a_service_without_it_is_not_asked_again_by_a_change_before_its_answer() {
+    let mut daemon = Daemon::new(vec![AccountSummary {
+        setup_finished: true,
+        ..summary(1, AccountState::UpToDate)
+    }]);
+    daemon.path = Some(FOLDER.to_owned());
+    daemon.here_waits = true;
+    daemon.connect();
+    daemon.becomes(AccountState::Paused);
+    let asks = |(_, call): &(u64, Call)| *call == Call::FilesHere(id(1));
+    let at = daemon.asked.iter().position(asks).unwrap();
+    let (request, _) = daemon.asked.remove(at);
+    daemon.input(Input::Answered(request, Err(CallError::Unsupported)));
+    assert!(!daemon.asked.iter().any(asks));
+    assert_eq!(daemon.count(&Call::FilesHere(id(1))), 1);
+}
+
 // ---- The choice in the setup ----------------------------------------------------------------------
 
 /// Connected, on the Folder step, where files on demand are answered so.

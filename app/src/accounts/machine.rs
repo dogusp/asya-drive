@@ -1492,8 +1492,10 @@ impl Machine {
         let Some(call) = self.calls.remove(&request) else {
             return;
         };
-        if self.reads.remove(&call) == Some(true) {
-            // What it read may already be old; the answer after it counts as well.
+        if self.reads.remove(&call) == Some(true) && !matches!(result, Err(CallError::Unsupported))
+        {
+            // What it read may already be old; the answer after it counts as well. A daemon that does not know the
+            // question will not know it the second time.
             self.read(call.clone());
         }
         // The connection ends, and then it is said that nobody can tell what became of it (`lose_changes`).
