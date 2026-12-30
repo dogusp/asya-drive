@@ -41,12 +41,14 @@ mod macos {
     use asya_drive_engine::{FileKey, Needed, NoContent, OnlineMark, Sink, Standing};
     use asya_drive_file_provider::{
         Contents, Outside as _, Reply, Storage, View,
-        macos::{Failed, Link, System, add, find, is_in_this_app, remove, settle, to_trash},
+        macos::{Failed, Link, System, Why, add, find, is_in_this_app, remove, settle, to_trash},
         message::{Ask, Asked, ROOT, Tell},
     };
 
     const ID: &str = "asya-drive-trial";
     const LONG: Duration = Duration::from_secs(60);
+    /// How long the user has to turn the folder on.
+    const TO_TURN_ON: Duration = Duration::from_secs(120);
 
     /// There is no drive: every file is in the storage folder.
     struct NoDrive;
@@ -151,6 +153,43 @@ mod macos {
         }
     }
 
+    /// Adds the folder. macOS may want the user to turn it on first, which is asked for here and waited for.
+    fn added() -> Result<String, String> {
+        let since = Instant::now();
+        let mut asked = false;
+        loop {
+            let (sender, answer) = mpsc::channel();
+            let then = Box::new(move |added| {
+                let _ = sender.send(added);
+            });
+            add(ID, "Trial", then);
+            match answer.recv_timeout(LONG) {
+                Ok(Ok(shown)) => {
+                    println!("     it was there after {} ms", since.elapsed().as_millis());
+                    return shown.ok_or_else(|| "macOS names no folder".to_owned());
+                }
+                Ok(Err(failed)) if matches!(failed.why, Why::TurnedOff) => {
+                    if since.elapsed() > TO_TURN_ON {
+                        return Err(format!("nobody turned it on: {failed}"));
+                    }
+                    if !asked {
+                        println!(
+                            "     it is turned off: turn on \"Asya Drive Trial\" in System Settings"
+                        );
+                        asked = true;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                Ok(Err(failed)) => return Err(failed.to_string()),
+                Err(_) => return Err("macOS does not answer".to_owned()),
+            }
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one step after another, to be read along"
+    )]
     pub(crate) fn run() -> Result<(), String> {
         check("1. the extension is in this app", is_in_this_app())?;
         let home = std::env::var_os("HOME").ok_or("there is no home folder")?;
@@ -166,6 +205,8 @@ mod macos {
         fs::write(files.join("a.txt"), "alpha").map_err(said("a file"))?;
 
         let is_there = || wait(|then| find(ID, then)).map(|found| found.is_some());
+        // macOS takes a moment to know an app that has just come.
+        until("   macOS knows the extension", || is_there().is_ok())?;
         check("   no folder of an earlier trial is there", !is_there()?)?;
         let storage = Storage::open(&files, &own.join("incoming"), Arc::new(NoDrive), &to_trash);
         let storage = storage.map_err(said("the storage folder"))?;
@@ -180,7 +221,7 @@ mod macos {
         );
         let view = view.map_err(|error| error.to_string())?;
 
-        let shown = wait(|then| add(ID, "Trial", then))?.ok_or("macOS names no folder")?;
+        let shown = added()?;
         println!("ok   2. macOS shows the folder at {shown}");
         check("   and says that it is there", is_there()?)?;
         let shown = PathBuf::from(shown);

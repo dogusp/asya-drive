@@ -74,7 +74,7 @@ unsafe extern "C" {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Why {
-    /// The user turned our extension off in System Settings.
+    /// The user has not turned the folder on in Finder yet, or turned it off in System Settings.
     TurnedOff,
     /// The system has no extension of ours: it is not in the app, or its signature is not enough for this system.
     NoExtension,
@@ -90,6 +90,8 @@ pub struct Failed {
     pub why: Why,
     /// Its error by domain and number, which name no file.
     pub said: String,
+    /// Where its folder is, if macOS said so all the same.
+    pub place: Option<String>,
 }
 
 type Then = Box<dyn FnOnce(Result<Option<String>, Failed>) + Send>;
@@ -125,6 +127,7 @@ extern "C" fn done(context: *mut c_void, text: *const c_char, code: c_long, erro
                 _ => Why::Other,
             },
             said,
+            place: text,
         }),
     });
 }
@@ -133,7 +136,7 @@ fn call(then: Then, start: impl FnOnce(*mut c_void, Done)) {
     start(Box::into_raw(Box::new(then)).cast(), done);
 }
 
-/// Whether macOS has the domain `id`: `then` is given a text if so.
+/// Whether macOS has the domain `id`: `then` is given a text if so, which is `"off"` while the user has not turned it on.
 pub fn find(id: &str, then: Then) {
     let id = text(id);
     call(then, |context, done| {

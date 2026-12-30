@@ -483,6 +483,7 @@ fn not_shown(refused: &Refused) -> NotShown {
         },
         details: answer(refused).details.unwrap_or_default(),
         command: None,
+        place: None,
     }
 }
 
@@ -555,6 +556,7 @@ impl Means for CloudFiles {
                         why: FilesUnavailable::System,
                         details: error.to_string(),
                         command: None,
+                        place: None,
                     });
                 }
             };

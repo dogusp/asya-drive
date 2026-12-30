@@ -18,6 +18,15 @@ use tracing::{debug, warn};
 use super::{desktop::TrayPlace, open_window, words::files};
 use crate::{Running, shared::Shared};
 
+/// That the place for the sign-ins is locked, as the system calls it.
+const WAITING_FOR_KEYRING: &str = if cfg!(target_os = "macos") {
+    "Waiting for your keychain"
+} else if cfg!(windows) {
+    "Waiting for your Credential Manager"
+} else {
+    "Waiting for your keyring"
+};
+
 /// What the tray shows of an account.
 #[derive(Debug, Clone)]
 struct Account {
@@ -116,7 +125,7 @@ fn shown(accounts: &[Account]) -> TrayState {
     } else if any(AccountState::GettingReady) {
         words(TrayIcon::Syncing, "Getting ready")
     } else if any(AccountState::KeyringLocked) {
-        words(TrayIcon::Idle, "Waiting for your keyring")
+        words(TrayIcon::Idle, WAITING_FOR_KEYRING)
     } else if any(AccountState::Offline) {
         words(TrayIcon::Idle, "Offline")
     } else if any(AccountState::Metered) {

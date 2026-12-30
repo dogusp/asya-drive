@@ -186,8 +186,8 @@ fn files_unavailable(status: &AccountStatus) -> Vec<String> {
                  was deleted."
             }
             FilesUnavailable::TurnedOff => {
-                "Asya Drive is turned off in Finder. Turn it on in System Settings, under Login Items & \
-                 Extensions. Nothing was deleted."
+                "macOS asks you once before it shows a cloud folder. Open the folder in Finder and choose Enable at \
+                 the top of its window. Syncing then starts by itself. Nothing was deleted."
             }
             FilesUnavailable::System => {
                 "The system reported an error. Syncing waits, and nothing was deleted. The log of \

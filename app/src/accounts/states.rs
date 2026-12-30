@@ -376,8 +376,9 @@ fn files_unavailable(why: Option<FilesUnavailable>, path: &str) -> Header {
             ),
         ),
         Some(FilesUnavailable::TurnedOff) => (
-            "Asya Drive is turned off in Finder",
-            "Turn it on in System Settings, under Login Items & Extensions. Nothing was deleted."
+            "Turn on your folder in Finder",
+            "macOS asks you once before it shows a cloud folder. Open the folder and choose Enable at the \
+             top of its window. Syncing then starts by itself. Nothing was deleted."
                 .to_owned(),
         ),
         Some(FilesUnavailable::System) | None => (
@@ -388,12 +389,13 @@ fn files_unavailable(why: Option<FilesUnavailable>, path: &str) -> Header {
             ),
         ),
     };
-    let secondary = if why == Some(FilesUnavailable::PlaceTaken) {
-        open()
-    } else {
-        Button::default()
+    let (secondary, primary) = match why {
+        Some(FilesUnavailable::PlaceTaken) => (open(), again()),
+        // It goes on by itself once that is done.
+        Some(FilesUnavailable::TurnedOff) => (again(), open()),
+        _ => (Button::default(), again()),
     };
-    row(FOLDER_X, Tone::Warning, title, detail, secondary, again())
+    row(FOLDER_X, Tone::Warning, title, detail, secondary, primary)
 }
 
 /// The folder on this computer (DESIGN §5.6). In none of these was anything deleted.
@@ -791,7 +793,7 @@ pub fn sidebar(
     let attention = ("Needs attention", Tone::Warning);
     let (text, tone) = match state {
         AccountState::SetupNotFinished => ("Setup not finished", Tone::Muted),
-        AccountState::KeyringLocked => ("Waiting for keyring", Tone::Muted),
+        AccountState::KeyringLocked => (HERE.waiting_shortly, Tone::Muted),
         AccountState::SignedOut
         | AccountState::SecretStoreMissing
         | AccountState::NoDefaultKeyring

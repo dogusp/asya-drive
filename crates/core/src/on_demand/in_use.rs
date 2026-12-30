@@ -137,7 +137,8 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         // The second byte of the last letter is the 16th.
         let program = tools.join("abcdefghijklmn\u{e9}");
-        fs::copy("/bin/sh", &program).unwrap();
+        // Not a copy: a program that another test starts meanwhile has it open for writing for a moment, and then it can't run.
+        std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
         let mut running = Command::new(&program)
             .args(["-c", "read -r _"])
             .current_dir(&folder)

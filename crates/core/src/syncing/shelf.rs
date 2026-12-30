@@ -365,6 +365,7 @@ async fn show(
             why: FilesUnavailable::System,
             details: format!("The folder this account had before is still shown: {details}"),
             command: None,
+            place: None,
         })
     })?;
     let Some(means) = shared.env.machine.on_demand.means().cloned() else {
@@ -378,6 +379,7 @@ async fn show(
                 "This copy of Asya Drive can't show files that aren't downloaded.".to_owned()
             }),
             command: None,
+            place: None,
         }));
     };
     look_at_storage(shared, folder).await?;
@@ -401,8 +403,17 @@ async fn show(
             #[cfg(target_os = "macos")]
             freed: freed(shared, id),
         })
-        .await
-        .map_err(Away::Unavailable)?;
+        .await;
+    let shown = match shown {
+        Ok(shown) => shown,
+        Err(not) => {
+            // The user turns it on there, so that is what has to open for them.
+            if let Some(place) = not.place.as_deref().and_then(Path::to_str) {
+                is_shown_at(shared, id, folder, place).await;
+            }
+            return Err(Away::Unavailable(not));
+        }
+    };
     let place = shown.place();
     *shelf.now() = Some(On {
         shown,
@@ -1289,6 +1300,7 @@ pub(super) async fn shelve(
                 why,
                 details: chain(&error),
                 command: None,
+                place: None,
             })
         }
     };

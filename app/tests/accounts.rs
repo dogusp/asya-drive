@@ -2254,7 +2254,9 @@ async fn on_demand(bus: &TestBus, systemd: &Systemd, daemon: &Served) -> Window 
     let mut window = Window::open(bus, systemd, Limits::default(), None);
     window
         .until("how much is here", |view| {
-            view.folder.here == "12 GB on this computer · 36 GB online only"
+            // The numbers can be there before everything else is, and the page shows them only then.
+            view.screen == Screen::Account
+                && view.folder.here == "12 GB on this computer · 36 GB online only"
         })
         .await;
     window

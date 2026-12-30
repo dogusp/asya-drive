@@ -1107,6 +1107,7 @@ impl Means for Fake {
                 why: FilesUnavailable::PlaceTaken,
                 details: problem.to_string(),
                 command: None,
+                place: None,
             })?;
             asked.shown = Some((what.place, what.ended));
             asked.shows += 1;
@@ -1570,6 +1571,7 @@ async fn a_folder_that_cannot_be_shown_says_so_and_is_tried_again() {
         why: FilesUnavailable::NoFuse,
         details: "fusermount3 is missing".to_owned(),
         command: Some("sudo dnf install fuse3".to_owned()),
+        place: None,
     };
     world.fake.asked().fails = Some(why);
     world.change(|live| live.record.folder.as_mut().unwrap().when_opened = true);
@@ -1600,6 +1602,32 @@ async fn a_folder_that_cannot_be_shown_says_so_and_is_tried_again() {
     world
         .until("it is shown again", |live| is_shown(live) && again())
         .await;
+    world.end().await;
+}
+
+#[tokio::test]
+async fn a_folder_the_user_has_yet_to_turn_on_is_known_by_its_place() {
+    let world = World::new(MINE).await;
+    let place = world.hidden().with_file_name("In the file manager");
+    world.fake.asked().fails = Some(NotShown {
+        why: FilesUnavailable::TurnedOff,
+        place: Some(place.clone()),
+        ..cannot()
+    });
+    world.change(|live| live.record.folder.as_mut().unwrap().when_opened = true);
+    world.host();
+    world
+        .until("it says so", |live| live.synced.away.is_some())
+        .await;
+    // "Open folder" goes there: it is where the user turns it on.
+    let (path, why) = world.shared.with(|state| {
+        let live = state.live(&world.id).unwrap();
+        let path = live.record.folder.as_ref().unwrap().path.clone();
+        (path, live.status().files_unavailable)
+    });
+    assert_eq!(std::path::Path::new(&path), place);
+    assert_eq!(why, Some(FilesUnavailable::TurnedOff));
+    assert_eq!(files_in(&world.hidden()), mine());
     world.end().await;
 }
 
@@ -1672,6 +1700,7 @@ async fn a_folder_that_was_moved_is_found_with_its_storage_folder() {
         why: FilesUnavailable::System,
         details: "not yet".to_owned(),
         command: None,
+        place: None,
     });
     world.sync.shelf.put_away(false).await.unwrap();
     let new = world.home.join("New");
@@ -1747,6 +1776,7 @@ fn cannot() -> NotShown {
         why: FilesUnavailable::System,
         details: "not now".to_owned(),
         command: None,
+        place: None,
     }
 }
 

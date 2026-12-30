@@ -25,6 +25,8 @@ pub struct Words {
     pub store: &'static str,
     /// While it is open for the user to unlock.
     pub waiting_for_keyring: &'static str,
+    /// The same beside the account's name, where there is little room.
+    pub waiting_shortly: &'static str,
     /// That it was not unlocked.
     pub still_locked: &'static str,
     /// That it does not answer.
@@ -63,6 +65,7 @@ const LINUX: Words = Words {
     keyring: "keyring",
     store: "your system's password store",
     waiting_for_keyring: "Waiting for your keyring",
+    waiting_shortly: "Waiting for keyring",
     still_locked: "Your keyring is still locked.",
     silent_store: "Your password store isn't answering.",
     login_denied: "Your desktop didn't allow Asya Drive to start at login. You can allow it in your desktop's \
@@ -94,6 +97,7 @@ const WINDOWS: Words = Words {
     keyring: "Credential Manager",
     store: "Windows' Credential Manager",
     waiting_for_keyring: "Waiting for your Credential Manager",
+    waiting_shortly: "Waiting for sign-in",
     still_locked: "Your Credential Manager is still locked.",
     silent_store: "Credential Manager isn't answering.",
     login_denied: "Start at login is turned off in Windows' settings, and only there it can be turned on again: \
@@ -125,6 +129,7 @@ const MACOS: Words = Words {
     keyring: "keychain",
     store: "your Mac's keychain",
     waiting_for_keyring: "Waiting for your keychain",
+    waiting_shortly: "Waiting for keychain",
     still_locked: "Your keychain is still locked.",
     silent_store: "Your keychain isn't answering.",
     login_denied: "Start at login is turned off in your Mac's settings, and only there it can be turned on again: \

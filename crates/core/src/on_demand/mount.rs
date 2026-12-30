@@ -105,6 +105,7 @@ impl Mounts {
             why,
             details,
             command: command.map(str::to_owned),
+            place: None,
         }
     }
 }

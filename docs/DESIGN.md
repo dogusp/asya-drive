@@ -3297,7 +3297,7 @@ tooltip.
 | --- | --- | --- |
 | Setup not finished | `muted` | **M1 only**: "Not syncing yet" |
 | Signed out, every reason (2026-12-15: ended, another account's sign-in, sign-in missing, the organisation must approve, blocked by policy, permissions withdrawn, client ID refused, a reason the window doesn't know) | `warning` | "Needs attention" |
-| Keyring locked (also a store that shows no keyring at all, and a renewed sign-in waiting to be saved, §5.2) | `muted` | "Waiting for keyring" |
+| Keyring locked (also a store that shows no keyring at all, and a renewed sign-in waiting to be saved, §5.2) | `muted` | "Waiting for keyring"; on macOS "Waiting for keychain", on Windows "Waiting for sign-in" |
 | Password store missing, not answering, can't encrypt (2026-12-15) | `warning` | "Needs attention" |
 | No default keyring (2026-12-15) | `warning` | "Needs attention" |
 
@@ -4825,7 +4825,7 @@ As built (2026-12-30):
 | `files_unavailable`: `not_allowed` | Your files can't be shown | This computer doesn't let Asya Drive show files that aren't downloaded. Nothing was deleted. | **Try again**; details |
 | `files_unavailable`: `place_taken` | Something is in the place of your folder | {path} holds files that Asya Drive didn't put there. Move them elsewhere, then try again. Nothing was deleted. | Open folder, **Try again** |
 | `files_unavailable`: `system` | Your files can't be shown | {Your system \| Windows \| macOS} reported an error. Syncing waits, and nothing was deleted. | **Try again**; details |
-| `files_unavailable`: `turned_off` (macOS) | Asya Drive is turned off in Finder | Turn it on in System Settings, under Login Items & Extensions. Nothing was deleted. | **Try again** |
+| `files_unavailable`: `turned_off` (macOS) | Turn on your folder in Finder | macOS asks you once before it shows a cloud folder. Open the folder and choose Enable at the top of its window. Syncing then starts by itself. Nothing was deleted. | Try again, **Open folder** |
 | `moving_files` (while it changes over) | Changing how files are kept | {path} is away for a moment. Nothing is deleted. | none |
 
 **On a Mac, what stands in the way of taking the folder in Finder away.** It goes when everything is kept on this computer, on

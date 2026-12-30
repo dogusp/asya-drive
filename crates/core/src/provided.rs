@@ -47,6 +47,8 @@ const TELLS_WITHIN: Duration = Duration::from_secs(120);
 const LOOK: Duration = Duration::from_secs(60);
 /// How soon it is looked at again for something that was not where it had been.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// How often it is looked whether the user turned a folder on: they do it in Finder and look here right after.
+const LOOK_FOR_THE_USER: Duration = Duration::from_secs(2);
 /// How often downloads and the link are looked after.
 const TICK: Duration = Duration::from_secs(5);
 /// A download of which nothing came for this long ends.
@@ -66,6 +68,17 @@ pub(crate) struct FileProvider {
     device: String,
     /// What was shown and is not any more, by its storage folder: macOS may still have something to tell of it.
     resting: Rested,
+    /// The folders the user has yet to turn on, by their storage folder.
+    waiting: Mutex<HashMap<PathBuf, Waiting>>,
+}
+
+/// Looks whether the user turned a folder on, for as long as it is kept.
+struct Waiting(tokio::task::AbortHandle);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 type Rested = Arc<Mutex<HashMap<PathBuf, Resting>>>;
@@ -153,6 +166,7 @@ async fn answer(
         _ => Err(Failed {
             why: Why::Other,
             said: "it does not answer".to_owned(),
+            place: None,
         }),
     }
 }
@@ -166,6 +180,7 @@ fn not_shown(failed: &Failed) -> NotShown {
         },
         details: failed.to_string(),
         command: None,
+        place: failed.place.as_ref().map(PathBuf::from),
     }
 }
 
@@ -174,6 +189,7 @@ fn of_the_system(details: String) -> NotShown {
         why: FilesUnavailable::System,
         details,
         command: None,
+        place: None,
     }
 }
 
@@ -297,6 +313,7 @@ impl FileProvider {
         Self {
             device,
             resting: Arc::default(),
+            waiting: Mutex::default(),
         }
     }
 
@@ -421,6 +438,7 @@ impl Means for FileProvider {
                 .await
                 .map_err(of_the_system)?;
             held(&self.resting).remove(&storage);
+            held(&self.waiting).remove(&storage);
             let id = domain(&storage);
             let known = answer(ANSWERS_WITHIN, |then| macos::find(&id, then)).await;
             let is_new = known.map_err(|failed| not_shown(&failed))?.is_none();
@@ -437,7 +455,16 @@ impl Means for FileProvider {
                 macos::add(&id, &name(&storage), then);
             })
             .await;
-            let place = shown_at.map_err(|failed| not_shown(&failed))?;
+            let place = match shown_at {
+                Ok(place) => place,
+                Err(failed) => {
+                    if failed.why == Why::TurnedOff {
+                        let waiting = tokio::spawn(turned_on(id, ended)).abort_handle();
+                        held(&self.waiting).insert(storage, Waiting(waiting));
+                    }
+                    return Err(not_shown(&failed));
+                }
+            };
             let link = Link::start(&id, Arc::clone(&parts.view));
             let (stop, stopping) = watch::channel(false);
             tokio::spawn(follow(
@@ -468,6 +495,7 @@ impl Means for FileProvider {
                 storage,
                 has_account,
             } = what;
+            held(&self.waiting).remove(&storage);
             let id = domain(&storage);
             let (is_there, has_extension) =
                 match answer(ANSWERS_WITHIN, |then| macos::find(&id, then)).await {
@@ -541,6 +569,21 @@ impl Means for FileProvider {
     fn chooses_folder(&self) -> bool {
         true
     }
+}
+
+/// Waits until macOS has the folder `id` no longer turned off, and calls `then`, which has it shown again.
+async fn turned_on(id: String, then: Box<dyn FnOnce() + Send>) {
+    loop {
+        tokio::time::sleep(LOOK_FOR_THE_USER).await;
+        match answer(ANSWERS_WITHIN, |then| macos::find(&id, then)).await {
+            Ok(Some(now)) if now == "off" => {}
+            // It does not say; asked again.
+            Err(_) => {}
+            Ok(_) => break,
+        }
+    }
+    info!("the user turned a folder on in Finder");
+    then();
 }
 
 /// Looks at the storage folder after every change, for as long as it is shown.

@@ -69,10 +69,10 @@ static void look(const char *identifier, void (^found)(NSFileProviderDomain *_Nu
     }];
 }
 
-/// Whether macOS has the domain: `text` is "yes", or NULL.
+/// Whether macOS has the domain: `text` is "on", or "off" while the user has not turned it on, or NULL.
 void asya_fp_find(const char *identifier, void *context, AsyaDone done) {
     look(identifier, ^(NSFileProviderDomain *domain, NSError *error) {
-        finish(done, context, domain != nil ? @"yes" : nil, error);
+        finish(done, context, domain == nil ? nil : domain.userEnabled ? @"on" : @"off", error);
     });
 }
 
@@ -91,7 +91,7 @@ void asya_fp_trash(const char *path, void *context, AsyaDone done) {
     }
 }
 
-/// Adds the domain, or gives it another name. `text` is where its folder is.
+/// Adds the domain, or gives it another name. `text` is where its folder is, also when the user has yet to turn it on.
 void asya_fp_add(const char *identifier, const char *name, void *context, AsyaDone done) {
     NSFileProviderDomain *domain = domainFor(identifier, name);
     // What is deleted in Finder goes to the user's own Trash.
@@ -103,11 +103,10 @@ void asya_fp_add(const char *identifier, const char *name, void *context, AsyaDo
         }
         [NSFileProviderManager getDomainsWithCompletionHandler:^(NSArray<NSFileProviderDomain *> *domains,
                                                                  NSError *listing) {
+            // macOS has a new one turned off until the user chooses Enable in Finder.
+            BOOL isOff = NO;
             for (NSFileProviderDomain *one in domains) {
-                if ([one.identifier isEqualToString:domain.identifier] && !one.userEnabled) {
-                    done(context, NULL, AsyaTurnedOff, "the user turned it off in System Settings");
-                    return;
-                }
+                isOff = isOff || ([one.identifier isEqualToString:domain.identifier] && !one.userEnabled);
             }
             NSFileProviderManager *manager = [NSFileProviderManager managerForDomain:domain];
             if (listing != nil || manager == nil) {
@@ -116,7 +115,11 @@ void asya_fp_add(const char *identifier, const char *name, void *context, AsyaDo
             }
             [manager getUserVisibleURLForItemIdentifier:NSFileProviderRootContainerItemIdentifier
                                       completionHandler:^(NSURL *url, NSError *problem) {
-                finish(done, context, url.path, problem);
+                if (isOff) {
+                    done(context, url.path.UTF8String, AsyaTurnedOff, "the user has not turned it on");
+                } else {
+                    finish(done, context, url.path, problem);
+                }
             }];
         }];
     }];

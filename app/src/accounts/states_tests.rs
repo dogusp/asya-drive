@@ -858,8 +858,8 @@ fn files_that_cannot_be_shown_say_that_nothing_was_deleted() {
         ),
         (
             Some(FilesUnavailable::TurnedOff),
-            "Asya Drive is turned off in Finder",
-            "System Settings",
+            "Turn on your folder in Finder",
+            "choose Enable",
         ),
         (
             Some(FilesUnavailable::System),
@@ -880,9 +880,14 @@ fn files_that_cannot_be_shown_say_that_nothing_was_deleted() {
             "{}",
             header.detail
         );
-        assert_eq!(header.primary.action, Some(Action::CheckNow));
-        let taken = why == Some(FilesUnavailable::PlaceTaken);
-        assert_eq!(header.secondary.action, taken.then_some(Action::OpenFolder));
+        let (secondary, primary) = match why {
+            Some(FilesUnavailable::PlaceTaken) => (Some(Action::OpenFolder), Action::CheckNow),
+            // It is turned on there.
+            Some(FilesUnavailable::TurnedOff) => (Some(Action::CheckNow), Action::OpenFolder),
+            _ => (None, Action::CheckNow),
+        };
+        assert_eq!(header.primary.action, Some(primary));
+        assert_eq!(header.secondary.action, secondary);
     }
     let moving = shown(&status(AccountState::MovingFiles));
     assert!(moving.spinner && moving.detail.ends_with("Nothing is deleted."));

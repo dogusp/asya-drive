@@ -327,6 +327,8 @@ pub(crate) struct NotShown {
     pub(crate) details: String,
     /// What the user can type to help.
     pub(crate) command: Option<String>,
+    /// Where the system has the folder already, though it shows nothing of it yet.
+    pub(crate) place: Option<PathBuf>,
 }
 
 /// Why the files could not be moved. Each step can be done again.

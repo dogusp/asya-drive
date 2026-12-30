@@ -472,7 +472,7 @@ fn of_the_folder(subject: &Subject) -> Option<Text> {
 fn of_the_place(subject: &Subject) -> Text {
     let title = match subject.status.files_unavailable {
         Some(FilesUnavailable::PlaceTaken) => "Something is in the place of your folder",
-        Some(FilesUnavailable::TurnedOff) => "Asya Drive is turned off in Finder",
+        Some(FilesUnavailable::TurnedOff) => "Turn on your folder in Finder",
         _ => "Your files can't be shown",
     };
     on_the_account(
@@ -1574,10 +1574,7 @@ pub(super) mod tests {
                 FilesUnavailable::PlaceTaken,
                 "Something is in the place of your folder",
             ),
-            (
-                FilesUnavailable::TurnedOff,
-                "Asya Drive is turned off in Finder",
-            ),
+            (FilesUnavailable::TurnedOff, "Turn on your folder in Finder"),
         ] {
             away.status.files_unavailable = Some(why);
             let said = said(&away);
