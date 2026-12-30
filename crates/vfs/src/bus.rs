@@ -518,7 +518,7 @@ impl Mounter {
             Attempt::Failed(failed(name.as_deref(), problem.to_string()))
         };
         let proxy = DBusProxy::new(&self.connection).await.map_err(bus)?;
-        let name = WellKnownName::from_static_str(MOUNT_NAME).map_err(&bus)?;
+        let name = WellKnownName::from_static_str(MOUNT_NAME).map_err(bus)?;
         let runs = proxy.name_has_owner(name.clone().into()).await;
         if !runs.map_err(|problem| bus(problem.into()))? {
             (proxy.start_service_by_name(name, 0).await).map_err(|problem| bus(problem.into()))?;
