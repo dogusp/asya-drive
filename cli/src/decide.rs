@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::{
     arguments::{How, Locate, Review, UseNewDrive},
+    files,
     run::{Failure, note, pick, print},
     service::Service,
     show,
@@ -108,6 +109,18 @@ fn what_stopped(stop: &SafetyStop) -> String {
         stop.limit_percent,
         words::counted(stop.limit_files, "file"),
     );
+    if let Some(online) = stop.online_only.filter(|online| *online > 0) {
+        let _ = write!(
+            text,
+            " {} online only: nothing of {} is on this computer.",
+            if online == 1 {
+                "1 of them is".to_owned()
+            } else {
+                format!("{online} of them are")
+            },
+            if online == 1 { "it" } else { "them" }
+        );
+    }
     text
 }
 
@@ -187,8 +200,11 @@ fn file_lines(stop: &SafetyStop, files: &[StopFile]) -> String {
     for file in files {
         text.push_str("    ");
         text.push_str(&words::place(&file.folder, &file.name));
-        if let Some(size) = file.size {
-            let _ = write!(text, "  ({})", show::size(size));
+        let size = file.size.map(show::size);
+        let online = (file.online_only == Some(true)).then(|| "online only".to_owned());
+        let about: Vec<String> = size.into_iter().chain(online).collect();
+        if !about.is_empty() {
+            let _ = write!(text, "  ({})", about.join(", "));
         }
         text.push('\n');
     }
@@ -202,7 +218,14 @@ fn file_lines(stop: &SafetyStop, files: &[StopFile]) -> String {
 fn stop_json(stop: &SafetyStop, files: &[StopFile]) -> Value {
     let files: Vec<Value> = files
         .iter()
-        .map(|file| json!({ "name": file.name, "folder": file.folder, "size": file.size }))
+        .map(|file| {
+            json!({
+                "name": file.name,
+                "folder": file.folder,
+                "size": file.size,
+                "online_only": file.online_only,
+            })
+        })
         .collect();
     json!({
         "id": stop.id,
@@ -210,6 +233,7 @@ fn stop_json(stop: &SafetyStop, files: &[StopFile]) -> Value {
         "reason": stop.reason,
         "count": stop.count,
         "percent": stop.percent,
+        "online_only": stop.online_only,
         "main_folder": stop.main_folder,
         "limit_percent": stop.limit_percent,
         "limit_files": stop.limit_files,
@@ -466,6 +490,10 @@ async fn go_on(daemon: &DaemonClient, account: &AccountSummary, asked: &Locate) 
     let Some(path) = path else {
         return Ended::failed(refused("the account has no sync folder"));
     };
+    // Only for the words: not to know it must not keep anybody from mending the folder.
+    let arrive = files::arrive(daemon, &account.id)
+        .await
+        .unwrap_or(words::Arrive::Whole);
     match (&asked.how, problem) {
         // To the folder alone; that the files go to another drive is something else to agree to.
         (How::Folder(Some(_)), None) if asked.yes && !asked.new_drive => {
@@ -485,20 +513,22 @@ async fn go_on(daemon: &DaemonClient, account: &AccountSummary, asked: &Locate) 
         (How::Folder(None), _) => Ended::failed(refused(format!(
             "nothing was changed; say which folder to sync with. {}",
             match problem {
-                Some(problem) => words::way_out(problem).unwrap_or_default(),
+                Some(problem) => words::way_out(problem, arrive).unwrap_or_default(),
                 None => {
                     "If the folder is where it was, `asya-drive-cli use-new-drive` is what you need."
                 }
             }
         ))),
-        (How::DownloadAgain, Some(_)) => download_again(daemon, account, asked, &path).await,
+        (How::DownloadAgain, Some(_)) => {
+            download_again(daemon, account, asked, (&path, arrive)).await
+        }
         (How::SameFolder, Some(FolderProblem::Unmarked)) => {
             same_folder(daemon, account, asked, &path).await
         }
         (How::SameFolder, Some(problem)) => Ended::failed(refused(format!(
             "nothing was changed; --same-folder is only for a folder that lost its file \
              .asya-drive-root. {}",
-            words::way_out(problem).unwrap_or("`asya-drive-cli status` shows how it is")
+            words::way_out(problem, arrive).unwrap_or("`asya-drive-cli status` shows how it is")
         ))),
         (_, None) => Ended::failed(refused(
             "the account's drive was replaced; `asya-drive-cli use-new-drive` says what syncing with \
@@ -545,7 +575,8 @@ async fn merge(
 ) -> Result<SetupAnswer, Failure> {
     let uploads =
         with_folder(daemon.sync_root_status(&account.id).await)?.is_none_or(|root| root.two_way);
-    let found = words::found_for(check, uploads, Service::of(&account.provider));
+    let arrive = files::arrive(daemon, &account.id).await?;
+    let found = words::found_for(check, uploads, arrive, Service::of(&account.provider));
     let Some(token) = &check.check_token else {
         return Err(refused(format!(
             "{shown} can't be used: {}",
@@ -586,32 +617,51 @@ async fn merge(
     })
 }
 
-/// Creates the folder again at its own place, and downloads into it.
+/// Creates the folder again at its own place, and brings its files back the way they are kept.
 async fn download_again(
     daemon: &DaemonClient,
     account: &AccountSummary,
     asked: &Locate,
-    path: &str,
+    (path, arrive): (&str, words::Arrive),
 ) -> Ended {
     let shown = escape(path);
     let answer = async {
         tell_who(asked.yes, asked.json, account)?;
         if !asked.json {
             tell(asked.yes, &shown)?;
+            let comes = match arrive {
+                words::Arrive::Whole => "downloads your chosen folders into it",
+                words::Arrive::WhenOpened => {
+                    "shows your chosen folders in it; files download when you open them"
+                }
+            };
             tell(
                 asked.yes,
-                "  Asya Drive creates this folder again and downloads your chosen folders into it. If \
-                 it is on a disk that isn't connected, connect it instead. Nothing on the drive is \
-                 deleted.",
+                &format!(
+                    "  Asya Drive creates this folder again and {comes}. If it is on a disk that isn't \
+                     connected, connect it instead. Nothing on the drive is deleted."
+                ),
             )?;
         }
-        let question = format!("Download {} into {shown} again?", drive_of(account));
+        let drive = drive_of(account);
+        let question = match arrive {
+            words::Arrive::Whole => format!("Download {drive} into {shown} again?"),
+            words::Arrive::WhenOpened => format!("Create {shown} again for {drive}?"),
+        };
         consent(asked.yes, asked.json, &question, "--yes").await?;
         Ok::<_, Failure>(daemon.download_again(&account.id).await?)
     }
     .await;
     match answer {
-        Ok(answer) => settled(answer, &format!("Downloading into {shown} again.")),
+        Ok(answer) => settled(
+            answer,
+            &match arrive {
+                words::Arrive::Whole => format!("Downloading into {shown} again."),
+                words::Arrive::WhenOpened => {
+                    format!("Creating {shown} again. Files download when you open them.")
+                }
+            },
+        ),
         Err(failure) => Ended::failed(failure),
     }
 }
@@ -655,7 +705,13 @@ async fn agree_to_same(
     let Some(files) = check.files else {
         return Err(refused(format!(
             "{shown} can't be used: {}",
-            words::found_for(check, true, Service::of(&account.provider)).join(" ")
+            words::found_for(
+                check,
+                true,
+                words::Arrive::Whole,
+                Service::of(&account.provider)
+            )
+            .join(" ")
         )));
     };
     let held = words::counted(files, "file");
@@ -844,6 +900,7 @@ mod tests {
             reason,
             count: 120,
             percent: 40,
+            online_only: None,
             main_folder: Some("Work/x\u{202e}".to_owned()),
             limit_percent: 10,
             limit_files: 500,
@@ -940,10 +997,27 @@ mod tests {
             name: "a\nb".to_owned(),
             folder: "Work".to_owned(),
             size: Some(2048),
+            online_only: None,
         }];
         assert_eq!(
             file_lines(&stop(StopSide::Local, StopReason::Limit), &files),
             "    /Work/a\\nb  (2 KB)\n    ... and 119 more\n"
         );
+        let [file] = files;
+        let online = [StopFile {
+            online_only: Some(true),
+            ..file
+        }];
+        let one = SafetyStop {
+            count: 1,
+            online_only: Some(1),
+            ..stop(StopSide::Local, StopReason::Limit)
+        };
+        assert_eq!(
+            file_lines(&one, &online),
+            "    /Work/a\\nb  (2 KB, online only)\n"
+        );
+        let said = what_stopped(&one);
+        assert!(said.ends_with("1 of them is online only: nothing of it is on this computer."));
     }
 }

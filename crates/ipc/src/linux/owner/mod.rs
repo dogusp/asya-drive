@@ -74,9 +74,12 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// mark a `Type=dbus` unit active, so the two may cross by a moment.
 const ACTIVATING_POLL: Duration = Duration::from_millis(50);
 
-/// How the owner of the daemon's name is checked.
+/// How the owner of the daemon's name is checked, or that of another of our services ([`OwnerCheck::of`]).
 #[derive(Debug, Clone)]
 pub struct OwnerCheck {
+    /// Whose owner is checked, and the unit it has to be in.
+    name: &'static str,
+    unit: &'static str,
     how: How,
     timeout: Duration,
 }
@@ -157,6 +160,8 @@ pub enum Verification {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedOwner {
     name: OwnedUniqueName,
+    /// The well-known name it owned when it was checked.
+    owned: &'static str,
     verification: Verification,
     /// The bus's id: a unique name means nothing on another bus.
     bus: zbus::OwnedGuid,
@@ -296,6 +301,8 @@ impl OwnerCheck {
 
     fn from_rules(files: UnitFiles, system: SystemBus) -> Self {
         Self {
+            name: BUS_NAME,
+            unit: UNIT,
             how: How::Systemd(Systemd { files, system }),
             timeout: CHECK_TIMEOUT,
         }
@@ -307,6 +314,15 @@ impl OwnerCheck {
     #[must_use]
     pub fn systemd_trusting(files: UnitFiles, system: SystemBus) -> Self {
         Self::from_rules(files, system)
+    }
+
+    /// The same check for another service of ours: the owner of `name`, which has to be the main process of `unit`. The
+    /// daemon checks the program that mounts for it this way.
+    #[must_use]
+    pub fn of(mut self, name: &'static str, unit: &'static str) -> Self {
+        self.name = name;
+        self.unit = unit;
+        self
     }
 
     /// The same check with another bound on the whole of it. For tests.
@@ -323,6 +339,8 @@ impl OwnerCheck {
     #[must_use]
     pub fn unchecked_for_development() -> Self {
         Self {
+            name: BUS_NAME,
+            unit: UNIT,
             how: How::Unchecked,
             timeout: CHECK_TIMEOUT,
         }
@@ -371,9 +389,9 @@ impl OwnerCheck {
         matches!(self.how, How::Systemd(_))
     }
 
-    /// Checks who owns [`BUS_NAME`] on `connection`'s bus. The whole check, every question to
-    /// the bus and to systemd and the walk of the unit files, is bounded (five seconds); past
-    /// that it fails with [`OwnerError::TimedOut`].
+    /// Checks who owns [`BUS_NAME`] (or the name given to [`OwnerCheck::of`]) on `connection`'s
+    /// bus. The whole check, every question to the bus and to systemd and the walk of the unit
+    /// files, is bounded (five seconds); past that it fails with [`OwnerError::TimedOut`].
     ///
     /// When `known` was checked on this bus and is the current owner, it is returned again
     /// without asking systemd: a unique name is never reused on a bus, so it names the process
@@ -387,7 +405,7 @@ impl OwnerCheck {
         connection: &Connection,
         known: Option<&CheckedOwner>,
     ) -> Result<CheckedOwner, OwnerError> {
-        let known = known.filter(|known| known.is_on(connection));
+        let known = known.filter(|known| known.is_on(connection) && known.owned == self.name);
         tokio::time::timeout(self.timeout, self.check_unbounded(connection, known))
             .await
             .unwrap_or(Err(OwnerError::TimedOut))
@@ -399,7 +417,7 @@ impl OwnerCheck {
         known: Option<&CheckedOwner>,
     ) -> Result<CheckedOwner, OwnerError> {
         let bus = bus_proxy(connection).await.map_err(OwnerError::Bus)?;
-        let owner = name_owner(&bus, BUS_NAME)
+        let owner = name_owner(&bus, self.name)
             .await
             .map_err(OwnerError::Bus)?
             .ok_or(OwnerError::NotRunning)?;
@@ -424,6 +442,7 @@ impl OwnerCheck {
                 );
                 return Ok(CheckedOwner {
                     name: owner,
+                    owned: self.name,
                     verification: Verification::UncheckedForDevelopment,
                     bus: bus_id,
                     manager: None,
@@ -473,10 +492,11 @@ impl OwnerCheck {
                 .map_err(unit_error)?;
             break properties;
         };
-        let paths = unit::judge(&unit_id, &properties, pid)?;
+        let paths = unit::judge(self.unit, &unit_id, &properties, pid)?;
         check_files(systemd.files.clone(), paths).await?;
         Ok(CheckedOwner {
             name: owner,
+            owned: self.name,
             verification: Verification::SystemdUnit,
             bus: bus_id,
             manager: Some(manager),

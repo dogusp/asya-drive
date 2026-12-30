@@ -95,6 +95,9 @@ fn login_words(answer: LoginAnswer) -> &'static str {
         LoginAnswer::NoSystemd => {
             "There is no systemd for this user; start asya-drived as your system starts programs."
         }
+        LoginAnswer::NotInstalled if cfg!(target_os = "macos") => {
+            "It does so only from the Applications folder: drag Asya Drive there and open it from there."
+        }
         LoginAnswer::NotInstalled => "The service isn't installed on this computer.",
         LoginAnswer::NoEffect => "The system accepted the change, and nothing changed.",
         LoginAnswer::Failed => "The system reported an error.",

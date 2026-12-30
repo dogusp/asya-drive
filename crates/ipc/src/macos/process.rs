@@ -15,6 +15,7 @@ use std::{
         unix::{ffi::OsStringExt as _, net::UnixStream},
     },
     path::{Path, PathBuf},
+    process::Stdio,
 };
 
 use tokio::process::{Child, Command};
@@ -113,7 +114,50 @@ pub(crate) fn this_program() -> io::Result<PathBuf> {
     std::env::current_exe()?.canonicalize()
 }
 
-/// Starts a program that goes on when this one ends, and that Ctrl+C in this one's terminal does not reach.
-pub(crate) fn start_on_its_own(command: &mut Command) -> io::Result<Child> {
-    command.process_group(0).spawn()
+/// Starts `program`, which goes on when this one ends: in a session of its own, so that neither Ctrl+C nor the end of
+/// this one's terminal reaches it, in its own folder, and with nothing that is open here.
+pub(crate) fn start_on_its_own(program: &Path) -> io::Result<Child> {
+    keep_open_files_here();
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(folder) = program.parent() {
+        // It must not keep the folder this program happens to be in.
+        command.current_dir(folder);
+    }
+    // SAFETY: it runs in the new process before the program does, where it makes one call of the system, which is
+    // allowed there, and takes no memory and no lock.
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+/// Lets no program that is started from here have what is open here. What Rust opens is so already, but not what this
+/// program got from its own caller beyond the three standard ones: a script that waits for the end of such a pipe would
+/// wait for the end of the daemon.
+fn keep_open_files_here() {
+    let open = match std::fs::read_dir("/dev/fd") {
+        Ok(open) => open,
+        Err(error) => {
+            tracing::debug!(%error, "cannot tell what is open; the daemon may get some of it");
+            return;
+        }
+    };
+    let numbers = open.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<c_int>().ok());
+    for number in numbers.filter(|number| *number > libc::STDERR_FILENO) {
+        // SAFETY: both only read or set a mark of a number, whether anything is open under it or not. Setting it on
+        // something that was opened in this moment does no harm: Rust opens everything with it.
+        unsafe {
+            let marks = libc::fcntl(number, libc::F_GETFD);
+            if marks >= 0 && marks & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(number, libc::F_SETFD, marks | libc::FD_CLOEXEC);
+            }
+        }
+    }
 }

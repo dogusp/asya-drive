@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use zbus::OwnedVariant;
 
-use super::{OwnerError, UNIT};
+use super::OwnerError;
 
 /// At most this many drop-ins: a real unit has a handful; more is an answer of the wrong shape.
 const MAX_DROP_INS: usize = 256;
@@ -39,13 +39,14 @@ impl Properties {
     }
 }
 
-/// Judges the unit `unit_id` (as `GetUnitByPIDFD` named it) with its `properties`, for the
-/// owner's process `owner_pid`, and returns the files it was loaded from, which must be checked
-/// next: its unit file first, then its drop-ins.
+/// Judges, for a service that has to run in the unit `expected`, the unit `unit_id` (as
+/// `GetUnitByPIDFD` named it) with its `properties`, for the owner's process `owner_pid`, and
+/// returns the files it was loaded from, which must be checked next: its unit file first, then its
+/// drop-ins.
 ///
 /// # Errors
 ///
-/// - [`OwnerError::WrongUnit`] when either name is not [`UNIT`];
+/// - [`OwnerError::WrongUnit`] when either name is not `expected`;
 /// - [`OwnerError::Transient`] when the unit was made at run time;
 /// - [`OwnerError::NotActive`] when its `ActiveState` is not `active`;
 /// - [`OwnerError::NotMainProcess`] when the owner is not its main process (or it has none);
@@ -53,18 +54,19 @@ impl Properties {
 /// - [`OwnerError::Systemd`] with [`zbus::Error::InvalidReply`] when a property is missing or of
 ///   the wrong type, or there are more than 256 drop-ins.
 pub(super) fn judge(
+    expected: &str,
     unit_id: &str,
     properties: &Properties,
     owner_pid: u32,
 ) -> Result<Vec<String>, OwnerError> {
     let malformed = || OwnerError::Systemd(zbus::Error::InvalidReply);
-    if unit_id != UNIT {
+    if unit_id != expected {
         return Err(OwnerError::WrongUnit {
             unit: unit_id.to_owned(),
         });
     }
     let id = properties.id.as_deref().ok_or_else(malformed)?;
-    if id != UNIT {
+    if id != expected {
         return Err(OwnerError::WrongUnit {
             unit: id.to_owned(),
         });
@@ -98,7 +100,30 @@ pub(super) fn judge(
 mod tests {
     use proptest::prelude::*;
 
-    use super::*;
+    use super::{super::UNIT, *};
+
+    /// For the daemon's unit.
+    fn judge(
+        unit_id: &str,
+        properties: &Properties,
+        owner_pid: u32,
+    ) -> Result<Vec<String>, OwnerError> {
+        super::judge(UNIT, unit_id, properties, owner_pid)
+    }
+
+    #[test]
+    fn another_service_has_to_be_in_its_own_unit() {
+        let mount = "asya-drive-mount.service";
+        let properties = Properties {
+            id: Some(mount.to_owned()),
+            ..packaged()
+        };
+        assert!(super::judge(mount, mount, &properties, OWNER).is_ok());
+        for (expected, unit_id) in [(UNIT, mount), (mount, UNIT)] {
+            let judged = super::judge(expected, unit_id, &properties, OWNER);
+            assert!(matches!(judged, Err(OwnerError::WrongUnit { .. })));
+        }
+    }
 
     fn packaged() -> Properties {
         Properties {

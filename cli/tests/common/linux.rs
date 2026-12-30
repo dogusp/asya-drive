@@ -21,6 +21,11 @@ impl System {
         Service(connection)
     }
 
+    /// A connection for a daemon that is not ours.
+    pub(crate) async fn connect(&self) -> zbus::Connection {
+        self.0.connect().await.unwrap()
+    }
+
     /// `program`, which does not check who the daemon is when `unchecked`.
     pub(crate) fn command(&self, program: &str, unchecked: bool) -> Command {
         let mut command = self.0.command(program);

@@ -27,6 +27,12 @@ tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 # Wipes a typed client secret from memory; the RustCrypto crates' own, used by the core as well.
 zeroize = "1.9.2"
 
+# The one notification of `--from-file-manager`, when the daemon that would show it can't be reached. Only on
+# Linux: the file managers' add-ons are for it alone.
+[target.'cfg(target_os = "linux")'.dependencies]
+asya-drive-desktop.workspace = true
+zbus.workspace = true
+
 # Typing a secret without showing it.
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["termios"] }

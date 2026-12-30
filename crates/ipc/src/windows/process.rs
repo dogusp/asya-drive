@@ -15,11 +15,10 @@ use std::{
     ptr,
 };
 
+/// Starts a program that goes on when this one ends, and gets nothing of it.
+pub(crate) use asya_drive_portable::windows::start_on_its_own;
 use asya_drive_portable::windows::{owner_of, user, user_of};
-use tokio::{
-    net::windows::named_pipe::{NamedPipeClient, NamedPipeServer},
-    process::{Child, Command},
-};
+use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
 use windows_sys::Win32::{
     Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE},
     Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType},
@@ -143,11 +142,6 @@ impl Process {
 /// This program's own file.
 pub(crate) fn this_program() -> io::Result<PathBuf> {
     std::env::current_exe()
-}
-
-/// Starts a program that goes on when this one ends.
-pub(crate) fn start_on_its_own(command: &mut Command) -> io::Result<Child> {
-    asya_drive_portable::windows::start_on_its_own(|how| command.creation_flags(how).spawn())
 }
 
 /// Lets `process` take the focus, which this program has from the user: Windows lets nobody take it otherwise.

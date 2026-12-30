@@ -8,6 +8,8 @@
 use serde::{Deserialize, Serialize};
 use zbus::{DeserializeDict, SerializeDict, Type};
 
+use super::WhenOpened;
+
 /// The longest path of a folder taken, in bytes (Linux's `PATH_MAX`, the closing NUL left out).
 pub const FOLDER_PATH_MAX: usize = 4095;
 
@@ -81,7 +83,8 @@ pub struct AbsentFolder {
 }
 
 /// Whether a folder can be the sync folder: the answer of `CheckSyncRoot` and `LocateSyncRoot`
-/// (DESIGN §7.4, §5.2).
+/// (DESIGN §7.4, §5.2). And where the files of an account can go: that of `PlaceForFiles` (DESIGN §20.4), which says
+/// only the result, the path and what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
 #[zbus(signature = "a{sv}")]
 pub struct FolderCheck {
@@ -131,6 +134,9 @@ pub struct FolderCheck {
     pub command: Option<String>,
     /// For [`FolderCheckResult::Failed`]: plain text for **Show details**.
     pub details: Option<String>,
+    /// Of `CheckSyncRoot`: whether the files in this folder can download when they are opened. Absent where that
+    /// was not looked at, and from a daemon older than files on demand.
+    pub when_opened: Option<WhenOpened>,
 }
 
 impl FolderCheck {
@@ -156,6 +162,7 @@ impl FolderCheck {
             file_system: None,
             command: None,
             details: None,
+            when_opened: None,
         }
     }
 
@@ -265,6 +272,8 @@ pub enum FolderRefusal {
     DeadLink,
     /// It holds a file with the name of Asya Drive's marker that is not Asya Drive's.
     ForeignMarker,
+    /// Of `PlaceForFiles`: it is on another disk than the files, which are only ever moved within one.
+    AnotherDisk,
     /// A reason this version does not know (sent by a newer daemon).
     #[serde(other)]
     Unknown,
@@ -417,6 +426,11 @@ pub struct Transfer {
     pub size: Option<u64>,
     /// It waits for its turn.
     pub queued: bool,
+    /// For a download that runs because the file was opened: its number, which `StopFetch` takes.
+    pub fetch: Option<u64>,
+    /// With [`fetch`](Self::fetch): the name of the program that opened it, where it is known. It is untrusted:
+    /// show it as plain text, escaped.
+    pub opened_by: Option<String>,
 }
 
 /// Which way a file goes.
@@ -466,6 +480,9 @@ pub struct ActivityEntry {
     pub moved_from: Option<String>,
     /// For [`ActivityKind::KeptBoth`]: the name the user's own version has now.
     pub other_name: Option<String>,
+    /// For [`ActivityKind::Downloaded`], when it came because it was opened: the name of the program, where it is
+    /// known. As untrusted as [`Transfer::opened_by`].
+    pub opened_by: Option<String>,
 }
 
 /// What was done. Values are added as Asya Drive learns to do more.
@@ -507,6 +524,13 @@ pub enum ActivityKind {
     KeptRemote,
     /// The same, for this computer's version.
     KeptLocal,
+    /// It was removed from this computer to free up space. It is still seen in its folder.
+    FreedUp,
+    /// The user chose to keep it always on this computer.
+    AlwaysKept,
+    /// Deleted on the drive while it was online only here: nothing of it was on this computer, so nothing of it is in
+    /// the trash here.
+    OnlineOnlyRemoved,
     /// Something this version does not know (sent by a newer daemon).
     #[serde(other)]
     Unknown,
@@ -571,6 +595,14 @@ pub enum IssueGroup {
     /// They stayed in a folder the user chose not to sync, as the drive gives nothing to compare them with:
     /// nobody can say that both are the same.
     NotCompared,
+    /// They look like files that are online only, and nobody knows of which file on the drive: a copy of one, or
+    /// one whose file is no longer there. They hold no content, are not uploaded, and stay until the user
+    /// deletes them.
+    OnlineUnknown,
+    /// They are online only, and their content cannot be fetched: they were deleted on the drive, or moved there
+    /// into a folder the user chose not to sync, and the user wanted them back. Restoring or moving them back
+    /// there makes them whole again.
+    OnlineGone,
     /// They cannot be read.
     Unreadable,
     /// They are larger than OneDrive takes.
@@ -803,6 +835,10 @@ pub struct SafetyStop {
     pub count: u64,
     /// How many of a hundred synced files these are, rounded down.
     pub percent: u32,
+    /// How many of [`count`](Self::count) are online only: this computer has nothing of them that could be
+    /// brought back. With [`StopChoice::BringBack`] only their names stay here, until the drive has them again.
+    /// Absent from a daemon older than files on demand.
+    pub online_only: Option<u64>,
     /// The folder most of them are in; absent when that is the top level or none stands out.
     pub main_folder: Option<String>,
     /// The limits that hold: of a hundred synced files…
@@ -902,6 +938,8 @@ pub struct StopFile {
     pub folder: String,
     /// Its bytes, when known.
     pub size: Option<u64>,
+    /// Whether it is online only ([`SafetyStop::online_only`]); absent when that is not known.
+    pub online_only: Option<bool>,
 }
 
 /// How the files of a safety stop are sorted: names and folders rising, sizes falling.
@@ -964,6 +1002,7 @@ mod tests {
     use zbus::wire::{LE, serialized::Context, to_bytes};
 
     use super::*;
+    use crate::types::WhenOpenedResult;
 
     fn round_trip<T>(value: &T) -> T
     where
@@ -1020,6 +1059,7 @@ mod tests {
             needed_bytes: Some(2),
             space: Some(Space::TooSmall),
             check_token: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            when_opened: Some(WhenOpened::new(WhenOpenedResult::Possible)),
             ..FolderCheck::new(FolderCheckResult::Holds)
         };
         let answer = SetupAnswer {
@@ -1046,6 +1086,8 @@ mod tests {
                 done: 1,
                 size: None,
                 queued: true,
+                fetch: Some(3),
+                opened_by: Some("Text\u{1b} Editor".to_owned()),
             }],
             total_files: Some(9),
             metered_files: 3,
@@ -1063,6 +1105,7 @@ mod tests {
                 at: -1,
                 moved_from: Some("a/y".to_owned()),
                 other_name: None,
+                opened_by: Some("Text Editor".to_owned()),
             }],
             more: true,
         };
@@ -1103,6 +1146,7 @@ mod tests {
             reason: StopReason::Limit,
             count: 200,
             percent: 41,
+            online_only: Some(12),
             main_folder: Some("Photos".to_owned()),
             limit_percent: 10,
             limit_files: 50,
@@ -1117,6 +1161,15 @@ mod tests {
             ..SyncRootStatus::default()
         };
         assert_eq!(round_trip(&root), root);
+        for online_only in [None, Some(false), Some(true)] {
+            let file = StopFile {
+                name: "x".to_owned(),
+                folder: "a".to_owned(),
+                size: None,
+                online_only,
+            };
+            assert_eq!(round_trip(&file), file);
+        }
     }
 
     #[test]
@@ -1130,6 +1183,57 @@ mod tests {
         assert_eq!(read, FolderRefusal::Unknown);
         let read: LinkAnswer = encoded.deserialize().unwrap().0;
         assert_eq!(read, LinkAnswer::Unknown);
+        let read: ActivityKind = encoded.deserialize().unwrap().0;
+        assert_eq!(read, ActivityKind::Unknown);
+    }
+
+    #[test]
+    fn what_files_on_demand_added_has_the_names_of_the_design() {
+        fn name<T: Serialize + Type>(value: &T) -> String {
+            let encoded = to_bytes(Context::new(LE, 0), value).unwrap();
+            encoded.deserialize().unwrap().0
+        }
+        assert_eq!(name(&IssueGroup::OnlineUnknown), "online_unknown");
+        assert_eq!(name(&IssueGroup::OnlineGone), "online_gone");
+        assert_eq!(name(&ActivityKind::FreedUp), "freed_up");
+        assert_eq!(name(&ActivityKind::AlwaysKept), "always_kept");
+        for group in [IssueGroup::OnlineUnknown, IssueGroup::OnlineGone] {
+            assert_eq!(round_trip(&group), group);
+            // They stay until the user has done something, however often they were read of.
+            assert!(!group.is_notice(), "{group:?}");
+        }
+        assert_eq!(
+            name(&super::super::AccountState::FilesUnavailable),
+            "files_unavailable"
+        );
+        assert_eq!(
+            name(&super::super::AccountState::MovingFiles),
+            "moving_files"
+        );
+    }
+
+    /// What an older daemon sends, which knows nothing of files on demand, is read all the same.
+    #[test]
+    fn an_older_daemons_records_are_read() {
+        #[derive(SerializeDict, Type)]
+        #[zbus(signature = "a{sv}")]
+        struct OldTransfer {
+            name: String,
+            folder: String,
+            direction: Direction,
+            done: u64,
+            queued: bool,
+        }
+        let old = OldTransfer {
+            name: "x".to_owned(),
+            folder: String::new(),
+            direction: Direction::Download,
+            done: 1,
+            queued: false,
+        };
+        let encoded = to_bytes(Context::new(LE, 0), &old).unwrap();
+        let read: Transfer = encoded.deserialize().unwrap().0;
+        assert_eq!((read.fetch, read.opened_by), (None, None));
     }
 
     /// Only what tells of something that happened can be read: every other group stays until its cause

@@ -20,14 +20,18 @@ use crate::{
     arguments::{Command, Folders},
     choose, conflicts, decide, documents,
     exit::Status,
-    life,
+    file_manager, files, life, removal,
     service::Service,
-    show, signin, sync,
+    show, signin, sync, version,
 };
 
 /// How often a folder that cannot be read during a write is asked for again, and the wait between.
 const BUSY_TRIES: u32 = 10;
 const BUSY_WAIT: Duration = Duration::from_secs(1);
+
+/// What is said of a service that does not know a call.
+pub(crate) const OTHER_VERSION: &str = "the background service doesn't know this: it may be another version \
+                                        than this program. Log out and back in, then try again";
 
 /// Why a command failed.
 #[derive(Debug, thiserror::Error)]
@@ -50,12 +54,45 @@ pub(crate) enum Failure {
     /// What was asked was not done, and why, in a sentence.
     #[error("{0}")]
     NotSetUp(String),
+    /// Whether what was asked was done is not known, and why, in a sentence.
+    #[error("{0}")]
+    Unclear(String),
+    /// As the one in it, which the user was told of in another way.
+    #[error("{0}")]
+    Told(Box<Failure>),
+    /// As the one in it, of which nobody but standard error could be told.
+    #[error("{0}")]
+    NotTold(Box<Failure>),
+    /// Files are online only, and that they leave their folders was not confirmed. Without a sentence that was asked for
+    /// alone, and the answer is printed.
+    #[error("{}", .0.as_deref().unwrap_or_default())]
+    OnlineOnly(Option<String>),
+    /// The folders are ordinary ones, but the service did not end after that.
+    #[error(
+        "every folder is an ordinary one, but Asya Drive still runs. End it before you remove its programs"
+    )]
+    StillRuns,
     /// Standard output did not take the text.
     #[error("cannot write the output")]
     Output(#[from] io::Error),
 }
 
+/// Whether a call that ended with `error` may have been carried out all the same: the service got it, and no answer
+/// of its own came back.
+pub(crate) fn is_lost(error: &IpcError) -> bool {
+    matches!(error, IpcError::Call(_)) && error.daemon_error().is_none()
+}
+
 impl Failure {
+    /// Whether what was asked may have been done all the same.
+    pub(crate) fn is_unclear(&self) -> bool {
+        match self {
+            Self::Unclear(_) => true,
+            Self::Daemon(error) => is_lost(error),
+            _ => false,
+        }
+    }
+
     /// The program's exit status.
     pub(crate) fn status(&self) -> Status {
         match self {
@@ -69,14 +106,20 @@ impl Failure {
                         _ => Status::Failure,
                     }
                 }
+                // It is there, and does not know the call.
+                IpcError::NotSupported(_) | IpcError::Paths(_) => Status::Failure,
                 _ => Status::NoDaemon,
             },
+            Self::Told(failure) => failure.status(),
+            Self::NotTold(_) => Status::NotTold,
+            Self::OnlineOnly(_) => Status::OnlineOnly,
+            Self::StillRuns => Status::StillRuns,
             Self::NotFound(_) => Status::NotFound,
             Self::WhichAccount(_) | Self::Usage(_) => Status::Usage,
             Self::NotReady(_) => Status::NotReady,
             // Whoever read the output has seen enough (`asya-drive-cli folders | head`).
             Self::Output(error) if error.kind() == io::ErrorKind::BrokenPipe => Status::Success,
-            Self::NotSetUp(_) | Self::Output(_) => Status::Failure,
+            Self::NotSetUp(_) | Self::Unclear(_) | Self::Output(_) => Status::Failure,
         }
     }
 
@@ -86,6 +129,9 @@ impl Failure {
             return None;
         }
         let text = match self {
+            Self::Told(_) | Self::OnlineOnly(None) => return None,
+            Self::NotTold(failure) => return failure.message(),
+            Self::Daemon(IpcError::NotSupported(_)) => OTHER_VERSION.to_owned(),
             // An error's text can hold an answer from the bus.
             Self::Daemon(error) => match error.daemon_error() {
                 Some(
@@ -112,7 +158,10 @@ impl Failure {
             | Self::WhichAccount(_)
             | Self::Usage(_)
             | Self::NotReady(_)
-            | Self::NotSetUp(_) => self.to_string(),
+            | Self::NotSetUp(_)
+            | Self::OnlineOnly(Some(_))
+            | Self::StillRuns
+            | Self::Unclear(_) => self.to_string(),
             Self::Output(_) => escape(&chain(self)),
         };
         Some(text)
@@ -125,8 +174,14 @@ pub(crate) async fn run(command: &Command) -> Result<(), Failure> {
     if let Command::Quit { json } = command {
         return life::quit(*json).await;
     }
+    if let Command::FromFileManager(action) = command {
+        return file_manager::run(*action).await;
+    }
     // The daemon is started when it is not running, and checked before anything is asked of it.
     let daemon = connect(&OwnerCheck::for_this_program(), Activation::Allow).await?;
+    if let Command::BeforeRemoval(asked) = command {
+        return removal::before_removal(daemon, asked).await;
+    }
     match command {
         Command::Add(asked) => signin::add(&daemon, asked).await,
         Command::SignIn(asked) => signin::sign_in(&daemon, asked).await,
@@ -134,6 +189,10 @@ pub(crate) async fn run(command: &Command) -> Result<(), Failure> {
         Command::Folders(folders) => show_folders(&daemon, folders).await,
         Command::Setup(setup) => sync::setup(&daemon, setup).await,
         Command::Choose(asked) => choose::choose(&daemon, asked).await,
+        Command::Files(asked) => files::files(&daemon, asked).await,
+        Command::AlwaysKeep { files, kept } => files::always_keep(&daemon, files, *kept).await,
+        Command::Download(files) => files::download(&daemon, files).await,
+        Command::FreeUp { files, yes } => files::free_up(&daemon, files, *yes).await,
         Command::Status(of) => sync::status(&daemon, of).await,
         Command::Issues(of) => sync::issues(&daemon, of).await,
         Command::Conflicts(asked) => conflicts::conflicts(&daemon, asked).await,
@@ -146,7 +205,12 @@ pub(crate) async fn run(command: &Command) -> Result<(), Failure> {
         Command::UseNewDrive(new) => decide::use_new_drive(&daemon, new).await,
         Command::SyncAnyway(of) => life::sync_anyway(&daemon, of).await,
         Command::Settings(settings) => life::settings(&daemon, settings).await,
-        Command::Help | Command::Version | Command::Quit { .. } => Ok(()),
+        Command::NewVersion { json } => version::new_version(&daemon, *json).await,
+        Command::Help
+        | Command::Version
+        | Command::Quit { .. }
+        | Command::BeforeRemoval(_)
+        | Command::FromFileManager(_) => Ok(()),
     }
 }
 

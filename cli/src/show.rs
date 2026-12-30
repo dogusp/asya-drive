@@ -119,6 +119,8 @@ pub(crate) fn state(state: AccountState, reason: Option<StatusReason>, service: 
         AccountState::SafetyStop => "stopped: many files would be deleted",
         AccountState::DatabaseNewer => "needs a newer Asya Drive",
         AccountState::Database => "its record on this computer can't be used",
+        AccountState::FilesUnavailable => "its files can't be shown",
+        AccountState::MovingFiles => "changing how files are kept",
         AccountState::SetupAgain => "the folder has to be set up again",
         AccountState::FolderProblem => "the folder can't be used",
         AccountState::DiskFull => "not enough disk space",

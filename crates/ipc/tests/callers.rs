@@ -15,7 +15,7 @@ use std::io::Write as _;
 
 use asya_drive_ipc::{
     BUS_NAME, DaemonInterface, DaemonProxy, Event, NOT_ALLOWED, emit, serve,
-    testing::{FakeAccount, FakeBackend, FakeState, FakeSyncing, FakeTree},
+    testing::{FakeAccount, FakeBackend, FakeFiles, FakeState, FakeSyncing, FakeTree},
     types::{
         AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
         AccountSummary, DriveAdoption, FolderCheck, FolderRefusal, PASTED_ADDRESS_MAX,
@@ -67,6 +67,7 @@ fn stop() -> SafetyStop {
         reason: StopReason::Limit,
         count: 1,
         percent: 100,
+        online_only: None,
         main_folder: None,
         limit_percent: 10,
         limit_files: 50,
@@ -141,6 +142,7 @@ async fn call_every_method(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     called.extend(call_setup_methods(proxy).await);
     called.extend(call_syncing_methods(proxy).await);
     called.extend(call_conflict_methods(proxy).await);
+    called.extend(call_on_demand_methods(proxy).await);
     called
 }
 
@@ -383,6 +385,92 @@ async fn call_selection_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
             "CancelPendingChange",
             true,
             outcome(proxy.cancel_pending_change(change).await),
+        ),
+    ]
+}
+
+/// Files on demand.
+async fn call_on_demand_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
+    let (paths, change) = ([b"/a".to_vec()], FakeFiles::CHANGE);
+    vec![
+        (
+            "FinishSetupAs",
+            true,
+            outcome(
+                proxy
+                    .finish_setup_as(ACCOUNT, FakeSyncing::TOKEN, &[], "when_opened")
+                    .await,
+            ),
+        ),
+        ("FilesHere", false, outcome(proxy.files_here(ACCOUNT).await)),
+        (
+            "ChangeFiles",
+            true,
+            outcome(proxy.change_files(ACCOUNT, "everything", false).await),
+        ),
+        (
+            "PlaceForFiles",
+            true,
+            outcome(proxy.place_for_files(ACCOUNT, "").await),
+        ),
+        (
+            "KeepEverythingIn",
+            true,
+            outcome(proxy.keep_everything_in(ACCOUNT, "/home/ada/Files").await),
+        ),
+        (
+            "ListAlwaysKept",
+            true,
+            outcome(proxy.list_always_kept(ACCOUNT, "", 1).await),
+        ),
+        (
+            "SetAlwaysKept",
+            true,
+            outcome(
+                proxy
+                    .set_always_kept(ACCOUNT, "drive", &paths, true, 0, "answer")
+                    .await,
+            ),
+        ),
+        (
+            "FreeUpSpace",
+            true,
+            outcome(
+                proxy
+                    .free_up_space(ACCOUNT, "drive", &paths, 0, "answer")
+                    .await,
+            ),
+        ),
+        (
+            "DownloadNow",
+            true,
+            outcome(proxy.download_now(ACCOUNT, "drive", &paths, "answer").await),
+        ),
+        (
+            "FreedUp",
+            true,
+            outcome(proxy.freed_up(ACCOUNT, change).await),
+        ),
+        (
+            "StopFetch",
+            true,
+            outcome(proxy.stop_fetch(ACCOUNT, 1).await),
+        ),
+        (
+            "FilesNotOpened",
+            true,
+            outcome(proxy.files_not_opened(ACCOUNT).await),
+        ),
+        (
+            "DismissFilesNotOpened",
+            true,
+            outcome(proxy.dismiss_files_not_opened(ACCOUNT).await),
+        ),
+        ("BeforeRemoval", true, outcome(proxy.before_removal().await)),
+        (
+            "MakeReadyForRemoval",
+            true,
+            outcome(proxy.make_ready_for_removal(0).await),
         ),
     ]
 }
@@ -631,7 +719,7 @@ async fn call_from_another_program(bus: &TestBus, test: &str, mode: &str) -> Vec
         .filter_map(|line| line.split_once(" = "))
         .map(|(method, outcome)| (method.to_owned(), outcome.to_owned()))
         .collect();
-    assert_eq!(outcomes.len(), 78, "{stdout}");
+    assert_eq!(outcomes.len(), 93, "{stdout}");
     outcomes
 }
 
@@ -720,6 +808,7 @@ async fn our_own_program_may_make_every_call() {
     syncing.extend(call_setup_methods(&proxy).await);
     syncing.extend(call_syncing_methods(&proxy).await);
     syncing.extend(call_conflict_methods(&proxy).await);
+    syncing.extend(call_on_demand_methods(&proxy).await);
     for (method, _, outcome) in &syncing {
         assert_eq!(outcome, "ok", "{method}");
     }
@@ -835,7 +924,7 @@ async fn another_program_of_the_user_may_only_read_and_ask_for_checks() {
         }
     }
     // Only the "any" calls reached the core.
-    assert_eq!(fake.state().calls.len(), 18, "{:?}", fake.state().calls);
+    assert_eq!(fake.state().calls.len(), 19, "{:?}", fake.state().calls);
 }
 
 #[tokio::test]
@@ -917,6 +1006,20 @@ const OWN_ONLY: &[&str] = &[
     "WebPage",
     "SafetyStopFiles",
     "ResolveSafetyStop",
+    "FinishSetupAs",
+    "ChangeFiles",
+    "PlaceForFiles",
+    "KeepEverythingIn",
+    "ListAlwaysKept",
+    "SetAlwaysKept",
+    "FreeUpSpace",
+    "DownloadNow",
+    "FreedUp",
+    "StopFetch",
+    "FilesNotOpened",
+    "DismissFilesNotOpened",
+    "BeforeRemoval",
+    "MakeReadyForRemoval",
 ];
 
 #[tokio::test]
@@ -1262,6 +1365,7 @@ async fn changes_of_syncing_are_told_to_everyone() {
         Event::ActivityChanged(ACCOUNT.to_owned()),
         Event::SyncIssuesChanged(ACCOUNT.to_owned()),
         Event::ConflictsChanged(ACCOUNT.to_owned()),
+        Event::FilesHereChanged(ACCOUNT.to_owned()),
     ] {
         emit(&daemon, event).await.unwrap();
     }
@@ -1270,6 +1374,7 @@ async fn changes_of_syncing_are_told_to_everyone() {
         "ActivityChanged",
         "SyncIssuesChanged",
         "ConflictsChanged",
+        "FilesHereChanged",
     ] {
         let signal = tokio::time::timeout(TIMEOUT, signals.next())
             .await

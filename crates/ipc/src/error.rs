@@ -82,10 +82,19 @@ pub enum Error {
     #[error("a call to the Asya Drive daemon failed")]
     Call(#[source] zbus::Error),
 
+    /// The daemon does not know this call, as one that is older than this program and still runs, or it cannot
+    /// do what it is about. Only the calls about files on demand end so; everything else goes on working.
+    #[error("the Asya Drive daemon that is running does not support this")]
+    NotSupported(#[source] zbus::Error),
+
     /// [`crate::connect`] or [`crate::connect_on`] did not finish within their 25 seconds: the
     /// bus or the daemon did not answer.
     #[error("connecting to the Asya Drive daemon took too long")]
     TimedOut,
+
+    /// The paths of a call are none the daemon would take, so it was not sent.
+    #[error("the files of a call to the Asya Drive daemon can't be named like this")]
+    Paths(#[from] crate::types::PathsError),
 
     /// Watching who owns [`crate::BUS_NAME`] could not be set up.
     #[error("cannot watch the daemon's bus name")]
@@ -157,6 +166,9 @@ pub enum DaemonError {
     /// `RestoreDocuments`: the account only downloads, so nothing is changed on its drive, and the documents
     /// stay in the trash there. `SyncBothWays` changes that.
     OnlyDownloads(String),
+    /// The calls about files on demand: this daemon does not have them. [`Error::NotSupported`] on the client's
+    /// side.
+    NotSupported(String),
     /// Something on the daemon's side failed (its account list could not be written).
     Failed(String),
 }
@@ -188,6 +200,7 @@ impl DaemonError {
             "NotReplaced" => Self::NotReplaced(message),
             "NotSyncing" => Self::NotSyncing(message),
             "OnlyDownloads" => Self::OnlyDownloads(message),
+            "NotSupported" => Self::NotSupported(message),
             "Failed" => Self::Failed(message),
             _ => return None,
         })
@@ -195,11 +208,11 @@ impl DaemonError {
 }
 
 impl Error {
-    /// The daemon's own error behind [`Error::Call`] or [`Error::NotAllowed`], when the daemon
-    /// answered with one of [`DaemonError`]'s names.
+    /// The daemon's own error behind [`Error::Call`], [`Error::NotAllowed`] or [`Error::NotSupported`], when the
+    /// daemon answered with one of [`DaemonError`]'s names.
     #[must_use]
     pub fn daemon_error(&self) -> Option<DaemonError> {
-        let (Self::Call(error) | Self::NotAllowed(error)) = self else {
+        let (Self::Call(error) | Self::NotAllowed(error) | Self::NotSupported(error)) = self else {
             return None;
         };
         let zbus::Error::MethodError(name, message, _) = error else {
@@ -258,6 +271,7 @@ pub(crate) mod testing {
             Error::Refused(_) => "Refused",
             Error::Call(_) => "Call",
             Error::NotAllowed(_) => "NotAllowed",
+            Error::NotSupported(_) => "NotSupported",
             other => panic!("{other:?}"),
         }
     }
@@ -267,7 +281,8 @@ pub(crate) mod testing {
         if let Error::ActivationFailed(source)
         | Error::Refused(source)
         | Error::Call(source)
-        | Error::NotAllowed(source) = error
+        | Error::NotAllowed(source)
+        | Error::NotSupported(source) = error
         {
             assert!(
                 source.to_string().contains("a message from the bus"),
@@ -306,6 +321,7 @@ mod tests {
             DaemonError::NotReplaced(text()),
             DaemonError::NotSyncing(text()),
             DaemonError::OnlyDownloads(text()),
+            DaemonError::NotSupported(text()),
             DaemonError::Failed(text()),
         ];
         let mut names = std::collections::HashSet::new();

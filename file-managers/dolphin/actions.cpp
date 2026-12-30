@@ -193,7 +193,7 @@ void AsyaDriveMenu::run(AdAction action)
             const int status = ad_run(ASYA_DRIVE_CLI, action, names.data(), names.size());
             if (ad_run_untold(status)) {
                 // No names: the log is read by others.
-                qCWarning(fileManagerLog, "%s could not be run for a choice in the menu (status %d)", ASYA_DRIVE_CLI, status);
+                qCWarning(fileManagerLog, "%s could not do or tell a choice in the menu (status %d)", ASYA_DRIVE_CLI, status);
             }
         }).detach();
     } catch (const std::system_error &) {

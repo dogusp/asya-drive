@@ -17,16 +17,19 @@ use std::{
 
 use asya_drive_ipc::{
     About, CallerPolicy, DaemonInterface, Event,
-    testing::{FakeAccount, FakeBackend, FakeState, FakeSyncing, FakeTree},
+    testing::{FakeAccount, FakeBackend, FakeFiles, FakeState, FakeSyncing, FakeTree},
     types::{
         AbsentFolder, AccountDetails, AccountKind, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, Conflict, ConflictResult, ConflictVersion, DriveAdoption, FolderCheck,
-        FolderCheckResult, FolderContents, FolderFiles, FolderProblem, FolderRefusal,
-        FolderTreeStatus, IssueCount, IssueGroup, IssueItem, IssueReason, IssueSection,
-        KeptVersion, LeavingWait, LoginAnswer, RemoteFolderPage, RemoteSubfolder, SafetyStop,
-        SelectionPreview, SelectionResult, SetupAnswer, SetupResult, SignInError, SignInStep,
-        Space, StartAtLogin, StopChoice, StopFile, StopReason, StopSide, StorageLevel,
-        SyncProgress, TreeProblem,
+        AccountSummary, AlwaysKept, ChangeFilesAnswer, ChangeFilesResult, Conflict, ConflictResult,
+        ConflictVersion, DriveAdoption, FilesAnswer, FilesMode, FilesNotOpened, FilesResult,
+        FolderCheck, FolderCheckResult, FolderContents, FolderFiles, FolderProblem, FolderRefusal,
+        FolderTreeStatus, FreedUp, FreedUpResult, InstallKind, IssueCount, IssueGroup, IssueItem,
+        IssueReason, IssueSection, KeptVersion, LeavingWait, LoginAnswer, NewVersion,
+        NewVersionResult, NotOpenedReason, PathRefusal, RefusedPath, RemoteFolderPage,
+        RemoteSubfolder, RemovalFolder, SafetyStop, SelectionPreview, SelectionResult, SetupAnswer,
+        SetupResult, SignInError, SignInStep, Space, StartAtLogin, StayedFile, StayedReason,
+        StopChoice, StopFile, StopReason, StopSide, StorageLevel, SyncProgress, TreeProblem,
+        WhenOpened, WhenOpenedResult,
     },
 };
 use serde_json::Value;
@@ -516,6 +519,11 @@ fn changes(world: &World) -> Vec<String> {
         "AdoptReplacedDrive",
         "AdoptDriveInFolder",
         "SyncAnyway",
+        "ChangeFiles",
+        "SetAlwaysKept",
+        "FreeUpSpace",
+        "DownloadNow",
+        "PendingChange",
         "SetStartAtLogin",
         "SetShowTray",
         "SetPauseOnMetered",
@@ -1899,6 +1907,7 @@ fn safety_stop(id: &str, side: StopSide, count: u64) -> (SafetyStop, Vec<StopFil
         reason: StopReason::Limit,
         count,
         percent: 40,
+        online_only: Some(1),
         main_folder: Some("Work".to_owned()),
         limit_percent: 10,
         limit_files: 500,
@@ -1911,6 +1920,8 @@ fn safety_stop(id: &str, side: StopSide, count: u64) -> (SafetyStop, Vec<StopFil
             name: format!("{n:04}\u{1b}"),
             folder: "Work".to_owned(),
             size: Some(2048),
+            // The first is.
+            online_only: Some(n == 0),
         })
         .collect();
     (stop, files)
@@ -1931,7 +1942,9 @@ async fn a_safety_stop_is_shown_with_all_its_files_and_choices() {
         .lines()
         .filter(|line| line.starts_with("    /Work/"));
     assert_eq!(files.count(), 1201);
-    assert!(ran.out.contains("/Work/0000\\u{1b}  (2 KB)"), "{}", ran.out);
+    let online = "/Work/0000\\u{1b}  (2 KB, online only)\n    /Work/0001\\u{1b}  (2 KB)\n";
+    assert!(ran.out.contains(online), "{}", ran.out);
+    assert!(ran.out.contains("1 of them is online only"), "{}", ran.out);
     assert!(ran.out.contains("review --bring-back`"), "{}", ran.out);
     assert!(
         ran.out.contains(&format!("--yes --stop {FIRST}")),
@@ -1948,6 +1961,8 @@ async fn a_safety_stop_is_shown_with_all_its_files_and_choices() {
     );
     assert_eq!(stop["choices"][1], "apply_deletions");
     assert_eq!(stop["files"].as_array().unwrap().len(), 1201);
+    assert_eq!(stop["online_only"], 1);
+    assert_eq!(stop["files"][0]["online_only"], true);
     // Looking at it decides nothing.
     assert_eq!(changes(&world), Vec::<String>::new());
 }
@@ -2430,6 +2445,184 @@ async fn asya_drive_is_stopped_and_never_started_for_it() {
     assert_eq!(shown["was_running"], false);
 }
 
+/// The packages act on the exit status (ARCHITECTURE §9).
+#[tokio::test(flavor = "multi_thread")]
+async fn before_a_removal_online_only_files_are_confirmed() {
+    let world = World::new(one()).await;
+    world.fake.state().removal.folders = vec![RemovalFolder {
+        account: format!("{:032x}", 1),
+        name: "Personal".to_owned(),
+        path: "/home/ada/OneDrive".to_owned(),
+        online_only_files: 12,
+        online_only_bytes: Some(4096),
+        unreadable_folders: 0,
+        gone_from: None,
+    }];
+    let made = |world: &World| {
+        let calls = world.fake.state().calls.clone();
+        let made = calls.iter().filter(|call| call.starts_with("MakeReady"));
+        made.cloned().collect::<Vec<_>>()
+    };
+    let ran = world.run(&["before-removal", "--check"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (7, ""));
+    let parts = ["/home/ada/OneDrive", "12 files are online only (4 KB)"];
+    assert!(says_in_order(&ran.out, &parts), "{}", ran.out);
+    let ran = world.run(&["before-removal", "--check", "--json"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (7, ""));
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["online_only_files"], 12);
+    assert_eq!(shown["folders"][0]["name"], "Personal");
+    for arguments in [
+        &["before-removal"][..],
+        &["before-removal", "--yes"],
+        &["before-removal", "--yes", "--online-only", "11"],
+    ] {
+        let ran = world.run(arguments).await;
+        assert_eq!(ran.code, 7, "{arguments:?}");
+        assert!(ran.err.contains("nothing was changed"), "{}", ran.err);
+    }
+    assert_eq!(made(&world), [""; 0]);
+
+    // It ends only once the daemon is gone.
+    let arguments = ["before-removal", "--yes", "--online-only", "12"];
+    let ends = async {
+        while made(&world).is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Its answer goes out first.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        world.daemon.stop().await;
+    };
+    let (ran, ()) = tokio::join!(world.run(&arguments), ends);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(made(&world), ["MakeReadyForRemoval(12)"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_version_is_told_with_its_command_and_page() {
+    let world = World::new(Vec::new()).await;
+    {
+        let mut state = world.fake.state();
+        state.install_kind = InstallKind::RpmDnf;
+        state.new_version = NewVersion {
+            version: Some("1.2.0".to_owned()),
+            released_at: Some(1_802_606_400),
+            ..NewVersion::new(NewVersionResult::Newer)
+        };
+    }
+    let page = "https://github.com/dogusp/asya-drive/releases/tag/v1.2.0";
+    let ran = world.run(&["new-version"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let parts = [
+        "Asya Drive 1.2.0 is out, released on 14 February 2027.",
+        "Download the .rpm files",
+        "sudo dnf install ./asya-drive*.rpm",
+        page,
+    ];
+    assert!(says_in_order(&ran.out, &parts), "{}", ran.out);
+
+    let ran = world.run(&["new-version", "--json"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(
+        shown,
+        serde_json::json!({
+            "result": "newer",
+            "version": "1.2.0",
+            "released_at": 1_802_606_400,
+            "retry_at": null,
+            "details": null,
+            "installed_as": "rpm_dnf",
+            "command": "sudo dnf install ./asya-drive*.rpm",
+            "page": page,
+        })
+    );
+    // Without a message bus the end of each connection is heard of too.
+    let mut calls = world.fake.state().calls.clone();
+    calls.retain(|call| call != "CallerLeft()");
+    assert_eq!(calls, ["CheckNewVersion()", "CheckNewVersion()"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn that_github_did_not_answer_is_a_failure() {
+    let world = World::new(Vec::new()).await;
+    // Nothing released is an answer.
+    let ran = world.run(&["new-version"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert!(ran.out.contains("No version has been released yet"));
+    for (result, said) in [
+        (NewVersionResult::Offline, "you're offline"),
+        (NewVersionResult::Limited, "GitHub asks you to wait"),
+        (NewVersionResult::Failed, "GitHub didn't answer"),
+        (NewVersionResult::Cancelled, "cancelled"),
+    ] {
+        world.fake.state().new_version = NewVersion::new(result);
+        let ran = world.run(&["new-version"]).await;
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""), "{result:?}");
+        assert!(ran.err.contains(said), "{}", ran.err);
+        let ran = world.run(&["new-version", "--json"]).await;
+        assert_eq!(ran.code, 1, "{result:?}");
+        let shown: Value = serde_json::from_str(&ran.out).unwrap();
+        assert_eq!(shown["result"], serde_json::json!(result));
+        assert_eq!(shown["version"], Value::Null);
+    }
+}
+
+/// A daemon from before there was such a question, of this version.
+#[cfg(target_os = "linux")]
+struct Older(&'static str);
+
+#[cfg(target_os = "linux")]
+#[zbus::interface(name = "io.github.dogusp.AsyaDrive.Daemon1")]
+impl Older {
+    #[zbus(property)]
+    fn version(&self) -> String {
+        self.0.to_owned()
+    }
+}
+
+/// After an update the old service may still run.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_of_another_version_cannot_check() {
+    for (version, is_another) in [("0.0.1", true), (env!("CARGO_PKG_VERSION"), false)] {
+        let system = System::new();
+        let daemon = system.connect().await;
+        let object = asya_drive_ipc::OBJECT_PATH;
+        let is_served = daemon.object_server().at(object, Older(version)).await;
+        is_served.unwrap();
+        daemon.request_name(asya_drive_ipc::BUS_NAME).await.unwrap();
+        for arguments in [&["new-version"][..], &["new-version", "--json"]] {
+            let ran = run(&system, arguments, true).await;
+            assert_eq!((ran.code, ran.out.as_str()), (1, ""), "{}", ran.err);
+            let said = "it is another version than this program. Log out and back in";
+            assert_eq!(ran.err.contains(said), is_another, "{}", ran.err);
+        }
+    }
+}
+
+/// No other command has GitHub asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_its_own_command_asks_for_a_new_version() {
+    let world = World::new(synced()).await;
+    for arguments in [
+        &["accounts"][..],
+        &["status"],
+        &["issues"],
+        &["settings"],
+        &["folders"],
+        &["quit"],
+    ] {
+        world.run(arguments).await;
+    }
+    let calls = world.fake.state().calls.clone();
+    assert_ne!(calls, [""; 0]);
+    assert!(
+        !calls.iter().any(|call| call.contains("NewVersion")),
+        "{calls:?}"
+    );
+}
+
 /// A sign-in that runs: the program, and the daemon that tells it of the steps.
 struct SigningIn<'a> {
     world: &'a World,
@@ -2752,4 +2945,925 @@ async fn what_cannot_be_added_is_refused_before_anything_begins() {
     let calls = world.fake.state().calls.clone();
     let begins = |call: &String| call.contains("SignIn") || call.contains("Reauthenticate");
     assert!(!calls.iter().any(begins), "{calls:?}");
+}
+
+/// [`synced`], whose files download when they are opened: 1 GB is here, 2 GB in 7 files is online only.
+async fn on_demand() -> World {
+    let world = World::new(synced()).await;
+    {
+        let mut state = world.fake.state();
+        let here = &mut state.files.here;
+        here.files = FilesMode::WhenOpened;
+        (here.here_bytes, here.online_bytes) = (Some(1 << 30), Some(2 << 30));
+        (here.online_files, here.free_bytes) = (Some(7), Some(100 << 30));
+    }
+    world
+}
+
+fn when_opened(result: WhenOpenedResult) -> FolderCheck {
+    FolderCheck {
+        check_token: Some(FakeSyncing::TOKEN.to_owned()),
+        when_opened: Some(WhenOpened::new(result)),
+        needed_bytes: Some(2 << 30),
+        free_bytes: Some(1 << 30),
+        space: Some(Space::TooSmall),
+        ..FolderCheck::new(FolderCheckResult::New)
+    }
+}
+
+/// Where it can be, files download as they are opened, and a drive that doesn't fit is no obstacle.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_says_how_files_are_kept_and_does_only_that() {
+    let id = format!("{:032x}", 1);
+    let token = FakeSyncing::TOKEN;
+    for (can, options, files) in [
+        (true, &[][..], Some("WhenOpened")),
+        (true, &["--when-opened"], Some("WhenOpened")),
+        // It doesn't fit.
+        (true, &["--everything"], None),
+        (false, &[], None),
+        (false, &["--when-opened"], None),
+    ] {
+        let world = World::new(one()).await;
+        let check = when_opened(if can {
+            WhenOpenedResult::Possible
+        } else {
+            WhenOpenedResult::Flatpak
+        });
+        world
+            .fake
+            .state()
+            .syncing
+            .checks
+            .insert("/srv/one".to_owned(), check);
+        let ran = world
+            .run(&[&["setup", "/srv/one", "--yes"][..], options].concat())
+            .await;
+        let set_up: Vec<String> = changes(&world)
+            .into_iter()
+            .filter(|call| call.starts_with("FinishSetup"))
+            .collect();
+        if let Some(files) = files {
+            assert_eq!((ran.code, ran.err.as_str()), (0, ""), "{}", ran.out);
+            assert_eq!(set_up, [format!("FinishSetupAs({id}, {token}, , {files})")]);
+            let said = [
+                "almost no space now",
+                "Files download when you open them",
+                "Set up.",
+            ];
+            assert!(says_in_order(&ran.out, &said), "{}", ran.out);
+        } else {
+            assert_eq!((ran.code, set_up.len()), (1, 0), "{}", ran.out);
+            let said = if can {
+                "--when-opened"
+            } else if options.is_empty() {
+                "doesn't fit"
+            } else {
+                "The Flatpak of Asya Drive can't do this"
+            };
+            assert!(ran.err.contains(said), "{}", ran.err);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_without_files_on_demand_keeps_everything_and_says_why() {
+    let world = World::new(one()).await;
+    let check = FolderCheck {
+        space: Some(Space::Fits),
+        ..when_opened(WhenOpenedResult::NotAllowed)
+    };
+    world
+        .fake
+        .state()
+        .syncing
+        .checks
+        .insert("/srv/one".to_owned(), check);
+    let ran = world.run(&["setup", "/srv/one", "--yes", "--json"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["files"], "everything");
+    assert_eq!(shown["folder"]["when_opened"]["result"], "not_allowed");
+    let world = World::new(one()).await;
+    let check = FolderCheck {
+        space: Some(Space::Fits),
+        ..when_opened(WhenOpenedResult::NotAllowed)
+    };
+    world
+        .fake
+        .state()
+        .syncing
+        .checks
+        .insert("/srv/one".to_owned(), check);
+    let ran = world.run(&["setup", "/srv/one", "--yes"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.contains("Its administrator can allow it"),
+        "{}",
+        ran.out
+    );
+    assert!(changes(&world).last().unwrap().ends_with(", Everything)"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_here_and_what_is_online_only_is_shown() {
+    let world = on_demand().await;
+    let kept = |n: u32| AlwaysKept {
+        path: format!("Work/{n:04}\u{1b}"),
+        folder: false,
+        bytes: Some(2048),
+        left_bytes: Some(0),
+        waits_for: None,
+        online_only_files: None,
+    };
+    world.fake.state().files.kept = (0..501).map(kept).collect();
+    let ran = world.run(&["files"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let start = "Files download when you open them.\n1 GB on this computer, 2 GB online only\nAlways \
+                 kept:\n  /Work/0000\\u{1b}  (2 KB)\n";
+    assert!(ran.out.starts_with(start), "{}", ran.out);
+    // More than one page.
+    assert_eq!(ran.out.lines().count(), 3 + 501);
+
+    let ran = world.run(&["files", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["files"]["files"], "when_opened");
+    assert_eq!(shown["files"]["online_files"], 7);
+    assert_eq!(shown["always_kept"][500]["path"], "/Work/0500\u{1b}");
+
+    let ran = world.run(&["status"]).await;
+    let line = "\n  1 GB on this computer, 2 GB online only\n";
+    assert!(ran.out.contains(line), "{}", ran.out);
+    let ran = world.run(&["status", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["accounts"][0]["files"]["here_bytes"], 1 << 30);
+    assert_eq!(changes(&world), Vec::<String>::new());
+}
+
+/// An older service has no such calls: what was there before goes on, and the new commands say why they don't.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_service_is_told_apart_from_a_failure() {
+    let world = on_demand().await;
+    world.fake.state().files.unsupported = true;
+    let ran = world.run(&["status"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert!(!ran.out.contains("online only"), "{}", ran.out);
+    for arguments in [
+        &["files"][..],
+        &["files", "--everything", "--yes"],
+        &["always-keep", "/Work"],
+        &["download", "/Work"],
+        &["free-up", "--all", "--yes"],
+    ] {
+        let ran = world.run(arguments).await;
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""), "{arguments:?}");
+        assert!(ran.err.contains("another version"), "{}", ran.err);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn how_files_are_kept_is_changed_after_a_yes() {
+    let world = on_demand().await;
+    let id = format!("{:032x}", 1);
+    let ran = world.run(&["files", "--everything"]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+    assert!(ran.err.contains("7 files, 2 GB"), "{}", ran.err);
+    assert!(ran.err.contains("add --yes"), "{}", ran.err);
+    assert_eq!(changes(&world), Vec::<String>::new());
+
+    let ran = world.run(&["files", "--everything", "--yes"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert!(ran.out.contains("being downloaded"), "{}", ran.out);
+    let ran = world.run(&["files", "--when-opened", "--yes"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let end = "Nothing was removed. To free up space: asya-drive-cli free-up --all\n";
+    assert!(ran.out.ends_with(end), "{}", ran.out);
+    let done = [
+        format!("ChangeFiles({id}, Everything, false)"),
+        format!("ChangeFiles({id}, WhenOpened, false)"),
+    ];
+    assert_eq!(changes(&world), done);
+    // It is so already.
+    let ran = world.run(&["files", "--when-opened"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(changes(&world), done);
+
+    // Stopping takes nothing away, and nobody is asked.
+    {
+        let here = &mut world.fake.state().files.here;
+        here.changing_to = Some(FilesMode::Everything);
+        here.left_bytes = Some(1 << 30);
+    }
+    let ran = world.run(&["files", "--when-opened"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.starts_with("Stopped."), "{}", ran.out);
+}
+
+/// Where the system had chosen the folder (a Mac), the user reads where the files go before agreeing.
+#[tokio::test(flavor = "multi_thread")]
+async fn everything_goes_to_a_place_that_is_said_before() {
+    let world = on_demand().await;
+    let id = format!("{:032x}", 1);
+    // Elsewhere there is nothing to choose.
+    let folder = [
+        "files",
+        "--everything",
+        "--yes",
+        "--folder",
+        "/home/ada/Mine",
+    ];
+    let ran = world.run(&folder).await;
+    assert_eq!((ran.code, ran.out.as_str()), (1, ""), "{}", ran.err);
+    world.fake.state().files.here.when_opened.folder_by_system = Some(true);
+    let ran = world.run(&["files", "--everything"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.err.contains("The files go to /home/ada/Files."),
+        "{}",
+        ran.err
+    );
+    let refused = FolderCheck::refused(FolderRefusal::AnotherDisk);
+    let stick = "/Volumes/Stick".to_owned();
+    world.fake.state().files.places.insert(stick, refused);
+    let stick = [
+        "files",
+        "--everything",
+        "--yes",
+        "--folder",
+        "/Volumes/Stick",
+    ];
+    let ran = world.run(&stick).await;
+    assert_eq!(ran.code, 1);
+    assert!(ran.err.contains("another disk"), "{}", ran.err);
+    let calls = |call: &str| {
+        let state = world.fake.state();
+        let calls = state.calls.iter().filter(|made| made.starts_with(call));
+        calls.cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(calls("KeepEverythingIn("), Vec::<String>::new());
+
+    let ran = world.run(&folder).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(
+        calls("KeepEverythingIn("),
+        [format!("KeepEverythingIn({id}, /home/ada/Mine/Files)")]
+    );
+    assert_eq!(calls("ChangeFiles("), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_cannot_be_kept_that_way_say_why() {
+    let world = on_demand().await;
+    world.fake.state().files.here.free_bytes = Some(1 << 30);
+    let ran = world.run(&["files", "--everything", "--yes"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.err.contains("2 GB to download and 1 GB free"),
+        "{}",
+        ran.err
+    );
+    assert_eq!(changes(&world), Vec::<String>::new());
+
+    let mut answer = ChangeFilesAnswer::new(ChangeFilesResult::InUse);
+    answer.programs = Some(vec!["LibreOffice".to_owned()]);
+    {
+        let files = &mut world.fake.state().files;
+        files.here.files = FilesMode::Everything;
+        files.not_changed = Some(answer);
+    }
+    let ran = world
+        .run(&["files", "--when-opened", "--yes", "--json"])
+        .await;
+    assert_eq!(ran.code, 1);
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["result"], "not_changed");
+    assert!(ran.err.contains("LibreOffice has files"), "{}", ran.err);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_are_always_kept_or_downloaded_by_name() {
+    let world = on_demand().await;
+    let id = format!("{:032x}", 1);
+    let ran = world
+        .run(&[
+            "always-keep",
+            "/Work//Plan.md",
+            "/two\nlines",
+            "--",
+            "--stop",
+        ])
+        .await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(ran.out, "3 items are always kept on this computer now.\n");
+    let ran = world
+        .run(&["always-keep", "personal", "Work", "--stop"])
+        .await;
+    assert_eq!(
+        ran.out,
+        "/Work is no longer always kept. Nothing was removed.\n"
+    );
+    let ran = world.run(&["download", "/Work"]).await;
+    assert!(ran.out.starts_with("Downloading."), "{}", ran.out);
+    assert_eq!(
+        changes(&world),
+        [
+            format!(
+                "SetAlwaysKept({id}, Drive, /Work/Plan.md /two\\nlines /--stop, true, 0, Answer)"
+            ),
+            format!("SetAlwaysKept({id}, Drive, /Work, false, 0, Answer)"),
+            format!("DownloadNow({id}, Drive, /Work, Answer)"),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_that_is_not_taken_is_named() {
+    let world = on_demand().await;
+    let refused = |index, reason| RefusedPath {
+        index,
+        reason,
+        covered_by: (reason == PathRefusal::CoveredBy).then(|| "Work".to_owned()),
+    };
+    world.fake.state().files.answer = Some(FilesAnswer {
+        refused: vec![refused(1, PathRefusal::NotFound)],
+        refused_count: 1,
+        ..FilesAnswer::new(FilesResult::Ok)
+    });
+    let ran = world.run(&["always-keep", "/a", "/b\u{1b}"]).await;
+    assert_eq!(ran.code, 1);
+    assert_eq!(ran.out, "1 item is always kept on this computer now.\n");
+    assert!(
+        ran.err.starts_with("there is no /b\\u{1b}\n"),
+        "{}",
+        ran.err
+    );
+    let ran = world.run(&["always-keep", "/a", "/b", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["refused"][0]["path"], "/b");
+    assert_eq!(shown["refused"][0]["reason"], "not_found");
+
+    let all = |reason| {
+        Some(FilesAnswer {
+            refused: vec![refused(0, reason)],
+            refused_count: 1,
+            ..FilesAnswer::new(FilesResult::Refused)
+        })
+    };
+    world.fake.state().files.answer = all(PathRefusal::NotFound);
+    assert_eq!(world.run(&["download", "/b"]).await.code, 4);
+    // It is kept with its folder: what was wanted holds. Its space is not freed.
+    world.fake.state().files.answer = all(PathRefusal::CoveredBy);
+    let ran = world.run(&["always-keep", "/Work/a"]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (0, ""));
+    assert!(
+        ran.err
+            .contains("is in /Work, which is always kept already")
+    );
+    let ran = world.run(&["free-up", "/Work/a", "--yes"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.err.contains("stop always keeping that first"),
+        "{}",
+        ran.err
+    );
+
+    let mut answer = FilesAnswer::new(FilesResult::NoSpace);
+    (answer.bytes, answer.free_bytes) = (Some(2048), Some(1024));
+    world.fake.state().files.answer = Some(answer);
+    let ran = world.run(&["download", "/Work"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.err.contains("2 KB to download and 1 KB free"),
+        "{}",
+        ran.err
+    );
+}
+
+/// 2 MB can be freed, and two files stay.
+async fn with_something_to_free() -> World {
+    let world = on_demand().await;
+    let stayed = |path: &str, reason| StayedFile {
+        path: path.to_owned(),
+        reason,
+    };
+    {
+        let files = &mut world.fake.state().files;
+        files.under_way = 2;
+        files.will_free = FreedUp {
+            freed_bytes: 2 << 20,
+            stayed: 2,
+            files: vec![
+                stayed("Work/open.odt", StayedReason::Open),
+                stayed("new\u{1b}", StayedReason::NotUploaded),
+            ],
+            ..FreedUp::new(FreedUpResult::Done)
+        };
+    }
+    world
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_is_freed_and_what_stayed_is_told() {
+    let world = with_something_to_free().await;
+    let id = format!("{:032x}", 1);
+    let ran = world.run(&["free-up", "--all", "--yes"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(
+        ran.out,
+        "Freed up 2 MB\n2 files stayed on this computer:\n  /Work/open.odt  (open in a program)\n  \
+         /new\\u{1b}  (changed, and not uploaded yet)\n"
+    );
+    assert_eq!(
+        changes(&world),
+        [format!("FreeUpSpace({id}, Drive, , 0, Answer)")]
+    );
+
+    let ran = world.run(&["free-up", "/Work", "--yes", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!((ran.code, &shown["result"]), (0, &"done".into()));
+    assert_eq!(shown["freed_bytes"], 2 << 20);
+    assert_eq!(shown["files"][1]["reason"], "not_uploaded");
+
+    world.fake.state().files.will_free = FreedUp::new(FreedUpResult::Unreachable);
+    let ran = world.run(&["free-up", "--all", "--yes"]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+    assert!(ran.err.contains("can't reach it now"), "{}", ran.err);
+}
+
+/// Without a yes nothing is freed, and nothing waits that would be freed by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_freed_without_a_yes() {
+    let world = with_something_to_free().await;
+    let ran = world.run(&["free-up", "/Work", "--json"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(ran.err.contains("add --yes"), "{}", ran.err);
+    assert_eq!(changes(&world), Vec::<String>::new());
+    let ran = world.run(&["free-up", "/Work"]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+    let id = format!("{:032x}", 1);
+    let asked = [
+        format!("FreeUpSpace({id}, Drive, /Work, 60, Answer)"),
+        format!("PendingChange({}, Cancel)", FakeFiles::CHANGE),
+    ];
+    assert_eq!(changes(&world), asked);
+    assert!(!world.fake.state().files.waiting);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_question_says_how_much_is_freed() {
+    let world = with_something_to_free().await;
+    let question = "Free up 2 MB? They stay on OneDrive and download when opened. [y/N]";
+    let ran = at_a_terminal(&world, &["free-up", "--all"], "n\n").await;
+    assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+    assert!(ran.err.contains(question), "{}", ran.err);
+    let commit = format!("PendingChange({}, Commit)", FakeFiles::CHANGE);
+    assert!(!changes(&world).contains(&commit));
+    let ran = at_a_terminal(&world, &["free-up", "--all"], "y\n").await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.starts_with("Freed up 2 MB\n"), "{}", ran.out);
+    assert_eq!(changes(&world).last(), Some(&commit));
+}
+
+/// What was agreed to is what is freed: when it is clearly more by then, the user is asked again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn more_than_was_agreed_to_is_asked_about_again() {
+    let world = with_something_to_free().await;
+    let id = format!("{:032x}", 1);
+    let ask = format!("FreeUpSpace({id}, Drive, , 60, Answer)");
+    let step = |step: &str| format!("PendingChange({}, {step})", FakeFiles::CHANGE);
+    for (typed, code, end) in [("y\ny\n", 0, "Commit"), ("y\nn\n", 1, "Cancel")] {
+        {
+            let mut state = world.fake.state();
+            state.calls.clear();
+            state.callers.clear();
+            state.files.will_free.freed_bytes = 2 << 20;
+            state.files.then_free = Some(FreedUp {
+                freed_bytes: 64 << 20,
+                ..FreedUp::new(FreedUpResult::Done)
+            });
+        }
+        let ran = at_a_terminal(&world, &["free-up", "--all"], typed).await;
+        assert_eq!(ran.code, code, "{}", ran.err);
+        let asked = ["Free up 2 MB?", "more by now", "Free up 64 MB?"];
+        assert!(says_in_order(&ran.err, &asked), "{}", ran.err);
+        let mut calls = vec![ask.clone(), step("Cancel"), ask.clone(), step("Cancel")];
+        if end == "Commit" {
+            calls.extend([ask.clone(), step(end)]);
+            assert_eq!(ran.out, "Freed up 64 MB\n");
+        }
+        assert_eq!(changes(&world), calls);
+        assert!(!world.fake.state().files.waiting);
+    }
+}
+
+/// A freeing that doesn't say that it waits may be under way: asking about it would be a pretence.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_is_asked_about_a_freeing_that_may_not_wait() {
+    let world = with_something_to_free().await;
+    let ask = format!("FreeUpSpace({:032x}, Drive, , 60, Answer)", 1);
+    for change in [None, Some("x".to_owned())] {
+        let result = if change.is_some() {
+            FilesResult::Later
+        } else {
+            FilesResult::Waiting
+        };
+        {
+            let mut state = world.fake.state();
+            state.calls.clear();
+            state.callers.clear();
+            state.files.answer = Some(FilesAnswer {
+                change: change.clone(),
+                ..FilesAnswer::new(result)
+            });
+        }
+        let ran = world.run(&["free-up", "--all"]).await;
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+        assert!(ran.err.contains("you weren't asked"), "{}", ran.err);
+        assert!(!ran.err.contains("--yes"), "{}", ran.err);
+        // An id that is none of the service's does not even reach the core.
+        assert_eq!(changes(&world), [ask.as_str()]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_learns_what_is_not_known_and_what_was_refused() {
+    let world = on_demand().await;
+    let unknown = ChangeFilesAnswer::new(ChangeFilesResult::Unknown);
+    world.fake.state().files.not_changed = Some(unknown);
+    let ran = world
+        .run(&["files", "--everything", "--yes", "--json"])
+        .await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!((ran.code, &shown["result"]), (1, &"unknown".into()));
+
+    let refused = RefusedPath {
+        index: 0,
+        reason: PathRefusal::NotFound,
+        covered_by: None,
+    };
+    {
+        let files = &mut world.fake.state().files;
+        files.answer = Some(FilesAnswer {
+            change: Some(FakeFiles::CHANGE.to_owned()),
+            refused: vec![refused],
+            refused_count: 700,
+            ..FilesAnswer::new(FilesResult::Ok)
+        });
+        files.will_free = FreedUp {
+            details: Some("the disk said no".to_owned()),
+            ..FreedUp::new(FreedUpResult::Failed)
+        };
+    }
+    let ran = world.run(&["free-up", "/a", "/b", "--yes", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!((ran.code, &shown["result"]), (1, &"failed".into()));
+    assert_eq!(shown["details"], "the disk said no");
+    assert_eq!(shown["refused_count"], 700);
+    assert_eq!(shown["refused"][0]["path"], "/a");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_could_not_be_opened_are_in_the_status() {
+    let world = on_demand().await;
+    world.fake.state().files.not_opened = FilesNotOpened {
+        count: 2,
+        name: Some("a\u{1b}.odt".to_owned()),
+        reason: Some(NotOpenedReason::NoSpace),
+        ..FilesNotOpened::default()
+    };
+    let ran = world.run(&["status"]).await;
+    let line = "\n  2 files couldn't be opened; the last was a\\u{1b}.odt: there was no space for it on \
+                this disk\n";
+    assert!(ran.out.contains(line), "{}", ran.out);
+    let ran = world.run(&["status", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    let told = &shown["accounts"][0]["files_not_opened"];
+    assert_eq!(told["count"], 2);
+    assert_eq!(told["reason"], "no_space");
+}
+
+/// Files that download when they are opened are not all downloaded when their folder is created again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_is_created_again_says_how_its_files_come() {
+    let missing = stopped(AccountState::FolderProblem, Some(FolderProblem::Missing));
+    let world = World::new(missing).await;
+    world.fake.state().files.here.files = FilesMode::WhenOpened;
+    let ran = world.run(&["status"]).await;
+    assert!(
+        ran.out.contains("which download when you open them"),
+        "{}",
+        ran.out
+    );
+    let ran = world.run(&["locate", "--download-again", "--yes"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let said = [
+        "files download when you open them",
+        "Files download when you open them.",
+    ];
+    assert!(says_in_order(&ran.out, &said), "{}", ran.out);
+    assert!(!ran.out.contains("Downloading"), "{}", ran.out);
+}
+
+/// The menus of the file managers, which exist only on Linux.
+#[cfg(target_os = "linux")]
+mod from_file_manager {
+    use std::{collections::HashMap, sync::Mutex};
+
+    use asya_drive_ipc::types::PATHS_BYTES_MAX;
+    use futures_util::StreamExt as _;
+    use zbus::{
+        MessageStream, OwnedVariant,
+        message::{Message, Type},
+    };
+
+    use super::*;
+
+    /// Runs `arguments` with `input`.
+    async fn hand_over(system: &System, arguments: &[&str], input: Vec<u8>) -> Ran {
+        let mut child = program(system, arguments, true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut keyboard = child.stdin.take().unwrap();
+        let typing = tokio::spawn(async move {
+            // It need not read all of what is too much.
+            let _ = keyboard.write_all(&input).await;
+        });
+        let output = tokio::time::timeout(Duration::from_secs(50), child.wait_with_output());
+        let output = output.await.unwrap().unwrap();
+        typing.await.unwrap();
+        Ran {
+            code: output.status.code().unwrap(),
+            out: String::from_utf8(output.stdout).unwrap(),
+            err: String::from_utf8(output.stderr).unwrap(),
+        }
+    }
+
+    fn input(paths: &[Vec<u8>]) -> Vec<u8> {
+        let ended = |path: &Vec<u8>| [path.as_slice(), &[0]].concat();
+        paths.iter().flat_map(ended).collect()
+    }
+
+    const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+    const WINDOW: &str = "io.github.dogusp.AsyaDrive";
+
+    /// What `Notify` is called with.
+    type Notify = (
+        String,
+        u32,
+        String,
+        String,
+        String,
+        Vec<String>,
+        HashMap<String, OwnedVariant>,
+        i32,
+    );
+
+    /// Answers `call` to a desktop as its server of notifications and its open window do.
+    fn answer(call: &Message) -> Message {
+        let header = call.header();
+        let answer = Message::method_return(&header);
+        match header.member().unwrap().as_str() {
+            "GetCapabilities" => answer.build(&vec!["actions", "body"]),
+            "Notify" => answer.build(&7_u32),
+            _ => answer.build(&()),
+        }
+        .unwrap()
+    }
+
+    /// Runs `arguments` on a desktop where the button of every notification is pressed: how it ended, and the
+    /// title and text of what was shown.
+    async fn on_a_desktop(
+        system: &System,
+        arguments: &[&str],
+        input: Vec<u8>,
+    ) -> (Ran, Vec<[String; 2]>) {
+        let desktop = system.connect().await;
+        let calls: Arc<Mutex<Vec<Message>>> = Arc::default();
+        let (kept, mut messages) = (Arc::clone(&calls), MessageStream::from(&desktop));
+        let sender = desktop.clone();
+        let answering = tokio::spawn(async move {
+            while let Some(Ok(message)) = messages.next().await {
+                if message.message_type() == Type::MethodCall {
+                    kept.lock().unwrap().push(message.clone());
+                    sender.send(&answer(&message)).await.unwrap();
+                }
+            }
+        });
+        desktop.request_name(NOTIFICATIONS).await.unwrap();
+        desktop.request_name(WINDOW).await.unwrap();
+        let called = |member: &str| -> Vec<Message> {
+            let calls = calls.lock().unwrap();
+            let named = |call: &&Message| call.header().member().unwrap() == member;
+            calls.iter().filter(named).cloned().collect()
+        };
+        let ending = hand_over(system, arguments, input);
+        tokio::pin!(ending);
+        let ran = loop {
+            tokio::select! {
+                ran = &mut ending => break ran,
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            // Again and again: the first may come before the program knows its notification.
+            if !called("Notify").is_empty() {
+                let path = "/org/freedesktop/Notifications";
+                let pressed = (7_u32, "button");
+                desktop
+                    .emit_signal(None::<&str>, path, NOTIFICATIONS, "ActionInvoked", &pressed)
+                    .await
+                    .unwrap();
+            }
+        };
+        let shown: Vec<[String; 2]> = called("Notify")
+            .iter()
+            .map(|call| {
+                let told: Notify = call.body().deserialize().unwrap();
+                assert_eq!(told.5[2..], ["button", "Open Asya Drive"]);
+                [told.3, told.4]
+            })
+            .collect();
+        // The button does what it says.
+        assert_eq!(called("Activate").len(), shown.len());
+        for name in [NOTIFICATIONS, WINDOW] {
+            assert!(desktop.release_name(name).await.unwrap());
+        }
+        answering.abort();
+        (ran, shown)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_choice_reaches_the_service_with_the_files_as_they_are() {
+        // Of two accounts: the service finds out whose each is.
+        let world = World::new(two()).await;
+        let paths = [
+            b"/home/ada/OneDrive/two\nlines".to_vec(),
+            b"/home/ada/Work/--stop".to_vec(),
+            b"/home/ada/Work/caf\xe9 $(x)".to_vec(),
+        ];
+        let named = "Local, /home/ada/OneDrive/two\\nlines /home/ada/Work/--stop /home/ada/Work/caf\\xe9 \
+                     $(x)";
+        for (arguments, call) in [
+            (
+                &["download", "--from-file-manager"][..],
+                format!("DownloadNow(, {named}, Notification)"),
+            ),
+            (
+                &["always-keep", "--from-file-manager"],
+                format!("SetAlwaysKept(, {named}, true, 0, Notification)"),
+            ),
+            (
+                &["always-keep", "--from-file-manager", "--stop"],
+                format!("SetAlwaysKept(, {named}, false, 0, Notification)"),
+            ),
+            (
+                &["free-up", "--from-file-manager"],
+                format!("FreeUpSpace(, {named}, 0, Notification)"),
+            ),
+        ] {
+            let (ran, shown) = on_a_desktop(&world.system, arguments, input(&paths)).await;
+            assert_eq!((ran.code, ran.out + &ran.err), (0, String::new()));
+            // The service tells the rest.
+            assert!(shown.is_empty(), "{shown:?}");
+            assert_eq!(world.fake.state().files.named, paths);
+            assert_eq!(changes(&world), [call]);
+            let mut state = world.fake.state();
+            state.calls.clear();
+            state.callers.clear();
+        }
+    }
+
+    /// Far more than a command line holds.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn three_megabytes_of_paths_arrive() {
+        let world = World::new(one()).await;
+        let folder = "a".repeat(250);
+        let paths: Vec<Vec<u8>> = (0..12_000)
+            .map(|n| format!("/home/ada/{folder}/{n}").into_bytes())
+            .collect();
+        let input = input(&paths);
+        assert!(input.len() > 3_000_000);
+        let ran = hand_over(&world.system, &["download", "--from-file-manager"], input).await;
+        assert_eq!((ran.code, ran.out + &ran.err), (0, String::new()));
+        let is_same = world.fake.state().files.named == paths;
+        assert!(is_same, "3 MB of names came otherwise");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_cannot_be_handed_over_is_told_in_a_notification() {
+        let free_up = &["free-up", "--from-file-manager"];
+        let good = || {
+            b"/home/ada/OneDrive/a"
+                .iter()
+                .copied()
+                .chain([0])
+                .collect::<Vec<u8>>()
+        };
+        // No service, and none that could be started.
+        let system = System::new();
+        let (ran, shown) = on_a_desktop(&system, free_up, good()).await;
+        assert_eq!((ran.code, ran.out + &ran.err), (3, String::new()));
+        let [[title, body]] = shown.as_slice() else {
+            panic!("{shown:?}");
+        };
+        assert_eq!(title, "Asya Drive couldn't do that");
+        assert!(body.contains("isn't running"), "{body}");
+
+        // One that is older, and input that is none.
+        let world = World::new(one()).await;
+        world.fake.state().files.unsupported = true;
+        let too_much = vec![b'a'; PATHS_BYTES_MAX + 1_000_000];
+        for (input, said) in [
+            (good(), "another version"),
+            (Vec::new(), "didn't say which files"),
+            (b"relative\0".to_vec(), "didn't say which files"),
+            (b"/cut".to_vec(), "didn't say which files"),
+            (too_much, "too long together"),
+        ] {
+            let (ran, shown) = on_a_desktop(&world.system, free_up, input).await;
+            // Not 2: that means that the program is too old for the call.
+            assert_eq!((ran.code, ran.out + &ran.err), (1, String::new()));
+            let [[_, body]] = shown.as_slice() else {
+                panic!("{shown:?}");
+            };
+            assert!(body.contains(said), "{body}");
+        }
+    }
+
+    /// The service reads the request and says nothing: a click leaves no program behind, and the user learns that it
+    /// may still be done.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_service_that_never_answers_is_not_waited_for_without_end() {
+        let world = World::new(one()).await;
+        world.fake.state().hold = Some(Arc::default());
+        let good = b"/home/ada/OneDrive/a\0".to_vec();
+        let free_up = &["free-up", "--from-file-manager"];
+        let (ran, shown) = on_a_desktop(&world.system, free_up, good).await;
+        assert_eq!((ran.code, ran.out + &ran.err), (1, String::new()));
+        let [[title, body]] = shown.as_slice() else {
+            panic!("{shown:?}");
+        };
+        assert_eq!(title, "Asya Drive may not have done that");
+        assert!(
+            body.ends_with("didn't answer. It may still do it."),
+            "{body}"
+        );
+        assert_eq!(world.fake.state().files.named.len(), 1);
+    }
+
+    /// The service tells only what it could not do of a request it took.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_that_was_not_taken_is_told() {
+        let world = World::new(one()).await;
+        for (result, said) in [
+            (FilesResult::Taken, None),
+            (FilesResult::Ok, None),
+            (FilesResult::Later, None),
+            (FilesResult::Refused, Some("None of these files")),
+            (FilesResult::NoSpace, Some("2 KB to download, 1 KB free")),
+            (FilesResult::EverythingHere, Some("keeps everything")),
+            (FilesResult::Waiting, Some("It may still do it")),
+            (FilesResult::Unknown, Some("It may still do it")),
+        ] {
+            world.fake.state().files.answer = Some(FilesAnswer {
+                bytes: Some(2048),
+                free_bytes: Some(1024),
+                ..FilesAnswer::new(result)
+            });
+            let good = b"/home/ada/OneDrive/a\0".to_vec();
+            let download = &["download", "--from-file-manager"];
+            let (ran, shown) = on_a_desktop(&world.system, download, good).await;
+            assert_eq!(ran.code, i32::from(said.is_some()), "{result:?}");
+            assert_eq!(ran.out + &ran.err, "", "{result:?}");
+            assert_eq!(shown.len(), usize::from(said.is_some()), "{result:?}");
+            if let (Some(said), [[_, body]]) = (said, shown.as_slice()) {
+                assert!(body.contains(said), "{body}");
+            }
+        }
+    }
+
+    /// Where nothing shows notifications, standard error is what is left, and the status says that nobody was told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_desktop_the_reason_is_printed() {
+        let good = b"/home/ada/OneDrive/a\0".to_vec();
+        let ran = hand_over(&System::new(), &["free-up", "--from-file-manager"], good).await;
+        assert_eq!((ran.code, ran.out.as_str()), (6, ""));
+        assert!(ran.err.contains("not running"), "{}", ran.err);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_name_that_is_no_text_is_taken_only_from_the_input() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let world = World::new(one()).await;
+        let mut command = program(&world.system, &["download"], true);
+        command.arg(std::ffi::OsStr::from_bytes(b"/caf\xe9"));
+        let output = command.stdin(Stdio::null()).output().await.unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not valid UTF-8"));
+    }
 }

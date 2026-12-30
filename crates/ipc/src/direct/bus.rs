@@ -4,7 +4,6 @@ use std::{
     io,
     path::PathBuf,
     pin::Pin,
-    process::Stdio,
     sync::Arc,
     task::{Context, Poll},
     time::Duration,
@@ -12,7 +11,6 @@ use std::{
 
 use futures_core::Stream;
 use tokio::{
-    process::Command,
     sync::{Mutex, mpsc, watch},
     task::JoinHandle,
 };
@@ -155,16 +153,7 @@ pub async fn start_daemon(route: &Route) -> Result<Started, Error> {
     }
     let program = route.0.program.as_ref().ok_or(Error::NotRunning)?;
     let failed = |error: io::Error| Error::ActivationFailed(error.into());
-    let mut command = Command::new(program);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(folder) = program.parent() {
-        // It must not keep the folder this program happens to be in.
-        command.current_dir(folder);
-    }
-    let mut daemon = match super::sys::process::start_on_its_own(&mut command) {
+    let mut daemon = match super::sys::process::start_on_its_own(program) {
         Ok(daemon) => daemon,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::NotRunning),
         Err(error) => return Err(failed(error)),

@@ -128,11 +128,14 @@ bool ad_program_here(const char *program);
 /* The exit status of a call the program doesn't understand: it is older than the add-on. */
 #define AD_NOT_UNDERSTOOD 2
 
-/* Whether nobody has told the user what became of ad_run: the program never got to it. What it could
- * not do itself, it or the background service has told. */
+/* The exit status of a call that failed when no notification could be shown either. */
+#define AD_NOT_TOLD 6
+
+/* Whether nobody has told the user what became of ad_run: the program never got to it, or could not
+ * tell. What else it could not do, it or the background service has told. */
 static inline bool ad_run_untold(int status)
 {
-    return status == -1 || status == AD_NOT_UNDERSTOOD;
+    return status == -1 || status == AD_NOT_UNDERSTOOD || status == AD_NOT_TOLD;
 }
 
 /* Runs `program` for the files and waits for it: never on a thread that draws. The paths go through

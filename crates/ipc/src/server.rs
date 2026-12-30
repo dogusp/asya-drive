@@ -24,23 +24,37 @@ use crate::{
     sys::{caller::refusal_text, serve::is_there},
     types::{
         ACTIVATION_TOKEN_MAX, AccountDetails, AccountProblem, AccountStatus, AccountStorage,
-        AccountSummary, ActivityPage, AdoptResult, Appearance, CONFLICTS_MAX, ChangeOutcome,
-        ChangeStep, ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DOCUMENTS_MAX,
-        DiagnosticsPreview, DriveAdoption, EXCLUDED_MAX, FOLDER_PATH_MAX, FolderCheck,
-        FolderRefusal, FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, ISSUE_ID_MAX,
-        ITEM_NAME_MAX, IssueGroup, IssuePage, IssueSection, KeptVersion, LinkAnswer, PAGE_MAX,
-        PASTED_ADDRESS_MAX, PATH_BYTES_MAX, PATH_LEVELS_MAX, PROVIDER_ONEDRIVE,
-        PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PendingSelection, RemoteFolderPage,
-        RemoteOtherPage, RenameResult, RequestedPage, SafetyStop, SecretStoreState, Selection,
-        SelectionAnswer, SelectionPreview, Settings, SetupAnswer, ShowResult, SignInStep,
-        SignOutData, SignOutStep, StartAtLogin, StepData, StopAnswer, StopChoice, StopFilePage,
-        StopSort, SyncIssues, SyncProgress, SyncRootStatus, UNDO_HOLD_LIMIT, UnusableItemPage,
-        WhenStoreUnreachable, is_id, is_item_id, is_relative_path,
+        AccountSummary, ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, CONFLICTS_MAX,
+        ChangeFilesAnswer, ChangeOutcome, ChangeStep, ClientCheck, ClientDraft, ConflictAnswer,
+        ConflictPage, DOCUMENTS_MAX, DiagnosticsPreview, DriveAdoption, EXCLUDED_MAX,
+        FOLDER_PATH_MAX, FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FolderCheck,
+        FolderRefusal, FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp, GooglePage,
+        ISSUE_ID_MAX, ITEM_NAME_MAX, InstallKind, IssueGroup, IssuePage, IssueSection, KeptVersion,
+        LinkAnswer, NewVersion, PAGE_MAX, PASTED_ADDRESS_MAX, PATH_BYTES_MAX, PATH_LEVELS_MAX,
+        PROVIDER_ONEDRIVE, PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PathsAre, PendingSelection,
+        RemoteFolderPage, RemoteOtherPage, Removal, RenameResult, RequestedPage, SafetyStop,
+        SecretStoreState, Selection, SelectionAnswer, SelectionPreview, Settings, SetupAnswer,
+        ShowResult, SignInStep, SignOutData, SignOutStep, StartAtLogin, StepData, StopAnswer,
+        StopChoice, StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, TellBy,
+        UNDO_HOLD_LIMIT, UnusableItemPage, WhenStoreUnreachable, check_paths, is_id, is_item_id,
+        is_relative_path,
     },
 };
 
 /// A boxed future the [`Backend`] returns, so the trait can be used as `dyn Backend`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// The files and folders a call is about. Their shape was checked with [`check_paths`]; whether they are in a sync
+/// folder, and what they are, is for the core to find out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedFiles {
+    /// The account; `None`: that of each path, which is then [`PathsAre::Local`].
+    pub account: Option<String>,
+    /// What the paths are.
+    pub are: PathsAre,
+    /// The paths. None only for [`Backend::free_up_space`], with an account.
+    pub paths: Vec<Vec<u8>>,
+}
 
 /// What the interface asks of the daemon's core. The interface checks the caller (see
 /// [`CallerPolicy`]) and the shape of every argument before it calls one of these: account and
@@ -786,6 +800,172 @@ pub trait Backend: Send + Sync + 'static {
     fn quit(&self) -> BoxFuture<'_, Result<(), DaemonError>> {
         no_settings()
     }
+
+    /// Which folders become ordinary ones before the programs are removed. Nothing changes.
+    fn before_removal(&self) -> BoxFuture<'_, Result<Removal, DaemonError>> {
+        no_files_on_demand()
+    }
+    /// Makes them ordinary ones and stops the daemon, unless more than `told` files are online only.
+    fn make_ready_for_removal(&self, told: u64) -> BoxFuture<'_, Result<Removal, DaemonError>> {
+        let _ = told;
+        no_files_on_demand()
+    }
+
+    // A new version (DESIGN §21).
+
+    /// The package the daemon came in; it never changes while the daemon runs.
+    fn install_kind(&self) -> InstallKind {
+        InstallKind::Source
+    }
+    /// The day the daemon's version was released, in seconds since 1970; `None` for one that was not.
+    fn released_at(&self) -> Option<i64> {
+        None
+    }
+    /// Asks GitHub whether there is a newer version: the only thing that ever does. A call that comes while
+    /// it is being asked waits for the same answer.
+    fn check_new_version(&self) -> BoxFuture<'_, Result<NewVersion, DaemonError>> {
+        Box::pin(std::future::ready(Err(DaemonError::Failed(
+            "this daemon asks for no new version".to_owned(),
+        ))))
+    }
+    /// Ends that at once, for everybody who waits; without one it does nothing.
+    fn cancel_new_version(&self) {}
+
+    // Files on demand (DESIGN §20.9), with defaults for a backend that has none.
+
+    /// As [`finish_setup`](Self::finish_setup), and says how the files are to be kept. Without a token the system
+    /// chooses the folder (macOS), which only [`FilesMode::WhenOpened`] allows.
+    fn finish_setup_as(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: Option<String>,
+        excluded: Vec<String>,
+        files: FilesMode,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        let _ = (caller, account, check_token, excluded, files);
+        no_files_on_demand()
+    }
+    /// How the account's files are kept, and what of them is here.
+    fn files_here(&self, account: String) -> BoxFuture<'_, Result<FilesHere, DaemonError>> {
+        let _ = account;
+        no_files_on_demand()
+    }
+    /// Changes how they are kept; with `free_up` what is safely on the drive leaves this computer afterwards.
+    /// [`FilesMode::WhenOpened`] while it changes to [`FilesMode::Everything`] stops that.
+    fn change_files(
+        &self,
+        account: String,
+        files: FilesMode,
+        free_up: bool,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        let _ = (account, files, free_up);
+        no_files_on_demand()
+    }
+    /// Where the account's files can go when everything is to be kept, where the system chose their folder (macOS): in a
+    /// new folder in `folder`, or without one in the place that is proposed. Changes nothing.
+    fn place_for_files(
+        &self,
+        account: String,
+        folder: Option<String>,
+    ) -> BoxFuture<'_, Result<FolderCheck, DaemonError>> {
+        let _ = (account, folder);
+        no_files_on_demand()
+    }
+    /// As [`change_files`](Self::change_files) with [`FilesMode::Everything`], and says where the files go: a path
+    /// [`place_for_files`](Self::place_for_files) gave.
+    fn keep_everything_in(
+        &self,
+        account: String,
+        path: String,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        let _ = (account, path);
+        no_files_on_demand()
+    }
+    /// At most `limit` of what is always kept, after the one with this path (`None`: from the first).
+    fn list_always_kept(
+        &self,
+        account: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<AlwaysKeptPage, DaemonError>> {
+        let _ = (account, after, limit);
+        no_files_on_demand()
+    }
+    /// Always keeps `files`, at once, or no longer, once `grace` seconds are over.
+    ///
+    /// With [`TellBy::Notification`] it answers [`Taken`](crate::types::FilesResult::Taken) as soon as it can, does
+    /// not depend on `caller` any more, and tells what could not be done in a notification; so for the two below.
+    fn set_always_kept(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        kept: bool,
+        grace: u32,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let _ = (caller, files, kept, grace, tell);
+        no_files_on_demand()
+    }
+    /// Frees the space of `files`, or with no path of everything that isn't always kept, once `grace` seconds are
+    /// over. What waits belongs to `caller`, and is dropped with it; what has begun goes on.
+    /// A [`Commit`](ChangeStep::Commit) of it answers once it has begun, and [`freed_up`](Self::freed_up) says how
+    /// it ends.
+    fn free_up_space(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        grace: u32,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let _ = (caller, files, grace, tell);
+        no_files_on_demand()
+    }
+    /// Downloads what of `files` is online only, once.
+    fn download_now(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let _ = (caller, files, tell);
+        no_files_on_demand()
+    }
+    /// How the freeing `change` of `caller` ended, or how far it is.
+    fn freed_up(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        change: String,
+    ) -> BoxFuture<'_, Result<FreedUp, DaemonError>> {
+        let _ = (caller, account, change);
+        no_files_on_demand()
+    }
+    /// Stops a download that runs because its file was opened; one that has ended is no error.
+    fn stop_fetch(&self, account: String, fetch: u64) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = (account, fetch);
+        no_files_on_demand()
+    }
+    /// The files that could not be opened.
+    fn files_not_opened(
+        &self,
+        account: String,
+    ) -> BoxFuture<'_, Result<FilesNotOpened, DaemonError>> {
+        let _ = account;
+        no_files_on_demand()
+    }
+    /// The user has read of them.
+    fn dismiss_files_not_opened(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = account;
+        no_files_on_demand()
+    }
+}
+
+/// The answer of a backend without files on demand.
+fn no_files_on_demand<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DaemonError>> {
+    Box::pin(std::future::ready(Err(DaemonError::NotSupported(
+        "this daemon has no files on demand".to_owned(),
+    ))))
 }
 
 /// The answer of a backend that keeps no settings.
@@ -1143,6 +1323,60 @@ fn included_folders(include: Vec<String>) -> Result<Vec<String>, DaemonError> {
     excluded_folders(include)
 }
 
+/// Checks the files a call names. Only with `may_be_all` no path means everything, and then the account has to be
+/// said.
+fn named_files(
+    account: &str,
+    are: &str,
+    paths: Vec<Vec<u8>>,
+    may_be_all: bool,
+) -> Result<NamedFiles, DaemonError> {
+    let are = known(
+        choice(are, "kind of path")?,
+        &PathsAre::Unknown,
+        "kind of path",
+    )?;
+    let account = match (account, are) {
+        ("", PathsAre::Local) => None,
+        (account, _) => Some(account_id(account)?),
+    };
+    check_paths(are, &paths).map_err(|error| DaemonError::InvalidArgument(error.to_string()))?;
+    if paths.is_empty() && !(may_be_all && account.is_some()) {
+        return Err(DaemonError::InvalidArgument(
+            "name at least one file or folder".to_owned(),
+        ));
+    }
+    Ok(NamedFiles {
+        account,
+        are,
+        paths,
+    })
+}
+
+/// Parses how files are to be kept.
+fn files_mode(files: &str) -> Result<FilesMode, DaemonError> {
+    known(
+        choice(files, "way to keep files")?,
+        &FilesMode::Unknown,
+        "way to keep files",
+    )
+}
+
+/// Checks where a result is to be told. Nobody is left to take a change back that a file manager asked for.
+fn told_by(tell: &str, grace: u32) -> Result<TellBy, DaemonError> {
+    let tell = known(
+        choice(tell, "way to tell")?,
+        &TellBy::Unknown,
+        "way to tell",
+    )?;
+    if tell == TellBy::Notification && grace != 0 {
+        return Err(DaemonError::InvalidArgument(
+            "what is told in a notification does not wait".to_owned(),
+        ));
+    }
+    Ok(tell)
+}
+
 /// Checks the shape of a change's id.
 fn change_id(id: &str) -> Result<String, DaemonError> {
     if is_id(id) {
@@ -1317,6 +1551,19 @@ impl DaemonInterface {
     #[zbus(property(emits_changed_signal = "const"))]
     fn redirect_uri(&self) -> String {
         self.about.redirect_uri.clone()
+    }
+
+    /// The package this Asya Drive came in, set when it was built (DESIGN §21.4).
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn install_kind(&self) -> String {
+        self.backend.install_kind().name().to_owned()
+    }
+
+    /// The day this version was released, in seconds since 1970; 0 for one that was not, as a property
+    /// cannot be absent (DESIGN §21.4).
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn released_at(&self) -> i64 {
+        self.backend.released_at().unwrap_or(0)
     }
 
     /// The accounts in the order they were added (DESIGN §7.8). Any admitted caller.
@@ -2780,6 +3027,302 @@ impl DaemonInterface {
         self.backend.quit().await
     }
 
+    /// Which folders become ordinary ones before the programs are removed, and how many files in them are online only
+    /// (ARCHITECTURE §9). Nothing changes. Own: it has names.
+    async fn before_removal(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<Removal, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.before_removal().await
+    }
+
+    /// Makes them ordinary folders and stops the daemon, unless more than `online_only` files are online only
+    /// (ARCHITECTURE §9). Own.
+    async fn make_ready_for_removal(
+        &self,
+        online_only: u64,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<Removal, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.make_ready_for_removal(online_only).await
+    }
+
+    /// Asks GitHub whether there is a newer version, which nothing else ever does; at most 15 seconds, and
+    /// another call meanwhile gets the same answer (DESIGN §21.4). Own callers only: it uses the network in
+    /// the user's name.
+    async fn check_new_version(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<NewVersion, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.check_new_version().await
+    }
+
+    /// Ends `CheckNewVersion`, which then answers `cancelled`. Own callers only.
+    async fn cancel_new_version(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.cancel_new_version();
+        Ok(())
+    }
+
+    /// As `FinishSetup`, and says how the files are to be kept (DESIGN §20.9). Own.
+    async fn finish_setup_as(
+        &self,
+        account: &str,
+        check_token: &str,
+        excluded: Vec<String>,
+        files: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<SetupAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let files = files_mode(files)?;
+        let check_token = match (check_token, files) {
+            ("", FilesMode::WhenOpened) => None,
+            (token, _) => Some(given_token(token)?),
+        };
+        let excluded = excluded_folders(excluded)?;
+        let answer = self
+            .backend
+            .finish_setup_as(caller.clone(), account, check_token, excluded, files)
+            .await?;
+        self.forget_if_gone(connection, &caller).await;
+        Ok(answer)
+    }
+
+    /// How the account's files are kept, and what of them is here (DESIGN §20.4, §20.5). Any admitted caller: it
+    /// has no names of files.
+    async fn files_here(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<FilesHere, DaemonError> {
+        self.admit(connection, &header, false).await?;
+        self.backend.files_here(account_id(account)?).await
+    }
+
+    /// Changes how the account's files are kept (DESIGN §20.4). Own.
+    async fn change_files(
+        &self,
+        account: &str,
+        files: &str,
+        free_up: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ChangeFilesAnswer, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let (account, files) = (account_id(account)?, files_mode(files)?);
+        if free_up && files != FilesMode::WhenOpened {
+            return Err(DaemonError::InvalidArgument(
+                "space is freed only when files download as they are opened".to_owned(),
+            ));
+        }
+        self.backend.change_files(account, files, free_up).await
+    }
+
+    /// Where the account's files can go when everything is to be kept (DESIGN §20.4): in a new folder in `folder` (a
+    /// full path, or `~/…`), or, when that is empty, the place that is proposed. Changes nothing. Own: it looks into the
+    /// user's folders.
+    async fn place_for_files(
+        &self,
+        account: &str,
+        folder: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<FolderCheck, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        if folder.len() > FOLDER_PATH_MAX {
+            return Ok(FolderCheck::refused(FolderRefusal::UnusablePath));
+        }
+        let folder = (!folder.is_empty()).then(|| folder.to_owned());
+        self.backend.place_for_files(account, folder).await
+    }
+
+    /// Keeps everything on this computer, in a folder at `path`, which `PlaceForFiles` gave (DESIGN §20.4). Own.
+    async fn keep_everything_in(
+        &self,
+        account: &str,
+        path: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<ChangeFilesAnswer, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        if path.is_empty() || path.len() > FOLDER_PATH_MAX {
+            return Err(DaemonError::InvalidArgument(
+                "the files need the path of a place to go to".to_owned(),
+            ));
+        }
+        self.backend
+            .keep_everything_in(account, path.to_owned())
+            .await
+    }
+
+    /// At most `limit` of what is always kept, after the one with this path (empty: from the first) (DESIGN
+    /// §20.5). Own.
+    async fn list_always_kept(
+        &self,
+        account: &str,
+        after: &str,
+        limit: u32,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<AlwaysKeptPage, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let after = match after {
+            "" => None,
+            after => Some(relative_path(after)?),
+        };
+        self.backend
+            .list_always_kept(account, after, page_limit(limit)?)
+            .await
+    }
+
+    /// Always keeps files and folders on this computer, or no longer, after `grace` seconds (DESIGN §20.5). Own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "two of them are zbus's, not the caller's"
+    )]
+    async fn set_always_kept(
+        &self,
+        account: &str,
+        paths_are: &str,
+        paths: Vec<Vec<u8>>,
+        kept: bool,
+        grace: u32,
+        tell: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<FilesAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let files = named_files(account, paths_are, paths, false)?;
+        let grace = grace_period(grace)?;
+        let tell = told_by(tell, grace)?;
+        if kept && grace != 0 {
+            return Err(DaemonError::InvalidArgument(
+                "always keeping something does not wait".to_owned(),
+            ));
+        }
+        let answer = self
+            .backend
+            .set_always_kept(caller.clone(), files, kept, grace, tell)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        answer
+    }
+
+    /// Frees the space of files that are safely on the drive, after `grace` seconds; with no path of everything
+    /// that isn't always kept (DESIGN §20.5). Own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "two of them are zbus's, not the caller's"
+    )]
+    async fn free_up_space(
+        &self,
+        account: &str,
+        paths_are: &str,
+        paths: Vec<Vec<u8>>,
+        grace: u32,
+        tell: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<FilesAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let grace = grace_period(grace)?;
+        let tell = told_by(tell, grace)?;
+        // A file manager that names nothing means nothing, not everything.
+        let files = named_files(account, paths_are, paths, tell == TellBy::Answer)?;
+        if files.account.is_none() && tell == TellBy::Answer {
+            return Err(DaemonError::InvalidArgument(
+                "say the account: how it ends is asked for by account".to_owned(),
+            ));
+        }
+        let answer = self
+            .backend
+            .free_up_space(caller.clone(), files, grace, tell)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        answer
+    }
+
+    /// Downloads files that are online only, once (DESIGN §20.12). Own.
+    async fn download_now(
+        &self,
+        account: &str,
+        paths_are: &str,
+        paths: Vec<Vec<u8>>,
+        tell: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<FilesAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let files = named_files(account, paths_are, paths, false)?;
+        let tell = told_by(tell, 0)?;
+        self.backend.download_now(caller, files, tell).await
+    }
+
+    /// How a freeing of this connection's ended, or how far it is (DESIGN §20.5). Own: it has names.
+    async fn freed_up(
+        &self,
+        account: &str,
+        change: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<FreedUp, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend
+            .freed_up(caller, account_id(account)?, change_id(change)?)
+            .await
+    }
+
+    /// Stops a download that runs because its file was opened (DESIGN §20.6). Own.
+    async fn stop_fetch(
+        &self,
+        account: &str,
+        fetch: u64,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.stop_fetch(account_id(account)?, fetch).await
+    }
+
+    /// The files that could not be opened (DESIGN §20.7). Own: it has a name.
+    async fn files_not_opened(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<FilesNotOpened, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.files_not_opened(account_id(account)?).await
+    }
+
+    /// The user has read of them (DESIGN §20.7). Own.
+    async fn dismiss_files_not_opened(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend
+            .dismiss_files_not_opened(account_id(account)?)
+            .await
+    }
+
     /// The list of accounts changed: one was added, removed, renamed or changed state. Ids
     /// only (none here); read `ListAccounts` again.
     #[zbus(signal)]
@@ -2810,6 +3353,11 @@ impl DaemonInterface {
     /// What `Conflicts` gives for `account` changed. Ids only; at most twice a second from syncing.
     #[zbus(signal)]
     async fn conflicts_changed(emitter: &SignalEmitter<'_>, account: &str) -> zbus::Result<()>;
+
+    /// What of `account`'s files is on this computer changed, or what is always kept (DESIGN §20.9). Ids only; at
+    /// most once a second.
+    #[zbus(signal)]
+    async fn files_here_changed(emitter: &SignalEmitter<'_>, account: &str) -> zbus::Result<()>;
 
     /// `Settings` changed. Nothing is carried: read it again.
     #[zbus(signal)]
@@ -2867,6 +3415,8 @@ pub enum Event {
     SyncIssuesChanged(String),
     /// `ConflictsChanged(account)`, to every listener: ids only.
     ConflictsChanged(String),
+    /// `FilesHereChanged(account)`, to every listener: ids only. The core sends it at most once a second.
+    FilesHereChanged(String),
     /// `SettingsChanged`, to every listener.
     SettingsChanged,
     /// `PageRequested`, to every listener: which page is told only to our own window.
@@ -2942,6 +3492,9 @@ pub async fn emit(connection: &Connection, event: Event) -> zbus::Result<()> {
         }
         Event::ConflictsChanged(account) => {
             DaemonInterface::conflicts_changed(&emitter, &account).await
+        }
+        Event::FilesHereChanged(account) => {
+            DaemonInterface::files_here_changed(&emitter, &account).await
         }
         Event::SettingsChanged => DaemonInterface::settings_changed(&emitter).await,
         Event::PageRequested => DaemonInterface::page_requested(&emitter).await,
@@ -3058,6 +3611,8 @@ mod tests {
         let daemon = DaemonInterface::for_tests("1.2.3-test");
         assert_eq!(daemon.version(), "1.2.3-test");
         assert_eq!(daemon.redirect_uri(), "http://localhost");
+        assert_eq!(daemon.install_kind(), "source");
+        assert_eq!(daemon.released_at(), 0);
         assert_eq!(
             daemon.providers(),
             [("onedrive".to_owned(), "OneDrive".to_owned())]
@@ -3235,6 +3790,23 @@ mod tests {
         "PrepareDiagnostics",
         "SaveDiagnostics",
         "Quit",
+        "BeforeRemoval",
+        "MakeReadyForRemoval",
+        "CheckNewVersion",
+        "CancelNewVersion",
+        "FinishSetupAs",
+        "FilesHere",
+        "ChangeFiles",
+        "PlaceForFiles",
+        "KeepEverythingIn",
+        "ListAlwaysKept",
+        "SetAlwaysKept",
+        "FreeUpSpace",
+        "DownloadNow",
+        "FreedUp",
+        "StopFetch",
+        "FilesNotOpened",
+        "DismissFilesNotOpened",
     ];
 
     #[test]
@@ -3259,6 +3831,7 @@ mod tests {
                 "AccountsChanged",
                 "ActivityChanged",
                 "ConflictsChanged",
+                "FilesHereChanged",
                 "FolderTreeChanged",
                 "PageRequested",
                 "PendingChangeFinished",
@@ -3273,7 +3846,17 @@ mod tests {
         );
         let mut properties = members(&xml, "property");
         properties.sort_unstable();
-        assert_eq!(properties, ["Providers", "RedirectUri", "Version"], "{xml}");
+        assert_eq!(
+            properties,
+            [
+                "InstallKind",
+                "Providers",
+                "RedirectUri",
+                "ReleasedAt",
+                "Version"
+            ],
+            "{xml}"
+        );
     }
 
     /// The arguments each method is called with in the error test: the right types, so only
@@ -3284,7 +3867,9 @@ mod tests {
         let send = async |body: &(dyn erased::Body + Sync)| body.send(client, method).await;
         match method {
             "ListAccounts" | "CheckSecretStore" | "UnlockKeyring" | "Settings"
-            | "TakeRequestedPage" | "Quit" => send(&()).await,
+            | "TakeRequestedPage" | "Quit" | "BeforeRemoval" | "CheckNewVersion"
+            | "CancelNewVersion" => send(&()).await,
+            "MakeReadyForRemoval" => send(&(5_u64,)).await,
             "SetStartAtLogin" | "SetShowTray" | "SetPauseOnMetered" | "PrepareDiagnostics" => {
                 send(&(true,)).await
             }
@@ -3362,6 +3947,38 @@ mod tests {
             "RenameAccount" => send(&(id, "Personal")).await,
             "SignOut" => send(&(id, "refuse")).await,
             "ReportView" => send(&(id, "account", true)).await,
+            other => call_for_files(client, other).await,
+        }
+    }
+
+    /// The same for the methods of files on demand.
+    #[cfg(unix)]
+    async fn call_for_files(
+        client: &zbus::Connection,
+        method: &str,
+    ) -> zbus::Result<zbus::message::Message> {
+        let id = "0123456789abcdef0123456789abcdef";
+        let send = async |body: &(dyn erased::Body + Sync)| body.send(client, method).await;
+        match method {
+            "FilesHere" | "FilesNotOpened" | "DismissFilesNotOpened" => send(&(id,)).await,
+            "FinishSetupAs" => send(&(id, id, [].as_slice() as &[&str], "when_opened")).await,
+            "ChangeFiles" => send(&(id, "when_opened", false)).await,
+            "PlaceForFiles" | "KeepEverythingIn" => send(&(id, "/home/ada/Files")).await,
+            "ListAlwaysKept" => send(&(id, "", 10_u32)).await,
+            "SetAlwaysKept" => {
+                let paths = [b"/a".to_vec()];
+                send(&(id, "drive", paths.as_slice(), true, 0_u32, "answer")).await
+            }
+            "FreeUpSpace" => {
+                let paths = [b"/a".to_vec()];
+                send(&(id, "drive", paths.as_slice(), 0_u32, "answer")).await
+            }
+            "DownloadNow" => {
+                let paths = [b"/a".to_vec()];
+                send(&(id, "drive", paths.as_slice(), "answer")).await
+            }
+            "FreedUp" => send(&(id, id)).await,
+            "StopFetch" => send(&(id, 1_u64)).await,
             other => panic!("no arguments for {other}"),
         }
     }

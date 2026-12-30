@@ -611,3 +611,33 @@ async fn a_development_build_can_accept_an_owner_unchecked() {
     let reader = DaemonClient::new(&client, owner).await.unwrap();
     assert_eq!(reader.version().await.unwrap(), "dev");
 }
+
+/// Another service of ours is checked by its own name and its own unit, and what passed as one is not taken for the
+/// other, also when one process owns both names.
+#[tokio::test]
+async fn another_service_is_checked_by_its_own_name_and_unit() {
+    const NAME: &str = "io.github.dogusp.AsyaDrive.Mount";
+    let (_bus, systemd, daemon, client) = daemon_on_bus().await;
+    let known = systemd.check().check(&client, None).await.unwrap();
+    let mount = systemd.check().of(NAME, "asya-drive-mount.service");
+    let nobody = mount.check(&client, None).await;
+    assert!(matches!(nobody, Err(OwnerError::NotRunning)), "{nobody:?}");
+
+    daemon.request_name(NAME).await.unwrap();
+    let wrong = mount.check(&client, Some(&known)).await;
+    assert!(
+        matches!(&wrong, Err(OwnerError::WrongUnit { unit }) if unit == "asya-drived.service"),
+        "{wrong:?}"
+    );
+    systemd.fake.set(Answer::Unit(FakeUnit {
+        id: "asya-drive-mount.service".to_owned(),
+        ..systemd.unit()
+    }));
+    let checked = mount.check(&client, Some(&known)).await.unwrap();
+    assert_eq!(checked.unique_name(), known.unique_name());
+    let daemon_again = systemd.check().check(&client, Some(&checked)).await;
+    assert!(
+        matches!(daemon_again, Err(OwnerError::WrongUnit { .. })),
+        "{daemon_again:?}"
+    );
+}

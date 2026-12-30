@@ -61,10 +61,15 @@ asya-drive-cli free-up     --from-file-manager
 asked and nothing printed; it ends as soon as the daemon has taken the request, and the daemon tells in a notification
 what can't be done. When it can't reach the daemon, it tells that itself.
 
-When it can't be started at all, or is so old that it doesn't know the call (exit status 2), nobody can tell the user: they
-see that the menu closes and the mark stays as it was, and nothing was changed. One line without file names then goes to the
-file manager's log (`journalctl --user -b`, "could not be run for a choice in the menu"). Without the program there is no
-menu in the first place, and the packages need it, so this takes a broken installation.
+It waits at most 25 seconds for each of the two, the start of the daemon and its answer. A daemon that got the request and
+doesn't answer may still do it, and the notification says so.
+
+The exit status is 0 when the daemon took the request, and 1 or 3 when it didn't and the user was told. Nobody could tell the
+user when the program can't be started at all, is so old that it doesn't know the call (2), or failed where no notification
+can be shown (6). Then the menu closes and the mark stays as it was. One line without file names goes to the file manager's
+log (`journalctl --user -b`, "could not do or tell a choice in the menu"). Without the program there is no menu in the first
+place, and the packages need it, so the first two take a broken installation. The statuses are in `cli/src/exit.rs` and
+`core/asya_drive_files.h`; a test of the command line compares them.
 
 ## Building
 

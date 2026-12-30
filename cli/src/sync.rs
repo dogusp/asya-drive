@@ -22,10 +22,11 @@ use serde_json::{Value, json};
 
 use crate::{
     arguments::{Issues, Of, Setup},
+    files::{self, Keeping},
     run::{Failure, locate, note, now, patiently, pick, print},
     service::Service,
     show, signin,
-    words::{self, Untold},
+    words::{self, Arrive, Untold},
 };
 
 /// An account in every command's JSON. The address is there because whose drive it is must not be
@@ -106,6 +107,7 @@ pub(crate) fn check_json(check: &FolderCheck) -> Value {
         "file_system": check.file_system,
         "command": check.command,
         "details": check.details,
+        "when_opened": check.when_opened.as_ref().map(files::when_opened_json),
     })
 }
 
@@ -292,6 +294,7 @@ async fn left_out_before(
     daemon: &DaemonClient,
     account: &AccountSummary,
     check: &FolderCheck,
+    arrive: Arrive,
     excluded: &[String],
 ) -> Result<Option<String>, Failure> {
     /// How many are named.
@@ -302,7 +305,7 @@ async fn left_out_before(
     let service = Service::of(&account.provider);
     let Some(absent) = &check.absent_folders else {
         let why = why_untold(daemon, account, check).await?;
-        return Ok(Some(words::cannot_tell(why, service)));
+        return Ok(Some(words::cannot_tell(why, arrive, service)));
     };
     let excluded: HashSet<&str> = excluded.iter().map(String::as_str).collect();
     // What is in a folder that is left out already does not come either.
@@ -319,10 +322,28 @@ async fn left_out_before(
     let more = check.absent_more == Some(true);
     let count = u64::try_from(absent.len()).unwrap_or(u64::MAX);
     Ok(match count {
-        0 if more => Some(words::not_all_compared(service)),
+        0 if more => Some(words::not_all_compared(arrive, service)),
         0 => None,
-        count => Some(words::not_there(count, more, &paths, service)),
+        count => Some(words::not_there((count, more), &paths, arrive, service)),
     })
+}
+
+/// Says where the files are when the system chooses the folder, and what becomes of the one the account had.
+async fn tell_of_the_systems(
+    daemon: &DaemonClient,
+    account: &AccountSummary,
+    asked: &Setup,
+) -> Result<(), Failure> {
+    let place = "macOS keeps this folder. You find it in the sidebar of Finder.";
+    tell(asked.yes, place)?;
+    // The one it had, whose setup is to be confirmed again, is not left behind.
+    if let Some(had) = daemon.account_details(&account.id).await?.path {
+        let had = escape(&had);
+        let goes =
+            format!("The folder this account had goes into it, with everything in it: {had}");
+        tell(asked.yes, &goes)?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Failure> {
@@ -333,47 +354,47 @@ pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Fa
     if account.setup_finished && account.state != AccountState::SetupAgain {
         if asked.folder.is_none()
             && asked.exclude.is_empty()
+            && asked.files.is_none()
             && let Some(folder) = only_downloads(daemon, account).await?
         {
             return both_ways(daemon, account, asked, &folder).await;
         }
         return Err(Failure::NotSetUp(format!(
-            "\"{}\" has a sync folder already; `asya-drive-cli status` shows it",
-            escape(&account.name)
+            "\"{}\" has a sync folder already; `asya-drive-cli status` shows it{}",
+            escape(&account.name),
+            if asked.files.is_some() {
+                ", and `asya-drive-cli files` changes how its files are kept"
+            } else {
+                ""
+            }
         )));
     }
     let excluded = excluded(daemon, account, asked).await?;
-    let service = Service::of(&account.provider);
     let folder = match &asked.folder {
         Some(folder) => folder.clone(),
         None => daemon.proposed_sync_root(&account.id).await?,
     };
     let check = daemon.check_sync_root(&account.id, &folder).await?;
+    let keeping = files::keeping(asked, &check)?;
     let shown = escape(check.path.as_deref().unwrap_or(&folder));
     tell_who(asked.yes, asked.json, account)?;
     if !asked.json {
-        tell(asked.yes, &shown)?;
-        for line in words::found(&check, service) {
-            tell(asked.yes, &format!("  {line}"))?;
+        if keeping.by_system {
+            tell_of_the_systems(daemon, account, asked).await?;
+        } else {
+            tell(asked.yes, &shown)?;
         }
-        if let Some(line) = left_out_before(daemon, account, &check, &excluded).await? {
-            tell(asked.yes, &format!("  {line}"))?;
-        }
-        if !excluded.is_empty() {
-            let count = u64::try_from(excluded.len()).unwrap_or(u64::MAX);
-            let left_out = words::counted(count, "folder");
-            tell(
-                asked.yes,
-                &service.say(&format!(
-                    "  {left_out} of <your drive> won't be kept on this computer."
-                )),
-            )?;
-        }
-        if check.check_token.is_some() {
-            tell(asked.yes, &format!("  {}", service.say(words::BOTH_WAYS)))?;
-        }
+        describe(daemon, account, asked, &check, &keeping, &excluded).await?;
     }
-    let result = settle(daemon, account, asked, &check, &shown, &excluded).await;
+    let result = settle(
+        daemon,
+        account,
+        asked,
+        (&check, &shown),
+        &keeping,
+        &excluded,
+    )
+    .await;
     if asked.json {
         // What was found is of use to a script also when nothing came of it.
         let (result, check) = match &result {
@@ -386,20 +407,81 @@ pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Fa
             "result": result,
             "folder": check_json(check),
             "excluded": excluded,
+            "files": keeping.files,
         })))?;
     }
     match result {
         Ok(()) => {
             if !asked.json {
-                print("Set up. `asya-drive-cli status` shows how syncing goes.\n")?;
+                let files = if keeping.arrive() == Arrive::WhenOpened {
+                    " Your files download when you open them."
+                } else {
+                    ""
+                };
+                print(&format!(
+                    "Set up.{files} `asya-drive-cli status` shows how syncing goes.\n"
+                ))?;
             }
             Ok(())
         }
         Err(NotSettled::Failure(failure)) => Err(failure),
-        Err(NotSettled::Changed(_)) => Err(Failure::NotSetUp(
-            "the folder changed since it was checked, and nothing was set up; try again".to_owned(),
-        )),
+        Err(NotSettled::Changed(check)) => {
+            let not_now = check
+                .when_opened
+                .as_ref()
+                .filter(|_| keeping.arrive() == Arrive::WhenOpened)
+                .and_then(files::why_not);
+            Err(Failure::NotSetUp(match not_now {
+                Some(why) => format!(
+                    "nothing was set up: files can't be downloaded when they are opened here. {why}"
+                ),
+                None => {
+                    "the folder changed since it was checked, and nothing was set up; try again"
+                        .to_owned()
+                }
+            }))
+        }
     }
+}
+
+/// Says what was found in the checked folder, and what setting it up means.
+async fn describe(
+    daemon: &DaemonClient,
+    account: &AccountSummary,
+    asked: &Setup,
+    check: &FolderCheck,
+    keeping: &Keeping,
+    excluded: &[String],
+) -> Result<(), Failure> {
+    let service = Service::of(&account.provider);
+    let arrive = keeping.arrive();
+    let can_be_used = check.check_token.is_some() || keeping.by_system;
+    let mut lines = Vec::new();
+    if !keeping.by_system {
+        lines.extend(words::found(check, arrive, service));
+        lines.extend(left_out_before(daemon, account, check, arrive, excluded).await?);
+    }
+    if can_be_used {
+        lines.extend(keeping.said.clone());
+    }
+    if !excluded.is_empty() {
+        let count = u64::try_from(excluded.len()).unwrap_or(u64::MAX);
+        let left_out = words::counted(count, "folder");
+        let kept = match arrive {
+            Arrive::Whole => "kept",
+            Arrive::WhenOpened => "shown",
+        };
+        lines.push(service.say(&format!(
+            "{left_out} of <your drive> won't be {kept} on this computer."
+        )));
+    }
+    if can_be_used {
+        lines.push(service.say(words::BOTH_WAYS));
+    }
+    for line in lines {
+        tell(asked.yes, &format!("  {line}"))?;
+    }
+    Ok(())
 }
 
 /// Why a folder was not set up.
@@ -420,27 +502,36 @@ async fn settle(
     daemon: &DaemonClient,
     account: &AccountSummary,
     asked: &Setup,
-    check: &FolderCheck,
-    shown: &str,
+    (check, shown): (&FolderCheck, &str),
+    keeping: &Keeping,
     excluded: &[String],
 ) -> Result<(), NotSettled> {
     let service = Service::of(&account.provider);
     let refused = |text: String| NotSettled::Failure(Failure::NotSetUp(text));
-    let Some(token) = &check.check_token else {
+    let token = check.check_token.as_deref();
+    if token.is_none() && !keeping.by_system {
         let why = if asked.json {
-            words::found(check, service).join(" ")
+            words::found(check, keeping.arrive(), service).join(" ")
         } else {
             "choose another folder".to_owned()
         };
         return Err(refused(format!("{shown} can't be used: {why}")));
-    };
+    }
     // How much the folders left out take off is not known before they are compared; then the user
     // has seen the figures, and a disk that runs full only makes syncing wait.
-    if check.space == Some(Space::TooSmall) && excluded.is_empty() {
-        return Err(refused(service.say(
+    if check.space == Some(Space::TooSmall)
+        && excluded.is_empty()
+        && keeping.arrive() == Arrive::Whole
+    {
+        let or = if check.when_opened.as_ref().is_some_and(files::is_possible) {
+            ", or let files download when you open them with --when-opened"
+        } else {
+            ""
+        };
+        return Err(refused(service.say(&format!(
             "<your drive> doesn't fit on this disk; choose a folder on a bigger one, or leave \
-                 folders out with --exclude",
-        )));
+             folders out with --exclude{or}"
+        ))));
     }
     if !asked.yes {
         if asked.json {
@@ -448,13 +539,28 @@ async fn settle(
                 "nothing was changed; add --yes to set the folder up".to_owned(),
             ));
         }
-        agree(account, shown).await?;
+        let folder = if keeping.by_system {
+            "a folder in the sidebar of Finder"
+        } else {
+            shown
+        };
+        agree(account, folder).await?;
     }
     let ids: Vec<&str> = excluded.iter().map(String::as_str).collect();
-    let answer = daemon
-        .finish_setup(&account.id, token, &ids)
-        .await
-        .map_err(Failure::from)?;
+    let answer = match (keeping.files, token) {
+        (Some(files), _) => {
+            daemon
+                .finish_setup_as(&account.id, token, &ids, files)
+                .await
+        }
+        // The service is older than this choice, and keeps everything.
+        (None, token) => {
+            daemon
+                .finish_setup(&account.id, token.unwrap_or_default(), &ids)
+                .await
+        }
+    }
+    .map_err(Failure::from)?;
     match answer.result {
         SetupResult::Ok => Ok(()),
         SetupResult::Changed => Err(NotSettled::Changed(Box::new(
@@ -509,6 +615,8 @@ fn progress_json(progress: &SyncProgress) -> Value {
                 "done": transfer.done,
                 "size": transfer.size,
                 "queued": transfer.queued,
+                "fetch": transfer.fetch,
+                "opened_by": transfer.opened_by,
             })
         })
         .collect();
@@ -535,13 +643,15 @@ async fn one_status(
 ) -> Result<(String, Value), IpcError> {
     let status = daemon.account_status(&account.id).await?;
     let path = daemon.account_details(&account.id).await?.path;
-    let (root, progress) = if path.is_some() {
+    let (root, progress, here, not_opened) = if path.is_some() {
         (
             with_folder(daemon.sync_root_status(&account.id).await)?,
             with_folder(daemon.sync_progress(&account.id).await)?,
+            files::here(daemon, &account.id).await?,
+            files::not_opened(daemon, &account.id).await?,
         )
     } else {
-        (None, None)
+        (None, None, None, None)
     };
     if !as_json {
         let shown = words::Shown {
@@ -551,6 +661,8 @@ async fn one_status(
             path: path.as_deref(),
             root: root.as_ref(),
             progress: progress.as_ref(),
+            here: here.as_ref(),
+            not_opened: not_opened.as_ref(),
         };
         let mut text = words::status_text(&shown, now());
         if status.problem == Some(TreeProblem::ApiNotEnabled)
@@ -587,6 +699,12 @@ async fn one_status(
         "folder": path,
         "disk": root.as_ref().map(root_json),
         "progress": progress.as_ref().map(progress_json),
+        "files_unavailable": status.files_unavailable,
+        "files_command": status.files_command,
+        "files": here.as_ref().map(files::here_json),
+        "files_not_opened": not_opened.as_ref().map(|files| {
+            json!({ "count": files.count, "name": files.name, "reason": files.reason })
+        }),
     });
     Ok((String::new(), json))
 }

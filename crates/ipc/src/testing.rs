@@ -11,20 +11,22 @@ use std::{
 use zbus::names::OwnedUniqueName;
 
 use crate::{
-    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, OwnedFile,
+    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, NamedFiles, OwnedFile,
     types::{
         AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, ActivityEntry, ActivityPage, AdoptResult, Appearance, ChangeStep,
-        ClientCheck, ClientDraft, Conflict, ConflictAnswer, ConflictPage, ConflictResult,
-        DiagnosticsPreview, DriveAdoption, FindResult, FolderCheck, FolderCheckResult,
-        FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, IssueGroup, IssueItem,
-        IssuePage, IssueSection, KeptVersion, LeavingWait, LinkAnswer, PROVIDER_ONEDRIVE,
+        AccountSummary, ActivityEntry, ActivityPage, AdoptResult, AlwaysKept, AlwaysKeptPage,
+        Appearance, ChangeFilesAnswer, ChangeFilesResult, ChangeStep, ClientCheck, ClientDraft,
+        Conflict, ConflictAnswer, ConflictPage, ConflictResult, DiagnosticsPreview, DriveAdoption,
+        FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FilesResult, FindResult, FolderCheck,
+        FolderCheckResult, FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp,
+        FreedUpResult, GooglePage, InstallKind, IssueGroup, IssueItem, IssuePage, IssueSection,
+        KeptVersion, LeavingWait, LinkAnswer, NewVersion, NewVersionResult, PROVIDER_ONEDRIVE,
         PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PendingSelection, RemoteFolderPage,
-        RemoteOther, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
+        RemoteOther, RemoteOtherPage, Removal, RenameResult, RequestedPage, SafetyStop,
         SecretStoreAvailability, SecretStoreState, Selection, SelectionAnswer, SelectionPreview,
         SelectionResult, Settings, SetupAnswer, SetupResult, ShowResult, StartAtLogin, StopAnswer,
         StopChoice, StopFile, StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus,
-        UnusableItem, UnusableItemPage, WhenStoreUnreachable,
+        TellBy, UnusableItem, UnusableItemPage, WhenOpened, WhenOpenedResult, WhenStoreUnreachable,
     },
 };
 
@@ -44,6 +46,8 @@ pub struct FakeAccount {
 /// What the fake answers, and the calls it received.
 #[derive(Debug, Clone)]
 pub struct FakeState {
+    /// What `BeforeRemoval` answers, and `MakeReadyForRemoval` once it was told of enough files.
+    pub removal: Removal,
     /// The accounts, in order.
     pub accounts: Vec<FakeAccount>,
     /// What `CheckSecretStore` answers.
@@ -88,6 +92,15 @@ pub struct FakeState {
     /// What `PrepareDiagnostics` answers; `SaveDiagnostics` writes the texts of its files, one after the
     /// other, and knows no other report.
     pub diagnostics: DiagnosticsPreview,
+    /// What `InstallKind` says.
+    pub install_kind: InstallKind,
+    /// What `ReleasedAt` says; `None` is sent as 0.
+    pub released_at: Option<i64>,
+    /// What `CheckNewVersion` answers, once [`FakeState::hold`] is notified while that is set;
+    /// `CancelNewVersion` then makes it `cancelled` and notifies it.
+    pub new_version: NewVersion,
+    /// Every account's files on demand.
+    pub files: FakeFiles,
 }
 
 /// What the fake answers about syncing.
@@ -277,6 +290,144 @@ impl Default for FakeSyncing {
     }
 }
 
+/// What the fake answers about files on demand.
+#[derive(Debug, Clone)]
+pub struct FakeFiles {
+    /// All of its calls answer `NotSupported`.
+    pub unsupported: bool,
+    /// What `FilesHere` answers; `ChangeFiles` changes how the files are kept.
+    pub here: FilesHere,
+    /// What `ChangeFiles` and `KeepEverythingIn` answer instead of changing it.
+    pub not_changed: Option<ChangeFilesAnswer>,
+    /// What `PlaceForFiles` answers, by the folder it was asked for (empty: none). By itself the place is `Files` in
+    /// that folder, or in the home folder.
+    pub places: HashMap<String, FolderCheck>,
+    /// What is always kept, by path; `ListAlwaysKept` cuts the pages.
+    pub kept: Vec<AlwaysKept>,
+    /// What `SetAlwaysKept`, `FreeUpSpace` and `DownloadNow` answer instead of taking the files.
+    pub answer: Option<FilesAnswer>,
+    /// The paths of the last of these calls, as they came.
+    pub named: Vec<Vec<u8>>,
+    /// The freeing under [`FakeFiles::CHANGE`] still waits.
+    pub waiting: bool,
+    /// How many of the next `FreedUp` say that it is under way.
+    pub under_way: u32,
+    /// What `FreedUp` says after that; absent: nothing was freed under that id.
+    pub freed: Option<FreedUp>,
+    /// What `FreeUpSpace` will have freed and what stays, once it is made.
+    pub will_free: FreedUp,
+    /// What takes the place of `will_free` after the next `FreeUpSpace`: files came or went meanwhile.
+    pub then_free: Option<FreedUp>,
+    /// What `FilesNotOpened` answers; `DismissFilesNotOpened` empties it.
+    pub not_opened: FilesNotOpened,
+}
+
+impl FakeFiles {
+    /// The id of a freeing.
+    pub const CHANGE: &'static str = "000000000000000000000000000000e3";
+
+    /// Takes the files of a call, or answers as it was told to.
+    fn take(&mut self, paths: Vec<Vec<u8>>, tell: TellBy) -> FilesAnswer {
+        self.named = paths;
+        self.answer.clone().unwrap_or_else(|| {
+            FilesAnswer::new(match tell {
+                TellBy::Notification => FilesResult::Taken,
+                _ => FilesResult::Ok,
+            })
+        })
+    }
+
+    /// Frees what was named, or has it wait.
+    fn free(&mut self, paths: Vec<Vec<u8>>, grace: u32, tell: TellBy) -> FilesAnswer {
+        let answer = self.take(paths, tell);
+        if answer.result != FilesResult::Ok {
+            return answer;
+        }
+        self.waiting = grace > 0;
+        self.freed = (!self.waiting).then(|| self.will_free.clone());
+        let bytes = self.will_free.freed_bytes;
+        if let Some(next) = self.then_free.take() {
+            self.will_free = next;
+        }
+        FilesAnswer {
+            result: if self.waiting {
+                FilesResult::Waiting
+            } else {
+                FilesResult::Ok
+            },
+            change: Some(Self::CHANGE.to_owned()),
+            bytes: Some(bytes),
+            ..answer
+        }
+    }
+
+    /// What the maker of the freeing that waits says of it.
+    fn step(&mut self, step: ChangeStep) -> Result<(), DaemonError> {
+        if !self.waiting {
+            return Err(no_change());
+        }
+        self.freed = match step {
+            ChangeStep::Hold | ChangeStep::Release => return Ok(()),
+            ChangeStep::Commit => Some(self.will_free.clone()),
+            ChangeStep::Cancel => Some(FreedUp::new(FreedUpResult::Cancelled)),
+        };
+        self.waiting = false;
+        Ok(())
+    }
+
+    /// How the freeing `change` ended.
+    fn ended(&mut self, change: &str) -> Result<FreedUp, DaemonError> {
+        if change != Self::CHANGE {
+            return Err(no_change());
+        }
+        if self.waiting {
+            return Ok(FreedUp::new(FreedUpResult::Waiting));
+        }
+        let freed = self.freed.clone().ok_or_else(no_change)?;
+        if self.under_way > 0 {
+            self.under_way -= 1;
+            return Ok(FreedUp::new(FreedUpResult::UnderWay));
+        }
+        Ok(freed)
+    }
+}
+
+impl Default for FakeFiles {
+    fn default() -> Self {
+        Self {
+            unsupported: false,
+            here: FilesHere::new(
+                FilesMode::Everything,
+                WhenOpened::new(WhenOpenedResult::Possible),
+            ),
+            not_changed: None,
+            places: HashMap::new(),
+            kept: Vec::new(),
+            answer: None,
+            named: Vec::new(),
+            waiting: false,
+            under_way: 0,
+            freed: None,
+            will_free: FreedUp::new(FreedUpResult::Done),
+            then_free: None,
+            not_opened: FilesNotOpened::default(),
+        }
+    }
+}
+
+fn no_change() -> DaemonError {
+    DaemonError::UnknownChange("no change waits under this id".to_owned())
+}
+
+/// Paths for the list of calls: one after the other, escaped.
+fn shown(paths: &[Vec<u8>]) -> String {
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|path| path.escape_ascii().to_string())
+        .collect();
+    paths.join(" ")
+}
+
 /// The folder tree the fake answers from.
 #[derive(Debug, Clone, Default)]
 pub struct FakeTree {
@@ -319,6 +470,7 @@ impl FakeState {
 impl Default for FakeState {
     fn default() -> Self {
         Self {
+            removal: Removal::default(),
             accounts: Vec::new(),
             store: SecretStoreState {
                 state: SecretStoreAvailability::Available,
@@ -367,6 +519,10 @@ impl Default for FakeState {
                 id: "000000000000000000000000000000e5".to_owned(),
                 files: Vec::new(),
             },
+            install_kind: InstallKind::Source,
+            released_at: None,
+            new_version: NewVersion::new(NewVersionResult::None),
+            files: FakeFiles::default(),
         }
     }
 }
@@ -441,6 +597,26 @@ impl FakeBackend {
         self.record(caller, call);
         self.account(account, |_| ())?;
         pick(&mut self.state().syncing)
+    }
+
+    /// Records `call` and answers `pick` of the files on demand, for an account the fake knows or for none.
+    fn files<T>(
+        &self,
+        caller: Option<&OwnedUniqueName>,
+        account: Option<&str>,
+        call: String,
+        pick: impl FnOnce(&mut FakeFiles) -> Result<T, DaemonError>,
+    ) -> Result<T, DaemonError> {
+        self.record(caller, call);
+        if self.state().files.unsupported {
+            return Err(DaemonError::NotSupported(
+                "this daemon has no files on demand".to_owned(),
+            ));
+        }
+        if let Some(account) = account {
+            self.account(account, |_| ())?;
+        }
+        pick(&mut self.state().files)
     }
 
     /// Records `call`, the user's decision about `items` of `group`, and takes it as the core does: only while
@@ -1079,6 +1255,9 @@ impl Backend for FakeBackend {
         if id == FakeSyncing::CHANGE {
             return ready(state.syncing.step(step));
         }
+        if id == FakeFiles::CHANGE {
+            return ready(state.files.step(step));
+        }
         let tree = &mut state.tree;
         if id != FakeTree::CHANGE || tree.waiting.is_none() {
             let text = "no change waits under this id".to_owned();
@@ -1638,9 +1817,267 @@ impl Backend for FakeBackend {
         ready(written.map_err(|error| DaemonError::Failed(error.to_string())))
     }
 
+    fn before_removal(&self) -> BoxFuture<'_, Result<Removal, DaemonError>> {
+        self.record(None, "BeforeRemoval()".to_owned());
+        ready(Ok(self.state().removal.clone()))
+    }
+
+    fn make_ready_for_removal(&self, told: u64) -> BoxFuture<'_, Result<Removal, DaemonError>> {
+        self.record(None, format!("MakeReadyForRemoval({told})"));
+        let mut state = self.state();
+        let folders = state.removal.folders.iter();
+        let online: u64 = folders.map(|folder| folder.online_only_files).sum();
+        state.removal.done = online <= told;
+        ready(Ok(state.removal.clone()))
+    }
+
     fn quit(&self) -> BoxFuture<'_, Result<(), DaemonError>> {
         self.record(None, "Quit()".to_owned());
         ready(Ok(()))
+    }
+
+    fn install_kind(&self) -> InstallKind {
+        self.state().install_kind
+    }
+
+    fn released_at(&self) -> Option<i64> {
+        self.state().released_at
+    }
+
+    fn check_new_version(&self) -> BoxFuture<'_, Result<NewVersion, DaemonError>> {
+        self.record(None, "CheckNewVersion()".to_owned());
+        let hold = self.state().hold.clone();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.notified().await;
+            }
+            Ok(self.state().new_version.clone())
+        })
+    }
+
+    fn cancel_new_version(&self) {
+        self.record(None, "CancelNewVersion()".to_owned());
+        let mut state = self.state();
+        if let Some(hold) = state.hold.clone() {
+            state.new_version = NewVersion::new(NewVersionResult::Cancelled);
+            hold.notify_one();
+        }
+    }
+
+    fn finish_setup_as(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: Option<String>,
+        excluded: Vec<String>,
+        files: FilesMode,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        let call = format!(
+            "FinishSetupAs({account}, {}, {}, {files:?})",
+            check_token.unwrap_or_default(),
+            excluded.join(" ")
+        );
+        let setup = self.state().syncing.setup.clone();
+        ready(self.files(Some(&caller), Some(&account), call, |known| {
+            if setup.result == SetupResult::Ok {
+                known.here.files = files;
+            }
+            Ok(setup)
+        }))
+    }
+
+    fn files_here(&self, account: String) -> BoxFuture<'_, Result<FilesHere, DaemonError>> {
+        let call = format!("FilesHere({account})");
+        ready(self.files(None, Some(&account), call, |known| Ok(known.here.clone())))
+    }
+
+    fn change_files(
+        &self,
+        account: String,
+        files: FilesMode,
+        free_up: bool,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        let call = format!("ChangeFiles({account}, {files:?}, {free_up})");
+        ready(self.files(None, Some(&account), call, |known| {
+            if let Some(answer) = known.not_changed.clone() {
+                return Ok(answer);
+            }
+            known.here.files = files;
+            Ok(ChangeFilesAnswer::new(ChangeFilesResult::Ok))
+        }))
+    }
+
+    fn place_for_files(
+        &self,
+        account: String,
+        folder: Option<String>,
+    ) -> BoxFuture<'_, Result<FolderCheck, DaemonError>> {
+        let folder = folder.unwrap_or_default();
+        let call = format!("PlaceForFiles({account}, {folder})");
+        ready(self.files(None, Some(&account), call, |known| {
+            let place = known.places.get(&folder).cloned();
+            Ok(place.unwrap_or_else(|| {
+                let above = if folder.is_empty() {
+                    "/home/ada"
+                } else {
+                    &folder
+                };
+                FolderCheck {
+                    path: Some(format!("{above}/Files")),
+                    ..FolderCheck::new(FolderCheckResult::New)
+                }
+            }))
+        }))
+    }
+
+    fn keep_everything_in(
+        &self,
+        account: String,
+        path: String,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        let call = format!("KeepEverythingIn({account}, {path})");
+        ready(self.files(None, Some(&account), call, |known| {
+            if let Some(answer) = known.not_changed.clone() {
+                return Ok(answer);
+            }
+            known.here.files = FilesMode::Everything;
+            Ok(ChangeFilesAnswer::new(ChangeFilesResult::Ok))
+        }))
+    }
+
+    fn list_always_kept(
+        &self,
+        account: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<AlwaysKeptPage, DaemonError>> {
+        let shown_after = after.clone().unwrap_or_default();
+        let call = format!("ListAlwaysKept({account}, {shown_after}, {limit})");
+        ready(self.files(None, Some(&account), call, |known| {
+            let mut kept: Vec<AlwaysKept> = known
+                .kept
+                .iter()
+                .filter(|kept| after.as_ref().is_none_or(|after| kept.path > *after))
+                .cloned()
+                .collect();
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            let more = kept.len() > limit;
+            kept.truncate(limit);
+            Ok(AlwaysKeptPage { kept, more })
+        }))
+    }
+
+    fn set_always_kept(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        kept: bool,
+        grace: u32,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let NamedFiles {
+            account,
+            are,
+            paths,
+        } = files;
+        let call = format!(
+            "SetAlwaysKept({}, {are:?}, {}, {kept}, {grace}, {tell:?})",
+            account.as_deref().unwrap_or_default(),
+            shown(&paths)
+        );
+        let answer = self.files(Some(&caller), account.as_deref(), call, |known| {
+            Ok(known.take(paths, tell))
+        });
+        let hold = self.state().hold.clone();
+        held(hold, answer)
+    }
+
+    fn free_up_space(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        grace: u32,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let NamedFiles {
+            account,
+            are,
+            paths,
+        } = files;
+        let call = format!(
+            "FreeUpSpace({}, {are:?}, {}, {grace}, {tell:?})",
+            account.as_deref().unwrap_or_default(),
+            shown(&paths)
+        );
+        let answer = self.files(Some(&caller), account.as_deref(), call, |known| {
+            Ok(known.free(paths, grace, tell))
+        });
+        let hold = self.state().hold.clone();
+        held(hold, answer)
+    }
+
+    fn download_now(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let NamedFiles {
+            account,
+            are,
+            paths,
+        } = files;
+        let call = format!(
+            "DownloadNow({}, {are:?}, {}, {tell:?})",
+            account.as_deref().unwrap_or_default(),
+            shown(&paths)
+        );
+        ready(
+            self.files(Some(&caller), account.as_deref(), call, |known| {
+                Ok(known.take(paths, tell))
+            }),
+        )
+    }
+
+    fn freed_up(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        change: String,
+    ) -> BoxFuture<'_, Result<FreedUp, DaemonError>> {
+        let call = format!("FreedUp({account}, {change})");
+        ready(self.files(Some(&caller), Some(&account), call, |known| {
+            known.ended(&change)
+        }))
+    }
+
+    fn stop_fetch(&self, account: String, fetch: u64) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("StopFetch({account}, {fetch})");
+        let known = self.files(None, Some(&account), call, |_| Ok(()));
+        if known.is_ok() {
+            let mut state = self.state();
+            let transfers = &mut state.syncing.progress.transfers;
+            transfers.retain(|transfer| transfer.fetch != Some(fetch));
+        }
+        ready(known)
+    }
+
+    fn files_not_opened(
+        &self,
+        account: String,
+    ) -> BoxFuture<'_, Result<FilesNotOpened, DaemonError>> {
+        let call = format!("FilesNotOpened({account})");
+        ready(self.files(None, Some(&account), call, |known| {
+            Ok(known.not_opened.clone())
+        }))
+    }
+
+    fn dismiss_files_not_opened(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("DismissFilesNotOpened({account})");
+        ready(self.files(None, Some(&account), call, |known| {
+            known.not_opened = FilesNotOpened::default();
+            Ok(())
+        }))
     }
 }
 

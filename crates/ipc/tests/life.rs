@@ -9,8 +9,8 @@ use asya_drive_ipc::{
     BUS_NAME, DaemonInterface, DaemonProxy, Event, NOT_ALLOWED, Registration, emit, serve,
     testing::FakeBackend,
     types::{
-        Appearance, DiagnosticsFile, DiagnosticsPreview, LoginAnswer, Page, RequestedPage,
-        StartAtLogin,
+        Appearance, DiagnosticsFile, DiagnosticsPreview, InstallKind, LoginAnswer, NewVersion,
+        NewVersionResult, Page, RequestedPage, StartAtLogin,
     },
 };
 use asya_drive_test_bus::TestBus;
@@ -102,6 +102,7 @@ async fn a_requested_page_is_given_once() {
         page: Some(Page::Files),
         account: Some("0123456789abcdef0123456789abcdef".to_owned()),
         sign_in: None,
+        files_here: Some(true),
     };
     daemon.fake.state().requested = page.clone();
     assert_eq!(proxy.take_requested_page().await.unwrap(), page);
@@ -169,8 +170,73 @@ async fn a_report_is_prepared_and_saved() {
     );
 }
 
+/// What is asked, and what this Asya Drive is, arrive as the core says them.
+#[tokio::test]
+async fn a_new_version_is_asked_for() {
+    let bus = TestBus::builder().start_or_fail();
+    let daemon = daemon(&bus).await;
+    let client = bus.connect().await.unwrap();
+    let proxy = proxy(&client).await;
+    {
+        let mut state = daemon.fake.state();
+        state.install_kind = InstallKind::RpmZypper;
+        state.released_at = Some(1_802_606_400);
+        state.new_version = NewVersion {
+            version: Some("1.2.0".to_owned()),
+            released_at: Some(1_810_000_000),
+            ..NewVersion::new(NewVersionResult::Newer)
+        };
+    }
+    assert_eq!(proxy.install_kind().await.unwrap(), "rpm_zypper");
+    assert_eq!(proxy.released_at().await.unwrap(), 1_802_606_400);
+    // Nothing of this asked for one.
+    assert_eq!(daemon.fake.state().calls, Vec::<String>::new());
+    let expected = daemon.fake.state().new_version.clone();
+    assert_eq!(proxy.check_new_version().await.unwrap(), expected);
+    assert_eq!(daemon.fake.state().calls, ["CheckNewVersion()"]);
+}
+
+/// A version that was not released has no day.
+#[tokio::test]
+async fn a_development_build_says_that_it_is_one() {
+    let bus = TestBus::builder().start_or_fail();
+    let _daemon = daemon(&bus).await;
+    let client = bus.connect().await.unwrap();
+    let proxy = proxy(&client).await;
+    assert_eq!(proxy.install_kind().await.unwrap(), "source");
+    assert_eq!(proxy.released_at().await.unwrap(), 0);
+}
+
+/// `CancelNewVersion` is heard while the question is still open on the same connection.
+#[tokio::test]
+async fn asking_for_a_new_version_is_cancelled_while_it_runs() {
+    let bus = TestBus::builder().start_or_fail();
+    let daemon = daemon(&bus).await;
+    let client = bus.connect().await.unwrap();
+    let proxy = proxy(&client).await;
+    daemon.fake.state().hold = Some(Arc::default());
+    let asked = tokio::spawn({
+        let proxy = proxy.clone();
+        async move { proxy.check_new_version().await }
+    });
+    tokio::time::timeout(TIMEOUT, async {
+        while daemon.fake.state().calls.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!asked.is_finished());
+    proxy.cancel_new_version().await.unwrap();
+    let answer = tokio::time::timeout(TIMEOUT, asked).await.unwrap();
+    assert_eq!(
+        answer.unwrap().unwrap(),
+        NewVersion::new(NewVersionResult::Cancelled)
+    );
+}
+
 /// Another program of the user may change a setting, as it could change the desktop's own; it may not
-/// stop the daemon, nor take the page meant for the window, nor read a report.
+/// stop the daemon, nor take the page meant for the window, nor read a report, nor have GitHub asked.
 #[tokio::test]
 async fn another_program_may_neither_quit_nor_take_the_page() {
     const NAME: &str = "another_program_may_neither_quit_nor_take_the_page";
@@ -200,6 +266,16 @@ async fn another_program_may_neither_quit_nor_take_the_page() {
                         .await,
                 ),
             ),
+            (
+                "CheckNewVersion",
+                outcome(proxy.check_new_version().await.map(drop)),
+            ),
+            (
+                "CancelNewVersion",
+                outcome(proxy.cancel_new_version().await),
+            ),
+            ("InstallKind", outcome(proxy.install_kind().await.map(drop))),
+            ("ReleasedAt", outcome(proxy.released_at().await.map(drop))),
             ("Settings", outcome(proxy.settings().await.map(drop))),
             ("SetShowTray", outcome(proxy.set_show_tray(true).await)),
         ] {
@@ -229,6 +305,10 @@ async fn another_program_may_neither_quit_nor_take_the_page() {
         ("TakeRequestedPage", NOT_ALLOWED),
         ("PrepareDiagnostics", NOT_ALLOWED),
         ("SaveDiagnostics", NOT_ALLOWED),
+        ("CheckNewVersion", NOT_ALLOWED),
+        ("CancelNewVersion", NOT_ALLOWED),
+        ("InstallKind", "ok"),
+        ("ReleasedAt", "ok"),
         ("Settings", "ok"),
         ("SetShowTray", "ok"),
     ] {

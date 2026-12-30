@@ -19,6 +19,14 @@ pub(crate) enum Status {
     NotFound = 4,
     /// Nothing of the drive was read yet: asking again later may work.
     NotReady = 5,
+    /// With `--from-file-manager`: it failed, and no notification could tell the user. The file manager's add-on
+    /// writes that to its log (`AD_NOT_TOLD` in `file-managers/core`).
+    NotTold = 6,
+    /// Of `before-removal`: files are online only, and nobody confirmed that they leave their folders. The packages act
+    /// on it (ARCHITECTURE §9).
+    OnlineOnly = 7,
+    /// Of `before-removal`: every folder is an ordinary one, but the service still runs.
+    StillRuns = 8,
 }
 
 impl From<Status> for ExitCode {
@@ -40,7 +48,23 @@ mod tests {
             Status::NoDaemon,
             Status::NotFound,
             Status::NotReady,
+            Status::NotTold,
+            Status::OnlineOnly,
+            Status::StillRuns,
         ];
-        assert_eq!(all.map(|status| status as u8), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(all.map(|status| status as u8), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    /// The add-ons are built apart, and tell by the status whether anybody was told.
+    #[test]
+    fn the_file_managers_know_the_statuses() {
+        let header = include_str!("../../file-managers/core/asya_drive_files.h");
+        for (name, status) in [
+            ("AD_NOT_UNDERSTOOD", Status::Usage),
+            ("AD_NOT_TOLD", Status::NotTold),
+        ] {
+            let line = format!("\n#define {name} {}\n", status as u8);
+            assert!(header.contains(&line), "{name}");
+        }
     }
 }

@@ -20,15 +20,16 @@ use crate::{
     files, open_route, start_daemon,
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
-        ActivityPage, AdoptResult, Appearance, ChangeOutcome, ChangeStep, ClientCheck, ClientDraft,
-        ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption, FolderCheck,
-        FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, IssueGroup, IssuePage,
-        IssueSection, KeptVersion, LinkAnswer, Page, PastedAddress, PendingSelection,
-        RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
-        SecretStoreState, Selection, SelectionAnswer, SelectionPreview, Settings, SetupAnswer,
-        ShowResult, SignInStep, SignOutData, StartAtLogin, StepData, StopAnswer, StopChoice,
-        StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, UnusableItemPage,
-        WhenStoreUnreachable,
+        ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, ChangeFilesAnswer, ChangeOutcome,
+        ChangeStep, ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DiagnosticsPreview,
+        DriveAdoption, FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FolderCheck,
+        FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp, GooglePage, InstallKind,
+        IssueGroup, IssuePage, IssueSection, KeptVersion, LinkAnswer, NewVersion, Page,
+        PastedAddress, PathsAre, PendingSelection, RemoteFolderPage, RemoteOtherPage, Removal,
+        RenameResult, RequestedPage, SafetyStop, SecretStoreState, Selection, SelectionAnswer,
+        SelectionPreview, Settings, SetupAnswer, ShowResult, SignInStep, SignOutData, StartAtLogin,
+        StepData, StopAnswer, StopChoice, StopFilePage, StopSort, SyncIssues, SyncProgress,
+        SyncRootStatus, TellBy, UnusableItemPage, WhenStoreUnreachable, check_paths,
     },
 };
 
@@ -57,6 +58,14 @@ pub trait Daemon {
     /// The redirect address a user's own client id registers.
     #[zbus(property(emits_changed_signal = "const"))]
     fn redirect_uri(&self) -> zbus::Result<String>;
+
+    /// The package this Asya Drive came in.
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn install_kind(&self) -> zbus::Result<String>;
+
+    /// The day this version was released, in seconds since 1970; 0 for one that was not.
+    #[zbus(property(emits_changed_signal = "const"))]
+    fn released_at(&self) -> zbus::Result<i64>;
 
     /// The accounts, in the order added.
     #[zbus(no_autostart)]
@@ -516,6 +525,115 @@ pub trait Daemon {
     #[zbus(no_autostart)]
     fn quit(&self) -> zbus::Result<()>;
 
+    /// Which folders become ordinary ones before the programs are removed (ARCHITECTURE §9).
+    #[zbus(no_autostart)]
+    fn before_removal(&self) -> zbus::Result<Removal>;
+
+    /// Makes them ordinary folders and stops the daemon (ARCHITECTURE §9).
+    #[zbus(no_autostart)]
+    fn make_ready_for_removal(&self, online_only: u64) -> zbus::Result<Removal>;
+
+    /// Asks GitHub whether there is a newer version (DESIGN §21).
+    #[zbus(no_autostart)]
+    fn check_new_version(&self) -> zbus::Result<NewVersion>;
+
+    /// Ends that.
+    #[zbus(no_autostart)]
+    fn cancel_new_version(&self) -> zbus::Result<()>;
+
+    /// Finishes the setup, and says how the files are to be kept (DESIGN §20.9).
+    #[zbus(no_autostart)]
+    fn finish_setup_as(
+        &self,
+        account: &str,
+        check_token: &str,
+        excluded: &[&str],
+        files: &str,
+    ) -> zbus::Result<SetupAnswer>;
+
+    /// How an account's files are kept, and what of them is here.
+    #[zbus(no_autostart)]
+    fn files_here(&self, account: &str) -> zbus::Result<FilesHere>;
+
+    /// Changes how they are kept.
+    #[zbus(no_autostart)]
+    fn change_files(
+        &self,
+        account: &str,
+        files: &str,
+        free_up: bool,
+    ) -> zbus::Result<ChangeFilesAnswer>;
+
+    /// Where the files can go when everything is to be kept (macOS).
+    #[zbus(no_autostart)]
+    fn place_for_files(&self, account: &str, folder: &str) -> zbus::Result<FolderCheck>;
+
+    /// Keeps everything, in a folder at `path`.
+    #[zbus(no_autostart)]
+    fn keep_everything_in(&self, account: &str, path: &str) -> zbus::Result<ChangeFilesAnswer>;
+
+    /// What is always kept on this computer.
+    #[zbus(no_autostart)]
+    fn list_always_kept(
+        &self,
+        account: &str,
+        after: &str,
+        limit: u32,
+    ) -> zbus::Result<AlwaysKeptPage>;
+
+    /// Always keeps files and folders on this computer, or no longer.
+    #[zbus(no_autostart)]
+    fn set_always_kept(
+        &self,
+        account: &str,
+        paths_are: &str,
+        paths: &[Vec<u8>],
+        kept: bool,
+        grace: u32,
+        tell: &str,
+    ) -> zbus::Result<FilesAnswer>;
+
+    /// Frees the space of files that are safely on the drive.
+    #[zbus(no_autostart)]
+    fn free_up_space(
+        &self,
+        account: &str,
+        paths_are: &str,
+        paths: &[Vec<u8>],
+        grace: u32,
+        tell: &str,
+    ) -> zbus::Result<FilesAnswer>;
+
+    /// Downloads files once.
+    #[zbus(no_autostart)]
+    fn download_now(
+        &self,
+        account: &str,
+        paths_are: &str,
+        paths: &[Vec<u8>],
+        tell: &str,
+    ) -> zbus::Result<FilesAnswer>;
+
+    /// How freeing space ended.
+    #[zbus(no_autostart)]
+    fn freed_up(&self, account: &str, change: &str) -> zbus::Result<FreedUp>;
+
+    /// Stops a download that runs because its file was opened.
+    #[zbus(no_autostart)]
+    fn stop_fetch(&self, account: &str, fetch: u64) -> zbus::Result<()>;
+
+    /// The files that could not be opened.
+    #[zbus(no_autostart)]
+    fn files_not_opened(&self, account: &str) -> zbus::Result<FilesNotOpened>;
+
+    /// The user has read of them.
+    #[zbus(no_autostart)]
+    fn dismiss_files_not_opened(&self, account: &str) -> zbus::Result<()>;
+
+    /// What is on this computer changed, or what is always kept.
+    #[zbus(signal)]
+    fn files_here_changed(&self, account: String) -> zbus::Result<()>;
+
     /// The settings changed.
     #[zbus(signal)]
     fn settings_changed(&self) -> zbus::Result<()>;
@@ -750,6 +868,26 @@ impl DaemonClient {
     /// As [`DaemonClient::version`].
     pub async fn redirect_uri(&self) -> Result<String, Error> {
         self.property("RedirectUri").await
+    }
+
+    /// The package the daemon came in (DESIGN §21.4). It says how Asya Drive is updated.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::version`]; a daemon older than this property answers [`Error::Call`].
+    pub async fn install_kind(&self) -> Result<InstallKind, Error> {
+        let name: String = self.property("InstallKind").await?;
+        Ok(InstallKind::from_name(&name))
+    }
+
+    /// The day the daemon's version was released, in seconds since 1970; `None` for one that was not.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::install_kind`].
+    pub async fn released_at(&self) -> Result<Option<i64>, Error> {
+        let at: i64 = self.property("ReleasedAt").await?;
+        Ok((at > 0).then_some(at))
     }
 
     /// The accounts, in the order added.
@@ -1766,6 +1904,235 @@ impl DaemonClient {
         self.call("Quit", &()).await
     }
 
+    /// Which folders become ordinary ones before the programs are removed, and how many files in them are online only
+    /// (own). Nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`].
+    pub async fn before_removal(&self) -> Result<Removal, Error> {
+        self.call_if_known("BeforeRemoval", &()).await
+    }
+
+    /// Makes them ordinary folders and stops the daemon, unless more than `online_only` files are online only (own). It
+    /// can take minutes with many files.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`].
+    pub async fn make_ready_for_removal(&self, online_only: u64) -> Result<Removal, Error> {
+        self.call_if_known("MakeReadyForRemoval", &(online_only,))
+            .await
+    }
+
+    /// Asks GitHub whether there is a newer version (own): only for a user who asked for it (DESIGN §21). The
+    /// answer takes up to 15 seconds; how it ended is in it, being offline included.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; a daemon older than this method answers [`Error::Call`].
+    pub async fn check_new_version(&self) -> Result<NewVersion, Error> {
+        self.call("CheckNewVersion", &()).await
+    }
+
+    /// Ends [`DaemonClient::check_new_version`], which then answers `cancelled`, for everybody who waits for
+    /// it (own). Nothing happens when nothing is asked.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::check_new_version`].
+    pub async fn cancel_new_version(&self) -> Result<(), Error> {
+        self.call("CancelNewVersion", &()).await
+    }
+
+    // Files on demand (DESIGN §20). With a daemon that does not have them, each of these ends with
+    // `Error::NotSupported`.
+
+    /// As [`DaemonClient::finish_setup`], and says how the files are to be kept (own). On a Mac the token may be
+    /// absent with [`FilesMode::WhenOpened`], as the system chooses the folder.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::finish_setup`]; [`Error::NotSupported`].
+    pub async fn finish_setup_as(
+        &self,
+        account: &str,
+        check_token: Option<&str>,
+        excluded: &[&str],
+        files: FilesMode,
+    ) -> Result<SetupAnswer, Error> {
+        let body = (account, check_token.unwrap_or_default(), excluded, files);
+        self.call_if_known("FinishSetupAs", &body).await
+    }
+
+    /// How the account's files are kept, and what of them is on this computer (DESIGN §20.4, §20.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_status`]; `NoSyncRoot`; [`Error::NotSupported`].
+    pub async fn files_here(&self, account: &str) -> Result<FilesHere, Error> {
+        self.call_if_known("FilesHere", &(account,)).await
+    }
+
+    /// Changes how the account's files are kept (own). With `free_up`, and [`FilesMode::WhenOpened`], what is
+    /// safely on the drive leaves this computer once it is changed. [`FilesMode::WhenOpened`] while it changes to
+    /// [`FilesMode::Everything`] stops that.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `NoSyncRoot`; [`Error::NotSupported`].
+    pub async fn change_files(
+        &self,
+        account: &str,
+        files: FilesMode,
+        free_up: bool,
+    ) -> Result<ChangeFilesAnswer, Error> {
+        self.call_if_known("ChangeFiles", &(account, files, free_up))
+            .await
+    }
+
+    /// Where the account's files can go when everything is to be kept (own), where the system chose their folder:
+    /// [`WhenOpened::folder_by_system`](crate::types::WhenOpened::folder_by_system). In a new folder in `folder`, or
+    /// without one the place that is proposed. Nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`]; `InvalidArgument` where the files have a place of their own.
+    pub async fn place_for_files(
+        &self,
+        account: &str,
+        folder: Option<&str>,
+    ) -> Result<FolderCheck, Error> {
+        self.call_if_known("PlaceForFiles", &(account, folder.unwrap_or_default()))
+            .await
+    }
+
+    /// As [`DaemonClient::change_files`] with [`FilesMode::Everything`], into a folder at `path`, which
+    /// [`DaemonClient::place_for_files`] gave (own). Should something have that name by the time the files move, theirs
+    /// gets a number.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::place_for_files`].
+    pub async fn keep_everything_in(
+        &self,
+        account: &str,
+        path: &str,
+    ) -> Result<ChangeFilesAnswer, Error> {
+        self.call_if_known("KeepEverythingIn", &(account, path))
+            .await
+    }
+
+    /// At most `limit` of what is always kept, after the one with this path (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`].
+    pub async fn list_always_kept(
+        &self,
+        account: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<AlwaysKeptPage, Error> {
+        let body = (account, after.unwrap_or_default(), limit);
+        self.call_if_known("ListAlwaysKept", &body).await
+    }
+
+    /// Always keeps `paths` on this computer, or no longer (own). `grace` is for the latter, as with
+    /// [`DaemonClient::apply_selection`]; nothing is removed by it. Without an `account` the daemon finds that of
+    /// each path, which takes [`PathsAre::Local`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`]; [`Error::Paths`] for paths [`check_paths`](crate::types::check_paths)
+    /// does not take, which are not sent; `InvalidArgument` for no path.
+    pub async fn set_always_kept(
+        &self,
+        account: Option<&str>,
+        (are, paths): (PathsAre, &[Vec<u8>]),
+        (kept, grace): (bool, u32),
+        tell: TellBy,
+    ) -> Result<FilesAnswer, Error> {
+        let body = (account.unwrap_or_default(), are, paths, kept, grace, tell);
+        self.call_for_paths("SetAlwaysKept", (are, paths), &body)
+            .await
+    }
+
+    /// Frees the space of `paths`, or with none of everything that isn't always kept, once `grace` seconds are
+    /// over (own). Only what the drive is known to have goes. [`FilesAnswer::change`] is what
+    /// [`DaemonClient::freed_up`] takes. The account as for [`DaemonClient::set_always_kept`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::set_always_kept`]; no path is refused only with [`TellBy::Notification`].
+    /// `InvalidArgument` also for no account with [`TellBy::Answer`]: [`DaemonClient::freed_up`] needs one.
+    pub async fn free_up_space(
+        &self,
+        account: Option<&str>,
+        (are, paths): (PathsAre, &[Vec<u8>]),
+        grace: u32,
+        tell: TellBy,
+    ) -> Result<FilesAnswer, Error> {
+        let body = (account.unwrap_or_default(), are, paths, grace, tell);
+        self.call_for_paths("FreeUpSpace", (are, paths), &body)
+            .await
+    }
+
+    /// Downloads what of `paths` is online only, once: a new version does not come by itself (own). The account
+    /// as for [`DaemonClient::set_always_kept`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::set_always_kept`].
+    pub async fn download_now(
+        &self,
+        account: Option<&str>,
+        (are, paths): (PathsAre, &[Vec<u8>]),
+        tell: TellBy,
+    ) -> Result<FilesAnswer, Error> {
+        let body = (account.unwrap_or_default(), are, paths, tell);
+        self.call_for_paths("DownloadNow", (are, paths), &body)
+            .await
+    }
+
+    /// How the freeing `change` of this connection ended, or how far it is (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`]; `UnknownChange`.
+    pub async fn freed_up(&self, account: &str, change: &str) -> Result<FreedUp, Error> {
+        self.call_if_known("FreedUp", &(account, change)).await
+    }
+
+    /// Stops the download [`Transfer::fetch`](crate::types::Transfer::fetch) names (own). One that has ended is no
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`].
+    pub async fn stop_fetch(&self, account: &str, fetch: u64) -> Result<(), Error> {
+        self.call_if_known("StopFetch", &(account, fetch)).await
+    }
+
+    /// The files of the account that could not be opened (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`].
+    pub async fn files_not_opened(&self, account: &str) -> Result<FilesNotOpened, Error> {
+        self.call_if_known("FilesNotOpened", &(account,)).await
+    }
+
+    /// The user has read of them (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::change_files`].
+    pub async fn dismiss_files_not_opened(&self, account: &str) -> Result<(), Error> {
+        self.call_if_known("DismissFilesNotOpened", &(account,))
+            .await
+    }
+
     /// Opens the account's folder in the file manager (DESIGN §5.8); `activation_token` may be empty.
     /// .
     ///
@@ -1816,6 +2183,29 @@ impl DaemonClient {
             .map_err(|error| self.failed(error))?;
         // `call_with_flags` returns `None` only for `NO_REPLY_EXPECTED`, which we never set.
         reply.ok_or(Error::Call(zbus::Error::InvalidReply))
+    }
+
+    /// [`DaemonClient::call_if_known`] of a method about `paths`, which are checked before they are sent.
+    async fn call_for_paths<B>(
+        &self,
+        method: &str,
+        (are, paths): (PathsAre, &[Vec<u8>]),
+        body: &B,
+    ) -> Result<FilesAnswer, Error>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        check_paths(are, paths)?;
+        self.call_if_known(method, body).await
+    }
+
+    /// [`DaemonClient::call`] of a method an older daemon does not have.
+    async fn call_if_known<B, R>(&self, method: &str, body: &B) -> Result<R, Error>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type,
+    {
+        self.call(method, body).await.map_err(unsupported)
     }
 
     /// What a call's error means. Without a bus nobody says that the daemon is gone: the connection ends.
@@ -1903,6 +2293,25 @@ fn call_error(error: zbus::Error) -> Error {
     }
 }
 
+/// The answers that say that the daemon does not have a method: its object server's, when it is older, and its
+/// own.
+const NOT_KNOWN: [&str; 2] = [
+    "org.freedesktop.DBus.Error.UnknownMethod",
+    "io.github.dogusp.AsyaDrive.Error.NotSupported",
+];
+
+/// Tells the error of a daemon without the method that was called from one of a call that failed.
+fn unsupported(error: Error) -> Error {
+    match error {
+        Error::Call(error)
+            if error_name(&error).is_some_and(|name| NOT_KNOWN.contains(&name.as_str())) =>
+        {
+            Error::NotSupported(error)
+        }
+        other => other,
+    }
+}
+
 /// Finds the way to the daemon, starts it when `activation` allows it, checks with `check` who
 /// answers there and returns a client pinned to it: what the CLI does before
 /// anything else.
@@ -1971,7 +2380,7 @@ async fn connect_unbounded(
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, call_error};
+    use super::{Error, NOT_KNOWN, call_error, unsupported};
     use crate::error::testing::{keeps_the_message, kind, reply};
 
     /// Error names a call to the checked owner is answered with, and what they map to.
@@ -2003,6 +2412,25 @@ mod tests {
             let mapped = call_error(reply(name));
             assert_eq!(kind(&mapped), expected, "{name}");
             keeps_the_message(name, &mapped);
+        }
+    }
+
+    /// Only the answers that say so make a call one the daemon does not have.
+    #[test]
+    fn an_older_daemon_is_told_from_a_call_that_failed() {
+        for name in NOT_KNOWN {
+            let mapped = unsupported(call_error(reply(name)));
+            assert_eq!(kind(&mapped), "NotSupported", "{name}");
+            keeps_the_message(name, &mapped);
+        }
+        for &(name, expected) in CALL_CASES {
+            if !NOT_KNOWN.contains(&name) {
+                assert_eq!(
+                    kind(&unsupported(call_error(reply(name)))),
+                    expected,
+                    "{name}"
+                );
+            }
         }
     }
 

@@ -96,6 +96,9 @@ pub struct RequestedPage {
     pub account: Option<String>,
     /// The user pressed **Sign in**: the account's page opens with its sign-in dialog.
     pub sign_in: Option<bool>,
+    /// The page [`Page::FilesHere`] is meant. [`page`](Self::page) says [`Page::Account`] then, which is what a window opens
+    /// that does not know this key.
+    pub files_here: Option<bool>,
 }
 
 /// What "Save diagnostics" would save: `PrepareDiagnostics`' answer (DESIGN §9.5).
@@ -163,6 +166,7 @@ mod tests {
             page: Some(Page::SafetyStop),
             account: Some("0123456789abcdef0123456789abcdef".to_owned()),
             sign_in: Some(true),
+            files_here: Some(true),
         };
         assert_eq!(round_trip(&page), page);
         assert_eq!(
@@ -178,6 +182,28 @@ mod tests {
             }],
         };
         assert_eq!(round_trip(&preview), preview);
+    }
+
+    /// A window that was open over an update knows the page the account has had all along.
+    #[test]
+    fn an_older_window_reads_a_newer_page_as_the_accounts() {
+        #[derive(DeserializeDict, Type)]
+        #[zbus(signature = "a{sv}")]
+        struct Older {
+            page: Option<Page>,
+            account: Option<String>,
+        }
+        let page = RequestedPage {
+            page: Some(Page::Account),
+            account: Some("0123456789abcdef0123456789abcdef".to_owned()),
+            sign_in: None,
+            files_here: Some(true),
+        };
+        let encoded = to_bytes(Context::new(LE, 0), &page).unwrap();
+        let older: Older = encoded.deserialize().unwrap().0;
+        assert_eq!((older.page, older.account), (page.page, page.account));
+        let encoded = to_bytes(Context::new(LE, 0), &Page::FilesHere).unwrap();
+        assert_eq!(encoded.deserialize::<&str>().unwrap().0, "files_here");
     }
 
     #[test]

@@ -16,14 +16,18 @@ use zbus::{DeserializeDict, SerializeDict, Type};
 mod conflicts;
 mod google;
 mod life;
+mod on_demand;
 mod selection;
 mod syncing;
+mod version;
 
 pub use conflicts::*;
 pub use google::*;
 pub use life::*;
+pub use on_demand::*;
 pub use selection::*;
 pub use syncing::*;
+pub use version::*;
 
 /// OneDrive.
 pub const PROVIDER_ONEDRIVE: &str = "onedrive";
@@ -86,6 +90,11 @@ pub enum AccountState {
     DatabaseNewer,
     /// The state database cannot be used; `AccountProblem` has the details.
     Database,
+    /// The files cannot be shown in their folder ([`AccountStatus::files_unavailable`]), for an account whose
+    /// files download when they are opened. Nothing was deleted.
+    FilesUnavailable,
+    /// How the files are kept is being changed over (`ChangeFiles`), and their folder is away for a moment.
+    MovingFiles,
     /// Asya Drive's record of the account was lost ([`AccountStatus::notice`]): the user has to finish
     /// the setup again (`FinishSetup`) before anything syncs.
     SetupAgain,
@@ -236,6 +245,10 @@ pub struct AccountStatus {
     pub conflicts: Option<u64>,
     /// Those the user has marked so, and of which both versions are still there. Absent when there is none.
     pub conflicts_reviewed: Option<u64>,
+    /// For [`AccountState::FilesUnavailable`]: why. `AccountProblem` has the details.
+    pub files_unavailable: Option<FilesUnavailable>,
+    /// With [`FilesUnavailable::NoFuse`]: the command that installs what is missing, where one is known.
+    pub files_command: Option<String>,
 }
 
 impl AccountStatus {
@@ -262,6 +275,8 @@ impl AccountStatus {
             leaving_waits_for: None,
             conflicts: None,
             conflicts_reviewed: None,
+            files_unavailable: None,
+            files_command: None,
         }
     }
 }
@@ -424,6 +439,9 @@ pub enum Page {
     Conflicts,
     /// An account's folders to choose.
     ChooseFolders,
+    /// What of an account's files is on this computer (DESIGN §20.5). A daemon from before files on demand refuses it;
+    /// [`RequestedPage`] never names it.
+    FilesHere,
 }
 
 /// What `SignOut` does when the password store cannot delete the sign-in (DESIGN §9.4, §9.7).

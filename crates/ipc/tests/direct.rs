@@ -19,7 +19,7 @@ use asya_drive_ipc::{
     About, Activation, CallerPolicy, DaemonClient, DaemonInterface, Error, Event, OwnerCheck,
     OwnerError, Place, Registration, Route, Signals, Verification, connect_on, serve,
     testing::{FakeBackend, FakeState},
-    types::SignInStep,
+    types::{InstallKind, SignInStep},
     watch_owner,
 };
 use futures_util::StreamExt as _;
@@ -208,6 +208,12 @@ async fn another_program_may_not_make_the_calls_of_our_own() {
     client.list_accounts().await.unwrap();
     let refused = client.quit().await;
     assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
+    let refused = client.check_new_version().await;
+    assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
+    let refused = client.cancel_new_version().await;
+    assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
+    assert_eq!(client.install_kind().await.unwrap(), InstallKind::Source);
+    assert_eq!(client.released_at().await.unwrap(), None);
     assert_eq!(daemon.core.state().calls, ["ListAccounts()"]);
 }
 

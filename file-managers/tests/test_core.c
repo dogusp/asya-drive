@@ -370,10 +370,12 @@ static void running_the_program(void)
 
     MUST(setenv("ASYA_DRIVE_FAKE_STATUS", "3", 1) == 0);
     CHECK(ad_run(TEST_CLI, AD_ACTION_FREE_UP, odd, 1) == 3);
+    MUST(setenv("ASYA_DRIVE_FAKE_STATUS", "6", 1) == 0);
+    CHECK(ad_run_untold(ad_run(TEST_CLI, AD_ACTION_FREE_UP, odd, 1)));
     MUST(unsetenv("ASYA_DRIVE_FAKE_STATUS") == 0);
     CHECK(ad_run(TEST_WORK "/missing", AD_ACTION_FREE_UP, odd, 1) == -1);
-    CHECK(ad_run_untold(-1) && ad_run_untold(2));
-    CHECK(!ad_run_untold(0) && !ad_run_untold(1) && !ad_run_untold(3));
+    CHECK(ad_run_untold(-1) && ad_run_untold(2) && ad_run_untold(6));
+    CHECK(!ad_run_untold(0) && !ad_run_untold(1) && !ad_run_untold(3) && !ad_run_untold(5));
     CHECK(ad_run(TEST_CLI, AD_ACTION_FREE_UP, NULL, 0) == -1);
     CHECK(ad_program_here(TEST_CLI));
     CHECK(!ad_program_here(TEST_WORK "/missing"));

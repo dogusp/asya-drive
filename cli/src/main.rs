@@ -9,10 +9,13 @@
 //! - `terminal`: what the user types meanwhile;
 //! - `service`: the provider's words in the texts;
 //! - `sync`: the same for the commands about syncing;
+//! - `files`: the same for files on demand: what is on this computer, what is always kept, freeing space;
+//! - `file_manager`: the same for the menus of the file managers, which are told nothing;
 //! - `conflicts`: the same for files that changed in two places;
 //! - `decide`: the same for what waits for the user's decision;
 //! - `documents`: the same for the documents of a Google Drive, and its addresses;
 //! - `life`: the same for the settings, "Sync anyway" and stopping Asya Drive;
+//! - `version`: the same for asking whether there is a newer version;
 //! - `words`: what is said about syncing;
 //! - `show`: what is printed, with everything from outside made safe for a terminal;
 //! - `exit`: the exit statuses.
@@ -23,14 +26,18 @@ mod conflicts;
 mod decide;
 mod documents;
 mod exit;
+mod file_manager;
+mod files;
 mod life;
 mod reasons;
+mod removal;
 mod run;
 mod service;
 mod show;
 mod signin;
 mod sync;
 mod terminal;
+mod version;
 mod words;
 
 use std::{
@@ -59,6 +66,11 @@ fn main() -> ExitCode {
         | Command::Folders(_)
         | Command::Setup(_)
         | Command::Choose(_)
+        | Command::Files(_)
+        | Command::AlwaysKeep { .. }
+        | Command::Download(_)
+        | Command::FreeUp { .. }
+        | Command::FromFileManager(_)
         | Command::Status(_)
         | Command::Issues(_)
         | Command::Conflicts(_)
@@ -71,7 +83,9 @@ fn main() -> ExitCode {
         | Command::UseNewDrive(_)
         | Command::SyncAnyway(_)
         | Command::Settings(_)
-        | Command::Quit { .. } => None,
+        | Command::NewVersion { .. }
+        | Command::Quit { .. }
+        | Command::BeforeRemoval(_) => None,
     };
     let result = match text {
         Some(text) => io::stdout()

@@ -447,7 +447,7 @@ static gpointer run_program(gpointer data)
                         work->paths->len);
     if (ad_run_untold(status)) {
         /* No names: the log is read by others. */
-        g_warning("%s could not be run for a choice in the menu (status %d)", ASYA_DRIVE_CLI,
+        g_warning("%s could not do or tell a choice in the menu (status %d)", ASYA_DRIVE_CLI,
                   status);
     }
     work_free(work, NULL);

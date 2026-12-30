@@ -44,6 +44,8 @@
 //! | `Version` | property, constant | `s` | any | the daemon's version, as in its `Cargo.toml` |
 //! | `Providers` | property, constant | `a(ss)` | any | `(id, name)` of the providers an account can be added of, in the order to offer them: `("onedrive", "OneDrive")`, and `("google", "Google Drive")` once it is offered |
 //! | `RedirectUri` | property, constant | `s` | any | the redirect address a user's own client id registers (`http://localhost`) |
+//! | `InstallKind` | property, constant | `s` | any | [`types::InstallKind`]: the package this Asya Drive came in, set when it was built |
+//! | `ReleasedAt` | property, constant | `x` | any | the day this version was released, in seconds since 1970; 0 for one that was not |
 //! | `ListAccounts` | method | `() → aa{sv}` | any | [`types::AccountSummary`] per account, in the order added |
 //! | `AccountStatus` | method | `(s account) → a{sv}` | any | [`types::AccountStatus`] |
 //! | `AccountStorage` | method | `(s account) → a{sv}` | any | [`types::AccountStorage`] |
@@ -127,6 +129,23 @@
 //! | `PrepareDiagnostics` | method | `(b include_names) → a{sv}` | own | [`types::DiagnosticsPreview`]: the texts "Save diagnostics" would save, kept for this connection |
 //! | `SaveDiagnostics` | method | `(s id, h file) → ()` | own | write the archive of that report into a regular file, in place of what it holds; `UnknownCheck` when it is not kept any more |
 //! | `Quit` | method | `() → ()` | own | stop the daemon after `Quitting`, until it is started again |
+//! | `BeforeRemoval` | method | `() → a{sv}` | own | [`types::Removal`]: which folders become ordinary ones before the programs are removed, and how many files in them are online only; nothing changes |
+//! | `MakeReadyForRemoval` | method | `(t online_only) → a{sv}` | own | [`types::Removal`]: do that and end the daemon, unless more than `online_only` files are online only; accounts and sign-ins stay |
+//! | `CheckNewVersion` | method | `() → a{sv}` | own | [`types::NewVersion`]: ask GitHub whether there is a newer version, which nothing else ever does; at most 15 seconds, and another call meanwhile gets the same answer |
+//! | `CancelNewVersion` | method | `() → ()` | own | end that: it then answers `cancelled` |
+//! | `FinishSetupAs` | method | `(s account, s check_token, as excluded, s files) → a{sv}` | own | [`types::SetupAnswer`]: as `FinishSetup`, with a [`types::FilesMode`]; the token may be empty with `when_opened` where the system chooses the folder (macOS) |
+//! | `FilesHere` | method | `(s account) → a{sv}` | any | [`types::FilesHere`]: how the files are kept, and how much of them is on this computer, no names |
+//! | `ChangeFiles` | method | `(s account, s files, b free_up) → a{sv}` | own | [`types::ChangeFilesAnswer`]: keep them in the other way; `when_opened` while it changes to `everything` stops that |
+//! | `PlaceForFiles` | method | `(s account, s folder) → a{sv}` | own | [`types::FolderCheck`]: where the files can go when everything is to be kept, where the system chose their folder (macOS): in a new folder in `folder`, or when that is empty the place that is proposed; nothing changes |
+//! | `KeepEverythingIn` | method | `(s account, s path) → a{sv}` | own | [`types::ChangeFilesAnswer`]: as `ChangeFiles` with `everything`, into a folder at the path `PlaceForFiles` gave |
+//! | `ListAlwaysKept` | method | `(s account, s after, u limit) → a{sv}` | own | [`types::AlwaysKeptPage`]: what is always kept, after that path (empty: from the first) |
+//! | `SetAlwaysKept` | method | `(s account, s paths_are, aay paths, b kept, u grace, s tell) → a{sv}` | own | [`types::FilesAnswer`]: always keep these, or after `grace` seconds no longer. The three about paths have the same rules: [`types::PathsAre`], at least one path, [`types::check_paths`]; the account may be empty with `local`, and is then that of each path; [`types::TellBy`] says where the result goes, and with `notification` nothing waits |
+//! | `FreeUpSpace` | method | `(s account, s paths_are, aay paths, u grace, s tell) → a{sv}` | own | [`types::FilesAnswer`]: free the space of these, after `grace` seconds; with an account, `answer` and no path, of everything that isn't always kept. With `answer` the account has to be said |
+//! | `DownloadNow` | method | `(s account, s paths_are, aay paths, s tell) → a{sv}` | own | [`types::FilesAnswer`]: download these once |
+//! | `FreedUp` | method | `(s account, s change) → a{sv}` | own | [`types::FreedUp`]: how a freeing of this connection's ended, or how far it is |
+//! | `StopFetch` | method | `(s account, t fetch) → ()` | own | stop a download that runs because its file was opened ([`types::Transfer::fetch`]); one that has ended is no error |
+//! | `FilesNotOpened` | method | `(s account) → a{sv}` | own | [`types::FilesNotOpened`]: the files that could not be opened |
+//! | `DismissFilesNotOpened` | method | `(s account) → ()` | own | the user has read of them |
 //! | `OpenSyncRoot` | method | `(s account, s activation_token) → s` | any | [`types::ShowResult`]: open the sync folder in the file manager |
 //! | `ShowInFolder` | method | `(s account, s path, s activation_token) → s` | any | [`types::ShowResult`]: show something in the sync folder there; it is never opened |
 //! | `AccountsChanged` | signal, to all | `()` | | the list changed: read `ListAccounts` again |
@@ -136,6 +155,7 @@
 //! | `ActivityChanged` | signal, to all | `(s account)` | | something was done |
 //! | `SyncIssuesChanged` | signal, to all | `(s account)` | | the files that do not sync changed |
 //! | `ConflictsChanged` | signal, to all | `(s account)` | | something of what `Conflicts` gives changed, a generation included; at most twice a second from syncing |
+//! | `FilesHereChanged` | signal, to all | `(s account)` | | something of what `FilesHere`, `ListAlwaysKept` and `FilesNotOpened` give changed, or where a file is; at most once a second. The add-ons of the file managers listen to it |
 //! | `SettingsChanged` | signal, to all | `()` | | read `Settings` again |
 //! | `PageRequested` | signal, to all | `()` | | an open window takes the page with `TakeRequestedPage`; it also asks once when it starts |
 //! | `Quitting` | signal, to all | `()` | | the user quit Asya Drive: the window closes too |
@@ -151,7 +171,9 @@
 //! The daemon's errors ([`DaemonError`]): `NotAllowed`, `UnknownAccount`, `UnknownSignIn`,
 //! `UnknownClient`, `UnknownSignOut`, `InvalidArgument`, `Busy`, `TooManyAccounts`, `TooManySignIns`,
 //! `UnknownFolder`, `TreeNotReady`, `NoSyncRoot`, `HasSyncRoot`, `UnknownCheck`, `UnknownStop`,
-//! `UnknownChange`, `NotReplaced`, `Failed`, all under [`ERROR_PREFIX`].
+//! `UnknownChange`, `NotReplaced`, `NotSyncing`, `OnlyDownloads`, `NotSupported`, `Failed`, all under
+//! [`ERROR_PREFIX`]. A daemon older than files on demand answers their calls with `UnknownMethod`; the client
+//! makes both that and `NotSupported` [`Error::NotSupported`].
 //!
 //! The interface carries names, states and progress, never tokens, pre-authenticated URLs or
 //! file contents. Every argument a method receives is untrusted input: ids are checked for their
@@ -218,7 +240,7 @@ pub use direct::{
 };
 pub use error::{DaemonError, Error};
 pub use files::{BorrowedFile, OwnedFile, lend};
-pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, emit};
+pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, NamedFiles, emit};
 #[cfg(target_os = "linux")]
 pub use sys::owner::{FileDistrust, SYSTEM_UNIT_FOLDERS, SystemBus, UNIT, UnitFiles};
 pub use sys::{
