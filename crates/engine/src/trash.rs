@@ -278,7 +278,7 @@ impl<D: Drive> Worker<D> {
             names.extend(folder.name);
             at = folder.parent;
         }
-        Ok(names.iter().rev().collect())
+        Ok(crate::convert::below(names))
     }
 
     /// Tells the user of what went to the trash with a folder and cannot come back, and takes it as
