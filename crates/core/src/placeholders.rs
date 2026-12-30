@@ -794,6 +794,14 @@ mod tests {
         assert_eq!(ntfs.file_system.as_deref(), Some("exFAT"));
         let old = answer(&Refused::TooOld);
         assert_eq!(old.result, WhenOpenedResult::WindowsTooOld);
+        // The interface has no words of its own for it, and shows these.
+        let not_running = answer(&Refused::NotRunning);
+        assert_eq!(not_running.result, WhenOpenedResult::Unknown);
+        assert!(not_running.details.unwrap().contains("isn't running"));
+        assert_eq!(
+            not_shown(&Refused::NotRunning).why,
+            FilesUnavailable::System
+        );
         let other = Refused::OfAnother("OneDrive".to_owned());
         assert_eq!(answer(&other).result, WhenOpenedResult::Unknown);
         assert!(answer(&other).details.unwrap().contains("OneDrive"));

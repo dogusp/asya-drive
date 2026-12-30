@@ -21,8 +21,8 @@ use windows_sys::{
     Win32::{
         Foundation::{
             ERROR_ACCESS_DENIED, ERROR_CLOUD_FILE_ACCESS_DENIED,
-            ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT, ERROR_MORE_DATA, ERROR_NOT_A_CLOUD_FILE,
-            ERROR_NOT_A_CLOUD_SYNC_ROOT, ERROR_NOT_A_REPARSE_POINT,
+            ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT, ERROR_INVALID_FUNCTION, ERROR_MORE_DATA,
+            ERROR_NOT_A_CLOUD_FILE, ERROR_NOT_A_CLOUD_SYNC_ROOT, ERROR_NOT_A_REPARSE_POINT,
         },
         Storage::{
             CloudFilters::{
@@ -81,6 +81,10 @@ pub enum Refused {
     /// Another program keeps this folder, or one above or below it, in sync: `OneDrive`, say.
     #[error("the folder belongs to {0}")]
     OfAnother(String),
+    /// Windows' own part for such files isn't there for this disk: it was turned off, as an administrator or another
+    /// program can, or this Windows came without it, as some servers do.
+    #[error("Windows' own part for files that aren't downloaded isn't running for this disk")]
+    NotRunning,
     /// The user may not write to the folder.
     #[error("the folder can't be written to")]
     NotAllowed,
@@ -192,8 +196,17 @@ fn text(letters: &[u16]) -> String {
     String::from_utf16_lossy(&letters[..end.unwrap_or(letters.len())])
 }
 
-/// Who `folder` is registered for, itself or with a folder above.
+/// Who `folder` is registered for, itself or with a folder above. Where Windows' part for such files isn't there, an
+/// ordinary folder is registered for nobody.
 fn registered(folder: &File) -> io::Result<Option<Registered>> {
+    match asked_of(folder) {
+        Err(error) if is_ordinary_without(&error, folder)? => Ok(None),
+        answer => answer,
+    }
+}
+
+/// [`registered`], with an error where Windows' part for such files isn't there.
+fn asked_of(folder: &File) -> io::Result<Option<Registered>> {
     const HEAD: usize = offset_of!(CF_SYNC_ROOT_STANDARD_INFO, SyncRootIdentity);
     /// Ours are short. Of a longer one the beginning is enough to see that it is none of ours.
     const ROOM: usize = 1024;
@@ -221,7 +234,6 @@ fn registered(folder: &File) -> io::Result<Option<Registered>> {
             | ERROR_NOT_A_CLOUD_FILE
             | ERROR_NOT_A_REPARSE_POINT => return Ok(None),
             ERROR_MORE_DATA => {}
-            _ if is_ordinary_without(&error, folder)? => return Ok(None),
             _ => return Err(error),
         }
     }
@@ -311,6 +323,11 @@ pub fn possible(folder: &Path, id: Option<&str>) -> Result<(), Refused> {
     let kind = file_system(&there)?;
     if kind != "NTFS" {
         return Err(Refused::NotNtfs(kind));
+    }
+    if let Err(error) = asked_of(&there)
+        && code(&error) == ERROR_INVALID_FUNCTION
+    {
+        return Err(Refused::NotRunning);
     }
     is_ours(&there, id).map(drop)
 }

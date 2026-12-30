@@ -862,6 +862,33 @@ fn a_folder_in_another_one_that_is_kept_in_sync_is_refused() {
 }
 
 /// Lets the file stand for one version after the other, until somebody kills this program.
+/// What is said before a folder is chosen holds when it is made: true also on a disk without Windows' part for such
+/// files, where most tests here have nothing to try.
+#[test]
+fn a_folder_that_is_possible_can_be_shown_and_no_other() {
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+    let place = tempfile::tempdir_in(profile).unwrap();
+    let spool = tempfile::tempdir().unwrap();
+    let said = possible(place.path(), None);
+    let root = Root {
+        folder: place.path(),
+        id: ROOT,
+        name: "Asya Drive test",
+        version: "1",
+        icon: None,
+    };
+    let drive: Arc<Drive> = Arc::default();
+    let shown = Connection::start(&root, spool.path().to_owned(), drive, || Ok(()));
+    match said {
+        Ok(()) => {
+            drop(shown.unwrap().connection);
+            unregister(place.path(), ROOT, MayLose::Nothing).unwrap();
+        }
+        Err(Refused::NotRunning) => assert!(matches!(shown, Err(Refused::NotRunning))),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
 fn renew_for_ever(path: &Path) {
     let spool = tempfile::tempdir().unwrap();
     let folder = path.parent().unwrap();
