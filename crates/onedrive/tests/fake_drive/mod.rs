@@ -173,6 +173,9 @@ fn error(status: u16, code: &str) -> Answer {
     )
 }
 
+/// When an upload session ends. Far away: the client takes one whose time is over for gone, as it should.
+const EXPIRES: &str = "2999-12-29T09:21:55.523Z";
+
 impl State {
     /// The answer at the address the drive redirected a download to, and the content where there is one;
     /// `None` for any other request.
@@ -468,7 +471,7 @@ impl State {
         let base = self.session_host.as_deref().unwrap_or(base);
         let answer = json!({
             "uploadUrl": format!("{base}/up/{key}{}", self.session_query),
-            "expirationDateTime": "2026-12-29T09:21:55.523Z",
+            "expirationDateTime": EXPIRES,
         });
         (200, answer)
     }
@@ -540,7 +543,7 @@ impl State {
                 Some(total) if total == upload.received.len() => json!([]),
                 _ => json!([format!("{}-", upload.received.len())]),
             };
-            json!({ "expirationDateTime": "2026-12-30T09:21:55.523Z", "nextExpectedRanges": ranges })
+            json!({ "expirationDateTime": EXPIRES, "nextExpectedRanges": ranges })
         };
         match request.method.as_str() {
             "GET" => (200, wanting(upload)),
@@ -808,11 +811,8 @@ async fn serve(
         respond(&mut stream, answer.0, &answer.1.to_string()).await;
         return;
     }
-    while request.method == "PATCH" || request.method == "PUT" && request.path.starts_with("/up/") {
-        if !state.lock().unwrap().holds_parts {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    if !held(&state, &request, &mut stream).await {
+        return;
     }
     let content;
     let (answer, crash, is_cut) = {
@@ -892,6 +892,26 @@ async fn serve(
         }
         respond(&mut stream, status, &body).await;
     }
+}
+
+/// Waits as long as [`State::holds_parts`] says, and tells whether the client is still there: one that is gone meanwhile sent
+/// nothing, and [`Fault::Late`] is for what arrives all the same.
+async fn held(state: &Mutex<State>, request: &Request, stream: &mut TcpStream) -> bool {
+    let is_part = request.method == "PUT" && request.path.starts_with("/up/");
+    if !is_part && request.method != "PATCH" {
+        return true;
+    }
+    let mut more = [0; 1];
+    while state.lock().unwrap().holds_parts {
+        let gone = stream.read(&mut more);
+        if tokio::time::timeout(std::time::Duration::from_millis(5), gone)
+            .await
+            .is_ok()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Lets a request for tokens wait while the test holds those of its scope.
