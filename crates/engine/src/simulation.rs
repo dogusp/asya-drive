@@ -3111,7 +3111,21 @@ impl World {
         let pairs = self.database.store().conflicts(self.root, None, usize::MAX);
         let pairs = pairs.unwrap();
         let cloud = self.fake.cloud();
+        // What only stands for a version that the user saved over meanwhile, in the item's own file, brings nothing back: the
+        // drive has that version in the file's history.
+        let is_saved_over = |number: &usize| {
+            let mut holding = paths
+                .iter()
+                .filter(|path| user.number_here(path) == Some(*number));
+            here.iter()
+                .any(|one| one != number && user.came_from(*one, &[*number]))
+                && holding.all(|path| user.marked(path).is_some())
+        };
+        let saved_over: Vec<usize> = user.let_go.iter().copied().filter(is_saved_over).collect();
         let is_given_up = |number: &usize| {
+            if saved_over.contains(number) {
+                return true;
+            }
             let here = here.iter().filter(|one| *one == number).count();
             let there = cloud.nodes.values();
             let there = there.filter(|node| node.content == Some(*number)).count();
@@ -4148,6 +4162,8 @@ impl World {
 fn cut_short(line: &str) -> bool {
     let starts = [
         "cycle: crash at ",
+        // The disk of the database was full: what the cycle did last may not be recorded.
+        "cycle: Err(Database(",
         "Crash at ",
         "Fails at ",
         "Refuses(",
@@ -4753,6 +4769,22 @@ fn play_in(mut world: World, seed: u64) -> Result<(), String> {
 #[test]
 fn a_file_that_was_renamed_before_the_drives_version_came_stays_beside_its_successor() {
     play(2_143_838_864_455_847_576).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The database's disk is full when a new file of this computer is on the drive already, and it is deleted there before the
+/// next cycle: nobody knows here that it was the same one, so it stays.
+#[test]
+fn a_file_whose_upload_was_never_recorded_stays_when_it_is_deleted_there() {
+    let seed = 15_236_754_590_859_907_171;
+    play_in(World::new(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// An online-only file is trashed unread, comes again from the drive and is written to, and then the first one is taken out of
+/// the trash: what the user wrote replaces the version it stands for.
+#[test]
+fn a_version_that_was_saved_over_is_not_wanted_again_by_what_stood_for_it() {
+    let seed = 15_238_491_891_470_584_921;
+    play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
 /// The same, where the drive's next version is a new file in the place of the deleted one.
