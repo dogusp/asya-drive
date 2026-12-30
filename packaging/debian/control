@@ -58,6 +58,7 @@ Depends:
  ${misc:Depends},
  ${shlibs:Depends},
 Recommends:
+ fuse3,
  gnome-keyring | kwallet6 | keepassxc,
  xdg-desktop-portal,
  xdg-utils,

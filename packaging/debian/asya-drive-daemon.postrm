@@ -6,4 +6,16 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     deb-systemd-invoke --user daemon-reload || true
 fi
 
+# It only tells: packaging/README.md says why the folders are not changed from here.
+if [ "$1" = remove ]; then
+    cat <<'EOF' || true
+Asya Drive was removed. Files, accounts and settings of its users stay.
+If a folder downloaded its files only when they were opened, it looks empty now.
+What was on this computer is in a hidden folder beside it, whose name ends in
+"(Asya Drive)"; the rest is in the cloud drive. To make it an ordinary folder,
+install Asya Drive again, run "asya-drive-cli before-removal" as the user whose
+folder it is, and remove it then.
+EOF
+fi
+
 #DEBHELPER#

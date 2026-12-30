@@ -97,8 +97,11 @@ later (the file LICENSE). Its programs, asya-drive, asya-drived and asya-drive-c
 the work of others: the fonts, icons, Wayland protocol and Rust crates listed
 below, each under the licence whose full text follows in this file.
 
-Qt is not part of this file. Asya Drive links it dynamically from the system or
-the Flatpak runtime, which ship it with its own licence (LGPL-3.0).
+It is the same for every system; some of the crates are only in the programs of one.
+
+Qt is not part of this file. Asya Drive links it dynamically: on Linux from the system or
+the Flatpak runtime, which ship it with its own licence (LGPL-3.0); the packages for Windows
+and macOS bring it, with its licences beside this file.
 
 This file is generated from Cargo.lock by packaging/licenses/generate.py;
 do not edit it by hand (docs/DEVELOPMENT.md, "Third-party licences").

@@ -1,0 +1,7 @@
+# The source of the Qt that the packages for Windows and macOS carry, as the LGPL asks: qt.txt's version and modules.
+# The build takes the licence texts out of these archives, and a release offers them beside the packages.
+#
+# <SHA-256> <address under https://download.qt.io/official_releases/>
+# The checksums are those Qt publishes beside each archive (<address>.sha256).
+cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53 qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz
+91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc qt/6.12/6.12.1/submodules/qtdeclarative-everywhere-src-6.12.1.tar.xz

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The program that mounts the folders of files on demand for the daemon (docs/ARCHITECTURE.md §7), a systemd user
+# unit. Native packages install this file as /usr/lib/systemd/user/asya-drive-mount.service. The bus starts it when the
+# daemon asks for a mount, and it ends by itself a minute after the last one is gone, or once it has
+# unmounted for a daemon that is gone; it is never enabled.
+
+[Unit]
+Description=Asya Drive mounting of files on demand
+Documentation=https://github.com/dogusp/asya-drive
+# What stops both stops the daemon first (systemd.unit(5)): at a logout and when the packages are removed, this program is
+# still there to take the daemon's folders away.
+Before=asya-drived.service
+
+[Service]
+Type=dbus
+BusName=io.github.dogusp.AsyaDrive.Mount
+ExecStart=/usr/libexec/asya-drive-mount
+Slice=background.slice
+LimitCORE=0
+# It is one small process that starts fusermount3 now and then. Neither limit switches NoNewPrivileges= on.
+TasksMax=32
+MemoryMax=64M
+
+# Why there is no hardening as in asya-drived.service: mounting needs the setuid program fusermount3, and that is the
+# one thing the daemon's unit rules out with NoNewPrivileges=yes. In a user unit every seccomp option
+# (SystemCallFilter=, RestrictAddressFamilies=, RestrictNamespaces=, MemoryDenyWriteExecute=, LockPersonality=,
+# RestrictSUIDSGID=, ...) switches NoNewPrivileges= on as well (systemd.exec(5)), and every option with a namespace puts
+# the program in a user namespace, where setuid gives nothing. That is why this is a program of its own, so small that
+# it can be read in one go: it serves only the user's genuine daemon, mounts only on an empty folder prepared for it,
+# starts nothing but fusermount3, reads no file of the user, and opens no network connection.
+#
+# No Restart=: the bus starts it again when it is needed. What is mounted stays mounted without it.

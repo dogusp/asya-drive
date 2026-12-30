@@ -37,6 +37,8 @@ modules:
       append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
       env:
         RUSTFLAGS: -Cdebuginfo=2 -Cstrip=none
+        # What the program says of how it is updated.
+        ASYA_DRIVE_INSTALL_KIND: flatpak
     build-commands:
       - CARGO_BUILD_JOBS="$FLATPAK_BUILDER_N_JOBS" sh packaging/build-programs.sh
       - sh packaging/install.sh "" "$FLATPAK_DEST" flatpak

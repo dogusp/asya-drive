@@ -1,5 +1,7 @@
 usr/bin/asya-drived
+usr/lib/systemd/user/asya-drive-mount.service
 usr/lib/systemd/user/asya-drived.service
+usr/libexec/asya-drive-mount
 usr/share/dbus-1/services
 usr/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-tray-*-symbolic.svg
 usr/share/man/man1/asya-drived.1

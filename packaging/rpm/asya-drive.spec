@@ -98,6 +98,8 @@ Recommends:     (gnome-keyring or kwalletd6 or keepassxc)
 %else
 Recommends:     (gnome-keyring or kf6-kwallet or keepassxc)
 %endif
+# Files on demand: fusermount3.
+Recommends:     fuse3
 Recommends:     xdg-desktop-portal
 Recommends:     xdg-utils
 %{?systemd_requires}
@@ -123,9 +125,14 @@ can only be added in the window so far.
 %autosetup -n %{name}-@VERSION@ -a 1
 
 %build
-export CFLAGS="%{build_cflags}" CXXFLAGS="%{build_cxxflags}" LDFLAGS="%{build_ldflags}"
+export CFLAGS="%{?build_cflags}" CXXFLAGS="%{?build_cxxflags}" LDFLAGS="%{?build_ldflags}"
 export RUSTFLAGS="%{build_rustflags}"
 export CARGO_BUILD_JOBS="%{_smp_build_ncpus}"
+%if 0%{?suse_version}
+export ASYA_DRIVE_INSTALL_KIND=rpm_zypper
+%else
+export ASYA_DRIVE_INSTALL_KIND=rpm_dnf
+%endif
 sh packaging/build-programs.sh
 %if 0%{?fedora}
 %cargo_vendor_manifest
@@ -143,13 +150,25 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/%{app_id}.metain
 %{buildroot}%{_bindir}/asya-drive-cli --version | grep -q -F -w -- '@VERSION@'
 
 %post daemon
-%systemd_user_post asya-drived.service
+%systemd_user_post asya-drived.service asya-drive-mount.service
 
 %preun daemon
-%systemd_user_preun asya-drived.service
+%systemd_user_preun asya-drived.service asya-drive-mount.service
 
 %postun daemon
+# The mounting program is left alone: it unmounts for the old daemon and ends, and the new daemon starts the new one.
 %systemd_user_postun_with_restart asya-drived.service
+# A removal, not an upgrade. It only tells: packaging/README.md says why the folders are not changed from here.
+if [ $1 -eq 0 ]; then
+    cat <<'EOF' || :
+Asya Drive was removed. Files, accounts and settings of its users stay.
+If a folder downloaded its files only when they were opened, it looks empty now.
+What was on this computer is in a hidden folder beside it, whose name ends in
+"(Asya Drive)"; the rest is in the cloud drive. To make it an ordinary folder,
+install Asya Drive again, run "asya-drive-cli before-removal" as the user whose
+folder it is, and remove it then.
+EOF
+fi
 
 %files
 %license LICENSE THIRD-PARTY-LICENSES
@@ -171,8 +190,11 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/%{app_id}.metain
 %doc CHANGELOG.md README.md
 %{_bindir}/asya-drived
 %{_datadir}/dbus-1/services/%{app_id}.Daemon.service
+%{_datadir}/dbus-1/services/%{app_id}.Mount.service
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-tray-*-symbolic.svg
 %{_mandir}/man1/asya-drived.1*
+%{_prefix}/libexec/asya-drive-mount
+%{_userunitdir}/asya-drive-mount.service
 %{_userunitdir}/asya-drived.service
 
 %files cli

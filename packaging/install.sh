@@ -39,6 +39,12 @@ case "$mode" in
         install -D -m 0644 packaging/systemd/asya-drived.service \
             "$root/lib/systemd/user/asya-drived.service"
         install -D -m 0644 "packaging/dbus/$id.Daemon.service" "$activation"
+        # What mounts the folders of files on demand. The units name it by this path.
+        install -D -m 0755 "$target/asya-drive-mount" "$root/libexec/asya-drive-mount"
+        install -D -m 0644 packaging/systemd/asya-drive-mount.service \
+            "$root/lib/systemd/user/asya-drive-mount.service"
+        install -D -m 0644 "packaging/dbus/$id.Mount.service" \
+            "$root/share/dbus-1/services/$id.Mount.service"
         install -D -m 0644 packaging/man/asya-drive.1 "$root/share/man/man1/asya-drive.1"
         install -D -m 0644 packaging/man/asya-drived.1 "$root/share/man/man1/asya-drived.1"
         install -D -m 0644 packaging/man/asya-drive-cli.1 "$root/share/man/man1/asya-drive-cli.1"

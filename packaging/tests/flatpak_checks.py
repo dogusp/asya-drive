@@ -134,6 +134,11 @@ def main(version: str) -> int:
                  f"string:{bus}1", "string:Version")
     check("the session bus starts the daemon in its sandbox, which answers its version",
           f'"{version}"' in answer.stdout, (answer.stdout + answer.stderr).strip())
+    answer = run("dbus-send", "--session", "--print-reply", f"--dest={bus}",
+                 f"/{bus.replace('.', '/')}", "org.freedesktop.DBus.Properties.Get",
+                 f"string:{bus}1", "string:InstallKind")
+    check("the daemon knows that it came as a Flatpak",
+          '"flatpak"' in answer.stdout, (answer.stdout + answer.stderr).strip())
 
     log = window_log(15, on)
     refused = re.findall(r"NotOurs\((\w+)", log)

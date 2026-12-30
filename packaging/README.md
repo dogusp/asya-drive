@@ -9,6 +9,8 @@ the packages", below).
 | --- | --- | --- |
 | `systemd/asya-drived.service` | The systemd **user** unit that runs the daemon: `Type=dbus` on `io.github.dogusp.AsyaDrive.Daemon`, restart on failure with a rate limit, no core dumps, and the hardening a user unit can apply on every distribution (each option, and each one left out, is explained in the file) | `/usr/lib/systemd/user/asya-drived.service` |
 | `dbus/io.github.dogusp.AsyaDrive.Daemon.service` | The session-bus activation file. It names `SystemdService=asya-drived.service`, so when the window or the CLI calls the daemon and it is not running, the bus asks systemd to start the same unit that runs at login | `/usr/share/dbus-1/services/io.github.dogusp.AsyaDrive.Daemon.service` |
+| `systemd/asya-drive-mount.service` | The unit of `asya-drive-mount`, which mounts the folders of files on demand for the daemon (ARCHITECTURE §7). Started by the bus, never enabled; the file says why it can't have the daemon's hardening | `/usr/lib/systemd/user/asya-drive-mount.service`, the program as `/usr/libexec/asya-drive-mount` |
+| `dbus/io.github.dogusp.AsyaDrive.Mount.service` | Its activation file | `/usr/share/dbus-1/services/io.github.dogusp.AsyaDrive.Mount.service` |
 
 The daemon itself is installed as `/usr/bin/asya-drived`, and the command line, a package of its own
 without Qt, as `/usr/bin/asya-drive-cli`: in the same folder, by which the daemon knows it as its own
@@ -42,7 +44,7 @@ of the same name; without one, KWin and GNOME Shell show a generic icon. The win
 | --- | --- | --- | --- |
 | `desktop/io.github.dogusp.AsyaDrive.desktop` | The desktop entry: name, plain-English description, `Exec=asya-drive`, icon, categories `Network;FileTransfer;`, search keywords, `StartupNotify`, `SingleMainWindow` (one window, so no "New window" action). Not `DBusActivatable`: the open window serves `org.freedesktop.Application` (single instance, DESIGN §4.1) but the bus never starts it, so every desktop starts it through `Exec` and a second start hands over to the open window | `/usr/share/applications/io.github.dogusp.AsyaDrive.desktop` | `/app/share/applications/io.github.dogusp.AsyaDrive.desktop` |
 | `icons/io.github.dogusp.AsyaDrive.svg` | The app icon, 128×128 scalable SVG drawn for this project: a white folder with a blue cloud on it (the owner's choice, 2026-12-29), on a tile in the accent blue (docs/DESIGN.md §3.1). Plain shapes and one gradient, no embedded images or external references; it stays legible at 16 px | `/usr/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` | `/app/share/icons/hicolor/scalable/apps/io.github.dogusp.AsyaDrive.svg` |
-| `icons/io.github.dogusp.AsyaDrive-symbolic.svg` | The symbolic icon, 16×16, one colour: the same folder with the cloud cut out; the tray's icons are the cloud alone, in outline, with a sign for the state. Filled shapes only, painted with `currentColor` under the `ColorScheme-Text` class, so GTK and KDE both recolour it to the panel's text colour | `/usr/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` | `/app/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` |
+| `icons/io.github.dogusp.AsyaDrive-symbolic.svg` | The symbolic icon, 16×16, one colour: the same folder with the cloud cut out; the tray's icons are drawn like it, with a sign for the state. Filled shapes only, painted with `currentColor` under the `ColorScheme-Text` class, so GTK and KDE both recolour it to the panel's text colour | `/usr/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` | `/app/share/icons/hicolor/symbolic/apps/io.github.dogusp.AsyaDrive-symbolic.svg` |
 
 The four tray icons (`crates/desktop/icons/`, one for each state, next to the code that draws the
 same shapes for trays without icon themes) are installed beside the symbolic one, in the daemon's
@@ -211,6 +213,7 @@ tests").
 | `run.sh`, `containers/` | the steps above, and the containers they run in |
 | `build-programs.sh`, `install.sh` | the build and the installed layout, the same for every package |
 | `rpm/asya-drive.spec` | Fedora and openSUSE. `@…@` is filled in by `package.py sources` |
+| `file-managers.sh`, `rpm/asya-drive-file-managers.spec`, `debian-file-managers/` | the optional add-ons for Dolphin and GNOME Files (`../file-managers/README.md`), from the same sources: with the same `--out` as `run.sh` both package one commit |
 | `debian/` | Debian and Ubuntu, copied to the top of the source as `debian/`. Not there in git, so that a Debian maintainer's own is never in the way |
 | `flatpak/io.github.dogusp.AsyaDrive.yml` | the Flatpak manifest |
 | `man/` | the manual pages of the native packages |
@@ -220,10 +223,30 @@ tests").
 missing from the Debian dependencies, or when the spec's `License:` is not what
 `THIRD-PARTY-LICENSES` lists.
 
+**What a build says of itself** (2026-12-30, docs/DESIGN.md §21): each package sets
+`ASYA_DRIVE_INSTALL_KIND` (`flatpak`, `rpm_dnf`, `rpm_zypper` or `deb`) for `build-programs.sh`, which refuses
+to build without it and adds the version's day from `CHANGELOG.md` as `ASYA_DRIVE_RELEASED`. The builds of the
+`.exe` and the `.dmg` set both themselves (`windows`, `macos`; the day comes from `bundle.py version`). A plain
+`cargo build` sets neither and is "built from the source code".
+
 **Upgrade and removal** (2026-12-22): on Fedora and openSUSE systemd's rpm macros restart the
 running daemons and stop them on removal. debhelper does neither for a user unit that is not
 enabled for everybody, so `debian/asya-drive-daemon.postinst`, `.prerm` and `.postrm` do it, for every
 logged-in user whose daemon runs and nobody else's.
+
+**Folders with files on demand, when the packages are removed** (2026-12-30). `asya-drive-cli before-removal`
+(docs/ARCHITECTURE.md §9) makes them ordinary ones, and it is for the user to run, before the removal. The packages'
+scripts don't call it. They run as root, for every user of the computer at once, some of whom aren't logged in; the
+command line may be removed before the service; nobody can be asked, though online-only files leave the folder; and a
+removal must not fail or wait for a download. A package script has no business in a home folder either. So:
+
+- the user guide says what to run before;
+- once the service's package is gone, its script (`%postun`, `postrm`) says what such a folder looks like now and how to get
+  it back. An upgrade says nothing;
+- nothing is lost without it. The mount is taken away, and in the folder's place is a text that names the hidden
+  folder beside it, `.<name> (Asya Drive)`, with every file that was on this computer. The account file and
+  the databases stay in `~/.local/state/asya-drive`, also when a `.deb` is purged. Installed again and opened, Asya Drive
+  shows the folder as before.
 
 **When `Cargo.lock` changes** (or a bundled font, icon or protocol), whoever commits it regenerates
 the notices in the same commit; CI's `licenses` job fails otherwise. With the cargo-about release
@@ -247,6 +270,57 @@ git add Cargo.lock THIRD-PARTY-LICENSES
 **Bumped by hand:** the Fedora release in `run.sh` with CI's (April and October); the Ubuntu LTS
 and the Debian release in `run.sh` and `DEB_SYSTEMS` in `package.py`; the KDE runtime branch in the
 Flatpak manifest and `build-flatpak.sh` when a new one is out.
+
+## Windows and macOS
+
+Written 2026-12-30, neither built nor tried yet. Why it is done this way: docs/ARCHITECTURE.md §9.
+
+```bash
+.github/ports/qt.sh programs ~/qt                        # Qt, checked by its checksums; then set QT and QMAKE
+QT=~/qt QMAKE=~/qt/bin/qmake packaging/macos/build.sh lay-out /some/new/folder
+packaging/macos/build.sh pack /some/new/folder/app.tar /another/new/folder      # signs, and makes the .dmg
+packaging/windows/build.sh /some/new/folder              # in Git's bash, QMAKE is …/bin/qmake.exe
+```
+
+Unlike the Linux packages they are built from the working tree and with a network, on the system itself: cargo and the scripts check
+every download by its checksum. CI (`installers.yml`) builds both with `--older`, then runs `test.sh`, which installs, starts, updates over
+the older one (on Windows also with updates that fail half way, are cut off, run twice at once or find old folders in use), removes, and compares made-up user files
+before and after. `test.sh` changes the user's own folders, so it runs only with `ASYA_DRIVE_THROWAWAY_MACHINE=yes` on a machine that is
+thrown away.
+
+| File | What it is |
+| --- | --- |
+| `../.github/ports/qt.sh`, `qt.txt`, `qt-sources.txt` | Qt and its source, each with its checksum. **All three versions change together** |
+| `bundle.py` | the version and the licence texts for both |
+| `icons/convert.py`, `icons/made-from.txt` | make `windows/asya-drive.ico` and `macos/asya-drive.icns` from the drawing; run it when the icon changes (needs ImageMagick 7) |
+| `windows/asya-drive.iss` | the installer and the uninstaller (Inno Setup; its version and checksum in `inno.txt`) |
+| `windows/program.rc`, `*.manifest`, `qt.conf` | icon, version and manifest inside the programs; where Qt finds its parts |
+| `macos/Info.plist`, `first-start.txt` | the app's description; what the image says while the app is not notarised |
+| `*/SOURCES.txt` | where the source of everything in the package is (GPL, LGPL) |
+
+**Signing on macOS** needs nothing. With a paid Apple Developer account, `build.sh pack` takes `IDENTITY` and `TEAM`, and for Apple's check
+`NOTARY_KEY`, `NOTARY_KEY_ID` and `NOTARY_ISSUER`. The release workflow has a job for it, which builds nothing. It takes them from secrets of the
+**environment `release`**, never of the repository, where every workflow could read them: `MACOS_CERTIFICATE` (the
+`.p12` in Base64), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_IDENTITY`, `MACOS_TEAM`, `NOTARY_KEY`, `NOTARY_KEY_ID` and
+`NOTARY_ISSUER`. After the first signed release the login keychain asks once more for each saved sign-in.
+
+**To be tried**, in this order, on machines of our own (Windows in the virtual machine), after CI is green:
+
+1. Windows: download the `.exe` with Edge and open it: what SmartScreen says, and that no administrator is asked for.
+   Then once more with "Run as administrator": it says to open Asya Drive yourself, and no service runs with those rights.
+2. Add an account with made-up files, some of them online only. Update while a large file is on its way, with the window open: accounts, settings
+   and choice of folders as before, nothing sent again, the service running again. Once with a sync folder behind a junction. Switch the
+   machine off in the middle of an update, log in, then start Setup again. Update while a browser is open that Asya Drive started, and while
+   another user of the computer runs Asya Drive: theirs goes on.
+3. Our name and icon in Explorer's sidebar, a notification and the click on it, start at login after logging in again.
+4. Remove it: the number of online-only files is right, Cancel changes nothing, a file open in a program stops it. Then once with
+   "No" and once with "Yes" for the accounts; install again after "No".
+5. Remove it after `asya-drived.exe` was deleted by hand: it says why it stops, and can be made to go on.
+6. macOS, on both processors: download the `.dmg` with Safari, drag, open: the warning, "Open Anyway", the first notification, the
+   menu bar, start at login after logging in again.
+7. macOS: replace the app without quitting it first; what Finder says, and what the running service does then.
+8. macOS: update with an account: the keychain's question, and that nothing is sent again.
+9. macOS: the trial of the File Provider (ROADMAP F4), then a package with `FILE_PROVIDER=yes`.
 
 ## Flatpak
 
@@ -278,8 +352,8 @@ Only the owner releases (CLAUDE.md). Nothing below happens by itself.
    "Release X.Y.Z: <headline>", push, wait for CI.
 2. Tag that commit `vX.Y.Z` and push the tag.
 3. Actions, Release, Run workflow: choose the tag, type the version. It builds and tests every
-   package again and waits for your approval, then makes a **draft** release with the packages,
-   the two source archives and `SHA256SUMS`. Approve within five days: the built files are kept no
+   package again and waits twice for your approval, before it signs for macOS and before it makes
+   a **draft** release with the packages, the two source archives, Qt's source for the `.exe` and the `.dmg`, and `SHA256SUMS`. Approve within five days: the built files are kept no
    longer.
 4. Install the drafts' packages on real machines. Then publish the draft on GitHub, or delete it.
 5. `python3 -I packaging/package.py bump X.Y+1.0-dev`, commit, push.

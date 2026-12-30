@@ -36,6 +36,7 @@ asya-drive-cli \- command line of the Asya Drive cloud drive client
 .B asya-drive-cli setup
 .RI [ ACCOUNT ]
 .RI [ FOLDER ]
+.RB [ \-\-when\-opened " | " \-\-everything ]
 .RB [ \-\-exclude
 .IR PATH "]... "
 .RB [ \-\-as
@@ -61,6 +62,31 @@ asya-drive-cli \- command line of the Asya Drive cloud drive client
 .IR ID ]
 .RB [ \-\-as
 .IR ADDRESS ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli files
+.RI [ ACCOUNT ]
+.RB [ \-\-when\-opened " | " \-\-everything " ["
+.BI \-\-folder " FOLDER" ]]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli always-keep
+.RI [ ACCOUNT ]
+.IR PATH ...
+.RB [ \-\-stop ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli download
+.RI [ ACCOUNT ]
+.IR PATH ...
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli free-up
+.RI [ ACCOUNT ]
+.IR PATH "... | "
+.B \-\-all
 .RB [ \-\-yes ]
 .RB [ \-\-json ]
 .br
@@ -154,7 +180,16 @@ asya-drive-cli \- command line of the Asya Drive cloud drive client
 .BR on | off ]
 .RB [ \-\-json ]
 .br
+.B asya-drive-cli new-version
+.RB [ \-\-json ]
+.br
 .B asya-drive-cli quit
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli before-removal
+.RB [ \-\-check " | " \-\-yes
+.RB [ \-\-online\-only
+.IR N ]]
 .RB [ \-\-json ]
 .br
 .B asya-drive-cli
@@ -231,7 +266,14 @@ are not in the folder, or that nobody can tell which these are: they are downloa
 .B \-\-exclude
 leaves them out. Without a terminal to ask at,
 .B \-\-yes
-is needed. For an account that has a folder and only downloads,
+is needed. Before it asks, the command says how files will be kept: they download when you open them, and take
+almost no space until then, or, where that can't be had on this computer or with
+.BR \-\-everything ,
+all of them are downloaded.
+With
+.B \-\-when\-opened
+nothing is set up where it can't be had, and the reason is printed. For an account that has a folder and only
+downloads,
 .B setup
 without
 .I FOLDER
@@ -257,8 +299,42 @@ folder that was left out waits here;
 .B status
 says so. Nothing is ever deleted on the drive by this command.
 .TP
+.B files
+Show how much of the account's files is on this computer and how much is online only, and what is always kept.
+With
+.B \-\-when\-opened
+files download when you open them from now on. Nothing is removed: what is on this computer stays until
+.B free\-up
+frees its space. While everything is being downloaded, it stops that, without a question. With
+.B \-\-everything
+all files are downloaded and kept on this computer; how much that is and what is free is said before the
+question, and nothing is done when it doesn't fit.
+.TP
+.B always-keep
+Always keep files or folders on this computer: they open without the internet, and new versions and new files
+in such a folder download by themselves. With
+.B \-\-stop
+no longer; nothing is removed by it.
+.I PATH
+is a file or folder on the drive. A path that could not be taken is named with the reason, and the status is 1,
+or 4 when none of them is there.
+.TP
+.B download
+Download files or folders that are online only. That is done once: a new version doesn't come by itself.
+.TP
+.B free-up
+Remove files from this computer that are safely on the drive, or with
+.B \-\-all
+everything that isn't always kept. The files stay visible and download when they are opened. They don't go to the
+trash. How much it is is said before the question. A file whose content the drive doesn't have for certain stays,
+as do those that are open in a program; they are listed with the reason, and that is no failure. When the drive
+can't be asked, nothing is freed and the status is 1. When it can't be reached any more midway, what was freed
+stays freed, the rest stays on this computer, which is said, and the status is 0. When clearly more could be
+freed after your answer than you were asked about (more than a tenth and more than 10 MB), you are asked again.
+.TP
 .B status
-Show how syncing goes: the state of the account, its folder, what is on its way, which folders are still to
+Show how syncing goes: the state of the account, its folder, how much is on this computer and how much is online
+only when files download as they are opened, how many files could not be opened, what is on its way, which folders are still to
 leave this computer, and how many files
 do not sync. Without
 .IR ACCOUNT ,
@@ -364,9 +440,22 @@ shows its icon in the desktop's tray, and
 .B wait\-on\-metered
 has files over 10 MB wait while the network is metered. It fails when the desktop does not allow it.
 .TP
+.B new-version
+Ask GitHub whether there is a newer version, and say how this one is updated and where the page of the newer
+one is. Nothing is downloaded or installed. GitHub learns your internet address and nothing about you or your
+files; no other command and nothing in the background asks. The status is 0 when GitHub said what there is,
+also when that is a newer version, and 1 otherwise.
+.TP
 .B quit
 Stop the service, and the window with it. Nothing syncs until it is started again: at the next login, by
 the window, or by any other command.
+.TP
+.B before-removal
+Run this before Asya Drive is removed from the computer. Folders whose files download when they are opened
+become ordinary folders, and the service stops. The command shows these folders and how many files in each are
+online only, then asks. Those files leave the folder and stay on the drive; files on this computer stay where
+they are, and so do accounts and sign-ins. When a program uses such a folder, or its disk is not there,
+nothing is changed. After Asya Drive is installed again each folder is merged with its drive.
 .SH OPTIONS
 .TP
 .BI \-\-client " FILE"
@@ -420,6 +509,46 @@ do only what the command showed with this id. Needed with
 .BR \-\-yes ,
 so that the answer is for the folders and files that were shown: when others would go by now, nothing is
 changed.
+.TP
+.B \-\-when\-opened
+For
+.BR setup " and " files :
+files download when they are opened. For
+.B setup
+that is what happens when neither this nor
+.B \-\-everything
+is given and it is possible on this computer.
+.TP
+.B \-\-everything
+For
+.BR setup " and " files :
+download every file and keep it on this computer.
+.TP
+.BI \-\-folder " FOLDER"
+For
+.B files \-\-everything
+on a Mac, where macOS had chosen the folder: the files go to a new folder in this one. Without it that is in the home
+folder. Where it will be is said before the question.
+.TP
+.B \-\-all
+For
+.BR free\-up :
+everything that isn't always kept.
+.TP
+.B \-\-from\-file\-manager
+For
+.BR always\-keep ", " download " and " free\-up ,
+as the menus of the file managers call them. The files come on standard input as full paths on this computer, each
+ended by a NUL byte, at most 100,000 and 16 MiB together; they may be of several accounts. Nothing is asked and
+nothing printed, and the command ends as soon as the service took the files; the service tells in a notification
+what could not be done. When the service can't be reached or refuses, the command shows a notification itself and
+stays up to a minute for its button. The service has 25 seconds to answer; one that doesn't may still do it, which
+the notification says. With this option none but
+.B \-\-stop
+of
+.B always\-keep
+is taken, and no
+.IR ACCOUNT " or " PATH .
 .TP
 .B \-\-both\-ways
 For
@@ -494,6 +623,11 @@ For
 .BR review :
 delete the files on the other side too. They go to the trash, or to the drive's recycle bin.
 .TP
+.B \-\-stop
+For
+.BR always\-keep :
+no longer keep them always.
+.TP
 .BI \-\-stop " ID"
 For
 .BR review :
@@ -505,7 +639,8 @@ shows it. Needed with
 .B \-\-download\-again
 For
 .BR locate :
-create the sync folder again and download everything into it.
+create the sync folder again and download everything into it. Files that download when they are opened are only
+shown in it.
 .TP
 .B \-\-same\-folder
 For
@@ -522,6 +657,20 @@ go on only when the folder holds this many files. Needed with
 A folder with more files than are counted cannot be agreed to with
 .BR \-\-yes :
 the question has to be answered at a terminal.
+.TP
+.B \-\-check
+For
+.BR before\-removal :
+only show the folders and how many files are online only. The status is 7 when there are any.
+.TP
+.BI \-\-online\-only " N"
+For
+.BR before\-removal :
+go on only if no more than
+.I N
+files are online only, as the command shows it. Goes with
+.BR \-\-yes ,
+and is needed then when there are any.
 .TP
 .B \-\-new\-drive
 For
@@ -552,7 +701,7 @@ difference.
 .TP
 .BR \-y ", " \-\-yes
 For
-.BR setup ", " choose ", " review ", " locate
+.BR setup ", " files ", " free\-up ", " choose ", " review ", " locate ", " before\-removal
 and
 .BR use\-new\-drive :
 do not ask.
@@ -586,10 +735,28 @@ Wrong command-line arguments, or several accounts and none was named.
 The Asya Drive service cannot be reached.
 .TP
 .B 4
-No such account or folder.
+No such account or folder. For
+.BR always\-keep ", " download " and " free\-up :
+none of the files named is there.
 .TP
 .B 5
 Nothing of the drive was read yet; try again later.
+.TP
+.B 6
+Only with
+.BR \-\-from\-file\-manager :
+it failed, and no notification could be shown to say so.
+.TP
+.B 7
+Only of
+.BR before\-removal :
+files are online only, and that they leave their folder was not confirmed. Nothing was changed.
+.TP
+.B 8
+Only of
+.BR before\-removal :
+every folder is an ordinary one, but the service still runs a minute after it was told to end. End it before the programs
+are removed.
 .SH ENVIRONMENT
 .TP
 .B ASYA_DRIVE_LOG
@@ -614,6 +781,14 @@ Take the pictures back later, all but the raw ones:
 .PP
 .RS
 asya\-drive\-cli choose \-\-include /Pictures \-\-exclude /Pictures/Raw
+.RE
+.PP
+Keep a folder for a journey, and free the space of everything else:
+.PP
+.RS
+asya\-drive\-cli always\-keep /Documents/Travel
+.br
+asya\-drive\-cli free\-up \-\-all
 .RE
 .SH SEE ALSO
 .BR asya-drive (1),

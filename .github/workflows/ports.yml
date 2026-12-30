@@ -107,43 +107,7 @@ jobs:
       - name: Install Qt
         id: qt
         timeout-minutes: 30
-        run: |
-          folder=$HOME/qt
-          if [[ $RUNNER_OS == Windows ]]; then
-            archives=windows_x86 folder=$(cygpath -m "$folder") end=.exe
-          else
-            archives=mac_x64 end=
-          fi
-          mkdir -p "$folder"
-          count=0
-          while read -r checksum address; do
-            if [[ $address != "$archives"/* ]]; then continue; fi
-            archive=$RUNNER_TEMP/qt.7z
-            curl --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 -fsSL -o "$archive" \
-              "https://download.qt.io/online/qtsdkrepository/$address"
-            if [[ $RUNNER_OS == Windows ]]; then
-              seen=$(sha256sum < "$archive")
-            else
-              seen=$(shasum -a 256 < "$archive")
-            fi
-            if [[ ${seen%% *} != "$checksum" ]]; then
-              echo "$address has another checksum: ${seen%% *}"
-              exit 1
-            fi
-            # macOS' own tar reads 7z, and keeps the links inside Qt's frameworks.
-            if [[ $RUNNER_OS == Windows ]]; then
-              7z x -y -bso0 -bsp0 "-o$folder" "$archive"
-            else
-              tar -xf "$archive" -C "$folder"
-            fi
-            rm "$archive"
-            count=$((count + 1))
-          done < .github/ports/qt.txt
-          [[ $count == 2 ]]
-          "$folder/bin/qmake$end" -query
-          # The window's build finds Qt by it (app/build.rs), and Windows its libraries by the path.
-          echo "QMAKE=$folder/bin/qmake$end" >> "$GITHUB_ENV"
-          echo "$folder/bin" >> "$GITHUB_PATH"
+        run: .github/ports/qt.sh programs "$HOME/qt"
       - name: Clippy
         run: |
           read -ra crates <<< "$WINDOW"

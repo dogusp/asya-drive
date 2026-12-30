@@ -1,0 +1,172 @@
+# The packages of Asya Drive for Windows (.exe) and macOS (.dmg): built on their systems, installed, started, updated over an
+# older version and removed there (packaging/README.md, "Windows and macOS"). It publishes nothing.
+#
+# Called by ci.yml on every push and pull request, and by release.yml, which alone asks for the packages to be kept
+# (`keep`). No secret comes here: cargo runs other people's code on these machines. The .dmg is signed without a certificate;
+# release.yml signs the one of a release in a job of its own.
+# In every other run a package is there for a day, as one Mac builds it and another kind tests it too, under a name that a
+# release never takes.
+#
+# These machines are free for a public repository, as in ports.yml.
+
+name: Installers
+
+on:
+  workflow_call:
+    inputs:
+      keep:
+        description: Keep the packages as artifacts of this run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Git's bash on Windows.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # The cryptography of TLS brings its assembler code ready made for Windows; without it NASM is needed.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Install Qt
+        timeout-minutes: 30
+        run: .github/ports/qt.sh programs "$HOME/qt"
+
+      - name: Build
+        run: packaging/windows/build.sh --older "$RUNNER_TEMP/out"
+
+      - name: Install, update and remove
+        env:
+          ASYA_DRIVE_THROWAWAY_MACHINE: "yes"
+        run: packaging/windows/test.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/logs"
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-windows
+          path: ${{ runner.temp }}/logs
+          retention-days: 5
+          if-no-files-found: ignore
+
+      - name: Keep the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.keep && 'package' || 'unreleased' }}-windows
+          path: |
+            ${{ runner.temp }}/out/*.exe
+            ${{ runner.temp }}/out/SHA256SUMS
+          retention-days: ${{ inputs.keep && 5 || 1 }}
+          if-no-files-found: error
+
+  macos:
+    name: macOS, build
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Install Qt
+        timeout-minutes: 30
+        run: .github/ports/qt.sh programs "$HOME/qt"
+
+      - name: Build
+        run: packaging/macos/build.sh lay-out "$RUNNER_TEMP/app"
+
+      - name: Sign without a certificate, and make the image
+        run: packaging/macos/build.sh pack --older "$RUNNER_TEMP/app/app.tar" "$RUNNER_TEMP/out"
+
+      # Not in the package yet; this keeps it buildable, and the app with it in order. A release has nothing to do with it.
+      - name: Build it with the extension for files on demand
+        if: ${{ !inputs.keep }}
+        run: |
+          FILE_PROVIDER=yes packaging/macos/build.sh lay-out "$RUNNER_TEMP/app-with-extension"
+          packaging/macos/build.sh pack "$RUNNER_TEMP/app-with-extension/app.tar" "$RUNNER_TEMP/with-extension"
+
+      - name: Hand the package on
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-macos
+          path: |
+            ${{ runner.temp }}/out/*.dmg
+            ${{ runner.temp }}/out/SHA256SUMS
+            ${{ runner.temp }}/out/older/*.dmg
+          retention-days: ${{ inputs.keep && 5 || 1 }}
+          if-no-files-found: error
+
+      # A release signs it itself, on another machine.
+      - name: Keep the app without a signature
+        if: inputs.keep
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-macos
+          path: ${{ runner.temp }}/app/app.tar
+          retention-days: 5
+          if-no-files-found: error
+
+  macos-test:
+    name: macOS, test (${{ matrix.system }})
+    needs: macos
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both kinds of Mac, on two versions of macOS.
+        system: [macos-26, macos-15-intel]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-macos
+          path: ${{ runner.temp }}/out
+
+      - name: Install, update and remove
+        env:
+          ASYA_DRIVE_THROWAWAY_MACHINE: "yes"
+        run: packaging/macos/test.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/logs"
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.system }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 5
+          if-no-files-found: ignore

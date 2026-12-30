@@ -10,7 +10,8 @@
 # 3. the person starting it is the repository's owner and types the version again;
 # 4. the tag, Cargo.toml, Cargo.lock, CHANGELOG.md and the AppStream metainfo name one version,
 #    without a pre-release suffix, and CI is green for that commit;
-# 5. the environment `release`, where the owner approves the one job that may write.
+# 5. the environment `release`, where the owner approves the two jobs that need it: the one that has the certificate for macOS, and
+#    the one that may write.
 #
 # The steps for the owner are in packaging/README.md, "Releasing". Flathub is not touched: its
 # packages are built from a pull request in Flathub's own repository.
@@ -85,9 +86,132 @@ jobs:
     with:
       keep: true
 
+  installers:
+    name: Installers
+    needs: guard
+    permissions:
+      contents: read
+    uses: ./.github/workflows/installers.yml
+    with:
+      keep: true
+
+  # Signs the app that `installers` built, on a machine where nothing else ran. The certificate and Apple's key are secrets of the
+  # environment `release` and optional: without them the .dmg is signed without a certificate (packaging/README.md).
+  macos-sign:
+    name: Sign for macOS
+    needs: installers
+    runs-on: macos-26
+    timeout-minutes: 150
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-macos
+          path: ${{ runner.temp }}/app
+
+      # In a keychain of its own, which goes with the machine.
+      - name: Get the certificate
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          CERTIFICATE_NAME: ${{ secrets.MACOS_IDENTITY }}
+          CERTIFICATE_TEAM: ${{ secrets.MACOS_TEAM }}
+        run: |
+          if [ -z "$CERTIFICATE" ]; then
+            echo "There is none: the app is signed without a certificate."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          printf 'IDENTITY=%s\nTEAM=%s\n' "$CERTIFICATE_NAME" "$CERTIFICATE_TEAM" >> "$GITHUB_ENV"
+
+      - name: Sign, have Apple check it, and make the image
+        env:
+          KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          if [ -n "$KEY" ]; then
+            NOTARY_KEY="$RUNNER_TEMP/notary.p8"
+            (umask 077 && printf '%s\n' "$KEY" > "$NOTARY_KEY")
+            export NOTARY_KEY
+          fi
+          unset KEY
+          packaging/macos/build.sh pack "$RUNNER_TEMP/app/app.tar" "$RUNNER_TEMP/out"
+
+      - name: Take the certificate and the key away
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/certificate.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+
+      - name: Keep the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos
+          path: |
+            ${{ runner.temp }}/out/*.dmg
+            ${{ runner.temp }}/out/SHA256SUMS
+          retention-days: 5
+          if-no-files-found: error
+
+  # What is released is what was tested: the signed one once more, on both kinds of Mac.
+  macos-signed-test:
+    name: Signed for macOS, test (${{ matrix.system }})
+    needs: macos-sign
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-26, macos-15-intel]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get the older version
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-macos
+          path: ${{ runner.temp }}/trial
+
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos
+          path: ${{ runner.temp }}/out
+
+      - name: Install, update and remove
+        env:
+          ASYA_DRIVE_THROWAWAY_MACHINE: "yes"
+        run: |
+          mv "$RUNNER_TEMP/trial/older" "$RUNNER_TEMP/out/older"
+          packaging/macos/test.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/logs"
+
   draft:
     name: Draft release
-    needs: packages
+    needs: [packages, installers, macos-signed-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -112,6 +236,10 @@ jobs:
           name: sources
           path: ${{ runner.temp }}/sources
 
+      # The .exe and the .dmg carry Qt, whose licence asks for its source beside them.
+      - name: Get Qt's source
+        run: .github/ports/qt.sh sources "$RUNNER_TEMP/sources"
+
       # Each package job wrote the checksums of its own files; they are checked after the way
       # here, and one list of all files goes with the release.
       - name: Collect the files and their checksums
@@ -121,7 +249,7 @@ jobs:
           for folder in "$RUNNER_TEMP"/packages/*/; do
             (cd "$folder" && sha256sum --check --strict SHA256SUMS)
             find "$folder" -maxdepth 1 -type f \
-              \( -name '*.rpm' -o -name '*.deb' -o -name '*.flatpak' \) \
+              \( -name '*.rpm' -o -name '*.deb' -o -name '*.flatpak' -o -name '*.exe' -o -name '*.dmg' \) \
               -not -name '*debuginfo*' -not -name '*debugsource*' -not -name '*dbgsym*' \
               -exec cp --no-clobber --target-directory="$RUNNER_TEMP/release" {} +
           done

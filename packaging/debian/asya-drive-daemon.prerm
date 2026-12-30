@@ -5,6 +5,8 @@ set -e
 # A removal stops every user's running daemon.
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     deb-systemd-invoke --user stop asya-drived.service || true
+    # After the daemon, whose folders it takes away when that is gone.
+    deb-systemd-invoke --user stop asya-drive-mount.service || true
 fi
 
 #DEBHELPER#

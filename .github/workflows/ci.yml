@@ -58,6 +58,8 @@ jobs:
       # crates/local's tests: see ASYA_DRIVE_LOCAL_TEST_DIR.
       volumes:
         - local-tests:/srv/local-tests
+      # crates/vfs mounts folders for its tests. The container's AppArmor profile forbids every mount.
+      options: --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
     timeout-minutes: 60
     env:
       # Rust lives outside root's home so the unprivileged user can own and use it.
@@ -88,7 +90,7 @@ jobs:
           apt-get update
           apt-get install --yes --no-install-recommends \
             ca-certificates curl git tar zstd util-linux passwd \
-            g++ lld pkgconf dbus-daemon gnome-keyring \
+            g++ lld pkgconf dbus-daemon gnome-keyring fuse3 python3 \
             qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
             libwayland-dev libwayland-bin libxcb1-dev \
             qml6-module-qtquick qml6-module-qtquick-controls \
@@ -216,6 +218,8 @@ jobs:
       # crates/local's tests: see ASYA_DRIVE_LOCAL_TEST_DIR.
       volumes:
         - local-tests:/srv/local-tests
+      # crates/vfs mounts folders for its tests. The container's AppArmor profile forbids every mount.
+      options: --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
     timeout-minutes: 60
     env:
       CARGO_HOME: /opt/cargo
@@ -234,7 +238,7 @@ jobs:
         run: |
           dnf install --assumeyes --setopt=install_weak_deps=False \
             ca-certificates git-core tar zstd util-linux shadow-utils \
-            gcc-c++ lld pkgconf dbus-daemon gnome-keyring \
+            gcc-c++ lld pkgconf dbus-daemon gnome-keyring fuse3 python3 \
             qt6-qtbase-devel qt6-qtbase-private-devel qt6-qtdeclarative-devel \
             wayland-devel libxcb-devel
           useradd --create-home --user-group ci
@@ -477,9 +481,9 @@ jobs:
       # documents; and a real renderer draws each one at the hicolor sizes.
       - name: Icons
         run: |
-          xmllint --noout packaging/icons/*.svg crates/desktop/icons/*.svg
+          xmllint --noout packaging/icons/*.svg crates/desktop/icons/*.svg file-managers/icons/*.svg
           if grep -n -i -E 'href|<image|data:|<script|<foreignObject|@import|url\([^#]|[[:space:]]on[a-z]+[[:space:]]*=' \
-              packaging/icons/*.svg crates/desktop/icons/*.svg; then
+              packaging/icons/*.svg crates/desktop/icons/*.svg file-managers/icons/*.svg; then
             echo "::error::an icon references or embeds content, or carries a script"
             exit 1
           fi
@@ -493,12 +497,12 @@ jobs:
           }
           view_box packaging/icons/io.github.dogusp.AsyaDrive.svg "0 0 128 128"
           view_box packaging/icons/io.github.dogusp.AsyaDrive-symbolic.svg "0 0 16 16"
-          for icon in crates/desktop/icons/*.svg; do
+          for icon in crates/desktop/icons/*.svg file-managers/icons/*.svg; do
             view_box "$icon" "0 0 16 16"
           done
           out="$(mktemp -d)"
           for size in 16 22 24 32 48 64 128 256; do
-            for icon in packaging/icons/*.svg crates/desktop/icons/*.svg; do
+            for icon in packaging/icons/*.svg crates/desktop/icons/*.svg file-managers/icons/*.svg; do
               png="$out/$(basename "$icon" .svg)-$size.png"
               rsvg-convert --width "$size" --height "$size" --output "$png" "$icon"
               test -s "$png"
@@ -511,39 +515,41 @@ jobs:
       # pointed at an executable named asya-drived in a temporary directory. The real path,
       # /usr/bin/asya-drived, is a promise of the packages and is checked in "Names agree" below.
       # verify exits 0 on unknown keys and unparsable values, so any output at all fails the step.
-      - name: systemd user unit
+      - name: systemd user units
         run: |
-          unit=packaging/systemd/asya-drived.service
-          if [ "$(grep -c '^ExecStart=' "$unit")" != 1 ] \
-              || ! grep -q -x 'ExecStart=/usr/bin/asya-drived' "$unit"; then
-            echo "::error file=$unit::expected exactly one ExecStart=, ExecStart=/usr/bin/asya-drived"
-            exit 1
-          fi
-          # verify accepts any slice name (systemd creates a missing slice on the fly), so a typo
-          # would silently cost the daemon its background priority: Slice= must name a slice
-          # systemd ships.
-          slice="$(sed -n 's/^Slice=//p' "$unit")"
-          if [ -n "$slice" ] && [ ! -f "/usr/lib/systemd/user/$slice" ]; then
-            echo "::error file=$unit::Slice=$slice is not a slice systemd ships for user units"
-            exit 1
-          fi
           # The user manager systemd-analyze simulates needs a runtime directory.
           XDG_RUNTIME_DIR="$(mktemp -d)"
           export XDG_RUNTIME_DIR
-          work="$(mktemp -d)"
-          mkdir "$work/bin" "$work/unit"
-          install -m 0755 /usr/bin/true "$work/bin/asya-drived"
-          sed "s|^ExecStart=/usr/bin/asya-drived\$|ExecStart=$work/bin/asya-drived|" \
-            "$unit" > "$work/unit/asya-drived.service"
-          out="$(systemd-analyze --user verify "$work/unit/asya-drived.service" 2>&1)" || {
-            printf '%s\n' "$out"
-            exit 1
+          verify() {
+            local unit="packaging/systemd/$1.service" program="$2" slice work out
+            if [ "$(grep -c '^ExecStart=' "$unit")" != 1 ] || ! grep -q -x "ExecStart=$program" "$unit"; then
+              echo "::error file=$unit::expected exactly one ExecStart=, ExecStart=$program"
+              return 1
+            fi
+            # verify accepts any slice name (systemd creates a missing slice on the fly), so a typo
+            # would silently cost the program its background priority: Slice= must name a slice
+            # systemd ships.
+            slice="$(sed -n 's/^Slice=//p' "$unit")"
+            if [ -n "$slice" ] && [ ! -f "/usr/lib/systemd/user/$slice" ]; then
+              echo "::error file=$unit::Slice=$slice is not a slice systemd ships for user units"
+              return 1
+            fi
+            work="$(mktemp -d)"
+            mkdir "$work/bin" "$work/unit"
+            install -m 0755 /usr/bin/true "$work/bin/$1"
+            sed "s|^ExecStart=$program\$|ExecStart=$work/bin/$1|" "$unit" > "$work/unit/$1.service"
+            out="$(systemd-analyze --user verify "$work/unit/$1.service" 2>&1)" || {
+              printf '%s\n' "$out"
+              return 1
+            }
+            if [ -n "$out" ]; then
+              printf '%s\n' "$out"
+              echo "::error file=$unit::systemd-analyze verify reported problems"
+              return 1
+            fi
           }
-          if [ -n "$out" ]; then
-            printf '%s\n' "$out"
-            echo "::error::systemd-analyze verify reported problems"
-            exit 1
-          fi
+          verify asya-drived /usr/bin/asya-drived
+          verify asya-drive-mount /usr/libexec/asya-drive-mount
 
       # The exposure score of the unit's hardening (0 best, 10 worst). It still counts the options a
       # user unit cannot use (capability sets, Protect*=, Private*=; the unit file says which and
@@ -605,6 +611,20 @@ jobs:
           same "activation SystemdService= and the unit's file name" "$systemd_service" "$(basename "$unit")"
           same "activation Exec= and unit ExecStart=" "$exec" "$exec_start"
           same "unit ExecStart= and the daemon's installed path" "$exec_start" "/usr/bin/$daemon_bin"
+          # The program that mounts files on demand: the same ties.
+          mount_unit=packaging/systemd/asya-drive-mount.service
+          mount_activation=packaging/dbus/io.github.dogusp.AsyaDrive.Mount.service
+          mount_name="$(one 's/^BusName=//p' "$mount_unit")"
+          mount_exec="$(one 's/^ExecStart=//p' "$mount_unit")"
+          mount_bin="$(one '/^\[\[bin\]\]$/,/^$/s/^name = "\(.*\)"$/\1/p' crates/vfs/Cargo.toml)"
+          same "mount: BusName= and activation Name=" "$mount_name" "$(one 's/^Name=//p' "$mount_activation")"
+          same "mount: activation file name" "$(basename "$mount_activation")" "$mount_name.service"
+          same "mount: the name in crates/vfs" "$mount_name" \
+            "$(one 's/^pub const MOUNT_NAME: &str = "\(.*\)";$/\1/p' crates/vfs/src/bus.rs)"
+          same "mount: SystemdService= and the unit's file name" \
+            "$(one 's/^SystemdService=//p' "$mount_activation")" "$(basename "$mount_unit")"
+          same "mount: Exec= and ExecStart=" "$(one 's/^Exec=//p' "$mount_activation")" "$mount_exec"
+          same "mount: ExecStart= and the installed path" "$mount_exec" "/usr/libexec/$mount_bin"
           # The window: desktop file id, Wayland app_id and icon names are all the app id.
           same "desktop file name and APP_ID" "$(basename "$desktop")" "$app_id.desktop"
           same "desktop Icon= and APP_ID" "$icon" "$app_id"
@@ -633,11 +653,16 @@ jobs:
       - name: Shellcheck the packaging and desktop-test scripts
         run: |
           shellcheck packaging/*.sh packaging/containers/*.sh packaging/debian/*.{postinst,prerm,postrm} \
+            packaging/windows/*.sh packaging/macos/*.sh .github/ports/*.sh \
             tools/desktop-tests/*.sh tools/desktop-tests/scripts/*.sh
 
   packages:
     name: Packages
     uses: ./.github/workflows/packages.yml
+
+  installers:
+    name: Installers
+    uses: ./.github/workflows/installers.yml
 
   hooks:
     name: Claude Code hooks

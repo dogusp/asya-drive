@@ -6,7 +6,9 @@ Run: python3 -I -m unittest discover -s packaging/tests -p 'test_*.py'
 
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -145,6 +147,124 @@ class Repository(unittest.TestCase):
                 self.assertEqual(len(package.check(self.root)),
                                  2 if name == "CHANGELOG.md" else 1)
                 (self.root / name).write_text(original)
+
+
+class BuildPrograms(unittest.TestCase):
+    """What build-programs.sh builds in, with a stand-in for cargo that only says what it was given."""
+
+    def build(self, kind, version, changelog):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "vendor").mkdir()
+            (root / "Cargo.lock").touch()
+            (root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
+            (root / "CHANGELOG.md").write_text(changelog)
+            tools = root / "tools"
+            tools.mkdir()
+            for name, script in {
+                "pkg-config": "exit 0",
+                "cargo": 'echo "$ASYA_DRIVE_INSTALL_KIND,$ASYA_DRIVE_RELEASED"',
+            }.items():
+                (tools / name).write_text(f"#!/bin/sh\n{script}\n")
+                (tools / name).chmod(0o755)
+            environment = {"PATH": f"{tools}:{os.environ['PATH']}"}
+            if kind is not None:
+                environment["ASYA_DRIVE_INSTALL_KIND"] = kind
+            return subprocess.run(["sh", str(ROOT / "packaging/build-programs.sh")], cwd=root,
+                                  env=environment, capture_output=True, text=True, check=False)
+
+    CHANGELOG = "## [Unreleased]\n\n## [1.2.0] - 2027-02-14\n\n- a\n\n## [1.1.0] - 2027-01-20\n"
+
+    def test_a_release_has_its_package_and_its_day(self):
+        for kind in ("flatpak", "rpm_dnf", "rpm_zypper", "deb"):
+            built = self.build(kind, "1.2.0", self.CHANGELOG)
+            self.assertEqual((built.returncode, built.stdout), (0, f"{kind},2027-02-14\n"),
+                             built.stderr)
+
+    def test_a_development_version_has_no_day(self):
+        built = self.build("deb", "1.3.0-dev", self.CHANGELOG)
+        self.assertEqual((built.returncode, built.stdout), (0, "deb,\n"), built.stderr)
+
+    def test_a_build_that_would_say_something_wrong_is_refused(self):
+        for kind, version in ((None, "1.2.0"), ("rpm", "1.2.0"), ("deb", "1.3.0")):
+            with self.subTest(kind=kind, version=version):
+                built = self.build(kind, version, self.CHANGELOG)
+                self.assertNotEqual(built.returncode, 0)
+                self.assertEqual(built.stdout, "")
+
+    def test_every_package_names_itself(self):
+        for name, said in {
+            "rpm/asya-drive.spec": ["ASYA_DRIVE_INSTALL_KIND=rpm_dnf\n",
+                                    "ASYA_DRIVE_INSTALL_KIND=rpm_zypper\n"],
+            "debian/rules": ["export ASYA_DRIVE_INSTALL_KIND = deb\n"],
+            f"flatpak/{package.APP_ID}.yml": ["ASYA_DRIVE_INSTALL_KIND: flatpak\n"],
+        }.items():
+            text = (ROOT / "packaging" / name).read_text()
+            for line in said:
+                self.assertIn(line, text)
+
+
+class Removal(unittest.TestCase):
+    """What the scripts of the service's package say when it was removed. They only tell."""
+
+    # Whether each script is told of a removal, in its package manager's own way.
+    CASES = {
+        "deb": {True: ["remove"], False: ["upgrade", "purge", "failed-upgrade", "disappear"]},
+        "rpm": {True: ["0"], False: ["1", "2"]},
+    }
+
+    @staticmethod
+    def script(kind):
+        if kind == "deb":
+            return (ROOT / "packaging/debian/asya-drive-daemon.postrm").read_text()
+        spec = (ROOT / "packaging/rpm/asya-drive.spec").read_text()
+        body = spec.split("\n%postun daemon\n", 1)[1].split("\n%files\n", 1)[0]
+        # systemd's own macros are rpm's to fill in.
+        return "".join(line for line in body.splitlines(keepends=True) if not line.startswith("%"))
+
+    def run_script(self, kind, argument):
+        with tempfile.TemporaryDirectory() as scratch:
+            tool = Path(scratch) / "deb-systemd-invoke"
+            tool.write_text("#!/bin/sh\nexit 1\n")
+            tool.chmod(0o755)
+            environment = {"PATH": f"{scratch}:{os.environ['PATH']}", "HOME": "/nowhere"}
+            return subprocess.run(["sh", "-c", self.script(kind), "script", argument],
+                                  env=environment, capture_output=True, text=True, check=False)
+
+    def test_only_a_removal_tells_where_the_files_are(self):
+        said = set()
+        for kind, cases in self.CASES.items():
+            for tells, arguments in cases.items():
+                for argument in arguments:
+                    with self.subTest(kind=kind, argument=argument):
+                        ran = self.run_script(kind, argument)
+                        self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+                        self.assertEqual(bool(ran.stdout), tells)
+                        if tells:
+                            said.add(ran.stdout)
+        self.assertEqual(len(said), 1, "both kinds of package say the same")
+        text = said.pop()
+        for word in ("asya-drive-cli before-removal", "(Asya Drive)"):
+            self.assertIn(word, text)
+        self.assertLessEqual(max(map(len, text.splitlines())), 80)
+
+    def test_a_removal_that_cannot_tell_does_not_fail(self):
+        for kind, cases in self.CASES.items():
+            with self.subTest(kind=kind):
+                script = f"exec >&-\n{self.script(kind)}"
+                ran = subprocess.run(["sh", "-c", script, "script", cases[True][0]],
+                                     capture_output=True, text=True, check=False)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_no_script_goes_into_a_home_folder(self):
+        spec = (ROOT / "packaging/rpm/asya-drive.spec").read_text()
+        scripts = [spec.split("\n%post daemon\n", 1)[1].split("\n%files\n", 1)[0]]
+        scripts += [path.read_text() for name in ("postinst", "prerm", "postrm")
+                    for path in (ROOT / "packaging/debian").glob(f"*.{name}")]
+        self.assertGreaterEqual(len(scripts), 4)
+        for script in scripts:
+            for word in ("/home", "$HOME", "~/", "getent", ".local"):
+                self.assertNotIn(word, script)
 
 
 if __name__ == "__main__":

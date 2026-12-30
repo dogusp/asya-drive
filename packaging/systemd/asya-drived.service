@@ -65,12 +65,12 @@ Slice=background.slice
 # keep or upload (ARCHITECTURE §12). The daemon also calls prctl(PR_SET_DUMPABLE, 0) itself.
 LimitCORE=0
 # The daemon and anything it executes can never gain privileges through setuid or file
-# capabilities. (Phase 3 note: this also stops a setuid fusermount3 from working inside this unit;
-# the FUSE mount will need its own design then.)
+# capabilities. This also stops the setuid fusermount3, so asya-drive-mount.service mounts the folders
+# of files on demand and hands the open device over.
 NoNewPrivileges=yes
 
 # System calls: the set systemd recommends for ordinary services. It covers everything the daemon
-# uses (inotify, statx, statfs, openat2, renameat2, copy_file_range, fallocate, prctl) and leaves
+# uses (inotify, statx, statfs, renameat2, copy_file_range, fallocate, prctl) and leaves
 # out mounting, swap, reboot, clock setting, module loading, raw I/O, ptrace, kexec and the like.
 # A call outside the set fails with EPERM instead of killing the process, so the daemon reports an
 # error and the engine stops a step cleanly rather than dying in the middle of one.

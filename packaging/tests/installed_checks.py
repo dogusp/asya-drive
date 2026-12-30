@@ -166,9 +166,21 @@ def show(*names: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in lines if "=" in line)
 
 
-def version_on_bus() -> subprocess.CompletedProcess:
+def on_bus(name: str) -> subprocess.CompletedProcess:
+    """A property of the daemon."""
     return as_user("busctl", "--user", "--no-pager", "get-property", NAME, OBJECT,
-                   f"{NAME}1", "Version")
+                   f"{NAME}1", name)
+
+
+def version_on_bus() -> subprocess.CompletedProcess:
+    return on_bus("Version")
+
+
+def install_kind() -> str:
+    """The package the daemon has to say that it came in."""
+    if not RPM:
+        return "deb"
+    return "rpm_dnf" if shutil.which("dnf") else "rpm_zypper"
 
 
 def daemon_program() -> tuple[str, str]:
@@ -333,6 +345,9 @@ def main() -> int:
     check("a call on the bus starts the daemon, which answers its version",
           answer.returncode == 0 and answer.stdout.strip() == f's "{version}"',
           (answer.stdout or answer.stderr).strip())
+    answer = on_bus("InstallKind")
+    check("the daemon knows which package it came in",
+          answer.stdout.strip() == f's "{install_kind()}"', (answer.stdout or answer.stderr).strip())
     unit = show("ActiveState", "FragmentPath", "DropInPaths")
     # Fedora ships a drop-in for every user service (service.d); one for ours would be a change.
     drop_ins = unit.get("DropInPaths", "").split()
