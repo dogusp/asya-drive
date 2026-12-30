@@ -4,7 +4,8 @@ use std::path::Path;
 
 use rustix::io::Errno;
 
-use super::{access::access_list, stat::Stat};
+use super::access::access_list;
+use crate::stat::Stat;
 
 /// What is known of users and groups.
 #[derive(Debug)]
@@ -166,7 +167,7 @@ fn others_can_write(stat: &Stat, list: Option<&[u8]>, groups: &Groups) -> bool {
         return false;
     }
     match list {
-        None => !groups.is_mine_alone(stat.gid),
+        None => !groups.is_mine_alone(stat.owner.gid),
         Some(list) => {
             // Version 2: 4 bytes, then entries of tag, permissions (2 bytes each) and id (4).
             let Some((version, entries)) = list.split_at_checked(4) else {
@@ -185,7 +186,7 @@ fn others_can_write(stat: &Stat, list: Option<&[u8]>, groups: &Groups) -> bool {
                 writes
                     && match tag {
                         0x02 => id != groups.user && !groups.is_root(id),
-                        0x04 => !groups.is_mine_alone(stat.gid),
+                        0x04 => !groups.is_mine_alone(stat.owner.gid),
                         0x08 => !groups.is_mine_alone(id),
                         _ => false,
                     }
@@ -288,7 +289,7 @@ mod tests {
             root: 0,
         };
         let mut stat = Stat::at(rustix::fs::CWD, "/").unwrap();
-        stat.gid = 1000;
+        stat.owner.gid = 1000;
         let list = |entries: &[(u16, u16, u32)]| {
             let mut list = 2_u32.to_le_bytes().to_vec();
             for (tag, permissions, id) in entries {
@@ -310,7 +311,7 @@ mod tests {
         assert!(!can(0o755, Some(&[(0x02, 7, 1001), (0x10, 5, u32::MAX)])));
         assert!(!can(0o775, Some(&[(0x02, 7, 1000), (0x04, 7, u32::MAX)])));
         assert!(can(0o775, Some(&[(0x08, 7, 100)])));
-        stat.gid = 100;
+        stat.owner.gid = 100;
         assert!(others_can_write(
             &Stat {
                 mode: 0o775,

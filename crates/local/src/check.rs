@@ -6,7 +6,6 @@
 use std::{
     ffi::{OsStr, OsString},
     ops::ControlFlow,
-    os::unix::ffi::{OsStrExt as _, OsStringExt as _},
     path::{Component, Path, PathBuf},
 };
 
@@ -16,7 +15,8 @@ use crate::{
     name::{NAME_MAX, Name, PATH_MAX, RelPath},
     root::{RootProblem, RootRecord, SyncRoot},
     scan::{Place, ScanEvent, ScanOptions, scan},
-    sys::{self, Beneath, Errno, FileSystem, Kind, Open, Stat, open_folder},
+    stat::Stat,
+    sys::{self, Beneath, Errno, FileSystem, Kind, Open, open_folder},
 };
 
 /// How many items of a chosen folder are counted before the count ends with "more".
@@ -54,49 +54,7 @@ impl Places {
         variable: impl Fn(&str) -> Option<OsString>,
         login_path: &OsStr,
     ) -> Self {
-        let mut settings = Vec::new();
-        let mut own = Vec::new();
-        let mut trash = Vec::new();
-        for (name, default) in [
-            ("XDG_CONFIG_HOME", ".config"),
-            ("XDG_DATA_HOME", ".local/share"),
-            ("XDG_STATE_HOME", ".local/state"),
-            ("XDG_CACHE_HOME", ".cache"),
-        ] {
-            // The defaults count too: other programs may not see our environment.
-            let mut folders = vec![home.join(default)];
-            if let Some(folder) = variable(name).map(PathBuf::from)
-                && folder.is_absolute()
-                && folder != folders[0]
-            {
-                folders.push(folder);
-            }
-            for folder in folders {
-                own.push(folder.join("asya-drive"));
-                if name == "XDG_DATA_HOME" {
-                    trash.push(folder.join("Trash"));
-                }
-                settings.push(folder);
-            }
-        }
-        settings.extend([home.join(".local/bin"), home.join(".var")]);
-        let mut programs = vec![home.join("bin")];
-        programs.extend(
-            std::env::split_paths(login_path)
-                .filter(|folder| folder.is_absolute() && folder != Path::new("/"))
-                .filter(|folder| folder != home),
-        );
-        Self {
-            home: home.to_owned(),
-            settings,
-            keys: vec![home.join(".ssh"), home.join(".gnupg")],
-            programs,
-            trash,
-            own,
-            temporary: ["/tmp", "/var/tmp", "/dev/shm"].map(PathBuf::from).into(),
-            refuse_memory: true,
-            sandbox: None,
-        }
+        sys::places(home, &variable, login_path)
     }
 }
 
@@ -357,7 +315,7 @@ pub struct Checked {
 ///
 /// [`Refusal::NotFullPath`].
 pub fn full_path(typed: &OsStr, home: &Path) -> Result<PathBuf, Refusal> {
-    let bytes = typed.as_bytes();
+    let bytes = typed.as_encoded_bytes();
     let path = match bytes.strip_prefix(b"~") {
         Some(b"") => home.to_owned(),
         Some([b'/', rest @ ..]) => {
@@ -365,7 +323,7 @@ pub fn full_path(typed: &OsStr, home: &Path) -> Result<PathBuf, Refusal> {
                 .iter()
                 .position(|byte| *byte != b'/')
                 .map(|at| &rest[at..]);
-            home.join(OsStr::from_bytes(rest.unwrap_or_default()))
+            home.join(sys::os_str(rest.unwrap_or_default()))
         }
         _ => PathBuf::from(typed),
     };
@@ -628,7 +586,7 @@ fn resolve(path: &Path) -> Result<(PathBuf, Vec<Name>, Option<PathBuf>), CheckEr
         path.to_str().is_some()
             && path.as_os_str().len() <= PATH_MAX
             && path.iter().all(|name| name.len() <= NAME_MAX)
-            && !path.as_os_str().as_bytes().contains(&0)
+            && !path.as_os_str().as_encoded_bytes().contains(&0)
     };
     if !usable(path) {
         return Err(Refusal::UnusablePath.into());
@@ -672,11 +630,11 @@ fn resolve(path: &Path) -> Result<(PathBuf, Vec<Name>, Option<PathBuf>), CheckEr
 
 /// `path` without a closing `/`, which would make the system follow a link at its end.
 fn without_end_slash(path: &Path) -> PathBuf {
-    let mut bytes = path.as_os_str().as_bytes().to_vec();
+    let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
     while bytes.len() > 1 && bytes.ends_with(b"/") {
         bytes.pop();
     }
-    PathBuf::from(OsString::from_vec(bytes))
+    PathBuf::from(sys::os_str(&bytes))
 }
 
 fn refuse_place(candidate: &Candidate, places: &Places) -> Result<(), Refusal> {
@@ -704,10 +662,7 @@ fn refuse_place(candidate: &Candidate, places: &Places) -> Result<(), Refusal> {
         }
     }
     // The trash at the top of another disk.
-    if candidate.path.iter().any(|name| {
-        Name::from_disk(name)
-            .is_ok_and(|name| name.is_system_at_top() && name.as_os_str() != "lost+found")
-    }) {
+    if candidate.path.iter().any(sys::is_trash_at_top) {
         return Err(Refusal::Trash);
     }
     if candidate.in_or_at(&places.temporary) {
@@ -721,7 +676,7 @@ fn refuse_place(candidate: &Candidate, places: &Places) -> Result<(), Refusal> {
 /// the folders of settings.
 fn refuse_hidden(typed: &Path, candidate: &Candidate, places: &Places) -> Result<(), CheckError> {
     let home = std::fs::canonicalize(&places.home).unwrap_or_else(|_| places.home.clone());
-    let is_hidden = |name: &OsStr| name.as_bytes().starts_with(b".");
+    let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
     let below_home = |path: &Path| {
         [&places.home, &home]
             .into_iter()

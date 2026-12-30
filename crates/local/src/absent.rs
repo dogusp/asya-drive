@@ -11,8 +11,8 @@ use crate::{
     name::{RelPath, TempName},
     root::{RootId, RootProblem, SyncRoot},
     scan::ScanSummary,
+    stat::Brief,
     steps::step,
-    sys::Brief,
     write::TempRecord,
 };
 

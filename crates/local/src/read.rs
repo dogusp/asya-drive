@@ -19,8 +19,9 @@ use crate::{
     item::{FileState, Identity, Synced, wait_past},
     name::{Name, RelPath},
     root::SyncRoot,
+    stat::Stat,
     steps::step,
-    sys::{self, AsOpen, Asked, Errno, Lease, Open, Stat},
+    sys::{self, AsOpen, Asked, Errno, Lease, Open},
 };
 
 /// How often a file is looked at again when it changes while it is written to the disk.

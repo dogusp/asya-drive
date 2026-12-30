@@ -20,12 +20,8 @@ use rustix::{
     io::Errno,
 };
 
-use super::{
-    beneath::readable,
-    people::Groups,
-    stat::{Stat, proc_path},
-};
-use crate::{item::Timestamp, name::Name};
+use super::{beneath::readable, people::Groups, stat::proc_path};
+use crate::{item::Timestamp, name::Name, stat::Stat};
 
 /// For whom a new folder is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

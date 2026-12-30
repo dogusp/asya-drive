@@ -4,13 +4,12 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt,
-    os::unix::ffi::{OsStrExt as _, OsStringExt as _},
     path::Path,
 };
 
 use icu_normalizer::ComposingNormalizerBorrowed;
 
-use crate::error::Error;
+use crate::{error::Error, sys};
 
 /// What the names of our temporary files begin with. No synced item can have such a name.
 pub(crate) const TEMP_PREFIX: &str = ".asya-drive-tmp-";
@@ -20,10 +19,11 @@ pub(crate) const MARKER: &str = ".asya-drive-root";
 pub(crate) const MARKER_NEW: &str = ".asya-drive-root-new";
 /// The second one.
 pub(crate) const MARKER_TRY: &str = ".asya-drive-root-try";
-/// The longest name Linux takes, in bytes.
+/// The longest name anything here is given, in bytes. Windows and macOS count otherwise and have longer
+/// ones on the disk.
 pub const NAME_MAX: usize = 255;
-/// The longest path a program can open in one go, in bytes (`PATH_MAX` counts the closing NUL).
-pub const PATH_MAX: usize = 4095;
+/// The longest path a program can open in one go, in bytes.
+pub const PATH_MAX: usize = sys::PATH_MAX;
 
 /// Why an item of the provider cannot have its name here. It is reported, never renamed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,7 +33,7 @@ pub enum NameProblem {
     Empty,
     /// It is `.` or `..`.
     Dots,
-    /// It holds `/`, which separates folders on Linux.
+    /// It holds `/`, or on Windows `\` or `:`, which separate the parts of a path.
     Slash,
     /// It holds a NUL character.
     Nul,
@@ -44,12 +44,16 @@ pub enum NameProblem {
     PathTooLong,
     /// Asya Drive keeps this name for its temporary files or the root's marker.
     Reserved,
-    /// The system keeps this name at the top of a disk (`.Trash`, `.Trash-1000`, `lost+found`).
+    /// The system keeps this name at the top of a disk (`.Trash`, `.Trash-1000`, `lost+found`;
+    /// `$RECYCLE.BIN` on Windows; `.Trashes` on a Mac).
     System,
+    /// The system takes no such name. Windows: one of `<>"|?*` or a control character in it, a dot or a
+    /// space at its end, a device's name like `NUL`.
+    Forbidden,
 }
 
-/// The name of one item in its folder: never empty, `.` or `..`, no `/` and no NUL, at most
-/// [`NAME_MAX`] bytes. It need not be valid UTF-8 when it was read from the disk.
+/// The name of one item in its folder: never empty, `.` or `..`, no NUL and nothing that
+/// separates the parts of a path, and no longer than the disk has it. It need not be valid UTF-8 when it was read from the disk.
 ///
 /// It may hold line breaks and characters that turn the direction of the text, so that
 /// `photo<U+202E>gpj.exe` looks like `photoexe.jpg`. Linux and the providers allow them, so the name is
@@ -70,16 +74,16 @@ impl Name {
     ///
     /// A [`NameProblem`]; a name read from a Linux file system has none.
     pub fn from_disk(name: impl AsRef<OsStr>) -> Result<Self, NameProblem> {
-        let bytes = name.as_ref().as_bytes();
+        let bytes = name.as_ref().as_encoded_bytes();
         if bytes.is_empty() {
             Err(NameProblem::Empty)
         } else if bytes == b"." || bytes == b".." {
             Err(NameProblem::Dots)
-        } else if bytes.contains(&b'/') {
+        } else if bytes.iter().any(|byte| sys::SEPARATORS.contains(byte)) {
             Err(NameProblem::Slash)
         } else if bytes.contains(&0) {
             Err(NameProblem::Nul)
-        } else if bytes.len() > NAME_MAX {
+        } else if bytes.len() > sys::LONGEST_NAME {
             Err(NameProblem::TooLong)
         } else {
             Ok(Self(name.as_ref().to_owned()))
@@ -96,6 +100,10 @@ impl Name {
         let name = Self::from_disk(name)?;
         if name.is_ours() {
             Err(NameProblem::Reserved)
+        } else if name.0.len() > NAME_MAX {
+            Err(NameProblem::TooLong)
+        } else if name.as_text().is_some_and(sys::is_forbidden) {
+            Err(NameProblem::Forbidden)
         } else {
             Ok(name)
         }
@@ -130,17 +138,14 @@ impl Name {
     /// a replacement, see [`Displaced`](crate::Displaced)).
     #[must_use]
     pub fn is_temp(&self) -> bool {
-        self.0.as_bytes().starts_with(TEMP_PREFIX.as_bytes())
+        self.0
+            .as_encoded_bytes()
+            .starts_with(TEMP_PREFIX.as_bytes())
     }
 
     /// Whether the system keeps this name at the top of a mounted disk.
     pub(crate) fn is_system_at_top(&self) -> bool {
-        let bytes = self.0.as_bytes();
-        bytes == b".Trash"
-            || bytes == b"lost+found"
-            || bytes
-                .strip_prefix(b".Trash-")
-                .is_some_and(|uid| !uid.is_empty() && uid.iter().all(u8::is_ascii_digit))
+        sys::is_system_at_top(&self.0)
     }
 
     /// A key two names share when a provider that ignores upper and lower case, or takes composed
@@ -235,12 +240,12 @@ impl RelPath {
     #[must_use]
     pub fn join(&self, name: &Name) -> Self {
         let mut bytes = Vec::with_capacity(self.0.len() + 1 + name.0.len());
-        bytes.extend_from_slice(self.0.as_bytes());
+        bytes.extend_from_slice(self.0.as_encoded_bytes());
         if !bytes.is_empty() {
             bytes.push(b'/');
         }
-        bytes.extend_from_slice(name.0.as_bytes());
-        Self(OsString::from_vec(bytes))
+        bytes.extend_from_slice(name.0.as_encoded_bytes());
+        Self(sys::os_str(&bytes).to_owned())
     }
 
     /// Whether this is the root itself.
@@ -252,7 +257,7 @@ impl RelPath {
     /// The folder it is in and its name; `None` for the root.
     #[must_use]
     pub fn split(&self) -> Option<(Self, Name)> {
-        let bytes = self.0.as_bytes();
+        let bytes = self.0.as_encoded_bytes();
         if bytes.is_empty() {
             return None;
         }
@@ -261,8 +266,8 @@ impl RelPath {
             None => (&bytes[..0], bytes),
         };
         Some((
-            Self(OsStr::from_bytes(folder).to_owned()),
-            Name(OsStr::from_bytes(name).to_owned()),
+            Self(sys::os_str(folder).to_owned()),
+            Name(sys::os_str(name).to_owned()),
         ))
     }
 
@@ -273,10 +278,10 @@ impl RelPath {
 
     pub(crate) fn parts(&self) -> impl Iterator<Item = &OsStr> {
         self.0
-            .as_bytes()
+            .as_encoded_bytes()
             .split(|byte| *byte == b'/')
             .filter(|part| !part.is_empty())
-            .map(OsStr::from_bytes)
+            .map(sys::os_str)
     }
 
     /// As a relative path, for showing it and for joining it to the root's own path.
@@ -286,7 +291,7 @@ impl RelPath {
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
-        self.0.as_bytes()
+        self.0.as_encoded_bytes()
     }
 
     /// Whether it is somewhere below `folder`.
@@ -359,7 +364,8 @@ mod tests {
             assert_eq!(key(lower), key(upper));
         }
         assert_ne!(key("a"), key("b"));
-        let not_text = Name::from_disk(OsStr::from_bytes(b"\xff")).unwrap();
+        let not_text =
+            Name::from_disk(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff")).unwrap();
         assert_eq!(not_text.clash_key(), None);
         assert_eq!(not_text.as_text(), None);
     }

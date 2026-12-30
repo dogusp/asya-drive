@@ -1,4 +1,4 @@
-//! What `statx` says of an item.
+//! Asking `statx`.
 
 use std::os::fd::{AsFd, AsRawFd as _};
 
@@ -8,7 +8,10 @@ use rustix::{
     path::Arg,
 };
 
-use crate::item::{FileState, FolderState, Identity, Item, Timestamp};
+use crate::{
+    item::Timestamp,
+    stat::{Shape, Stat},
+};
 
 /// Which mounted file system something is on, for as long as the system runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,27 +22,9 @@ pub(crate) struct Volume {
     pub(crate) mount: Option<u64>,
 }
 
-/// A folder, and when its names last changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Brief {
-    volume: Volume,
-    inode: u64,
-    mtime: Timestamp,
-    ctime: Timestamp,
-}
-
-/// `statx`'s answer, before the file system's id is known.
+/// Whose an item is.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Stat {
-    pub(crate) volume: Volume,
-    pub(crate) file_type: FileType,
-    pub(crate) inode: u64,
-    pub(crate) birth: Option<Timestamp>,
-    pub(crate) size: u64,
-    pub(crate) mtime: Timestamp,
-    pub(crate) ctime: Timestamp,
-    pub(crate) mode: u32,
-    pub(crate) links: u32,
+pub(crate) struct Owner {
     pub(crate) uid: u32,
     pub(crate) gid: u32,
 }
@@ -79,7 +64,12 @@ impl Stat {
                 device: (stat.stx_dev_major, stat.stx_dev_minor),
                 mount: has(StatxFlags::MNT_ID).then_some(stat.stx_mnt_id),
             },
-            file_type: FileType::from_raw_mode(stat.stx_mode.into()),
+            shape: match FileType::from_raw_mode(stat.stx_mode.into()) {
+                FileType::RegularFile => Shape::File,
+                FileType::Directory => Shape::Folder,
+                FileType::Symlink => Shape::Link,
+                _ => Shape::Special,
+            },
             inode: stat.stx_ino,
             birth: has(StatxFlags::BTIME).then(|| time(stat.stx_btime)),
             size: stat.stx_size,
@@ -87,8 +77,10 @@ impl Stat {
             ctime: time(stat.stx_ctime),
             mode: u32::from(stat.stx_mode) & 0o7777,
             links: stat.stx_nlink,
-            uid: stat.stx_uid,
-            gid: stat.stx_gid,
+            owner: Owner {
+                uid: stat.stx_uid,
+                gid: stat.stx_gid,
+            },
         })
     }
 
@@ -107,61 +99,6 @@ impl Stat {
         let flags = flags | AtFlags::STATX_DONT_SYNC;
         let stat = rustix::fs::statx(dir, name, flags, StatxFlags::MNT_ID)?;
         Ok((stat.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(stat.stx_mnt_id))
-    }
-
-    pub(crate) fn identity(&self, fs_id: u64) -> Identity {
-        Identity {
-            fs_id,
-            inode: self.inode,
-            birth: self.birth,
-        }
-    }
-
-    pub(crate) fn file(&self, fs_id: u64) -> FileState {
-        FileState {
-            identity: self.identity(fs_id),
-            size: self.size,
-            mtime: self.mtime,
-            ctime: self.ctime,
-            mode: self.mode,
-            links: self.links,
-        }
-    }
-
-    pub(crate) fn folder(&self, fs_id: u64) -> FolderState {
-        FolderState {
-            identity: self.identity(fs_id),
-            mtime: self.mtime,
-            ctime: self.ctime,
-            mode: self.mode,
-        }
-    }
-
-    pub(crate) fn item(&self, fs_id: u64) -> Item {
-        match self.file_type {
-            FileType::RegularFile => Item::File(self.file(fs_id)),
-            FileType::Directory => Item::Folder(self.folder(fs_id)),
-            FileType::Symlink => Item::Link(self.identity(fs_id)),
-            _ => Item::Special(self.identity(fs_id)),
-        }
-    }
-
-    /// What tells whether a folder's names changed.
-    pub(crate) fn brief(&self) -> Brief {
-        Brief {
-            volume: self.volume,
-            inode: self.inode,
-            mtime: self.mtime,
-            ctime: self.ctime,
-        }
-    }
-
-    pub(crate) fn is_dir(&self) -> bool {
-        self.file_type == FileType::Directory
-    }
-
-    pub(crate) fn is_file(&self) -> bool {
-        self.file_type == FileType::RegularFile
     }
 }
 

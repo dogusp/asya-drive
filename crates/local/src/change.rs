@@ -5,8 +5,9 @@ use crate::{
     item::{Expected, FolderState, Item},
     name::{Name, RelPath},
     root::SyncRoot,
+    stat::Stat,
     steps::step,
-    sys::{self, Errno, Stat},
+    sys::{self, Errno},
     write::{refuse_ours, rename_error},
 };
 

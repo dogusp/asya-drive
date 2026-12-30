@@ -26,8 +26,9 @@ use crate::{
     item::{FileState, FolderState, Item, wait_past},
     name::{MARKER, Name, PATH_MAX, RelPath, TempName},
     root::SyncRoot,
+    stat::Stat,
     steps::step,
-    sys::{self, Beneath, Borrowed, Errno, Names, Open, Stat, What, readable},
+    sys::{self, Beneath, Borrowed, Errno, Names, Open, What, readable},
 };
 
 /// Why an item is not synced. It is there, so it is never absent.

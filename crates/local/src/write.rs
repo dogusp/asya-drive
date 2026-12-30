@@ -31,8 +31,9 @@ use crate::{
     name::{Name, RelPath, TempName},
     read::copy,
     root::SyncRoot,
+    stat::Stat,
     steps::step,
-    sys::{self, AsOpen, Asked, Errno, Open, Stat},
+    sys::{self, AsOpen, Asked, Errno, Open},
 };
 
 /// Free space left to other programs: a hundredth of the disk, at most this much.

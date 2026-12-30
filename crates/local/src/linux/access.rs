@@ -8,10 +8,11 @@ use rustix::{
     io::Errno,
 };
 
-use super::stat::{Stat, proc_path};
+use super::stat::proc_path;
 use crate::{
     error::{During as _, Error, Unexpected},
     name::Name,
+    stat::Stat,
 };
 
 const ACCESS_LIST: &str = "system.posix_acl_access";
@@ -83,8 +84,8 @@ fn copy_access(from: &Stat, path: &str, file: &File) -> Result<bool, Error> {
     // Nobody else gets in while they are changed.
     set(0o600)?;
     let to = Stat::of(file).during("read a temporary file")?;
-    let group =
-        from.gid == to.gid || rustix::fs::fchown(file, None, Some(Gid::from_raw(from.gid))).is_ok();
+    let group = from.owner.gid == to.owner.gid
+        || rustix::fs::fchown(file, None, Some(Gid::from_raw(from.owner.gid))).is_ok();
     let list = access_list(path);
     let mut mode = from.mode & 0o777;
     let known = matches!(list, Ok(None)) || (group && matches!(list, Ok(Some(_))));
@@ -145,7 +146,7 @@ mod tests {
         };
         assert_eq!(copy(&from), (true, 0o704));
         // A group the user is not in (the tests do not run as root).
-        from.gid = 65_533;
+        from.owner.gid = 65_533;
         assert_eq!(copy(&from), (false, 0o700));
     }
 }

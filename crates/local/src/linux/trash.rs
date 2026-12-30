@@ -8,7 +8,6 @@ use std::{
     fmt::Write as _,
     fs::File,
     io::{Read as _, Write as _},
-    ops::ControlFlow,
     os::{
         fd::{AsFd, OwnedFd},
         unix::{ffi::OsStrExt as _, fs::DirBuilderExt as _},
@@ -23,21 +22,19 @@ use rustix::{
 };
 
 use super::{
-    beneath::{Beneath, readable},
     calls::rename_new,
     lease::{Asked, Lease},
     people::Groups,
-    stat::{Stat, proc_path},
+    stat::proc_path,
 };
 use crate::{
     error::{During as _, Error, TrashProblem, Unexpected},
-    item::{Expected, FileState, Identity, Item},
     name::{NAME_MAX, Name, RelPath, random_hex},
     read::open_regular,
     root::SyncRoot,
-    scan::{Place, Reading, ScanEvent, ScanOptions, scan},
+    stat::Stat,
     steps::step,
-    write::{AsExpected, Displaced},
+    trash::{Goal, Trash, Trashed},
 };
 
 const INFO_SUFFIX: &str = ".trashinfo";
@@ -48,33 +45,8 @@ const NUMBERED: u32 = 100;
 /// something writes the record first too, and moves the item at once.
 const LEFT_OVER: Duration = Duration::from_secs(60);
 
-/// The user's trash.
-#[derive(Debug, Clone)]
-pub struct Trash {
-    data_home: PathBuf,
-    /// Whether the one at the top of a disk is none.
-    is_home_only: bool,
-}
-
-/// An item in the trash.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Trashed {
-    /// The trash folder it is in.
-    pub trash: PathBuf,
-    /// Its name in that folder's `files`.
-    pub name: OsString,
-    /// What it is.
-    pub item: Item,
-    /// How many bytes its files hold. Asya Drive puts every replaced version in the trash and never
-    /// empties it, so the sum of these is what the window shows as "in the trash by Asya Drive".
-    pub bytes: u64,
-    /// Whether it is as the caller expected. If not, it was changed at the last moment and could
-    /// not be put back, because something else had its name by then.
-    pub as_expected: bool,
-}
-
 /// An opened trash folder.
-struct Can {
+pub(crate) struct Can {
     files: OwnedFd,
     info: OwnedFd,
     path: PathBuf,
@@ -84,25 +56,6 @@ struct Can {
 }
 
 impl Trash {
-    /// The trash of the user whose `$XDG_DATA_HOME` is `data_home` (`~/.local/share`).
-    #[must_use]
-    pub fn new(data_home: &Path) -> Self {
-        Self {
-            data_home: data_home.to_owned(),
-            is_home_only: false,
-        }
-    }
-
-    /// Without the trash at the top of the disk, as on one whose top folder is not the user's to write
-    /// to. Tests are on disks of every kind, `/tmp` among them, where everybody can make one.
-    #[must_use]
-    pub fn home_only(self) -> Self {
-        Self {
-            is_home_only: true,
-            ..self
-        }
-    }
-
     /// The home trash, made if it is not there. It may be reached through a link of the user's.
     fn home(&self) -> Result<Can, Error> {
         std::fs::DirBuilder::new()
@@ -147,7 +100,7 @@ impl Can {
 
 /// Whether the opened folder is the user's own, and nobody else can write to it.
 fn is_only_mine(folder: &OwnedFd, stat: &Stat) -> Result<bool, Error> {
-    Ok(stat.uid == rustix::process::getuid().as_raw()
+    Ok(stat.owner.uid == rustix::process::getuid().as_raw()
         && !Groups::read()
             .others_can_write(stat, &proc_path(folder))
             .during("open the trash")?)
@@ -175,217 +128,10 @@ fn own_folder(parent: &OwnedFd, name: &OsStr) -> Result<OwnedFd, Error> {
     }
 }
 
-/// What an item must be right before and after it is moved.
-enum Goal<'a> {
-    /// This file, untouched.
-    File(&'a FileState),
-    /// This file with this content; its other times may have moved.
-    Content(&'a FileState),
-    /// This item, whatever is in it.
-    Item(Identity),
-}
-
-impl Goal<'_> {
-    fn before(&self, item: Option<Item>) -> Result<(), Error> {
-        if let Self::File(state) = self {
-            return Expected::File(**state).before(item);
-        }
-        let item = item.ok_or(Error::Changed(Unexpected::Gone))?;
-        if item.identity() != self.identity() {
-            Err(Error::Changed(Unexpected::Other))
-        } else if self.after(&item) {
-            Ok(())
-        } else {
-            Err(Error::Changed(Unexpected::Edited))
-        }
-    }
-
-    fn after(&self, item: &Item) -> bool {
-        match self {
-            Self::File(state) | Self::Content(state) => Expected::File(**state).after(item),
-            Self::Item(identity) => item.identity() == *identity,
-        }
-    }
-
-    fn identity(&self) -> Identity {
-        match self {
-            Self::File(state) | Self::Content(state) => state.identity,
-            Self::Item(identity) => *identity,
-        }
-    }
-}
-
 impl SyncRoot {
-    /// Whether the trash can take items of this root. Asked when a root is bound and before a
-    /// cycle that replaces or removes anything, so the user is told at once and not file by file.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Trash`], [`Error::Denied`], [`Error::ReadOnly`], [`Error::Io`].
-    pub fn trash_usable(&self, trash: &Trash) -> Result<(), Error> {
-        self.can(trash).map(drop)
-    }
-
-    /// Moves the file `path` to the trash, when it is still `expected`, untouched, and no program
-    /// has it open for writing: what that one saves next would land in the trash unnoticed (where
-    /// the system gives no lease on the file, this is not known). A change made in the last moment
-    /// is noticed after the move, and the file is put back.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Changed`] when it is not `expected`, [`Error::InUse`], [`Error::Trash`], [`Error::Denied`],
-    /// [`Error::ReadOnly`], [`Error::NoSpace`]: then the file is where it was. After
-    /// [`Error::Io`], [`look`](Self::look): it is there or in the trash.
-    pub fn trash_file(
-        &self,
-        trash: &Trash,
-        path: &RelPath,
-        expected: &FileState,
-    ) -> Result<Trashed, Error> {
-        let can = self.can(trash)?;
-        let size = expected.size;
-        self.discard_item(&can, path, path, &Goal::File(expected), &mut || Ok(size))
-    }
-
-    /// Moves the folder `path` with all in it to the trash as one item, which the user can restore
-    /// as one, when `accept` accepts everything in it.
-    ///
-    /// The folder is read before the move and once more after it, so **`accept` runs twice over
-    /// everything**: it must answer the same for the same item and count nothing up. It is told each item (but
-    /// for the folder's own [`ScanEvent::Folder`]; paths are relative to the folder) and answers
-    /// whether it may go: a file only when it is as it was at the last sync, for instance. When it
-    /// refuses one, or something cannot be read or changes meanwhile, the folder stays or is put
-    /// back.
-    ///
-    /// # Errors
-    ///
-    /// As for [`trash_file`](Self::trash_file), with [`Unexpected::Contents`] when something in it
-    /// was not accepted, and [`Error::InUse`] when a program writes to a file in it.
-    pub fn trash_folder(
-        &self,
-        trash: &Trash,
-        path: &RelPath,
-        identity: &Identity,
-        accept: &mut dyn FnMut(ScanEvent<'_>) -> bool,
-    ) -> Result<Trashed, Error> {
-        let can = self.can(trash)?;
-        let folder = match self.folder(path) {
-            Err(Error::NotFound) => return Err(Error::Changed(Unexpected::Gone)),
-            folder => folder?,
-        };
-        if path.is_root() {
-            return Err(Error::Name);
-        }
-        if Stat::of(&folder)
-            .during("read a folder")?
-            .identity(self.fs_id())
-            != *identity
-        {
-            return Err(Error::Changed(Unexpected::Other));
-        }
-        let folder =
-            Beneath::new(readable(&folder).during("read a folder")?).during("read a folder")?;
-        // The descriptor stays on the folder wherever it is moved.
-        let mut accepted = || {
-            let mut bytes = 0_u64;
-            let mut refused = None;
-            let mut judge = |event: ScanEvent<'_>| {
-                let ok = match event {
-                    ScanEvent::Folder { path, .. } if path.is_root() => true,
-                    ScanEvent::Unreadable { .. } => false,
-                    ScanEvent::FolderEnd { reading, .. } => reading == Reading::Complete,
-                    event => accept(event),
-                };
-                if !ok {
-                    return Err(Error::Changed(Unexpected::Contents));
-                }
-                if let ScanEvent::File {
-                    folder: inside,
-                    name,
-                    state,
-                } = event
-                {
-                    bytes = bytes.saturating_add(state.size);
-                    let dir = folder.folder(inside).during("open a folder")?;
-                    match self.lease(dir, name, &state.identity)? {
-                        // One for each file would be too many to hold: from here on the second
-                        // reading finds what a program does.
-                        Asked::Held(lease) => lease.release(),
-                        Asked::InUse => return Err(Error::InUse),
-                        Asked::Impossible => {}
-                    }
-                }
-                Ok(())
-            };
-            let result = scan(
-                &Place {
-                    tree: &folder,
-                    fs_id: self.fs_id(),
-                    outer_len: self.full_len(path) + 1,
-                    is_root: false,
-                },
-                &RelPath::root(),
-                ScanOptions::default(),
-                &mut |event| match judge(event) {
-                    Ok(()) => ControlFlow::Continue(()),
-                    Err(error) => {
-                        refused = Some(error);
-                        ControlFlow::Break(())
-                    }
-                },
-            );
-            match (refused, result) {
-                (Some(error), _) => Err(error),
-                (None, Ok(scanned)) if scanned.is_settled() => Ok(bytes),
-                (None, _) => Err(Error::Changed(Unexpected::Contents)),
-            }
-        };
-        accepted()?;
-        self.discard_item(&can, path, path, &Goal::Item(*identity), &mut accepted)
-    }
-
-    /// Moves what a replacement displaced to the trash, as an item deleted from `original`, the
-    /// path it had: that is where the user can restore it to.
-    ///
-    /// # Errors
-    ///
-    /// As for [`trash_file`](Self::trash_file). [`Unexpected::Edited`] when it is not certain to be
-    /// what was expected ([`Displaced::as_expected`] is not [`AsExpected::Yes`]) or a program has
-    /// written to it since it was displaced, [`Error::InUse`] when one has it open for writing or is
-    /// about to, and [`Error::Trash`] when the trash does not take it: it is still under its
-    /// temporary name, and becomes a copy beside the new file
-    /// ([`keep_displaced`](Self::keep_displaced)). That is also the answer to [`Error::InUse`]: a
-    /// file under a hidden name must not wait there for a program that may run for days, and what
-    /// it saves lands where the user sees it. [`Unexpected::Gone`] when its folder was moved:
-    /// a scan finds it ([`found_temp`](Self::found_temp)).
-    pub fn trash_displaced(
-        &self,
-        trash: &Trash,
-        displaced: &Displaced,
-        original: &Name,
-    ) -> Result<Trashed, Error> {
-        self.same_folder(&displaced.folder, &displaced.folder_identity)?;
-        // An edit nobody has seen would lie in the trash without a word.
-        if displaced.as_expected != AsExpected::Yes {
-            return Err(Error::Changed(Unexpected::Edited));
-        }
-        let can = self.can(trash)?;
-        let (goal, bytes) = match &displaced.item {
-            Item::File(state) => (Goal::Content(state), state.size),
-            item => (Goal::Item(item.identity()), 0),
-        };
-        self.discard_item(
-            &can,
-            &displaced.folder.join(displaced.name.as_name()),
-            &displaced.folder.join(original),
-            &goal,
-            &mut || Ok(bytes),
-        )
-    }
-
     /// Moves the item `path` into `can`, recorded as deleted from `original`. `accept` says once
     /// more that it may go, and how many bytes it holds.
-    fn discard_item(
+    pub(crate) fn discard_item(
         &self,
         can: &Can,
         path: &RelPath,
@@ -533,7 +279,7 @@ impl SyncRoot {
 
     /// The trash that can take this root's items: the home trash when it is on the same mounted
     /// file system, or the one at the top of the root's.
-    fn can(&self, trash: &Trash) -> Result<Can, Error> {
+    pub(crate) fn can(&self, trash: &Trash) -> Result<Can, Error> {
         // A home trash that cannot be used does not matter on another disk.
         let home = trash.home();
         if let Ok(can) = &home
@@ -621,7 +367,7 @@ impl SyncRoot {
 /// that maps only the user every other owner shows as the same one, who may be anybody: there only
 /// the user's own is used.
 fn is_trusted(shared: &Stat, uid: u32) -> bool {
-    shared.mode & 0o1000 != 0 && (shared.uid == uid || shared.uid == 0)
+    shared.mode & 0o1000 != 0 && (shared.owner.uid == uid || shared.owner.uid == 0)
 }
 
 /// The name an item called `name` gets in the trash at the given attempt: its own, then with a
@@ -756,7 +502,7 @@ mod tests {
     fn a_shared_trash_of_somebody_unknown_is_not_used() {
         let mut stat = Stat::at(rustix::fs::CWD, "/").unwrap();
         let mut trusted = |uid, mode| {
-            stat.uid = uid;
+            stat.owner.uid = uid;
             stat.mode = mode;
             is_trusted(&stat, 1000)
         };

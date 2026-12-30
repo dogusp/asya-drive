@@ -11,8 +11,9 @@ use crate::{
     error::{During as _, Error, Unexpected},
     item::{Identity, Item},
     name::{MARKER, MARKER_NEW, MARKER_TRY, Name, NameProblem, PATH_MAX, RelPath, random_hex},
+    stat::Stat,
     steps::step,
-    sys::{self, AsOpen, Beneath, Errno, FileSystem, Kind, Open, Stat, exchange, rename_new},
+    sys::{self, AsOpen, Beneath, Errno, FileSystem, Kind, Open, exchange, rename_new},
 };
 
 const MARKER_HEAD: &str = "asya-drive sync root 1\n";

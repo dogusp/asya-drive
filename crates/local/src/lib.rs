@@ -36,7 +36,9 @@ mod name;
 mod read;
 mod root;
 mod scan;
+mod stat;
 mod steps;
+mod trash;
 mod write;
 
 use linux as sys;
@@ -55,7 +57,7 @@ pub use root::{DiskId, RootId, RootProblem, RootRecord, SyncRoot};
 pub use scan::{Reading, ScanEvent, ScanOptions, ScanSummary, SkipReason, Unreadable};
 #[cfg(any(test, feature = "testing"))]
 pub use steps::{no_hook, on_step};
-pub use sys::trash::{Trash, Trashed};
+pub use trash::{Trash, Trashed};
 pub use write::{
     AsExpected, ContentCheck, Displaced, Placed, ReadyFile, Recovered, Replaced, Sealed, SizeOnly,
     TempFile, TempRecord,
