@@ -16,7 +16,12 @@ use rustix::{
 };
 
 use super::{beneath::readable, people::Groups, stat::proc_path};
-use crate::{item::Timestamp, name::Name, stat::Stat, system::What};
+use crate::{
+    item::Timestamp,
+    name::{Name, SameNames},
+    stat::Stat,
+    system::What,
+};
 
 /// The folder `name` in `dir`, as a place to work from.
 pub(crate) fn folder_at(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Errno> {
@@ -93,6 +98,12 @@ pub(crate) fn set_modified(file: &File, modified: Timestamp) -> Result<(), Errno
 pub(crate) fn name_max(folder: impl AsFd) -> Result<usize, Errno> {
     let most = rustix::fs::fstatvfs(folder)?.f_namemax;
     Ok(usize::try_from(most).unwrap_or(usize::MAX))
+}
+
+/// What the file system takes for one name.
+#[allow(clippy::unnecessary_wraps, reason = "macOS asks the disk")]
+pub(crate) fn same_names(_folder: impl AsFd) -> Result<SameNames, Errno> {
+    Ok(SameNames::Bytes)
 }
 
 /// Whether somebody other than the user and `root` can write to the open `item`.

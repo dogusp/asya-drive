@@ -26,7 +26,27 @@ fn every_case_gives_its_plan() {
 /// The same for what only a drive like Google's has.
 #[test]
 fn every_case_of_a_drive_with_documents_and_equal_names_gives_its_plan() {
-    run_table(include_str!("google.txt"), &Rules { repeat: true }, 30);
+    let rules = Rules {
+        repeat: true,
+        ..Rules::default()
+    };
+    run_table(include_str!("google.txt"), &rules, 30);
+}
+
+/// The same for what only a disk has that takes `a` and `A` for one name, with a drive that does so too and
+/// with one that does not.
+#[test]
+fn every_case_of_a_disk_that_ignores_capitals_gives_its_plan() {
+    for (table, repeat) in [
+        (include_str!("folding.txt"), false),
+        (include_str!("folding_google.txt"), true),
+    ] {
+        let rules = Rules {
+            repeat,
+            folds: true,
+        };
+        run_table(table, &rules, 4);
+    }
 }
 
 /// Compares every case of `table`, which has more than `least`.
@@ -1246,7 +1266,10 @@ fn a_long_chain_of_names_blocked_at_its_end_is_quick() {
 /// names, never for another, and is no reason to stop.
 #[test]
 fn a_deleted_page_is_followed_only_by_what_the_user_said() {
-    let rules = Rules { repeat: true };
+    let rules = Rules {
+        repeat: true,
+        ..Rules::default()
+    };
     let decide = |id: &str, choice| {
         with(|options| {
             options.limits = Limits::new(1, 1).unwrap();
@@ -1287,7 +1310,10 @@ fn a_deleted_page_is_followed_only_by_what_the_user_said() {
 /// The first page was removed and a copy of it is left, somewhere else: that is the page now.
 #[test]
 fn a_copy_takes_the_place_of_a_page_that_is_gone() {
-    let rules = Rules { repeat: true };
+    let rules = Rules {
+        repeat: true,
+        ..Rules::default()
+    };
     let before = "1 Plan.html=p !doc !page:1 | 2 d/";
     let here = "51 d/Plan.html=p !page:1 | 2 d/";
     let found = planned_by(&rules, before, "=", here, &options());
@@ -1307,7 +1333,10 @@ fn a_copy_takes_the_place_of_a_page_that_is_gone() {
 /// nothing back.
 #[test]
 fn a_page_is_never_uploaded_after_a_resync() {
-    let rules = Rules { repeat: true };
+    let rules = Rules {
+        repeat: true,
+        ..Rules::default()
+    };
     let options = with(|options| options.resync = Some(Resync::UploadDifferences));
     let before = "1 Plan.html=p !doc !page:1";
     for there in ["1 Plan.html=p !doc !notfound", "1 New.html=n !doc"] {

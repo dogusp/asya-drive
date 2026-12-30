@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use crate::{
     input::{Existence, LocalHash, NONE, RemoteKind, Scope, at},
     merge::{Content, Fate, Merge, ROOT, Seen},
-    names::{is_conflict_of, with_note},
+    names::{is_conflict_of, key_here, with_note},
     plan::{Mode, Question, Reason},
 };
 
@@ -30,6 +30,7 @@ enum Holder {
 /// The names of one folder.
 #[derive(Debug, Default)]
 struct Folder {
+    /// By [`key_here`].
     here: HashMap<Vec<u8>, Holder>,
     /// By clash key, with the name itself.
     there: HashMap<String, (Holder, String)>,
@@ -37,7 +38,7 @@ struct Folder {
     coming: Vec<u32>,
     /// By the clash key of the name an item wants: their places in `coming`.
     wants: HashMap<String, Vec<usize>>,
-    /// What each of them holds: the name here, and the key there.
+    /// What each of them holds: the key here, and the key there.
     holds: HashMap<u32, (Vec<u8>, Option<String>)>,
     /// Those to be looked at, by their places in `coming`.
     due: BTreeSet<usize>,
@@ -50,9 +51,9 @@ impl Folder {
 
     /// Takes back what `node` holds.
     fn release(&mut self, node: u32) -> Option<(Vec<u8>, Option<String>)> {
-        let (name, key) = self.holds.remove(&node)?;
-        if self.here.get(&name) == Some(&Holder::Synced(node)) {
-            self.here.remove(&name);
+        let (here, key) = self.holds.remove(&node)?;
+        if self.here.get(&here) == Some(&Holder::Synced(node)) {
+            self.here.remove(&here);
         }
         if let Some(key) = &key
             && self
@@ -62,7 +63,7 @@ impl Folder {
         {
             self.there.remove(key);
         }
-        Some((name, key))
+        Some((here, key))
     }
 }
 
@@ -143,6 +144,10 @@ pub(crate) fn name(merge: &mut Merge<'_>) -> Names {
 impl Naming<'_, '_> {
     fn key(&self, name: &str) -> String {
         self.merge.rules.clash_key(name)
+    }
+
+    fn here_key(&self, name: &[u8]) -> Vec<u8> {
+        key_here(self.merge.rules, name)
     }
 
     fn push(&mut self, folder: u32) {
@@ -247,8 +252,9 @@ impl Naming<'_, '_> {
             let folder = self.merge.local_parent(node);
             let name = self.merge.local.item(current.local).name.to_vec();
             let key = self.key(&String::from_utf8_lossy(&name));
+            let here = self.here_key(&name);
             if let Some(names) = self.folders.get_mut(&folder) {
-                names.here.insert(name, Holder::Fixed(node));
+                names.here.insert(here, Holder::Fixed(node));
                 names.wanted(&key);
             }
             self.push(folder);
@@ -304,10 +310,10 @@ impl Naming<'_, '_> {
                 self.settle(node, folder, length, &mut names)
             };
             let after = names.holds.get(&node);
-            if let Some((name, key)) = before
-                && after.is_none_or(|(now, _)| *now != name)
+            if let Some((here, key)) = before
+                && after.is_none_or(|(now, _)| *now != here)
             {
-                let key = key.unwrap_or_else(|| self.key(&String::from_utf8_lossy(&name)));
+                let key = key.unwrap_or_else(|| self.key(&String::from_utf8_lossy(&here)));
                 names.wanted(&key);
             }
             self.folders.insert(folder, names);
@@ -365,7 +371,7 @@ impl Naming<'_, '_> {
         for entry in merge.local.children(merge.nodes[at(folder)].local) {
             if let Some(holder) = holder(merge.local_node[at(*entry)]) {
                 let name = &merge.local.item(*entry).name;
-                names.here.insert(name.to_vec(), holder);
+                names.here.insert(self.here_key(name), holder);
             }
         }
         let there = merge.nodes[at(folder)].remote;
@@ -397,6 +403,7 @@ impl Naming<'_, '_> {
         let (has_local, has_remote) = (current.has_local(), current.has_remote());
         let (is_folder, no_local) = (current.folder, current.no_local);
         let name = current.name.to_vec();
+        let here_key = self.here_key(&name);
         let too_long =
             !self.local_there(node) && length + name.len() > self.merge.options.path_limit;
         // What is only on the remote side keeps its name, unless that is one we gave it for a moment
@@ -412,7 +419,7 @@ impl Naming<'_, '_> {
             } else if too_long {
                 Some(Some(Reason::PathTooLong))
             } else {
-                match names.here.get(&name) {
+                match names.here.get(&here_key) {
                     None | Some(Holder::Unsure(_) | Holder::Asked(_)) => None,
                     Some(Holder::Fixed(holder)) => Some(self.waits(*holder, Reason::TakenHere)),
                     Some(Holder::Synced(_)) if ours => {
@@ -445,7 +452,7 @@ impl Naming<'_, '_> {
         let text = String::from_utf8_lossy(&name).into_owned();
         let key = self.key(&text);
         if has_local {
-            match names.here.get(&name) {
+            match names.here.get(&here_key) {
                 Some(Holder::Fixed(holder)) if has_remote && !self.local_there(node) => {
                     let reason = self.waits(*holder, Reason::TakenHere);
                     return Settled::Stays(reason);
@@ -531,21 +538,21 @@ impl Naming<'_, '_> {
                 return Settled::Done;
             };
             let key = self.key(&given);
-            let bytes = given.clone().into_bytes();
-            names.here.insert(bytes.clone(), Holder::Synced(node));
+            let here_key = self.here_key(given.as_bytes());
+            names.here.insert(here_key.clone(), Holder::Synced(node));
             let holder = (Holder::Synced(node), given.clone());
             names.there.insert(key.clone(), holder);
-            names.holds.insert(node, (bytes, Some(key)));
+            names.holds.insert(node, (here_key, Some(key)));
             self.renamed.insert(node, given);
         } else {
             self.renamed.remove(&node);
-            names.here.insert(name.clone(), Holder::Synced(node));
+            names.here.insert(here_key.clone(), Holder::Synced(node));
             let there = !self.merge.nodes[at(node)].no_remote;
             if there {
                 let holder = (Holder::Synced(node), text);
                 names.there.insert(key.clone(), holder);
             }
-            names.holds.insert(node, (name, there.then_some(key)));
+            names.holds.insert(node, (here_key, there.then_some(key)));
         }
         Settled::Done
     }
@@ -573,7 +580,7 @@ impl Naming<'_, '_> {
                 let key = self.key(found);
                 is_conflict_of(found, name, current.folder)
                     && !names.wants.contains_key(&key)
-                    && !names.here.contains_key(found.as_bytes())
+                    && !names.here.contains_key(&self.here_key(found.as_bytes()))
                     && !names.there.contains_key(&key)
             })
             .map(str::to_owned)

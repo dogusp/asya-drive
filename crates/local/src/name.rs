@@ -155,27 +155,57 @@ impl Name {
     /// is not `SS`, and the dotless `ı` is only itself.
     #[must_use]
     pub fn clash_key(&self) -> Option<String> {
-        fn upper(letter: char) -> char {
-            // Greek letters with an iota below: written in full their upper case is two letters,
-            // which is all `to_uppercase` gives, but each has a single one too.
-            let single = match letter {
-                '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => 8,
-                '\u{1fb3}' | '\u{1fc3}' | '\u{1ff3}' => 9,
-                _ => 0,
-            };
-            if single != 0 {
-                return char::from_u32(u32::from(letter) + single).unwrap_or(letter);
-            }
-            let mut upper = letter.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(single), None) if letter.is_ascii() || !single.is_ascii() => single,
-                _ => letter,
+        Some(SameNames::LettersAndCase.key(self.as_text()?))
+    }
+}
+
+/// What a disk takes for one name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "each system has its own of them")]
+pub(crate) enum SameNames {
+    /// Only what is the same byte for byte.
+    Bytes,
+    /// Names that differ only in upper and lower case.
+    Case,
+    /// Names that differ only in whether a letter is composed or not.
+    Letters,
+    /// Both.
+    LettersAndCase,
+}
+
+impl SameNames {
+    /// The key all names have that are one with `name`.
+    pub(crate) fn key(self, name: &str) -> String {
+        let nfc = ComposingNormalizerBorrowed::new_nfc();
+        match self {
+            Self::Bytes => name.to_owned(),
+            Self::Case => name.chars().map(upper).collect(),
+            Self::Letters => nfc.normalize(name).into_owned(),
+            Self::LettersAndCase => {
+                let composed: String = nfc.normalize(name).chars().map(upper).collect();
+                // Upper case of a composed letter may itself be written in two ways.
+                nfc.normalize(&composed).into_owned()
             }
         }
-        let nfc = ComposingNormalizerBorrowed::new_nfc();
-        let composed: String = nfc.normalize(self.as_text()?).chars().map(upper).collect();
-        // Upper case of a composed letter may itself be written in two ways.
-        Some(nfc.normalize(&composed).into_owned())
+    }
+}
+
+/// The single upper-case form of a letter.
+fn upper(letter: char) -> char {
+    // Greek letters with an iota below: written in full their upper case is two letters, which is all
+    // `to_uppercase` gives, but each has a single one too.
+    let single = match letter {
+        '\u{1f80}'..='\u{1f87}' | '\u{1f90}'..='\u{1f97}' | '\u{1fa0}'..='\u{1fa7}' => 8,
+        '\u{1fb3}' | '\u{1fc3}' | '\u{1ff3}' => 9,
+        _ => 0,
+    };
+    if single != 0 {
+        return char::from_u32(u32::from(letter) + single).unwrap_or(letter);
+    }
+    let mut upper = letter.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(single), None) if letter.is_ascii() || !single.is_ascii() => single,
+        _ => letter,
     }
 }
 
@@ -329,6 +359,23 @@ mod tests {
 
     fn key(name: &str) -> String {
         Name::from_remote(name).unwrap().clash_key().unwrap()
+    }
+
+    #[test]
+    fn each_kind_of_disk_takes_its_own_names_for_one() {
+        let (composed, apart) = ("É", "e\u{301}");
+        for (kind, case, letters, both) in [
+            (SameNames::Bytes, false, false, false),
+            (SameNames::Case, true, false, false),
+            (SameNames::Letters, false, true, false),
+            (SameNames::LettersAndCase, true, true, true),
+        ] {
+            let are_one = |one, two| kind.key(one) == kind.key(two);
+            assert_eq!(are_one("Plan", "pLAN"), case, "{kind:?}");
+            assert_eq!(are_one("é", apart), letters, "{kind:?}");
+            assert_eq!(are_one(composed, apart), both, "{kind:?}");
+            assert!(!are_one("a", "b") && are_one("a", "a"), "{kind:?}");
+        }
     }
 
     #[test]

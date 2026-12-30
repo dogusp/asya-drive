@@ -6,6 +6,7 @@
 //! for a moment. Contents follow, and what is deleted goes last, unless its name is needed.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,7 +20,7 @@ use crate::{
         index,
     },
     merge::{Content, Fate, Merge, ROOT, Seen},
-    names::with_note,
+    names::{key_here, with_note},
     naming::Names,
     plan::{Action, Adopt, BaseUpdate, Choice, LocalPath, Mode, RemoteFolder, Step, StepId, Why},
 };
@@ -101,7 +102,13 @@ struct Lookup {
     /// For what is to be deleted on the remote side: the entries here with the identity it was synced
     /// with.
     namesakes: HashMap<Identity, Vec<u32>>,
+    /// Where the disk takes several names for one: for a folder here, its entries by the key of their name,
+    /// once somebody asked.
+    here: RefCell<HashMap<u32, ByKey>>,
 }
+
+/// The entries of a folder here by the key of their name ([`key_here`]).
+type ByKey = HashMap<Vec<u8>, Vec<u32>>;
 
 impl Lookup {
     fn new(merge: &Merge<'_>) -> Self {
@@ -133,7 +140,35 @@ impl Lookup {
         Self {
             synced_in,
             namesakes,
+            here: RefCell::default(),
         }
+    }
+
+    /// The entries of `folder` here that keep `name` from being given to another one.
+    fn here(&self, merge: &Merge<'_>, folder: u32, name: &[u8]) -> Vec<u32> {
+        let is_only_itself =
+            std::str::from_utf8(name).is_ok_and(|name| merge.rules.here_key(name).is_none());
+        if is_only_itself {
+            let found = merge.local.named(folder, name);
+            return if found == NONE {
+                Vec::new()
+            } else {
+                vec![found]
+            };
+        }
+        let mut folders = self.here.borrow_mut();
+        let entries = folders.entry(folder).or_insert_with(|| {
+            let mut entries = ByKey::new();
+            for entry in merge.local.children(folder) {
+                let key = key_here(merge.rules, &merge.local.item(*entry).name);
+                entries.entry(key).or_default().push(*entry);
+            }
+            entries
+        });
+        entries
+            .get(&key_here(merge.rules, name))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -484,11 +519,13 @@ impl<'a> Order<'_, 'a> {
     fn before(&self, side: Side, node: u32) -> Vec<u32> {
         let merge = self.merge;
         let folder = &merge.nodes[at(merge.nodes[at(node)].parent)];
-        let mut found = match side {
-            Side::Local => match merge.local.named(folder.local, self.name(node)) {
-                NONE => Vec::new(),
-                entry => vec![merge.local_node[at(entry)]],
-            },
+        let mut found: Vec<u32> = match side {
+            Side::Local => self
+                .lookup
+                .here(merge, folder.local, self.name(node))
+                .into_iter()
+                .map(|entry| merge.local_node[at(entry)])
+                .collect(),
             Side::Remote => merge
                 .remote
                 .named(
@@ -955,7 +992,10 @@ impl<'a> Order<'_, 'a> {
             ) else {
                 return false;
             };
-            let taken = self.merge.local.named(folder_node.local, given.as_bytes()) != NONE
+            let taken = !self
+                .lookup
+                .here(self.merge, folder_node.local, given.as_bytes())
+                .is_empty()
                 || self
                     .merge
                     .remote

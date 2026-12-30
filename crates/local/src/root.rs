@@ -10,7 +10,9 @@ use std::{
 use crate::{
     error::{During as _, Error, Unexpected},
     item::{Identity, Item},
-    name::{MARKER, MARKER_NEW, MARKER_TRY, Name, NameProblem, PATH_MAX, RelPath, random_hex},
+    name::{
+        MARKER, MARKER_NEW, MARKER_TRY, Name, NameProblem, PATH_MAX, RelPath, SameNames, random_hex,
+    },
     stat::Stat,
     steps::step,
     sys::{self, AsOpen, Beneath, Errno, Open, rename_new},
@@ -162,6 +164,7 @@ pub struct SyncRoot {
     path: PathBuf,
     record: RootRecord,
     name_max: usize,
+    same_names: SameNames,
     /// Opened in the middle of a cycle that did not finish.
     is_unfinished: bool,
 }
@@ -218,11 +221,13 @@ impl SyncRoot {
         is_unfinished: bool,
     ) -> Result<Self, RootProblem> {
         let name_max = sys::name_max(&folder).during("read the file system")?;
+        let same_names = sys::same_names(&folder).during("read the file system")?;
         Ok(Self {
             tree: Beneath::new(folder).during("open the sync folder")?,
             path,
             record,
             name_max,
+            same_names,
             is_unfinished,
         })
     }
@@ -375,6 +380,20 @@ impl SyncRoot {
             return Err(NameProblem::PathTooLong);
         }
         Ok(name)
+    }
+
+    /// The key two names share when the disk takes them for one, so that a folder here can hold only one of
+    /// them: Windows' disks where they differ only in upper and lower case, a Mac's there too, unless it
+    /// was made otherwise, and where they differ in how a letter is composed. `None` where a name is only
+    /// ever itself, as on Linux.
+    ///
+    /// Names with one key may still be two to the disk, which has older tables of letters than this
+    /// program; never the other way round for a letter in use. (The few folders in which Linux ignores
+    /// case, and Windows does not, are taken for what the rest of the disk is. Nothing is overwritten
+    /// there either: a rename onto something else is refused.)
+    #[must_use]
+    pub fn same_name_key(&self, name: &str) -> Option<String> {
+        (self.same_names != SameNames::Bytes).then(|| self.same_names.key(name))
     }
 
     /// The length of the full path of `path`.

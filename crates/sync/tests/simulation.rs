@@ -12,7 +12,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use asya_drive_sync::simulation::{Bug, Seen, run};
+use asya_drive_sync::simulation::{Bug, Seen, run, run_on};
 use proptest::prelude::*;
 
 proptest! {
@@ -21,6 +21,15 @@ proptest! {
         bytes in proptest::collection::vec(any::<u8>(), 0..1000),
     ) {
         if let Err(error) = run(&bytes, Bug::None) {
+            return Err(TestCaseError::fail(error));
+        }
+    }
+
+    #[test]
+    fn nothing_is_lost_where_the_disk_ignores_capitals(
+        bytes in proptest::collection::vec(any::<u8>(), 0..1000),
+    ) {
+        if let Err(error) = run_on(&bytes, Bug::None, true) {
             return Err(TestCaseError::fail(error));
         }
     }
@@ -98,6 +107,25 @@ fn the_courses_reach_everything() {
     ] {
         assert!(count > 20, "{what}: {count}");
     }
+}
+
+/// Windows' and macOS' disks: the same courses, where `a` and `A` cannot both be in a folder.
+#[test]
+fn the_courses_end_on_a_disk_that_ignores_capitals_too() {
+    let seeds: Vec<u64> = (1..=2400).collect();
+    for_each(&seeds, |seed| {
+        run_on(&course(seed), Bug::None, true).unwrap_or_else(|error| panic!("{seed}: {error}"))
+    });
+}
+
+#[test]
+fn a_disk_that_ignores_capitals_has_to_be_known_as_one() {
+    let found = (1..=2400).find(|seed| {
+        let bytes = course(*seed);
+        run_on(&bytes, Bug::CapitalsUnknown, true).is_err()
+            && run_on(&bytes, Bug::None, true).is_ok()
+    });
+    assert!(found.is_some(), "nothing went wrong without knowing it");
 }
 
 /// Far more happens in these, and an earlier engine did not come to an end in the first two.

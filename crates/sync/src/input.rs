@@ -5,6 +5,7 @@
 //! planner depends on neither.
 
 use std::{
+    collections::HashMap,
     fmt,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     sync::Arc,
@@ -495,7 +496,7 @@ impl RemoteTree {
         };
         tree.walk();
         if rules.names_repeat() {
-            tree.find_twins();
+            tree.find_twins(rules);
         }
         Ok(tree)
     }
@@ -535,18 +536,25 @@ impl RemoteTree {
         }
     }
 
-    /// Finds the items that share their folder and their name. They lie side by side there.
-    fn find_twins(&mut self) {
+    /// Finds the items that share their folder and the key of their name. They lie side by side there.
+    fn find_twins(&mut self, rules: &dyn NameRules) {
         for folder in 0..self.items.len() {
             let inside = &self.children[at(self.first[folder])..at(self.first[folder + 1])];
-            for same in inside.chunk_by(|a, b| self.items[at(*a)].name == self.items[at(*b)].name) {
+            for alike in inside.chunk_by(|a, b| self.keys[at(*a)] == self.keys[at(*b)]) {
+                if alike.len() < 2 {
+                    continue;
+                }
                 let synced = |item: &&u32| {
                     self.scope[at(**item)] == Scope::Synced && self.reachable[at(**item)]
                 };
-                if same.iter().filter(synced).count() > 1 {
-                    for item in same.iter().filter(synced) {
-                        self.twin[at(*item)] = true;
-                    }
+                // Different keys have the same number once in a very long time.
+                let mut by_key: HashMap<String, Vec<u32>> = HashMap::new();
+                for item in alike.iter().filter(synced) {
+                    let key = rules.clash_key(&self.items[at(*item)].name);
+                    by_key.entry(key).or_default().push(*item);
+                }
+                for item in by_key.into_values().filter(|same| same.len() > 1).flatten() {
+                    self.twin[at(item)] = true;
                 }
             }
         }

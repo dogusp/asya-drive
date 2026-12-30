@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     item::{Identity, Timestamp},
-    name::Name,
+    name::{Name, SameNames},
     stat::Stat,
     system::{Asked, What},
 };
@@ -242,6 +242,21 @@ pub(crate) fn exchange(folder: impl AsFd, one: &Name, two: &Name) -> Result<(), 
 #[allow(clippy::unnecessary_wraps, reason = "Linux asks the file system")]
 pub(crate) fn name_max(_folder: impl AsFd) -> Result<usize, Errno> {
     Ok(usize::MAX)
+}
+
+/// What the disk takes for one name. APFS never tells apart how a letter is composed; whether it tells apart
+/// upper and lower case was chosen when the disk was made.
+#[allow(
+    unsafe_code,
+    reason = "the call has no safe interface; the block says why it is sound"
+)]
+pub(crate) fn same_names(folder: impl AsFd) -> Result<SameNames, Errno> {
+    // SAFETY: the folder is open for as long as it is borrowed, and the call only reads.
+    match unsafe { libc::fpathconf(folder.as_fd().as_raw_fd(), libc::_PC_CASE_SENSITIVE) } {
+        0 => Ok(SameNames::LettersAndCase),
+        1 => Ok(SameNames::Letters),
+        _ => Err(last_error()),
+    }
 }
 
 /// Where the names are read into: `readdir` has its own.

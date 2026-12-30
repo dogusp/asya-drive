@@ -58,6 +58,8 @@ pub enum Bug {
     MovedOutForgotten,
     /// What went missing here while its folder was left out counts as deleted.
     LeftOutIsDeleted,
+    /// That the disk takes names for one that differ only in capitals is not known.
+    CapitalsUnknown,
 }
 
 /// What a run did, to see that the runs reach everything.
@@ -107,8 +109,11 @@ impl Script<'_> {
 }
 
 /// Rules for names as simple as the names here.
-#[derive(Debug, Clone, Copy)]
-pub struct Names;
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Names {
+    /// The disk takes `a` and `A` for one name, as Windows' and macOS' do.
+    pub folds_here: bool,
+}
 
 impl NameRules for Names {
     fn fits_there(&self, name: &[u8], _folder: bool, at_top: bool) -> bool {
@@ -123,10 +128,14 @@ impl NameRules for Names {
     fn clash_key(&self, name: &str) -> String {
         name.to_uppercase()
     }
+
+    fn here_key(&self, name: &str) -> Option<String> {
+        self.folds_here.then(|| self.clash_key(name))
+    }
 }
 
 fn fold(name: &str) -> String {
-    Names.clash_key(name)
+    Names::default().clash_key(name)
 }
 
 type Content = u32;
@@ -159,6 +168,8 @@ struct Disk {
     entries: BTreeMap<usize, Entry>,
     /// The file system gives no birth times, and uses the lowest free inode again.
     old: bool,
+    /// It takes `a` and `A` for one name.
+    folds: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -267,7 +278,11 @@ impl Disk {
     fn child(&self, parent: usize, name: &str) -> Option<usize> {
         self.entries
             .iter()
-            .find(|(id, entry)| **id != 0 && entry.parent == parent && entry.name == name)
+            .find(|(id, entry)| {
+                **id != 0
+                    && entry.parent == parent
+                    && (entry.name == name || self.folds && fold(&entry.name) == fold(name))
+            })
             .map(|(id, _)| *id)
     }
 
@@ -568,6 +583,12 @@ impl World<'_> {
         let _ = writeln!(self.log, "{line}");
     }
 
+    fn names(&self) -> Names {
+        Names {
+            folds_here: self.disk.folds && self.bug != Bug::CapitalsUnknown,
+        }
+    }
+
     fn new_content(&mut self) -> Content {
         self.contents += 1;
         self.contents
@@ -576,7 +597,7 @@ impl World<'_> {
     fn user_name(&mut self, local: bool) -> String {
         if self.odd && self.script.one_in(4) {
             let name = ODD[self.script.below(ODD.len())];
-            if local || Names.fits_there(name.as_bytes(), false, false) {
+            if local || Names::default().fits_there(name.as_bytes(), false, false) {
                 return name.to_owned();
             }
         }
@@ -828,7 +849,7 @@ impl World<'_> {
         .map_err(|error| error.to_string())?;
         let returned: HashSet<RemoteId> = seen.keys().map(|id| RemoteId::new(id)).collect();
         let resync = self.engine.resync;
-        let missing = crate::not_deleted(&base, remote, local, &returned, resync, &Names);
+        let missing = crate::not_deleted(&base, remote, local, &returned, resync, &self.names());
         if !missing.is_empty() {
             self.note(&format!("engine: missing, not deleted: {missing:?}"));
         }
@@ -1084,7 +1105,8 @@ impl World<'_> {
         if self.script.one_in(2) {
             items.reverse();
         }
-        RemoteTree::new(&RemoteId::new(&self.drive.root), items, &Names).expect("ids are unique")
+        RemoteTree::new(&RemoteId::new(&self.drive.root), items, &self.names())
+            .expect("ids are unique")
     }
 
     /// Scans the disk; also which entry is which file.
@@ -1322,7 +1344,8 @@ impl World<'_> {
             awaits_hashes: false,
         };
         let careless = self.bug == Bug::MovedOutForgotten;
-        let make = || plan_with(&base, &remote, &local, &options, &Names, careless);
+        let names = self.names();
+        let make = || plan_with(&base, &remote, &local, &options, &names, careless);
         let plan = make();
         if plan != make() {
             return Err("the same input gave two plans".to_owned());
@@ -1654,7 +1677,7 @@ impl World<'_> {
         }
     }
 
-    fn holds(&self, run: &Run<'_>, check: &Check) -> bool {
+    fn holds(&self, run: &Run<'_>, step: &Step, check: &Check) -> bool {
         let as_scanned = |entry: LocalRef| {
             let id = run.files[entry.0 as usize];
             self.disk.entries.contains_key(&id) && {
@@ -1682,7 +1705,14 @@ impl World<'_> {
                 as_scanned(*entry)
                     && self.disk.find(&path.path()) == Some(run.files[entry.0 as usize])
             }
-            Check::LocalFree(path) => self.disk.find(&path.path()).is_none(),
+            Check::LocalFree(path) => {
+                let found = self.disk.find(&path.path());
+                // It may be there itself, with another spelling of the name.
+                found.is_none_or(|found| {
+                    matches!(&step.action, Action::MoveLocal { local, .. }
+                        if run.files[local.0 as usize] == found)
+                })
+            }
             Check::LocalHoldsOnly(entry, contents) => {
                 self.bug == Bug::FoldersUnseen || {
                     let id = run.files[entry.0 as usize];
@@ -1742,7 +1772,12 @@ impl World<'_> {
         if !self.quiet && self.script.one_in(48) {
             return End::Crashed;
         }
-        if self.bug != Bug::NoChecks && !step.checks().iter().all(|check| self.holds(run, check)) {
+        if self.bug != Bug::NoChecks
+            && !step
+                .checks()
+                .iter()
+                .all(|check| self.holds(run, step, check))
+        {
             return End::Refused;
         }
         if !self.quiet && self.script.one_in(48) {
@@ -1844,7 +1879,11 @@ impl World<'_> {
                 let Some(folder) = self.folder(to) else {
                     return End::Refused;
                 };
-                let id = self.disk.add(folder, &to.name.to_string_lossy(), None, now);
+                let name = to.name.to_string_lossy();
+                if self.disk.child(folder, &name).is_some() {
+                    return End::Refused;
+                }
+                let id = self.disk.add(folder, &name, None, now);
                 pair = Some((id, remote_id(*remote)));
             }
             Action::Download { remote, to } => {
@@ -1853,9 +1892,11 @@ impl World<'_> {
                 else {
                     return End::Refused;
                 };
-                let made =
-                    self.disk
-                        .add(folder, &to.name.to_string_lossy(), Some(item.content), now);
+                let name = to.name.to_string_lossy();
+                if self.disk.child(folder, &name).is_some() {
+                    return End::Refused;
+                }
+                let made = self.disk.add(folder, &name, Some(item.content), now);
                 pair = Some((made, id));
             }
             Action::MoveLocal { local, to, .. } => {
@@ -1863,7 +1904,9 @@ impl World<'_> {
                     return End::Refused;
                 };
                 let id = file(*local);
-                if self.disk.inside(folder, id) {
+                let name = to.name.to_string_lossy();
+                let holder = self.disk.child(folder, &name);
+                if self.disk.inside(folder, id) || holder.is_some_and(|holder| holder != id) {
                     return End::Refused;
                 }
                 if let Some(entry) = self.disk.entries.get_mut(&id) {
@@ -1892,7 +1935,7 @@ impl World<'_> {
                 };
                 if !self.drive.is_folder(&parent)
                     || self.is_taken(&parent, name, None)
-                    || !Names.fits_there(name.as_bytes(), false, false)
+                    || !Names::default().fits_there(name.as_bytes(), false, false)
                 {
                     return End::Refused;
                 }
@@ -2601,7 +2644,9 @@ impl World<'_> {
             // A folder stays there too while something in it is still here in another place, which
             // then is no proof that it was deleted.
             let is_here = |other: &String| {
-                let base = self.engine.base.get(&RemoteId::new(other));
+                // The drive may have given it a new id that the engine has not taken over.
+                let mut base = self.engine.base.values();
+                let base = base.find(|base| is_same(base.id.as_str(), other));
                 base.is_some_and(|base| {
                     let mut entries = self.disk.entries.keys();
                     entries.any(|entry| {
@@ -2683,12 +2728,22 @@ fn check_form(plan: &Plan) -> Result<(), String> {
 ///
 /// What went wrong, and everything that happened before it.
 pub fn run(bytes: &[u8], bug: Bug) -> Result<Seen, String> {
+    run_on(bytes, bug, false)
+}
+
+/// The same, on a disk that takes names for one that differ only in capitals if it `folds`.
+///
+/// # Errors
+///
+/// As for [`run`].
+pub fn run_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
     let mut script = Script { bytes };
     let kind = script.next();
     let mut world = World {
         disk: Disk {
             entries: BTreeMap::new(),
             old: kind & 1 != 0 && kind & 2 != 0,
+            folds,
         },
         drive: Drive {
             root: "root".to_owned(),

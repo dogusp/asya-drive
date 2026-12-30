@@ -302,7 +302,9 @@ pub enum Check {
     /// The item at the path is still this one: the same kind and identity, and for a file the same
     /// size and time. A folder's own size and time do not count.
     LocalAsScanned(LocalRef, LocalPath),
-    /// Nothing is at the path; made certain by the call itself (`RENAME_NOREPLACE`).
+    /// Nothing is at the path; made certain by the call itself (`RENAME_NOREPLACE`). Where the disk takes
+    /// names for one that differ only in capitals, an item that gets another spelling of its own name is
+    /// there itself, and that counts as free.
     LocalFree(LocalPath),
     /// The folder holds exactly these entries, each as scanned, with their own names and places.
     LocalHoldsOnly(LocalRef, Vec<LocalRef>),

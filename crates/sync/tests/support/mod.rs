@@ -25,6 +25,8 @@ const OTHERS: u32 = 20;
 pub(crate) struct Rules {
     /// As on Google Drive: names repeat, and capitals make another name.
     pub(crate) repeat: bool,
+    /// As on Windows and macOS: the disk takes names for one that differ only in capitals.
+    pub(crate) folds: bool,
 }
 
 impl NameRules for Rules {
@@ -41,11 +43,15 @@ impl NameRules for Rules {
     }
 
     fn clash_key(&self, name: &str) -> String {
-        if self.repeat {
+        if self.repeat && !self.folds {
             name.to_owned()
         } else {
             name.to_uppercase()
         }
+    }
+
+    fn here_key(&self, name: &str) -> Option<String> {
+        self.folds.then(|| name.to_uppercase())
     }
 
     fn names_repeat(&self) -> bool {
@@ -237,11 +243,11 @@ pub(crate) fn base(text: &str, binding: Binding) -> Base {
 }
 
 pub(crate) fn remote(text: &str, top: &str, with_others: bool) -> RemoteTree {
-    remote_of(text, top, with_others, false)
+    remote_of(text, top, with_others, &Rules::default())
 }
 
-/// The same; `repeat` for a drive whose folders can hold several items of one name.
-pub(crate) fn remote_of(text: &str, top: &str, with_others: bool, repeat: bool) -> RemoteTree {
+/// The same for the names of `rules`.
+pub(crate) fn remote_of(text: &str, top: &str, with_others: bool, rules: &Rules) -> RemoteTree {
     let mut all = entries(text);
     if with_others {
         all.extend(others());
@@ -285,7 +291,7 @@ pub(crate) fn remote_of(text: &str, top: &str, with_others: bool, repeat: bool) 
             }
         })
         .collect();
-    RemoteTree::new(&RemoteId::new(top), items, &Rules { repeat }).unwrap()
+    RemoteTree::new(&RemoteId::new(top), items, rules).unwrap()
 }
 
 /// The entries the drive will not take as they are.
@@ -417,7 +423,7 @@ pub(crate) fn planned_by(
         }
     };
     let base = base(before, binding());
-    let remote = remote_of(&pick(there), "root", true, rules.repeat);
+    let remote = remote_of(&pick(there), "root", true, rules);
     let here = pick(here);
     let (local, paths) = local(&here, 1, true);
     let mut options = options.clone();

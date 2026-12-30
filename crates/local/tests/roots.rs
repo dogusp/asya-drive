@@ -883,3 +883,26 @@ fn names_that_cannot_be_used_in_a_folder_are_refused() {
     let deep = vec!["x".repeat(250); if cfg!(windows) { 130 } else { 16 }].join("/");
     assert_eq!(name(&deep, "x"), Err(NameProblem::PathTooLong));
 }
+
+/// The disk itself is asked: what it finds under another spelling has to be known as the same name.
+#[test]
+fn the_names_a_disk_takes_for_one_are_known() {
+    let world = World::new();
+    let written = "Plan é";
+    std::fs::write(world.root.path().join(written), "x").unwrap();
+    let key = |name: &str| {
+        let key = world.root.same_name_key(name);
+        key.unwrap_or_else(|| name.to_owned())
+    };
+    for other in [
+        written,
+        "plan é",
+        "PLAN É",
+        "Plan e\u{301}",
+        "pLAN E\u{301}",
+        "Plan e",
+    ] {
+        let is_found = world.root.path().join(other).exists();
+        assert_eq!(key(other) == key(written), is_found, "{other:?}");
+    }
+}

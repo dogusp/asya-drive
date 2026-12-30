@@ -18,12 +18,22 @@ pub trait NameRules {
     fn fits_here(&self, name: &str, at_top: bool) -> bool;
 
     /// The key two names share when the provider may take them for one: names that differ only in
-    /// upper and lower case, or in how a letter is composed.
+    /// upper and lower case, or in how a letter is composed. Names the disk takes for one
+    /// ([`here_key`](Self::here_key)) share it too, whatever the provider does.
     fn clash_key(&self, name: &str) -> String;
 
+    /// The key two names share when the disk takes them for one, so that only one of them can be in a
+    /// folder here: on Windows names that differ only in upper and lower case, on macOS those and the ones
+    /// that differ in how a letter is composed. `None` where a name is only ever itself.
+    fn here_key(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+
     /// Whether a folder of the provider can hold several items of one name, as Google Drive's can.
-    /// Linux cannot, and nobody may choose for the user: none of them is synced, unless it was before
-    /// ([`Reason::SameName`](crate::Reason::SameName)).
+    /// No disk can, and nobody may choose for the user: none of them is synced, unless it was before
+    /// ([`Reason::SameName`](crate::Reason::SameName)). Names are one when they share a
+    /// [`clash_key`](Self::clash_key).
     fn names_repeat(&self) -> bool {
         false
     }
@@ -34,6 +44,15 @@ pub trait NameRules {
         let _ = name;
         true
     }
+}
+
+/// What two names share that cannot both be in one folder here: the name itself, or its
+/// [`here_key`](NameRules::here_key).
+pub(crate) fn key_here(rules: &dyn NameRules, name: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(name)
+        .ok()
+        .and_then(|name| rules.here_key(name))
+        .map_or_else(|| name.to_vec(), String::into_bytes)
 }
 
 /// `stem` cut so that `stem` and `rest` together have at most `most` bytes.

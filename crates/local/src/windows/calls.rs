@@ -47,7 +47,7 @@ use super::{
 };
 use crate::{
     item::Timestamp,
-    name::Name,
+    name::{Name, SameNames},
     stat::Stat,
     steps::step,
     system::{Asked, For, What},
@@ -503,6 +503,12 @@ pub(crate) fn exchange(folder: impl AsHandle, temp: &Name, name: &Name) -> Resul
 #[allow(clippy::unnecessary_wraps, reason = "Linux asks the file system")]
 pub(crate) fn name_max(_folder: impl AsHandle) -> Result<usize, Errno> {
     Ok(usize::MAX)
+}
+
+/// What the disk takes for one name.
+#[allow(clippy::unnecessary_wraps, reason = "macOS asks the disk")]
+pub(crate) fn same_names(_folder: impl AsHandle) -> Result<SameNames, Errno> {
+    Ok(SameNames::Case)
 }
 
 /// Where the names are read into, in numbers of 64 bits, so that what Windows writes lies as it has to.
