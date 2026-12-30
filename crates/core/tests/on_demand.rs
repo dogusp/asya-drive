@@ -31,7 +31,10 @@ use std::{
 use asya_drive_core::{Core, OnDemand};
 use asya_drive_ipc::{
     BUS_NAME, Backend as _, NamedFiles, OwnerCheck,
-    types::{AccountState, FilesMode, FilesResult, FreedUpResult, PathsAre, SetupResult, TellBy},
+    types::{
+        AccountState, FilesMode, FilesResult, FreedUpResult, PathsAre, SetupResult, StayedFile,
+        StayedReason, TellBy,
+    },
 };
 use asya_drive_test_bus::wait_for_owner;
 use asya_drive_vfs::{MOUNT_NAME, serve_mounts};
@@ -211,19 +214,31 @@ fn named(id: &str, path: &str) -> NamedFiles {
 }
 
 /// Frees the space of `path`, and says how it ended.
+///
+/// A file that a program has open stays, and that is said. The kernel tells of the end of a program that read it a moment
+/// later than the program ends, so it is asked for again then; for no other reason.
 async fn free(core: &Core, id: &str, path: &str) -> FreedUpResult {
-    let files = named(id, path);
-    let answer = core.free_up_space(caller(WINDOW), files, 0, TellBy::Answer);
-    let answer = answer.await.unwrap();
-    assert_eq!(answer.result, FilesResult::Ok, "{answer:?}");
-    let change = answer.change.unwrap();
     let deadline = Instant::now() + world::WAIT;
     loop {
-        let freed = core.freed_up(caller(WINDOW), id.to_owned(), change.clone());
-        let freed = freed.await.unwrap();
-        if freed.result != FreedUpResult::UnderWay {
+        let files = named(id, path);
+        let answer = core.free_up_space(caller(WINDOW), files, 0, TellBy::Answer);
+        let answer = answer.await.unwrap();
+        assert_eq!(answer.result, FilesResult::Ok, "{answer:?}");
+        let change = answer.change.unwrap();
+        let freed = loop {
+            let freed = core.freed_up(caller(WINDOW), id.to_owned(), change.clone());
+            let freed = freed.await.unwrap();
+            if freed.result != FreedUpResult::UnderWay {
+                break freed;
+            }
+            assert!(Instant::now() < deadline, "still {freed:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        if freed.stayed == 0 {
             return freed.result;
         }
+        let is_open = |file: &StayedFile| file.reason == StayedReason::Open;
+        assert!(freed.files.iter().all(is_open), "{freed:?}");
         assert!(Instant::now() < deadline, "still {freed:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

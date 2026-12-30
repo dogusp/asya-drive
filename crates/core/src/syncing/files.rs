@@ -29,7 +29,7 @@ use asya_drive_ipc::{
     },
 };
 use asya_drive_log::chain;
-use asya_drive_state::{DriveId, ItemId, LocalState, Wish};
+use asya_drive_state::{DriveId, ItemId, LocalState, Timestamp, Wish};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use zbus::names::OwnedUniqueName;
@@ -387,26 +387,76 @@ struct Of {
     name: String,
 }
 
+/// The files with a content here that `ids` name, themselves or by a folder; with none all there are.
+///
+/// One that a program opened a moment ago is among them, though the engine did not write that down yet: else its space
+/// would be said to be free, and nothing would be done.
+async fn files_now(of: &Of, ids: Vec<ItemId>) -> Result<Vec<FileHere>, DaemonError> {
+    let files = of.tree.files_here(of.drive.clone(), ids).await;
+    let (mut files, root) = (files.map_err(TreeError::reply)?, of.files.clone());
+    if files.iter().any(|file| file.is_online) {
+        files = blocking(move || {
+            let here = files.into_iter().filter_map(|file| {
+                if file.is_online {
+                    came_down(&root, file)
+                } else {
+                    Some(file)
+                }
+            });
+            here.collect()
+        })
+        .await?;
+    }
+    Ok(files)
+}
+
+/// `file`, which the database has as online only, as the disk has it when its content is here. **This blocks.**
+fn came_down(root: &Path, mut file: FileHere) -> Option<FileHere> {
+    let found = fs::symlink_metadata(root.join(&file.path)).ok()?;
+    #[cfg(windows)]
+    let is_here = {
+        use std::os::windows::fs::MetadataExt as _;
+        /// `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`: reading fetches. Such a file shows its size.
+        const RECALLED: u32 = 0x0040_0000;
+        found.file_attributes() & RECALLED == 0
+    };
+    // Where Asya Drive keeps the files, one without its content is empty.
+    #[cfg(not(windows))]
+    let is_here = true;
+    if !found.is_file() || found.len() == 0 || !is_here {
+        return None;
+    }
+    let (sec, nsec) = modified(&found)?;
+    file.bytes = found.len();
+    file.was.size = found.len();
+    file.was.mtime = Timestamp { sec, nsec };
+    // It just came from there.
+    file.is_same = Some(true);
+    Some(file)
+}
+
+/// When a file was changed: seconds since 1970, and nanoseconds.
+fn modified(found: &fs::Metadata) -> Option<(i64, u32)> {
+    let time = found.modified().ok()?;
+    Some(match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => (i64::try_from(after.as_secs()).ok()?, after.subsec_nanos()),
+        Err(before) => {
+            let before = before.duration();
+            let seconds = -i64::try_from(before.as_secs()).ok()?;
+            match before.subsec_nanos() {
+                0 => (seconds, 0),
+                nanos => (seconds - 1, 1_000_000_000 - nanos),
+            }
+        }
+    })
+}
+
 /// Whether the file at `path` is as it was when it was synced. **This blocks.**
 fn is_as_synced(path: &Path, was: &LocalState) -> bool {
-    let time = |found: &fs::Metadata| {
-        let time = found.modified().ok()?;
-        Some(match time.duration_since(UNIX_EPOCH) {
-            Ok(after) => (i64::try_from(after.as_secs()).ok()?, after.subsec_nanos()),
-            Err(before) => {
-                let before = before.duration();
-                let seconds = -i64::try_from(before.as_secs()).ok()?;
-                match before.subsec_nanos() {
-                    0 => (seconds, 0),
-                    nanos => (seconds - 1, 1_000_000_000 - nanos),
-                }
-            }
-        })
-    };
     fs::symlink_metadata(path).is_ok_and(|found| {
         found.is_file()
             && found.len() == was.size
-            && time(&found) == Some((was.mtime.sec, was.mtime.nsec))
+            && modified(&found) == Some((was.mtime.sec, was.mtime.nsec))
     })
 }
 
@@ -1184,8 +1234,7 @@ impl Running {
         }
         // None: everything.
         let ids = chosen.ids();
-        let files = of.tree.files_here(of.drive.clone(), ids.clone()).await;
-        let files = files.map_err(TreeError::reply)?.into_iter();
+        let files = files_now(&of, ids.clone()).await?.into_iter();
         let bytes = files
             .filter(|file| !file.is_kept && file.is_same == Some(true))
             .fold(0_u64, |sum, file| sum.saturating_add(file.bytes));
@@ -1362,11 +1411,7 @@ async fn begin_freeing(
         }
         Some(Ok(false)) => {}
     }
-    let mut files = of
-        .tree
-        .files_here(of.drive.clone(), ids.clone())
-        .await
-        .map_err(TreeError::reply)?;
+    let mut files = files_now(&of, ids.clone()).await?;
     if ids.is_empty() {
         // It was said that these stay.
         files.retain(|file| !file.is_kept);

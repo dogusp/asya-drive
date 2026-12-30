@@ -358,6 +358,32 @@ mod on_linux {
         world.end().await;
     }
 
+    /// A program opened it a moment ago, and the engine did not write down yet that it is here. To say that its space is
+    /// free would be wrong: the engine is asked, and says when it is.
+    #[tokio::test]
+    async fn a_file_that_just_came_down_is_freed_too() {
+        let world = World::stored(FILES).await;
+        world.pretend_engine();
+        world.set_online("a.txt", true).await;
+        let answer = free(&world, on_drive(&world, &["/a.txt"]), 0).await;
+        assert_eq!((answer.result, answer.bytes), (FilesResult::Ok, Some(5)));
+        assert!(wished(&world, "a.txt", Wish::Free).await);
+        std::fs::write(world.hidden().join("a.txt"), b"").unwrap();
+        let ended = world
+            .tree
+            .end_wish(world.drive.clone(), vec![id_of("a.txt")], Wish::Free);
+        ended.await.unwrap();
+        let freed = end_of(&world, &answer).await;
+        assert_eq!(freed.result, FreedUpResult::Done);
+        assert_eq!((freed.freed_bytes, freed.stayed), (5, 0));
+
+        // Now it is online only, and nothing is to be done.
+        let answer = free(&world, on_drive(&world, &["/a.txt"]), 0).await;
+        assert_eq!((answer.result, answer.bytes), (FilesResult::Ok, Some(0)));
+        assert!(!wished(&world, "a.txt", Wish::Free).await);
+        world.end().await;
+    }
+
     /// Freed at a time nobody expects would be a surprise: it is not written down.
     #[tokio::test]
     async fn nothing_is_freed_later_when_the_drive_cannot_be_asked_now() {

@@ -101,7 +101,7 @@ pub(crate) struct Synced {
     pub(crate) amount: Amount,
 }
 
-/// A file with a content here, by what its freeing depends on.
+/// A file by what its freeing depends on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileHere {
     pub(crate) id: ItemId,
@@ -114,6 +114,9 @@ pub(crate) struct FileHere {
     pub(crate) is_same: Option<bool>,
     /// What it was when it was synced: with another time or size it was changed since.
     pub(crate) was: LocalState,
+    /// The database has its content only on the drive. A program may have opened it a moment ago, and then it is here:
+    /// only the disk tells.
+    pub(crate) is_online: bool,
 }
 
 /// The folders read while paths are looked up, so that a thousand files of one folder read it once.
@@ -317,7 +320,8 @@ impl AccountTree {
         .await
     }
 
-    /// The files with a content here that `ids` name, themselves or by a folder; with none all there are.
+    /// The files that `ids` name, themselves or by a folder; with none all there are. Those that are online only as far
+    /// as the database knows are among them ([`FileHere::is_online`]).
     pub(crate) async fn files_here(
         &self,
         drive: DriveId,
@@ -338,7 +342,7 @@ impl AccountTree {
                         if is_wanted {
                             inside.insert(path.to_owned());
                         }
-                    } else if is_wanted && item.online.is_none() {
+                    } else if is_wanted {
                         files.push(FileHere {
                             id: item.id.clone(),
                             path: path.to_owned(),
@@ -349,6 +353,7 @@ impl AccountTree {
                                 .as_ref()
                                 .map(|hash| item.local_hash.as_ref() == Some(hash)),
                             was: item.local,
+                            is_online: item.online.is_some(),
                         });
                     }
                 })?;
