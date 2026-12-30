@@ -112,8 +112,8 @@ impl Connection {
         let folder = open_folder(root.folder)?;
         let is_new = register(root, &folder, before_new)?;
         let path = path_for_windows(&folder)?;
-        let room = room_for(&spool, &folder)?;
-        let fetches = Fetches::new(contents, spool, room);
+        let has_room = room_for(&spool, &folder)?;
+        let fetches = Fetches::new(contents, spool, has_room);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let known = Known {
             fetches: Arc::clone(&fetches),

@@ -46,7 +46,7 @@ use windows_sys::{
 use super::{
     api::{api, check},
     code, explorer,
-    file::look,
+    file::{is_ordinary_without, look},
     size,
 };
 use crate::{
@@ -215,6 +215,7 @@ fn registered(folder: &File) -> io::Result<Option<Registered>> {
             | ERROR_NOT_A_CLOUD_FILE
             | ERROR_NOT_A_REPARSE_POINT => return Ok(None),
             ERROR_MORE_DATA => {}
+            _ if is_ordinary_without(&error, folder)? => return Ok(None),
             _ => return Err(error),
         }
     }

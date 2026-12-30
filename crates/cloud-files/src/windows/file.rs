@@ -27,9 +27,9 @@ use asya_drive_portable::windows as portable;
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ALREADY_EXISTS, ERROR_CLOUD_FILE_IN_USE, ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT,
-        ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION, ERROR_NOT_A_CLOUD_FILE,
-        ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
-        INVALID_HANDLE_VALUE,
+        ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_LOCK_VIOLATION,
+        ERROR_NOT_A_CLOUD_FILE, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION,
+        ERROR_USER_MAPPED_FILE, INVALID_HANDLE_VALUE,
     },
     Storage::{
         CloudFilters::{
@@ -43,14 +43,14 @@ use windows_sys::Win32::{
             CF_UPDATE_FLAG_PASSTHROUGH_FS_METADATA, CF_UPDATE_FLAGS,
         },
         FileSystem::{
-            DELETE, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-            FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-            FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-            FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfoEx, FileStandardInfo,
-            GetFileInformationByHandleEx, ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
-            WRITE_DAC,
+            DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+            FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_INFO_BY_HANDLE_CLASS,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_WRITE_ATTRIBUTES,
+            FileBasicInfo, FileDispositionInfoEx, FileStandardInfo, GetFileInformationByHandleEx,
+            ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
         },
     },
 };
@@ -138,6 +138,17 @@ fn ask<T: Plain>(file: &File) -> io::Result<T> {
     }
 }
 
+/// Whether `error`, the answer about `item`, only says that its disk has no part of Windows for files on demand: other
+/// file systems, some servers, and a disk it was taken off. A file of ours can still lie there, and shows itself: it is a
+/// reparse point, which nobody hides then. Of such a one the error stays.
+pub(super) fn is_ordinary_without(error: &io::Error, item: &File) -> io::Result<bool> {
+    if code(error) != ERROR_INVALID_FUNCTION {
+        return Ok(false);
+    }
+    let attributes = ask::<FILE_BASIC_INFO>(item)?.FileAttributes;
+    Ok(attributes & (FILE_ATTRIBUTE_REPARSE_POINT | RECALLED) == 0)
+}
+
 /// What a file shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
@@ -204,18 +215,22 @@ pub fn look(file: &File) -> io::Result<Seen> {
     };
     let is_recalled = attributes & RECALLED != 0;
     if let Err(error) = check(answer) {
-        return match code(&error) {
-            ERROR_NOT_A_CLOUD_FILE | ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT => Ok(Seen {
-                is_placeholder: false,
-                identity: Vec::new(),
-                size: shows,
-                on_disk: 0,
-                edited: 0,
-                is_in_sync: false,
-                is_recalled,
-            }),
-            _ => Err(error),
-        };
+        let is_none = matches!(
+            code(&error),
+            ERROR_NOT_A_CLOUD_FILE | ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT
+        );
+        if !is_none && !is_ordinary_without(&error, file)? {
+            return Err(error);
+        }
+        return Ok(Seen {
+            is_placeholder: false,
+            identity: Vec::new(),
+            size: shows,
+            on_disk: 0,
+            edited: 0,
+            is_in_sync: false,
+            is_recalled,
+        });
     }
     // SAFETY: `buffer` is at least as large as the structure and lies as it has to. Any bytes are a value of it.
     let info = unsafe { &*buffer.as_ptr().cast::<CF_PLACEHOLDER_STANDARD_INFO>() };
@@ -936,5 +951,23 @@ pub(super) fn fetch(fetches: &Arc<Fetches>, file: &File, then: Then) {
     if started.is_err() {
         // The thread that never was has dropped what it was given but for this.
         tell(&then, Err(FetchFailed::Failed));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
+mod tests {
+    use super::*;
+
+    /// As on a disk of another file system, or of a server: "Incorrect function." is no answer about the file itself.
+    #[test]
+    fn a_disk_without_files_on_demand_has_ordinary_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a");
+        std::fs::write(&path, "one").unwrap();
+        let file = File::open(&path).unwrap();
+        let says = |code: u32| io::Error::from_raw_os_error(code.cast_signed());
+        assert!(is_ordinary_without(&says(ERROR_INVALID_FUNCTION), &file).unwrap());
+        assert!(!is_ordinary_without(&says(ERROR_SHARING_VIOLATION), &file).unwrap());
     }
 }

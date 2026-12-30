@@ -880,21 +880,20 @@ async fn unrecorded(
     Ok(Known::new())
 }
 
-/// Takes the files `those` out of the folder, which is not shown. On Windows there are none.
+/// Takes the files `those` out of the folder, which is not shown.
+#[cfg(not(windows))]
 async fn take_out(folder: &FolderRecord, those: Known) -> Result<(), NotMoved> {
     if those.is_empty() {
         return Ok(());
     }
-    #[cfg(not(windows))]
-    {
-        let folder = folder.clone();
-        files(move || moves::take_out(&folder, &those)).await
-    }
-    #[cfg(windows)]
-    {
-        let _ = folder;
-        Ok(())
-    }
+    let folder = folder.clone();
+    files(move || moves::take_out(&folder, &those)).await
+}
+
+/// On Windows there are none: the folder itself has them, and Windows takes them back.
+#[cfg(windows)]
+fn take_out(_: &FolderRecord, _: Known) -> std::future::Ready<Result<(), NotMoved>> {
+    std::future::ready(Ok(()))
 }
 
 /// The online-only files of `folder`, which account `id` has, as its state database has them; `None` when nobody can

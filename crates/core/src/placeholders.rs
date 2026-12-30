@@ -564,7 +564,7 @@ impl Means for CloudFiles {
                     id,
                     ended: Mutex::new(Some(ended)),
                 }),
-                folder: storage,
+                place: storage,
                 _waiting: waiting,
             }) as Arc<dyn Shown>)
         })
@@ -585,7 +585,7 @@ impl Means for CloudFiles {
 /// A folder that is connected.
 struct Folder {
     link: Arc<Link>,
-    folder: PathBuf,
+    place: PathBuf,
     /// As long as this is open the way to it leads there.
     _waiting: OwnFolder,
 }
@@ -600,10 +600,7 @@ impl Shown for Folder {
         under_way
             .map(|fetch| Fetch {
                 item: fetch.wanted.mark.item().to_owned(),
-                path: fetch
-                    .wanted
-                    .path
-                    .and_then(|path| below(&self.folder, &path)),
+                path: fetch.wanted.path.and_then(|path| below(&self.place, &path)),
                 program: fetch.wanted.program,
                 size: fetch.wanted.mark.size(),
                 written: fetch.written,

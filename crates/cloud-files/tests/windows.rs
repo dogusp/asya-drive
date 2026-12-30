@@ -863,7 +863,9 @@ fn renew_for_ever(path: &Path) {
     let folder = path.parent().unwrap();
     let start = connect(folder, spool.path(), &Arc::default());
     let mut old = mark("0", SIZE);
-    for number in 1_usize.. {
+    let mut number = 0_usize;
+    loop {
+        number += 1;
         // Now shorter, now longer, now nothing.
         let new = mark(&number.to_string(), number % 3 * SIZE);
         let held = start.connection.hold(&open(path), Purpose::Renew).unwrap();
@@ -910,7 +912,7 @@ fn a_file_with_a_mark_and_its_content_is_an_ordinary_one() {
         held.settle(&mark, &then).unwrap();
     }
     let seen = look(&open(&world.path("a.bin"))).unwrap();
-    assert!(!seen.identity.is_empty());
+    assert_ne!(seen.identity, [] as [u8; 0]);
     assert_eq!(seen.marked(), Marked::No);
     assert_eq!(read(&world.path("a.bin")), told(&content));
     assert_eq!(world.asked(), 0);
@@ -1081,7 +1083,7 @@ fn online_only_files_are_found_by_their_numbers() {
     world.online("empty", "nothing", 0);
     let mut wanted = [number("a.bin"), number(r"folder\b.bin"), number("empty")];
     let found = not_whole_in(&world.folder).unwrap();
-    assert!(found.only_here.is_empty());
+    assert_eq!(found.only_here, [] as [PathBuf; 0]);
     let mut found = found.online;
     found.sort_unstable();
     wanted.sort_unstable();
