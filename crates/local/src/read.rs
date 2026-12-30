@@ -7,8 +7,9 @@
 //! to any page moves the times again, and shows. (Not on a file system in memory, which has no disk
 //! to write to; a sync root is never on one.)
 //!
-//! On a Mac no such write moves the times, and writing the page to the disk does. So the file is written to the disk
-//! once more after it was read, and then compared.
+//! On a Mac no such write moves the times, and neither does `fsync`; `msync` does, also through a map of ours. So
+//! that is done before the file is read and once more after it, and then it is compared. What a program writes later
+//! shows when it calls `msync` itself or gives the map back, which moves `ctime`.
 //!
 //! On Windows a file's times need not move before the program that writes to it is done, so one that is being
 //! written to is not read at all.

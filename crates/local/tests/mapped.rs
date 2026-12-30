@@ -23,7 +23,7 @@ const LEN: usize = 8192;
 #[derive(Clone, Copy)]
 struct Map(*mut u8);
 
-// SAFETY: only one thread at a time writes through it, and it is never unmapped.
+// SAFETY: only one thread at a time writes through it, and not after it was unmapped.
 unsafe impl Send for Map {}
 
 impl Map {
@@ -80,7 +80,7 @@ impl Map {
 
     fn write(self, at: usize, byte: u8) {
         assert!(at < LEN);
-        // SAFETY: inside the map, which is never unmapped; nothing in this process holds a
+        // SAFETY: inside the map, which is there until its last use; nothing in this process holds a
         // reference to it.
         unsafe { self.0.add(at).write_volatile(byte) }
     }
@@ -195,52 +195,28 @@ fn a_file_that_is_mapped_for_writing_is_in_use() {
     assert!(matches!(result, Err(Error::InUse)), "{result:?}");
 }
 
-/// A measurement, for one run on real Macs: after which call a write through a map shows in the file's times. It
-/// writes past the test runner, which keeps what a passing test prints to itself.
+/// A Mac tells nothing of a write while the program has the map, unless the program asks for it to be written to
+/// the disk; at the latest when the map goes, `ctime` moves, and the file is read again.
 #[cfg(target_os = "macos")]
 #[test]
-fn measure_what_moves_the_times() {
-    use std::io::Write as _;
-    type Way = fn(&Path, Map);
-    let ways: [(&str, Way); 7] = [
-        ("nothing", |_, _| {}),
-        ("fsync", |path, _| {
-            rustix::fs::fsync(File::open(path).unwrap()).unwrap();
-        }),
-        ("F_FULLFSYNC", |path, _| {
-            File::open(path).unwrap().sync_all().unwrap();
-        }),
-        ("msync of another map", |path, _| {
-            Map::of(path).write_to_the_disk();
-        }),
-        ("msync of its map", |_, map| map.write_to_the_disk()),
-        ("munmap", |_, map| {
-            // SAFETY: the whole map, which is not used after this.
-            unsafe { rustix::mm::munmap(map.0.cast(), LEN) }.unwrap();
-        }),
-        ("a minute and a half", |_, _| {
-            std::thread::sleep(std::time::Duration::from_secs(90));
-        }),
-    ];
-    for (what, way) in ways {
-        for (before, first) in [("fsync", ways[1].1), ("msync", ways[4].1)] {
-            let world = World::new();
-            world.write("x", vec![b'.'; LEN]);
-            let path = world.path("x");
-            let map = Map::of(&path);
-            map.write(0, b'1');
-            first(&path, map);
-            tick();
-            let old = world.state("x");
-            map.write(1, b'2');
-            way(&path, map);
-            let now = world.state("x");
-            let line = format!(
-                "MEASURED after {before}: {what}: mtime {} ctime {}\n",
-                old.mtime != now.mtime,
-                old.ctime != now.ctime
-            );
-            std::io::stderr().write_all(line.as_bytes()).unwrap();
+fn a_write_through_a_memory_map_is_seen_when_the_map_goes() {
+    for was_written in [false, true] {
+        let world = World::new();
+        world.write("x", vec![b'.'; LEN]);
+        let map = Map::of(&world.path("x"));
+        map.write(0, b'1');
+        if was_written {
+            map.write_to_the_disk();
         }
+        tick();
+        let before = hash(&world, &mut Vec::new()).unwrap();
+        tick();
+        map.write(1, b'2');
+        // SAFETY: the whole map, which is not used after this.
+        unsafe { rustix::mm::munmap(map.0.cast(), LEN) }.unwrap();
+        assert!(
+            !world.state("x").is_untouched(before.state()),
+            "{was_written}"
+        );
     }
 }

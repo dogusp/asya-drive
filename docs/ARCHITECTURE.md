@@ -3641,8 +3641,11 @@ while it was written:
   before and after, and put back when it was not the one. The Trash is closed to programs without access to the whole
   disk; then the item is asked through what is open, and a folder, which was read whole right before, is not read once
   more in it. An old version would lie there under our own hidden name, so it is called `name (older version)` first.
-- **Memory maps:** a write through one moves no time until the page is on the disk (seen on macOS 15 and 26). So a file
-  is written to the disk before it is read and again after it, and compared only then.
+- **Memory maps:** a write through one moves no time, and neither do `fsync` and `F_FULLFSYNC`, nor the system by
+  itself within a minute and a half. `msync` moves both times, also through a map of ours, and `munmap` moves `ctime`
+  (measured on macOS 15 and 26, 2026-12-30). So a file is written to the disk with `msync` before it is read and again
+  after it, and compared only then. While a program keeps its map and does not call `msync`, nobody is told of its
+  edit; when the map goes, the file is read again.
 - **Late writers:** nothing says whether a program has a file open. What it saves after a replacement is in the Trash.
 - **To be tried by hand** on a Mac with its usual settings: the Trash without access to the whole disk, "Put Back",
   the question macOS asks before a program reads `Documents` or `Desktop`, and a folder in iCloud. CI's machines ask

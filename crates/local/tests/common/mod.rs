@@ -724,8 +724,21 @@ pub fn access_list(group: u16) -> Vec<u8> {
 /// Makes a FIFO.
 #[cfg(unix)]
 pub fn make_fifo(path: &Path) {
-    let made = std::process::Command::new("mkfifo").arg(path).status();
-    assert!(made.unwrap().success());
+    // Not with a program: until it runs, it holds what other tests have open, and a file is then in use.
+    #[cfg(target_os = "linux")]
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        path,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success());
+    }
 }
 
 /// The payload of a simulated crash; no message is printed for it.
