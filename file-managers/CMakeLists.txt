@@ -59,7 +59,7 @@ if(ASYA_DRIVE_DOLPHIN)
     foreach(plugin asyadriveoverlays asyadriveactions)
         target_compile_definitions(${plugin} PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
         target_link_options(${plugin} PRIVATE ${stays_loaded})
-        set_target_properties(${plugin} PROPERTIES AUTOMOC ON)
+        set_target_properties(${plugin} PROPERTIES AUTOMOC ON PREFIX "")
     endforeach()
     foreach(mark ${marks})
         install(FILES icons/emblem-asya-drive-${mark}.svg
