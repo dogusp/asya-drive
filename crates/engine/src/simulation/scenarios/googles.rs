@@ -337,6 +337,26 @@ fn an_item_in_several_folders_is_edited_and_never_moved_or_deleted() {
     assert!(cloud.trash.is_empty());
 }
 
+/// The drive names another of its folders first: that is no reason to move it here.
+#[test]
+fn an_item_in_several_folders_stays_where_it_was() {
+    let mut world = with_a_file(12);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (id, number) = world.put(ROOT, "both");
+    let mut worker = world.sync();
+    {
+        let mut cloud = world.fake.cloud();
+        let changed = cloud.touch();
+        let node = cloud.nodes.get_mut(&id).unwrap();
+        (node.parent, node.also_in, node.changed) = (folder, vec![ROOT.to_owned()], changed);
+    }
+    world.sync_with(&mut worker);
+    assert_eq!(told(&worker), [(Group::SeveralFolders, id)]);
+    assert_eq!(world.read("both"), Some(number));
+    assert!(!world.path("d/both").exists());
+    world.agree_but_for(&worker).unwrap();
+}
+
 #[test]
 fn of_equal_names_none_is_chosen_and_all_are_told() {
     let mut world = googles(11);
@@ -754,6 +774,26 @@ fn a_copy_of_the_page_of_a_trashed_document_is_told_and_can_bring_it_back() {
     let both = [(Group::Documents, id), (Group::LinkCopy, String::new())];
     assert_eq!(told(&worker), both);
     assert!(world.shared.desk().wanted.is_empty());
+}
+
+/// Also while the page itself stays, because the user changed it and changes only come from the drive.
+#[test]
+fn a_copy_beside_a_changed_page_is_told_while_only_downloading() {
+    let mut world = with_a_file(27);
+    let id = document(&world, ROOT, "Plan");
+    let mut worker = world.sync();
+    fs::copy(world.path("Plan.html"), world.path("copy.html")).unwrap();
+    world.sync_with(&mut worker);
+    drop(worker);
+    world.two_way = false;
+    world.write("Plan.html");
+    world.fake.cloud().remove(&id);
+    let mut worker = world.sync();
+    for _ in 0..2 {
+        assert!(here(&world, "Plan.html") && here(&world, "copy.html"));
+        assert!(told(&worker).contains(&(Group::LinkInTrash, id.clone())));
+        world.sync_with(&mut worker);
+    }
 }
 
 /// The document's folder was put into the trash by somebody else, who may have had a reason.

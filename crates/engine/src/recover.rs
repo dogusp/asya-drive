@@ -206,14 +206,13 @@ impl<D: Drive> Worker<D> {
     /// journal was lost. It is not removed: it can be a version of the user's that a download was
     /// about to replace.
     pub(crate) fn tell_unknown(&mut self, root: &SyncRoot, found: &Found) -> Result<(), Halt> {
-        let there = found.temporaries();
+        let there: Vec<_> = found.temporary_files().collect();
         if there.is_empty() {
             return Ok(());
         }
         let entries = self.journal.temp_files(root.record().id)?;
         let known: HashSet<TempName> = entries.iter().filter_map(Entry::temp_name).collect();
-        for (name, folder) in there {
-            let place = folder.join(name.as_name());
+        for (name, place) in there {
             // It may be gone since the scan, by the engine's own doing.
             if !known.contains(&name) && !matches!(root.look(&place), Ok(None)) {
                 let detail = "An interrupted download left this file. It may hold an older \

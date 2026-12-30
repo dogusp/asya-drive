@@ -1255,12 +1255,14 @@ fn a_name_the_drive_does_not_take_is_told_and_the_file_stays() {
     let mut world = both_ways(81);
     world.put(ROOT, "keep");
     world.sync();
-    let number = world.write("a:b");
+    // Windows has no such letter in a name.
+    let refused = if cfg!(windows) { "a_vti_b" } else { "a:b" };
+    let number = world.write(refused);
     let worker = world.sync();
     assert_eq!(worker.view.issues[0].group, Group::RenameHere);
     assert_eq!(world.fake.cloud().nodes.len(), 1);
-    assert_eq!(world.read("a:b"), Some(number));
-    fs::rename(world.path("a:b"), world.path("a b")).unwrap();
+    assert_eq!(world.read(refused), Some(number));
+    fs::rename(world.path(refused), world.path("a b")).unwrap();
     let worker = world.sync();
     assert_eq!(read_there(&world, "a b"), Some(number));
     assert!(worker.view.issues.is_empty());
@@ -1763,8 +1765,8 @@ fn a_new_file_goes_up_beside_one_of_its_name() {
     let all = world.fake.cloud().map();
     let copy = all.iter().find(|(_, number)| **number == Some(mine));
     let (copy, _) = copy.expect("it went up first");
-    let name = copy.to_str().unwrap();
-    assert!(name.starts_with("d/new (conflict, laptop, 20"), "{name}");
+    let name = copy.strip_prefix("d").unwrap().to_str().unwrap();
+    assert!(name.starts_with("new (conflict, laptop, 20"), "{name}");
     assert!(world.trashed().contains(&mine));
     world.check().unwrap();
 }

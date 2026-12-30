@@ -676,17 +676,24 @@ impl<D: Drive> Worker<D> {
         }
         let ids = [Some(&record.item), record.twin.as_ref()];
         let files = [(&original, &original_file), (&copy, &copy_file)];
+        let mut open = None;
         for (id, (path, state)) in ids.into_iter().zip(files) {
-            if let Some(id) = id
-                && self.is_secretly_other(root, id, path, state)?
-            {
-                return Ok(Resolved::Not(ConflictNote::Changed));
+            let Some(id) = id else { continue };
+            match self.is_secretly_other(root, id, path, state)? {
+                Some(false) => {}
+                Some(true) => return Ok(Resolved::Not(ConflictNote::Changed)),
+                None => open = Some(path),
             }
         }
         self.look_at_everything();
         self.begin(root)?;
         if !self.is_begun_now(record)? {
             // The user changed or withdrew it during the look: the next try is for what they want now.
+            return Ok(Resolved::Waits);
+        }
+        if let Some(path) = open {
+            // It has begun, so it waits for as long as the program takes, and is then looked at again.
+            self.is_in_use(path);
             return Ok(Resolved::Waits);
         }
         let (path, state) = match keep {
@@ -696,17 +703,7 @@ impl<D: Drive> Worker<D> {
         match (self.take_away(root, path, state)?, keep) {
             (Went::Refused, _) => Ok(Resolved::Not(ConflictNote::TrashRefused)),
             (Went::InUse, _) => {
-                let now = self.now();
-                let path = path.as_path();
-                self.issues.meet(
-                    key(None, path),
-                    Group::InUse,
-                    path,
-                    None,
-                    None,
-                    Retry::Soon,
-                    now,
-                );
+                self.is_in_use(path);
                 Ok(Resolved::Waits)
             }
             (Went::Away, Keep::Drive) => Ok(Resolved::Here),
@@ -715,6 +712,20 @@ impl<D: Drive> Worker<D> {
                 self.give_place(root, record, (&original, &copy))
             }
         }
+    }
+
+    /// Tells that a program has the version at `path` open: it is tried again.
+    fn is_in_use(&mut self, path: &RelPath) {
+        let (now, path) = (self.now(), path.as_path());
+        self.issues.meet(
+            key(None, path),
+            Group::InUse,
+            path,
+            None,
+            None,
+            Retry::Soon,
+            now,
+        );
     }
 
     /// Writes down that what the user wants of `record` begins; whether they still want just that.
@@ -756,22 +767,27 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Whether the file `state` looks like the one that was synced as `id`, and is not: a program can change
-    /// a file and leave its time as it was. The user was not shown that.
+    /// a file and leave its time as it was. The user was not shown that. `None` while a program has it open and
+    /// it cannot be told, as on Windows.
     fn is_secretly_other(
         &mut self,
         root: &SyncRoot,
         id: &ItemId,
         path: &RelPath,
         state: &FileState,
-    ) -> Result<bool, Halt> {
+    ) -> Result<Option<bool>, Halt> {
         let base = self.database.store().base_item(self.root, id)?;
         let Some(synced) = base
             .filter(|base| base.local == convert::kept_file(state))
             .and_then(|base| base.local_hash)
         else {
-            return Ok(false);
+            return Ok(Some(false));
         };
-        Ok(self.hash(root, path, state)? != Some(synced))
+        Ok(match self.try_hash(root, path, state)? {
+            Ok(hash) => Some(hash != synced),
+            Err(DiskError::InUse) => None,
+            Err(_) => Some(true),
+        })
     }
 
     /// Puts the file `state` at `path` into the trash.

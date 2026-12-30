@@ -1842,12 +1842,13 @@ type Files = (
 /// The temporary file of `entry`, for writing and, when it holds something, for reading.
 fn open_again(root: &SyncRoot, entry: &Entry) -> Option<Files> {
     let record = entry.record()?;
+    let path = record.folder.join(record.name.as_name());
+    // To read it first: on Windows what is open for writing, also by us, counts as being written to.
+    let file = root.open_file(&path, None).ok()?;
     let temp = root.resume_temp(&record).ok()?;
     if temp.size().ok()? == 0 {
         return Some((temp, None));
     }
-    let path = record.folder.join(record.name.as_name());
-    let file = root.open_file(&path, None).ok()?;
     (file.state().identity == record.identity).then_some((temp, Some(file)))
 }
 

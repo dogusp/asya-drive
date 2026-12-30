@@ -1016,6 +1016,14 @@ impl Cloud {
         }
         names.iter().rev().collect()
     }
+
+    /// Where it is in each folder it is in, the first one first.
+    fn places(&self, id: &str) -> Vec<PathBuf> {
+        let node = &self.nodes[id];
+        let others = node.also_in.iter();
+        let others = others.map(|folder| self.path(folder).join(node.shown_name()));
+        std::iter::once(self.path(id)).chain(others).collect()
+    }
 }
 
 fn item_id(id: &str) -> ItemId {
@@ -2706,7 +2714,11 @@ impl World {
                 has_issue |= issues.iter().any(|issue| issue.id.as_deref() == Some(one));
                 at = cloud.nodes.get(one).map(|node| node.parent.as_str());
             }
-            let path = cloud.path(id);
+            // One in several folders is in one of them here, and stays where it was.
+            let mut places = cloud.places(id);
+            let was = self.synced_path(id);
+            let at = places.iter().position(|place| Some(place) == was.as_ref());
+            let path = places.swap_remove(at.unwrap_or(0));
             // The user moved it into a folder that does not sync, and was told of that folder.
             let is_put_away = || self.synced_path(id).is_some_and(|path| is_told(&path));
             // Left out on the other side too, just above. Nor is a folder deleted there while it holds what

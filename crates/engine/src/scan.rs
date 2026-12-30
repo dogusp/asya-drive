@@ -277,16 +277,21 @@ impl Found {
 
     /// Our temporary files, and the folder each is in.
     pub(crate) fn temporaries(&self) -> HashMap<TempName, RelPath> {
-        self.folders
-            .iter()
-            .flat_map(|(path, folder)| {
-                folder.entries.iter().filter_map(|(name, entry)| {
-                    let is_ours = matches!(entry, Entry::Skipped(SkipReason::Temporary));
-                    let name = TempName::from_name(name).filter(|_| is_ours)?;
-                    Some((name, path.clone()))
-                })
-            })
+        self.temporary_files()
+            .filter_map(|(name, path)| Some((name, path.split()?.0)))
             .collect()
+    }
+
+    /// Where each of our temporary files is. In a replacement that stopped between its steps two belong to one
+    /// [`TempName`], where the system takes several: the user's old file beside the new one.
+    pub(crate) fn temporary_files(&self) -> impl Iterator<Item = (TempName, RelPath)> {
+        self.folders.iter().flat_map(|(path, folder)| {
+            folder.entries.iter().filter_map(move |(name, entry)| {
+                let is_ours = matches!(entry, Entry::Skipped(SkipReason::Temporary));
+                let temp = TempName::from_name(name).filter(|_| is_ours)?;
+                Some((temp, path.join(name)))
+            })
+        })
     }
 
     /// Every file, with its path.

@@ -1880,9 +1880,10 @@ fn a_change_of_a_replaced_file_that_ended_in_the_trash_is_told() {
             if what == "move to the trash" {
                 let mut paths = Vec::new();
                 below(&path, &mut paths);
+                // Under a name of ours, or the one it goes with.
                 *found.borrow_mut() = paths
                     .into_iter()
-                    .find(|path| is_ours(path) && !is_marker(path));
+                    .find(|path| !path.ends_with("a") && !is_marker(path));
             }
             if what == "look at the trashed item" {
                 if !is_seen {
@@ -2470,8 +2471,8 @@ fn a_download_that_is_called_off_while_it_is_checked_is_kept() {
     assert!(is_called_off(&failed), "{failed:?}");
     // Neither does one that is called off while its part is read end the engine.
     let again = || {
-        let temp = root.resume_temp(&record).unwrap();
-        job(temp, Some(root.open_file(&path, None).unwrap()))
+        let written = root.open_file(&path, None).unwrap();
+        job(root.resume_temp(&record).unwrap(), Some(written))
     };
     let failed = fetch::run(&world.fake, handle, again(), seen.clone()).unwrap_err();
     assert!(is_called_off(&failed), "{failed:?}");

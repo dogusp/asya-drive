@@ -928,8 +928,9 @@ impl<D: Drive> Worker<D> {
         Some(Some(convert::remote_id(&page)))
     }
 
-    /// The pages here of documents that no item of the base is, or that went to the drive's trash by a
-    /// request of ours while the base still has them.
+    /// The pages here of documents that no item of the base is, or that went to the drive's trash while the base
+    /// still has them: by a request of ours, or by somebody else's when it is another file than the base's, as a
+    /// copy of a page that was changed.
     pub(crate) fn loose_pages(
         &self,
         found: &Found,
@@ -947,9 +948,15 @@ impl<D: Drive> Worker<D> {
             let Ok(id) = ItemId::new(id.as_str()) else {
                 continue;
             };
-            if store.base_item(self.root, &id)?.is_none()
-                || store.tree(self.key.0).is_own_trash(&id)?
-            {
+            let tree = store.tree(self.key.0);
+            let is_loose = match store.base_item(self.root, &id)? {
+                None => true,
+                Some(base) => {
+                    let is_its = base.local.identity == convert::kept_identity(state.identity);
+                    tree.is_own_trash(&id)? || !is_its && tree.is_in_trash(&id)?
+                }
+            };
+            if is_loose {
                 loose.push((path, state, id));
             }
         }
@@ -1599,10 +1606,21 @@ impl<D: Drive> Worker<D> {
         path: &RelPath,
         state: &asya_drive_local::FileState,
     ) -> Result<Option<String>, Halt> {
+        // What it could not be read for otherwise: it changed, and the next scan sees it.
+        Ok(self.try_hash(root, path, state)?.ok())
+    }
+
+    /// As [`hash`](Self::hash), and why there is none.
+    pub(crate) fn try_hash(
+        &mut self,
+        root: &SyncRoot,
+        path: &RelPath,
+        state: &asya_drive_local::FileState,
+    ) -> Result<Result<String, DiskError>, Halt> {
         if let Some((then, hash)) = self.hashes.get(&state.identity)
             && state.is_untouched(then)
         {
-            return Ok(Some(hash.clone()));
+            return Ok(Ok(hash.clone()));
         }
         let mut hasher = Stoppable {
             hasher: D::Hash::default(),
@@ -1613,15 +1631,15 @@ impl<D: Drive> Worker<D> {
                 let hash = hasher.hasher.finish();
                 self.hashes
                     .insert(state.identity, (*synced.state(), hash.clone()));
-                Ok(Some(hash))
+                Ok(Ok(hash))
             }
             Err(_) if self.is_stopping() => Err(Halt::Stop),
-            Err(DiskError::Denied { .. } | DiskError::Io { .. }) => {
-                self.unreadable.insert(state.identity);
-                Ok(None)
+            Err(error) => {
+                if matches!(error, DiskError::Denied { .. } | DiskError::Io { .. }) {
+                    self.unreadable.insert(state.identity);
+                }
+                Ok(Err(error))
             }
-            // It changed: the next scan sees it.
-            Err(_) => Ok(None),
         }
     }
 
