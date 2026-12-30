@@ -5,7 +5,7 @@
 )]
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{File, Metadata, OpenOptions},
     io,
     mem::offset_of,
     os::windows::{
@@ -61,6 +61,12 @@ const PROVIDER: GUID = GUID::from_u128(0x7f1c_52a4_0b3e_4d6b_9c58_e2d1_74a6_3b90
 /// it on any file, so it proves nothing of a content.
 pub(super) const RECALLED: u32 =
     FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+/// Whether reading fetches the file of `found`, or a part of it: its content is not here, or not all of it.
+#[must_use]
+pub fn is_recalled(found: &Metadata) -> bool {
+    found.file_attributes() & RECALLED != 0
+}
 
 /// Why a folder can have no files on demand. Nothing was changed.
 #[derive(Debug, thiserror::Error)]
@@ -432,7 +438,7 @@ pub fn not_whole_in(folder: &Path) -> io::Result<NotWhole> {
                 open.push(item.path());
                 continue;
             }
-            let is_recalled = about.file_attributes() & RECALLED != 0;
+            let is_recalled = is_recalled(&about);
             if !kind.is_file() && !is_recalled {
                 continue;
             }

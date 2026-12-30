@@ -660,6 +660,8 @@ fn a_file_is_freed_and_comes_again() {
     }
     assert_eq!(world.asked(), 0);
     assert_eq!(world.marked("a.bin"), Marked::OnlineOnly(mark.clone()));
+    let recalled = || is_recalled(&fs::symlink_metadata(world.path("a.bin")).unwrap());
+    assert!(recalled());
     let after = fs::metadata(world.path("a.bin")).unwrap();
     assert!(after.permissions().readonly());
     assert_eq!(
@@ -668,6 +670,8 @@ fn a_file_is_freed_and_comes_again() {
     );
     world.knows("a.bin", &mark);
     assert_eq!(read(&world.path("a.bin")), told(&content));
+    // Its content is here again, and it shows that at once.
+    assert!(!recalled());
 }
 
 #[test]

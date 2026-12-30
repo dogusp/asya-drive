@@ -414,12 +414,8 @@ async fn files_now(of: &Of, ids: Vec<ItemId>) -> Result<Vec<FileHere>, DaemonErr
 fn came_down(root: &Path, mut file: FileHere) -> Option<FileHere> {
     let found = fs::symlink_metadata(root.join(&file.path)).ok()?;
     #[cfg(windows)]
-    let is_here = {
-        use std::os::windows::fs::MetadataExt as _;
-        /// `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`: reading fetches. Such a file shows its size.
-        const RECALLED: u32 = 0x0040_0000;
-        found.file_attributes() & RECALLED == 0
-    };
+    // It shows its size.
+    let is_here = !asya_drive_cloud_files::is_recalled(&found);
     // Where Asya Drive keeps the files, one without its content is empty.
     #[cfg(not(windows))]
     let is_here = true;

@@ -56,6 +56,6 @@ pub use state::{Marked, Pin, Seen};
 #[cfg(windows)]
 pub use windows::{
     Connection, Facts, Held, MayLose, NotDone, NotHeld, NotMade, NotUnregistered, NotWhole,
-    Purpose, Refused, Root, Start, create, facts, is_registered, look, not_whole_in, pin, possible,
-    set_pin, settle_folder, unregister,
+    Purpose, Refused, Root, Start, create, facts, is_recalled, is_registered, look, not_whole_in,
+    pin, possible, set_pin, settle_folder, unregister,
 };

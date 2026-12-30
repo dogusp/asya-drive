@@ -17,8 +17,8 @@ pub use file::{
     settle_folder,
 };
 pub use root::{
-    MayLose, NotUnregistered, NotWhole, Refused, Root, is_registered, not_whole_in, possible,
-    unregister,
+    MayLose, NotUnregistered, NotWhole, Refused, Root, is_recalled, is_registered, not_whole_in,
+    possible, unregister,
 };
 
 /// The number of Windows' error in `error`, 0 for one of ours.

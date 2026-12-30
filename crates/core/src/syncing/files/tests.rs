@@ -165,6 +165,39 @@ fn freeings_are_their_callers_and_the_oldest_that_ended_goes_first() {
     drop(waits);
 }
 
+/// Of the files the database has as online only, those whose content is on the disk are here, as the disk has them.
+#[test]
+fn only_what_the_disk_has_came_down() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("here.txt"), b"alpha").unwrap();
+    std::fs::write(dir.path().join("empty.txt"), b"").unwrap();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
+    let file = |path: &str| FileHere {
+        id: ItemId::new(path).unwrap(),
+        path: PathBuf::from(path),
+        bytes: 0,
+        is_kept: false,
+        is_same: None,
+        was: LocalState {
+            identity: asya_drive_state::LocalIdentity {
+                fs_id: 1,
+                inode: 1,
+                birth: None,
+            },
+            size: 0,
+            mtime: Timestamp { sec: 0, nsec: 0 },
+        },
+        is_online: true,
+    };
+    let here = came_down(dir.path(), file("here.txt")).unwrap();
+    assert_eq!((here.bytes, here.is_same), (5, Some(true)));
+    // Nobody takes it for one that was changed since.
+    assert!(is_as_synced(&dir.path().join("here.txt"), &here.was));
+    for path in ["empty.txt", "folder", "nothing.txt"] {
+        assert_eq!(came_down(dir.path(), file(path)), None, "{path}");
+    }
+}
+
 /// The calls, with an account whose files are in a storage folder.
 #[cfg(target_os = "linux")]
 mod on_linux {
