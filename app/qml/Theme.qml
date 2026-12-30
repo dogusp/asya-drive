@@ -317,6 +317,8 @@ QtObject {
     readonly property int undoGrace: 8000
     // How long it shows at least while another one waits.
     readonly property int toastTurn: 3000
+    // How long one waits for a user who is not at the window.
+    readonly property int toastUnseen: 60000
     readonly property int toolTipDelay: 600
     // The pause after typing before what was typed is checked.
     readonly property int checkDelay: 300

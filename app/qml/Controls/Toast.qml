@@ -15,9 +15,12 @@ Rectangle {
     required property var message
     property string text
     property bool open: false
-    // Nobody can read it now: the window is not the active one, or a dialog is over it. Its time
-    // starts when this ends.
+    // A dialog is over it: its time starts when this ends.
     property bool held: false
+    // The window is not the active one. A message that comes meanwhile waits for the user to come
+    // back, for `patience` at the longest; the time of one they were there for goes on.
+    property bool away: false
+    property int patience: Theme.toastUnseen
     // Its time runs.
     readonly property alias counting: life.running
     readonly property alias action: action
@@ -27,8 +30,10 @@ Rectangle {
     readonly property bool wanted: open && (hover.hovered || action.activeFocus)
     // The message on screen.
     property int serial: 0
-    // It was announced while the window was the active one: a screen reader read it out.
+    // The window was the active one while it showed: the user saw it, and a screen reader read it out.
     property bool heard: true
+    // Everything it is given is there: until then `away` may not be known.
+    property bool ready: false
     // When its time started.
     property double since: 0
 
@@ -43,10 +48,15 @@ Rectangle {
 
     onMessageChanged: take()
     onWantedChanged: if (stays) kept(serial, wanted)
-    Component.onCompleted: take()
+    Component.onCompleted: {
+        ready = true
+        take()
+    }
 
     // `stays` of the message as it is now: the property may still have the one of before.
     function take() {
+        if (!ready)
+            return
         const stays = message.stays ?? false
         if (message.serial === serial) {
             // One that has had its turn makes room.
@@ -59,20 +69,23 @@ Rectangle {
         serial = message.serial
         open = serial !== 0
         life.stop()
+        unseen.stop()
         if (!open)
             return
         // It came up under the pointer.
         if (stays && wanted)
             kept(serial, true)
         text = message.text
-        heard = true
+        heard = !away
         Qt.callLater(toast.announce)
+        if (!heard && !stays)
+            unseen.restart()
         if (!held)
             count()
     }
 
     function count() {
-        if (message.stays ?? false)
+        if (!heard || (message.stays ?? false))
             return
         since = Date.now()
         life.interval = message.waiting ? Theme.toastTurn : Theme.undoGrace
@@ -80,7 +93,6 @@ Rectangle {
     }
 
     function announce() {
-        heard = Window.active
         Accessible.announce(text)
         announced(text)
     }
@@ -89,11 +101,24 @@ Rectangle {
         if (held) {
             life.stop()
         } else if (open) {
-            // Said to nobody the first time: a screen reader follows the active window.
-            if (!heard)
-                announce()
             count()
         }
+    }
+
+    onAwayChanged: {
+        if (away || !open || heard)
+            return
+        // Said to nobody the first time: a screen reader follows the active window.
+        unseen.stop()
+        heard = true
+        announce()
+        if (!held)
+            count()
+    }
+
+    function end() {
+        open = false
+        finished(serial)
     }
 
     // What the sentence and its action have at most.
@@ -128,9 +153,20 @@ Rectangle {
             if (hover.hovered || action.activeFocus) {
                 toast.count()
             } else {
-                toast.open = false
-                toast.finished(toast.serial)
+                toast.end()
             }
+        }
+    }
+
+    Timer {
+        id: unseen
+
+        interval: toast.patience
+        onTriggered: {
+            if (toast.held || hover.hovered)
+                restart()
+            else
+                toast.end()
         }
     }
 

@@ -348,7 +348,8 @@ FocusScope {
 
         objectName: "toast"
         paneWidth: pane.width
-        held: !Window.active || workspace.dialogOpen
+        held: workspace.dialogOpen
+        away: !Window.active
         message: workspace.accounts.toast
         onFinished: serial => workspace.accounts.toastShown(serial)
         onKept: (serial, here) => workspace.accounts.toastHeld(serial, here)

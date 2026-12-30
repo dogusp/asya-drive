@@ -660,9 +660,10 @@ Flat by default: cards have a 1 px `line` border and no shadow. Only dialogs and
 
 See §13 for motion. Other timings, also in `Theme`: `checkDelay` 300 ms (the pause after typing
 before a path is checked), `undoGrace` 8 s (a toast's Undo window), `undoHoldLimit` 60 s (the
-daemon's upper limit for a held change, §4.5), `toastTurn` 3 s (how long a toast shows at least
-while another one waits), `typeAhead` 1 s (letters typed in a tree within it belong to one name),
-`announceDelay` 500 ms (the pause before a screen reader hears what a choice of folders does).
+daemon's upper limit for a held change, §4.5), `toastUnseen` 60 s (how long a toast waits for a user
+who is not at the window), `toastTurn` 3 s (how long one shows at least while another one waits),
+`typeAhead` 1 s (letters typed in a tree within it belong to one name), `announceDelay` 500 ms (the
+pause before a screen reader hears what a choice of folders does).
 
 ## 4. The window
 
@@ -3050,7 +3051,7 @@ the control's own fill; minimum target `pointerTarget`; text is plain text.
 | 12.7 | **TextField** | `controlHeight`, `field` fill, 1 px `control` border, `radiusControl`, padding 0 `space3`, placeholder `muted` | focused: 2 px `accent` border (the ring); error: `danger` border and a message line under it linked as the accessible description; read-only: `subtle` fill, no border; keeps its own Ctrl+Z |
 | 12.8 | **ComboBox** | as TextField with a chevron at the right | popup: `surface`, `shadow`, `radiusControl`, rows `treeRowHeight`, selected row `selected` with a check mark; Up/Down change the value without opening, Alt+Down or Space opens, Esc closes only the list; as wide as its longest choice; a value that is none of them shows its placeholder in `muted` (2026-12-29) |
 | 12.9 | **ProgressBar** | `progressHeight` track `line`, `radiusProgress`, fill `accent` | indeterminate: a 30 % segment sliding (still with reduced motion); the storage bar takes its colour from the level of §5.5: `warning` from 90 %, `danger` when full or over the limit (then drawn full) |
-| 12.10 | **Toast** | inverted: fill `text`, text `surface`, the action in the other theme's `link`; `radiusDialog`, `shadow`, padding `space3` × `space4`, width `min(toastMaxWidth, pane − 2×space4)`, bottom centre, `space4` above the edge or above a pinned bottom bar | shows for `undoGrace`; hovered or focused, the window holds the pending change (§4.5); one at a time (a newer toast commits the older one's change); reachable by F6 and last in Tab order; Undo also on Ctrl+Z; announced politely to screen readers; one with Undo goes when the daemon says how the change ended, not after a time of its own (§19.8) |
+| 12.10 | **Toast** | inverted: fill `text`, text `surface`, the action in the other theme's `link`; `radiusDialog`, `shadow`, padding `space3` × `space4`, width `min(toastMaxWidth, pane − 2×space4)`, bottom centre, `space4` above the edge or above a pinned bottom bar | shows for `undoGrace`, also when the user turns to another window meanwhile; one that comes while the window is not the active one waits for them, for `toastUnseen` (60 s) at the longest (2026-12-30: the owner saw one that never left beside another window); hovered or focused, the window holds the pending change (§4.5); one at a time (a newer toast commits the older one's change); reachable by F6 and last in Tab order; Undo also on Ctrl+Z; announced politely to screen readers; one with Undo goes when the daemon says how the change ended, not after a time of its own (§19.8) |
 | 12.11 | **Banner** | inside the page, full width, `radiusCard`, 1 px tint line, tint fill, `icon` in the state colour, `body` `text`, action as quiet button at the right | info (accent), warning, error (danger), success; not dismissible while the condition holds |
 | 12.12 | **Card** | `surface`, 1 px `line`, `radiusCard`, padding `space4` | a card that is a recommended choice (safety stop) takes `successTint` / `successLine` |
 | 12.13 | **ListItem** | `rowHeight` (two lines) or `rowHeightCompact`; `chip` (`subtle`, `radiusChip`) with an `iconSmall` icon; name `body` 600, second line `caption` `muted`; trailing columns `small` | rows divided by 1 px `divider`; hover overlay; selected `selected`; navigation lists (sidebar) select on focus, others on Enter |

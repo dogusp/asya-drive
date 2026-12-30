@@ -542,6 +542,38 @@ TestCase {
         verify(!toast.open)
     }
 
+    // The time of a message the user was there for goes on when they turn to another window.
+    function test_a_toast_that_was_seen_goes_without_the_window() {
+        mouseMove(testCase, 1, 1)
+        const says = { serial: 5, text: "Address copied", waiting: true }
+        const toast = createTemporaryObject(toastComponent, testCase, { message: says })
+        verify(toast.open && toast.counting)
+        toast.away = true
+        verify(toast.open && toast.counting)
+        tryVerify(() => !toast.open, Theme.toastTurn + 2000)
+    }
+
+    // One that comes while the user is elsewhere waits for them, and not for ever.
+    function test_a_toast_that_nobody_sees_goes_in_the_end() {
+        mouseMove(testCase, 1, 1)
+        const says = { serial: 6, text: "Signed in", waiting: false }
+        const toast = createTemporaryObject(toastComponent, testCase,
+                                            { message: says, away: true, patience: 400 })
+        const finished = createTemporaryObject(spyComponent, testCase,
+                                               { target: toast, signalName: "finished" })
+        verify(toast.open && !toast.counting)
+        tryVerify(() => !toast.open)
+        compare(finished.count, 1)
+        compare(finished.signalArguments[0][0], 6)
+        // One whose reader comes back in time has its whole time from then on.
+        toast.message = { serial: 7, text: "Signed in", waiting: false }
+        verify(toast.open && !toast.counting)
+        toast.away = false
+        verify(toast.open && toast.counting)
+        wait(600)
+        verify(toast.open)
+    }
+
     Component {
         id: plainCheckBox
 
