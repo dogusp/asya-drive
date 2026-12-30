@@ -149,7 +149,7 @@ has_window() {
 start_window
 powershell.exe -NoProfile -Command '(Get-Process -Name asya-drive).Modules.FileName' | tr -d '\r' > "$kept/libraries.txt"
 grep -i 'qt6\|vcruntime\|msvcp' "$kept/libraries.txt"
-if grep -i '\\qt6' "$kept/libraries.txt" | grep -v -i -F 'Programs\Asya Drive\'; then fail "it uses another Qt"; fi
+if grep -i '\\qt6' "$kept/libraries.txt" | grep -v -i -F 'Programs\Asya Drive'; then fail "it uses another Qt"; fi
 
 say "is updated while it runs"
 mkdir -p "$data"
@@ -224,7 +224,7 @@ same_programs
 nothing_beside
 
 say "a version that is complete stays when the one before still seems to count"
-cp -r "$place" "$place.before1"
+cp -R "$place" "$place.before1"
 set_aside "$place.before1"
 echo older > "$place.before1/Qt6Core.dll"
 install "$setup" complete
@@ -251,7 +251,7 @@ same_programs
 cli accounts
 
 # As if the computer had gone off when the new version was there and the one before still counted.
-cp -r "$place" "$place.before1"
+cp -R "$place" "$place.before1"
 set_aside "$place.before1"
 cp "$place/asya-drive.files" "$kept/"
 say "is removed while it runs: accounts and files stay, what is Windows' is as before"
