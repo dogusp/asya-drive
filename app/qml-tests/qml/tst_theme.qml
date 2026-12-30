@@ -14,6 +14,19 @@ TestCase {
         Theme.highContrast = false
         Theme.reducedMotion = false
         Theme.textScale = 1
+        Theme.macKeys = false
+    }
+
+    function test_shortcuts_are_written_as_the_system_writes_them() {
+        Theme.macKeys = false
+        compare(Theme.keys("Ctrl+Shift+N"), "Ctrl+Shift+N")
+        Theme.macKeys = true
+        compare(Theme.keys("Ctrl+,"), "\u2318,")
+        compare(Theme.keys("Ctrl+1 \u2026 Ctrl+9"), "\u23181 \u2026 \u23189")
+        compare(Theme.keys("Ctrl+Shift+N"), "\u2318\u21e7N")
+        compare(Theme.keys("Ctrl+Enter"), "\u2318\u21a9")
+        compare(Theme.keys("F10"), "F10")
+        compare(Theme.keys(""), "")
     }
 
     // WCAG 2.x relative luminance and contrast ratio.

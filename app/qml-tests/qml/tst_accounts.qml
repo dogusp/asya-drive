@@ -274,7 +274,11 @@ TestCase {
     // one that does not wrap or end in "…" has all of its width.
     function nothingIsCut() {
         waitForRendering(app.contentItem)
+        // A window that was made smaller is laid out in more than one step.
+        const hasRoom = root => texts(root, []).every(label => label.width > 0 && label.height > 0)
         for (const root of [work() ?? app.contentItem, work()?.dialog.contentItem]) {
+            for (let tries = 0; tries < 50 && !hasRoom(root); tries++)
+                wait(20)
             for (const label of texts(root, [])) {
                 // Ours, whatever the desktop's font is.
                 compare(label.font.family, Theme.font(Theme.Body, false, false).family,
@@ -2943,8 +2947,10 @@ TestCase {
             shows("showDetails")
         compare(find("reportProblem") !== null, data.tag === "signed_out client_refused")
         // The sidebar says it in a few words, and to a screen reader.
-        const state = data.tag === "keyring_locked" ? "Waiting for keyring"
-                                                    : "Needs attention"
+        const state = data.tag !== "keyring_locked" ? "Needs attention"
+                    : Qt.platform.os === "osx" ? "Waiting for keychain"
+                    : Qt.platform.os === "windows" ? "Waiting for sign-in"
+                                                   : "Waiting for keyring"
         compare(find("account0").stateText, state)
         verify(find("account0").Accessible.name.startsWith("Personal, OneDrive, "))
         nothingIsCut()
@@ -3538,6 +3544,7 @@ TestCase {
     }
 
     function test_the_shortcuts_dialog() {
+        Theme.macKeys = false
         open("Personal")
         keyClick(Qt.Key_Question, Qt.ControlModifier)
         dialogIs("Keyboard shortcuts")

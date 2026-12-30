@@ -41,11 +41,11 @@ T.AbstractButton {
     }
 
     ToolTip {
-        text: control.shortcut !== "" ? control.text + " (" + control.shortcut + ")" : control.text
+        text: control.shortcut !== "" ? control.text + " (" + Theme.keys(control.shortcut) + ")" : control.text
         visible: control.hovered || control.visualFocus
     }
 
     Accessible.role: Accessible.Button
     Accessible.name: text
-    Accessible.description: shortcut
+    Accessible.description: Theme.keys(shortcut)
 }

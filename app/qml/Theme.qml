@@ -12,6 +12,13 @@ import io.github.dogusp.AsyaDrive
 QtObject {
     id: theme
 
+    // A shortcut as this system writes it. Qt has Command for Ctrl on a Mac by itself, so only the words differ.
+    function keys(shortcut) {
+        if (!macKeys)
+            return shortcut;
+        return shortcut.replace(/Ctrl\+/g, "\u2318").replace(/Shift\+/g, "\u21e7").replace(/\u2318Enter/g, "\u2318\u21a9");
+    }
+
     // ---- Inputs ---------------------------------------------------------------------------
 
     enum Choice {
@@ -28,6 +35,8 @@ QtObject {
     property bool highContrast: Appearance.highContrast
     property bool reducedMotion: Appearance.reducedMotion
     property real textScale: Appearance.textScale
+    // Whether the keys are called as on a Mac; writable only for the QML tests.
+    property bool macKeys: Qt.platform.os === "osx"
 
     // The portal decides; when it says nothing, Qt's platform theme does.
     readonly property bool systemDark: Appearance.scheme === Appearance.Dark

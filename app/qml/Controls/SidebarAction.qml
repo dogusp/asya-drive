@@ -53,7 +53,7 @@ T.AbstractButton {
 
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: control.shortcut
+            text: Theme.keys(control.shortcut)
             textStyle: Theme.Caption
             color: Theme.muted
             Accessible.ignored: true
@@ -107,5 +107,5 @@ T.AbstractButton {
 
     Accessible.role: Accessible.Button
     Accessible.name: text
-    Accessible.description: shortcut
+    Accessible.description: Theme.keys(shortcut)
 }

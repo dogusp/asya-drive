@@ -73,7 +73,7 @@ ColumnLayout {
                     Layout.minimumHeight: Theme.scaled(Theme.rowHeightCompact)
                     spacing: Theme.space4
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: modelData[0] + ": " + modelData[1]
+                    Accessible.name: modelData[0] + ": " + Theme.keys(modelData[1])
 
                     Label {
                         Layout.fillWidth: true
@@ -84,7 +84,7 @@ ColumnLayout {
 
                     Label {
                         Layout.maximumWidth: Theme.dialogWidth / 2
-                        text: line.modelData[1]
+                        text: Theme.keys(line.modelData[1])
                         textStyle: Theme.Small
                         tabular: true
                         color: Theme.textSoft

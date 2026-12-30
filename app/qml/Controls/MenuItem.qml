@@ -48,7 +48,7 @@ T.MenuItem {
 
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: control.shortcut
+            text: Theme.keys(control.shortcut)
             textStyle: Theme.Caption
             color: Theme.muted
             Accessible.ignored: true
@@ -70,5 +70,5 @@ T.MenuItem {
 
     Accessible.role: Accessible.MenuItem
     Accessible.name: text
-    Accessible.description: shortcut
+    Accessible.description: Theme.keys(shortcut)
 }
