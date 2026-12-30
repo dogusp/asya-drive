@@ -17,6 +17,7 @@ use std::{
     },
     path::{Component, Path, PathBuf, Prefix},
     ptr,
+    time::{Duration, Instant},
 };
 
 use windows_sys::Wdk::{
@@ -37,11 +38,13 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_ID_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
+        FILE_ID_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_TYPE_UNKNOWN,
+        FileIdInfo, GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
     },
     System::{
         IO::IO_STATUS_BLOCK,
+        Pipes::PeekNamedPipe,
         Threading::{
             CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
             GetCurrentProcess, OpenProcessToken,
@@ -88,6 +91,67 @@ pub fn file_id(file: &File) -> io::Result<FileId> {
         volume: info.VolumeSerialNumber,
         file: info.FileId.Identifier,
     })
+}
+
+/// Whether this is on a disk, and no pipe, console or device.
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn is_on_a_disk(file: &File) -> io::Result<bool> {
+    // SAFETY: the handle is open for as long as it is borrowed.
+    let kind = unsafe { GetFileType(file.as_raw_handle()) };
+    if kind == FILE_TYPE_UNKNOWN {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(0) {
+            return Err(error);
+        }
+    }
+    Ok(kind == FILE_TYPE_DISK)
+}
+
+/// How often a pipe is asked whether something came: Windows has nothing that waits for that alone.
+const LOOKS: Duration = Duration::from_millis(10);
+
+/// Waits until there is something to read in the pipe, or nobody can write to it any more; `false` when neither
+/// was so until `until`.
+///
+/// # Errors
+///
+/// What Windows says; for what is no pipe too.
+pub fn wait_for_pipe(pipe: &File, until: Instant) -> io::Result<bool> {
+    loop {
+        let mut there = 0;
+        // SAFETY: the handle is open for as long as it is borrowed; nothing but the count is asked for, and it
+        // lives until the call is over.
+        let asked = unsafe {
+            PeekNamedPipe(
+                pipe.as_raw_handle(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &raw mut there,
+                ptr::null_mut(),
+            )
+        };
+        if asked == 0 {
+            let error = io::Error::last_os_error();
+            // The other end is closed: reading says so too.
+            return if error.kind() == io::ErrorKind::BrokenPipe {
+                Ok(true)
+            } else {
+                Err(error)
+            };
+        }
+        if there > 0 {
+            return Ok(true);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(left.min(LOOKS));
+    }
 }
 
 /// Whether the file is on another machine, or cannot be told from one that is.

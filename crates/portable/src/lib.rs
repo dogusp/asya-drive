@@ -26,6 +26,45 @@ pub fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize>
     return std::os::windows::fs::FileExt::seek_read(file, buffer, offset);
 }
 
+/// Whether this is an ordinary file, which has an end and is never waited for: no pipe, folder or device.
+///
+/// # Errors
+///
+/// What the system says.
+pub fn is_ordinary(file: &File) -> io::Result<bool> {
+    #[cfg(windows)]
+    if !windows::is_on_a_disk(file)? {
+        return Ok(false);
+    }
+    Ok(file.metadata()?.is_file())
+}
+
+/// Writes all of `bytes` at `offset`. On Windows it moves the file's own position.
+///
+/// # Errors
+///
+/// What the system says; a part may be written then.
+pub fn write_all_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::write_all_at(file, bytes, offset);
+    #[cfg(windows)]
+    {
+        let (mut bytes, mut offset) = (bytes, offset);
+        while !bytes.is_empty() {
+            match std::os::windows::fs::FileExt::seek_write(file, bytes, offset) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => {
+                    bytes = &bytes[written..];
+                    offset += written as u64;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Fills `buffer` with what is in the file from `offset` on.
 ///
 /// # Errors
@@ -116,6 +155,38 @@ mod tests {
         for offset in [7, 10, 1000] {
             let error = read_exact_at(&file, &mut part, offset).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof, "{offset}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_written_at_any_position() {
+        let file = tempfile::tempfile().unwrap();
+        write_all_at(&file, b"0123456789", 0).unwrap();
+        write_all_at(&file, b"ab", 4).unwrap();
+        write_all_at(&file, b"", 100).unwrap();
+        let mut whole = [0; 11];
+        assert_eq!(read_at(&file, &mut whole, 0).unwrap(), 10);
+        assert_eq!(&whole[..10], b"0123ab6789");
+    }
+
+    #[test]
+    fn only_a_file_is_an_ordinary_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_ordinary(&tempfile::tempfile().unwrap()).unwrap());
+        assert!(!is_ordinary(&open_folder(dir.path()).unwrap()).unwrap());
+        let (reader, writer) = io::pipe().unwrap();
+        #[cfg(unix)]
+        let ends = [
+            File::from(std::os::fd::OwnedFd::from(reader)),
+            File::from(std::os::fd::OwnedFd::from(writer)),
+        ];
+        #[cfg(windows)]
+        let ends = [
+            File::from(std::os::windows::io::OwnedHandle::from(reader)),
+            File::from(std::os::windows::io::OwnedHandle::from(writer)),
+        ];
+        for end in ends {
+            assert!(!is_ordinary(&end).unwrap());
         }
     }
 
