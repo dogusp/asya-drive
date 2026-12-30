@@ -16,11 +16,13 @@ Tests: python3 -I -m unittest discover -s packaging/tests -p 'test_*.py'
 from __future__ import annotations
 
 import argparse
+import posixpath
 import re
 import shutil
 import sys
 import tarfile
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 # How the head of THIRD-PARTY-LICENSES ends since it is for these packages too (packaging/licenses/generate.py). The one
@@ -57,17 +59,46 @@ def named_licences(lists: list[str]) -> set[str]:
     return named - NO_LICENCE - inside
 
 
-def texts_of(archive: Path) -> dict[str, bytes]:
-    """The licence texts in an archive of Qt's source: the folder LICENSES at its top."""
+class Part(NamedTuple):
+    """A part that Qt's lists name."""
+
+    name: str
+    terms: str
+    # The place of its own notice in Qt's source, `qtbase/src/…`; empty for one that names none, as Qt's own parts.
+    notice: str
+
+
+def parts_of(lists: list[str]) -> list[Part]:
+    parts = []
+    for text in lists:
+        for block in re.split(r"^(?=PackageName: )", text, flags=re.MULTILINE):
+            name = re.match(r"PackageName: (\S+)", block)
+            terms = re.findall(r"^PackageLicense(?:Concluded|Declared): (.*)$", block, re.MULTILINE)
+            folder = re.search(r"^\s*/src_dir/(\S+)/qt_attribution\.json$", block, re.MULTILINE)
+            file = re.search(r"^\s*License file: (\S+)$", block, re.MULTILINE)
+            notice = posixpath.normpath(f"{folder[1]}/{file[1]}") if folder and file else ""
+            if name:
+                parts.append(Part(name[1], " ".join(terms), notice))
+    return parts
+
+
+def texts_of(archive: Path, notices: set[str]) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """The licence texts in an archive of Qt's source, which are in the folder LICENSES at its top, and those of `notices` that
+    it has."""
     texts: dict[str, bytes] = {}
+    found: dict[str, bytes] = {}
     with tarfile.open(archive, "r:xz") as source:
         for member in source:
             parts = member.name.split("/")
-            if len(parts) == 3 and parts[1] == "LICENSES" and parts[2].endswith(".txt") and member.isfile():
-                content = source.extractfile(member)
-                if content is not None:
-                    texts[parts[2]] = content.read()
-    return texts
+            # The top is called like qtbase-everywhere-src-6.12.1.
+            place = "/".join([parts[0].split("-")[0], *parts[1:]])
+            is_text = len(parts) == 3 and parts[1] == "LICENSES" and parts[2].endswith(".txt")
+            if not member.isfile() or not (is_text or place in notices):
+                continue
+            content = source.extractfile(member)
+            if content is not None:
+                (texts if is_text else found)[parts[2] if is_text else place] = content.read()
+    return texts, found
 
 
 def licences(root: Path, system: str, qt: Path, sources: Path, folder: Path) -> None:
@@ -75,21 +106,32 @@ def licences(root: Path, system: str, qt: Path, sources: Path, folder: Path) -> 
     if FOR_ALL_SYSTEMS not in (root / "THIRD-PARTY-LICENSES").read_text(encoding="utf-8"):
         raise BundleError("THIRD-PARTY-LICENSES is not for Windows and macOS yet: run packaging/licenses/generate.py")
     lists = [path for path in sorted((qt / "sbom").glob("*.spdx")) if not path.name.endswith(".source.spdx")]
-    named = named_licences([path.read_text(encoding="utf-8") for path in lists])
+    contents = [path.read_text(encoding="utf-8") for path in lists]
+    named, parts = named_licences(contents), parts_of(contents)
     if not named:
         raise BundleError(f"{qt / 'sbom'}: {len(lists)} lists, and no licence in them")
     texts: dict[str, bytes] = {}
+    notices: dict[str, bytes] = {}
     for archive in sorted(sources.glob("*.tar.xz")):
-        texts.update(texts_of(archive))
-    missing = sorted(name for name in named if f"{name}.txt" not in texts)
+        some, found = texts_of(archive, {part.notice for part in parts})
+        texts.update(some)
+        notices.update(found)
+    # Some licences are not in the folder of all texts: then every part under one has to bring its own.
+    under = {name: [part for part in parts if name in re.findall(r"[^\s()]+", part.terms)] for name in named}
+    own = {name for name in named if under[name] and all(part.notice in notices for part in under[name])}
+    general = {name for name in named if f"{name}.txt" in texts}
+    missing = sorted(named - general - own)
     if missing:
         raise BundleError(f"no text for these licences of Qt: {', '.join(missing)}")
     (folder / "Qt" / "parts").mkdir(parents=True)
     # The LGPL adds to the GPL, so both go with it.
-    for name in sorted(named | {"LGPL-3.0-only", "GPL-3.0-only"}):
+    for name in sorted(general | {"LGPL-3.0-only", "GPL-3.0-only"}):
         (folder / "Qt" / f"{name}.txt").write_bytes(texts[f"{name}.txt"])
     for path in lists:
         shutil.copyfile(path, folder / "Qt" / "parts" / path.name)
+    for part in parts:
+        if part.notice in notices:
+            (folder / "Qt" / "parts" / f"{part.name}.txt").write_bytes(notices[part.notice])
     # A Windows without a program for files that have no ending would show nothing.
     shutil.copyfile(root / "LICENSE", folder / "LICENSE.txt")
     shutil.copyfile(root / "ADDITIONAL-PERMISSION", folder / "ADDITIONAL-PERMISSION.txt")

@@ -110,6 +110,24 @@ class Licences(unittest.TestCase):
         with self.assertRaisesRegex(bundle.BundleError, "MIT"):
             self.fill()
 
+    PART = ("\nPackageName: Gui_xsvg\nPackageLicenseConcluded: HPND-sell-variant\nPackageComment: <text>\n"
+            "     /src_dir/qtbase/src/gui/util/qt_attribution.json\n    License file: ../LICENSE.XSVG.txt\n</text>\n")
+    ALL = ("qtbase-6/LICENSES/MIT.txt", "qtbase-6/LICENSES/LGPL-3.0-only.txt", "qtbase-6/LICENSES/GPL-3.0-only.txt")
+
+    def test_a_part_brings_its_own_notice(self):
+        (self.qt / "sbom" / "qtbase.spdx").write_text(self.LIST + self.PART)
+        self.archive(*self.ALL, "qtbase-6/src/gui/LICENSE.XSVG.txt")
+        folder = self.fill()
+        self.assertEqual((folder / "Qt" / "parts" / "Gui_xsvg.txt").read_text(), "qtbase-6/src/gui/LICENSE.XSVG.txt")
+        self.assertFalse((folder / "Qt" / "HPND-sell-variant.txt").exists())
+
+    def test_every_part_under_a_licence_without_a_text_has_to_bring_one(self):
+        self.archive(*self.ALL, "qtbase-6/src/gui/LICENSE.XSVG.txt")
+        for other in (self.PART.replace("XSVG", "X"), "\nPackageName: Core\nPackageLicenseDeclared: HPND-sell-variant\n"):
+            (self.qt / "sbom" / "qtbase.spdx").write_text(self.LIST + self.PART + other)
+            with self.subTest(other=other), self.assertRaisesRegex(bundle.BundleError, "HPND-sell-variant"):
+                self.fill()
+
     def test_a_qt_without_lists_stops_the_build(self):
         (self.qt / "sbom" / "qtbase.spdx").unlink()
         with self.assertRaisesRegex(bundle.BundleError, "no licence"):
