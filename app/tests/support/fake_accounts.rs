@@ -9,14 +9,14 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs::File,
     io::{Read as _, Seek as _, SeekFrom, Write as _},
-    os::fd::OwnedFd,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use asya_drive_ipc::{
-    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, Event, Registration,
+    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, Event, OwnedFile,
+    Registration,
     types::{
         AbsentFolder, AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus,
         AccountStorage, AccountSummary, ActivityEntry, ActivityKind, ActivityPage, AdoptResult,
@@ -37,7 +37,9 @@ use asya_drive_ipc::{
 };
 use fake_tree::FakeTree;
 use tokio::sync::mpsc;
-use zbus::{Connection, names::OwnedUniqueName};
+#[cfg(target_os = "linux")]
+use zbus::Connection;
+use zbus::names::OwnedUniqueName;
 
 #[path = "fake_tree.rs"]
 mod fake_tree;
@@ -308,8 +310,10 @@ pub struct FakeAccounts {
 #[derive(Debug)]
 pub struct Served {
     pub backend: Arc<FakeAccounts>,
+    #[cfg(target_os = "linux")]
     connection: Connection,
     sender: tokio::task::JoinHandle<()>,
+    #[cfg(target_os = "linux")]
     _registration: Registration,
 }
 
@@ -321,6 +325,7 @@ impl Drop for Served {
 
 impl Served {
     /// The connection the fake is served on.
+    #[cfg(target_os = "linux")]
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
@@ -331,12 +336,61 @@ impl Served {
 /// # Errors
 ///
 /// When the object cannot be served or the name is taken.
+#[cfg(target_os = "linux")]
 pub async fn serve(
     connection: Connection,
     version: &str,
     own: impl IntoIterator<Item = PathBuf>,
 ) -> Result<Served, asya_drive_ipc::Error> {
-    let (events, mut sent) = mpsc::unbounded_channel();
+    let (backend, interface, mut sent) = made(version, own);
+    let to = connection.clone();
+    let sender = tokio::spawn(async move {
+        while let Some(event) = sent.recv().await {
+            // Fails when the connection closed, as the test ends.
+            let _ = asya_drive_ipc::emit(&to, event).await;
+        }
+    });
+    let registration = asya_drive_ipc::serve(&connection, interface).await?;
+    Ok(Served {
+        backend,
+        connection,
+        sender,
+        _registration: registration,
+    })
+}
+
+/// Serves a fake with no accounts at `place`, for callers whose program is one of `own`.
+///
+/// # Errors
+///
+/// When another has the place.
+#[cfg(not(target_os = "linux"))]
+pub async fn serve(
+    place: &asya_drive_ipc::Place,
+    version: &str,
+    own: impl IntoIterator<Item = PathBuf>,
+) -> Result<Served, asya_drive_ipc::Error> {
+    let (backend, interface, mut sent) = made(version, own);
+    let registration: Registration = asya_drive_ipc::serve(place, interface).await?;
+    // It serves until it is dropped, with the fake.
+    let sender = tokio::spawn(async move {
+        while let Some(event) = sent.recv().await {
+            registration.emit(&event);
+        }
+    });
+    Ok(Served { backend, sender })
+}
+
+/// The fake, the interface over it, and what it tells.
+fn made(
+    version: &str,
+    own: impl IntoIterator<Item = PathBuf>,
+) -> (
+    Arc<FakeAccounts>,
+    DaemonInterface,
+    mpsc::UnboundedReceiver<Event>,
+) {
+    let (events, sent) = mpsc::unbounded_channel();
     let backend = Arc::new(FakeAccounts {
         state: Mutex::new(State {
             accounts: Vec::new(),
@@ -380,13 +434,6 @@ pub async fn serve(
         }),
         events,
     });
-    let to = connection.clone();
-    let sender = tokio::spawn(async move {
-        while let Some(event) = sent.recv().await {
-            // Fails when the connection closed, as the test ends.
-            let _ = asya_drive_ipc::emit(&to, event).await;
-        }
-    });
     let interface = DaemonInterface::new(
         About {
             version: version.to_owned(),
@@ -395,13 +442,7 @@ pub async fn serve(
         Arc::clone(&backend) as Arc<dyn Backend>,
         CallerPolicy::trusting(own),
     );
-    let registration = asya_drive_ipc::serve(&connection, interface).await?;
-    Ok(Served {
-        backend,
-        connection,
-        sender,
-        _registration: registration,
-    })
+    (backend, interface, sent)
 }
 
 fn opened() -> SignInStep {
@@ -431,10 +472,12 @@ fn providers(how: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 /// Everything in `file`, from its start, as the daemon reads it.
-fn read_whole(file: OwnedFd) -> String {
+fn read_whole(file: OwnedFile) -> String {
     let mut file = File::from(file);
     let mut text = String::new();
-    if file.seek(SeekFrom::Start(0)).is_err() || file.read_to_string(&mut text).is_err() {
+    // A pipe has none, and is read as it comes.
+    let _ = file.seek(SeekFrom::Start(0));
+    if file.read_to_string(&mut text).is_err() {
         text.clear();
     }
     text
@@ -2549,7 +2592,7 @@ impl Backend for FakeAccounts {
     fn read_client_file(
         &self,
         _caller: OwnedUniqueName,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
         let text = read_whole(file);
         self.answered("ReadClientFile", "", move |fake| {
@@ -2582,7 +2625,7 @@ impl Backend for FakeAccounts {
         &self,
         _caller: OwnedUniqueName,
         client_id: String,
-        secret: OwnedFd,
+        secret: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientCheck, DaemonError>> {
         let secret = read_whole(secret);
         self.answered("CheckClient", &client_id.clone(), move |fake| {
@@ -3558,7 +3601,7 @@ impl Backend for FakeAccounts {
         &self,
         _caller: OwnedUniqueName,
         id: String,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<(), DaemonError>> {
         self.answered("SaveDiagnostics", &id.clone(), move |fake| {
             fake.works("SaveDiagnostics")?;

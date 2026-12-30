@@ -2,6 +2,7 @@
 //! `org.freedesktop.portal.Desktop` on a private bus, read whole with `ReadAll`, then followed
 //! through `SettingChanged`.
 
+#![cfg(target_os = "linux")] // The Settings portal.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

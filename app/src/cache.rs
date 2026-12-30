@@ -1,4 +1,4 @@
-//! The window's cache folder, `$XDG_CACHE_HOME/asya-drive` (`~/.cache/asya-drive` by default),
+//! The window's cache folder, on Linux `$XDG_CACHE_HOME/asya-drive` (`~/.cache/asya-drive` by default),
 //! where Qt keeps what it caches (`QStandardPaths`' cache location for an application named
 //! `asya-drive`). Qt makes it readable by everyone (0755) and would follow a symbolic link put in
 //! its place; the window makes it first, private (0700), and refuses one that is a link or
@@ -10,15 +10,15 @@ use std::{io, path::Path, path::PathBuf};
 use crate::private_folder;
 
 /// The folder's name inside the cache home: the application's name, as Qt names it.
-pub const FOLDER: &str = private_folder::NAME;
+pub const FOLDER: &str = "asya-drive";
 
 /// Why the cache folder is not private.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Neither `XDG_CACHE_HOME` nor `HOME` is set to an absolute path (a relative one is
-    /// ignored, as the XDG base directory rules say).
-    #[error("there is no cache folder: neither XDG_CACHE_HOME nor HOME is an absolute path")]
+    /// The environment names no folder for it as an absolute path (a relative one is ignored, as the XDG base
+    /// directory rules say).
+    #[error("there is no cache folder: the environment names none as an absolute path")]
     NoHome,
     /// The folder could not be made or opened.
     #[error("cannot make the cache folder {path} private")]
@@ -50,11 +50,10 @@ impl From<private_folder::Error> for Error {
     }
 }
 
-/// The cache home: `$XDG_CACHE_HOME` when it is absolute, `$HOME/.cache` otherwise (the XDG
-/// base directory rules).
+/// The cache home ([`private_folder::cache_home`]).
 #[must_use]
 pub fn home() -> Option<PathBuf> {
-    private_folder::base("XDG_CACHE_HOME", ".cache")
+    private_folder::cache_home()
 }
 
 /// Makes the window's cache folder in the cache [`home`] private; see [`make_private`].
@@ -77,10 +76,14 @@ pub fn prepare() -> Result<PathBuf, Error> {
 /// [`Error::NotOurs`] when a symbolic link, a file or another user's folder is in its place;
 /// [`Error::Io`] when it cannot be made or changed.
 pub fn make_private(home: &Path) -> Result<PathBuf, Error> {
-    let (path, _folder) = private_folder::make(home)?;
+    let path = home.join(FOLDER);
+    private_folder::make(&path)?;
     Ok(path)
 }
 
+// What only the user can enter is said by modes here, and by the access list on Windows, whose tests
+// are `asya-drive-portable`'s.
+#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;

@@ -1,5 +1,6 @@
 //! What the window remembers between runs (DESIGN §4.1): its normal size in logical pixels,
 //! whether it was maximised, and the account it showed last, in
+//! `window.toml` in its own folder ([`private_folder`]): on Linux
 //! `$XDG_STATE_HOME/asya-drive/window.toml` (`~/.local/state/asya-drive/window.toml` by default; in
 //! the Flatpak, the sandbox's own state folder).
 //!
@@ -20,16 +21,17 @@
 //!   logged.
 
 use std::{
-    io::{self, Read as _, Write as _},
-    os::fd::OwnedFd,
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use tracing::{debug, warn};
 
-use crate::{appearance::Choice, private_folder};
+use crate::{
+    appearance::Choice,
+    private_folder::{self, Folder},
+};
 
 /// The file's name in the window's state folder.
 pub const FILE: &str = "window.toml";
@@ -101,8 +103,8 @@ impl Default for WindowState {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Neither `XDG_STATE_HOME` nor `HOME` is an absolute path.
-    #[error("there is no state folder: neither XDG_STATE_HOME nor HOME is an absolute path")]
+    /// The environment names no folder for it as an absolute path.
+    #[error("there is no folder for it: the environment names none as an absolute path")]
     NoHome,
     /// The state folder is not a private folder of the user's own.
     #[error("the window's state folder cannot be used")]
@@ -118,10 +120,10 @@ pub enum Error {
     },
 }
 
-/// The state home: `$XDG_STATE_HOME` when it is absolute, `$HOME/.local/state` otherwise.
+/// The folder that holds the window's own ([`private_folder::state_home`]).
 #[must_use]
 pub fn home() -> Option<PathBuf> {
-    private_folder::base("XDG_STATE_HOME", ".local/state")
+    private_folder::state_home()
 }
 
 /// Whether `account` is kept: 1 to [`ACCOUNT_LIMIT`] ASCII letters, digits, `-` or `_`. The
@@ -240,7 +242,7 @@ pub fn load(home: &Path) -> WindowState {
 
 /// The file's bytes, `None` when there is no file (or no folder), or why it is not read.
 fn read(home: &Path) -> Result<Option<Vec<u8>>, String> {
-    let folder = match private_folder::open_private(home) {
+    let folder = match private_folder::open_private(&home.join(private_folder::NAME)) {
         Ok(folder) => folder,
         Err(private_folder::Error::Io { source, .. })
             if source.kind() == io::ErrorKind::NotFound =>
@@ -249,48 +251,7 @@ fn read(home: &Path) -> Result<Option<Vec<u8>>, String> {
         }
         Err(error) => return Err(asya_drive_log::chain(&error)),
     };
-    let file = match rustix::fs::openat(
-        &folder,
-        FILE,
-        // NONBLOCK: a FIFO in its place must not hang the start.
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
-        Mode::empty(),
-    ) {
-        Ok(file) => file,
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(rustix::io::Errno::LOOP) => return Err(format!("{FILE} is a symbolic link")),
-        Err(error) => return Err(format!("{FILE} cannot be opened: {error}")),
-    };
-    let stat = rustix::fs::fstat(&file).map_err(|error| format!("{FILE}: {error}"))?;
-    if let Some(problem) = refusal(
-        FileType::from_raw_mode(stat.st_mode),
-        stat.st_uid,
-        rustix::process::getuid().as_raw(),
-    ) {
-        return Err(problem);
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::from(file)
-        .take(FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("{FILE} cannot be read: {error}"))?;
-    if bytes.len() as u64 > FILE_LIMIT {
-        return Err(format!("{FILE} is larger than {FILE_LIMIT} bytes"));
-    }
-    Ok(Some(bytes))
-}
-
-/// Why the opened file is not read: it is not a regular file, or it belongs to another user
-/// than `uid` (a file another user could change, in a folder of ours they cannot write in, can
-/// only be a hard link to their file).
-fn refusal(file_type: FileType, owner: u32, uid: u32) -> Option<String> {
-    if file_type != FileType::RegularFile {
-        return Some(format!("{FILE} is not a regular file"));
-    }
-    if owner != uid {
-        return Some(format!("{FILE} belongs to another user"));
-    }
-    None
+    folder.read(FILE, FILE_LIMIT)
 }
 
 /// Writes `state` to `home/asya-drive/window.toml`, whole and atomically (see the module's
@@ -302,49 +263,23 @@ fn refusal(file_type: FileType, owner: u32, uid: u32) -> Option<String> {
 /// its place included), [`Error::Write`] when the file cannot be written; the old file, if any,
 /// is then left as it was.
 pub fn save(home: &Path, state: &WindowState) -> Result<(), Error> {
-    save_with(home, state, |folder| {
-        rustix::fs::fsync(folder).map_err(Into::into)
-    })
+    save_with(home, state, Folder::flush)
 }
 
 /// [`save`], flushing the folder after the rename with `flush`.
 fn save_with(
     home: &Path,
     state: &WindowState,
-    flush: impl FnOnce(&OwnedFd) -> io::Result<()>,
+    flush: impl FnOnce(&Folder) -> io::Result<()>,
 ) -> Result<(), Error> {
-    let (path, folder) = private_folder::make(home)?;
-    let target = path.join(FILE);
-    let write_error = |source: io::Error| Error::Write {
-        path: target.clone(),
-        source,
-    };
-    let temporary = format!(".{FILE}.{}.tmp", std::process::id());
-    // A temporary file left by a crash of a process with the same id.
-    match rustix::fs::unlinkat(&folder, temporary.as_str(), AtFlags::empty()) {
-        Ok(()) | Err(rustix::io::Errno::NOENT) => {}
-        Err(error) => return Err(write_error(error.into())),
-    }
-    let file = rustix::fs::openat(
-        &folder,
-        temporary.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )
-    .map_err(|error| write_error(error.into()))?;
-    let written = (|| {
-        // The mode asked for is lowered by the umask; make sure it is exactly 0600.
-        rustix::fs::fchmod(&file, Mode::from_raw_mode(0o600))?;
-        let mut file = std::fs::File::from(file);
-        file.write_all(render(state).as_bytes())?;
-        file.sync_all()?;
-        rustix::fs::renameat(&folder, temporary.as_str(), &folder, FILE)?;
-        Ok::<_, io::Error>(())
-    })();
-    if let Err(error) = written {
-        let _ = rustix::fs::unlinkat(&folder, temporary.as_str(), AtFlags::empty());
-        return Err(write_error(error));
-    }
+    let path = home.join(private_folder::NAME);
+    let folder = private_folder::make(&path)?;
+    folder
+        .replace(FILE, render(state).as_bytes())
+        .map_err(|source| Error::Write {
+            path: path.join(FILE),
+            source,
+        })?;
     // The new file is in place: a failure to flush the folder only means the rename may not
     // survive a crash of the system, and the old file would then be read. Said, not failed.
     if let Err(error) = flush(&folder) {
@@ -677,7 +612,11 @@ pub fn save_current() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
+
+    #[cfg(unix)]
+    use rustix::fs::{FileType, Mode};
 
     use proptest::prelude::*;
 
@@ -931,6 +870,7 @@ mod tests {
         assert_eq!(Visibility::from_qt(99), Visibility::Hidden);
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path)
             .unwrap()
@@ -954,8 +894,11 @@ mod tests {
         save(&state_home, &state).unwrap();
         assert_eq!(load(&state_home), state);
         let folder = state_home.join(private_folder::NAME);
-        assert_eq!(mode(&folder), 0o700);
-        assert_eq!(mode(&folder.join(FILE)), 0o600);
+        #[cfg(unix)]
+        {
+            assert_eq!(mode(&folder), 0o700);
+            assert_eq!(mode(&folder.join(FILE)), 0o600);
+        }
         // No temporary file is left behind.
         let names: Vec<_> = std::fs::read_dir(&folder)
             .unwrap()
@@ -971,6 +914,7 @@ mod tests {
         assert_eq!(load(&state_home), again);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_open_to_others_is_made_private_when_rewritten() {
         let home = tempfile::tempdir().unwrap();
@@ -1015,6 +959,7 @@ mod tests {
         assert_eq!(load(home.path()).size, size(900, 640));
     }
 
+    #[cfg(unix)]
     #[test]
     fn symbolic_links_are_never_followed() {
         let home = tempfile::tempdir().unwrap();
@@ -1052,6 +997,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn something_else_in_the_files_place_is_not_read() {
         let home = tempfile::tempdir().unwrap();
@@ -1074,6 +1020,7 @@ mod tests {
 
     /// A folder of ours whose mode was changed (here to read-only) is made private (0700)
     /// again before the file is written, as the cache folder is.
+    #[cfg(unix)]
     #[test]
     fn a_read_only_folder_of_ours_is_made_private_again_and_written() {
         let home = tempfile::tempdir().unwrap();
@@ -1091,6 +1038,7 @@ mod tests {
 
     /// A state home the user cannot write to: the folder cannot be made, the write fails, and
     /// nothing else happens.
+    #[cfg(unix)]
     #[test]
     fn a_read_only_state_home_fails_without_harm() {
         let home = tempfile::tempdir().unwrap();
@@ -1348,25 +1296,7 @@ mod tests {
         assert_eq!(tracker.state(), remembered);
     }
 
-    #[test]
-    fn only_a_regular_file_of_the_users_own_is_read() {
-        assert_eq!(refusal(FileType::RegularFile, 1000, 1000), None);
-        assert!(
-            refusal(FileType::RegularFile, 0, 1000).is_some_and(|why| why.contains("another user"))
-        );
-        assert!(refusal(FileType::RegularFile, 1001, 1000).is_some());
-        for other in [
-            FileType::Fifo,
-            FileType::Socket,
-            FileType::CharacterDevice,
-            FileType::Directory,
-        ] {
-            assert!(
-                refusal(other, 1000, 1000).is_some_and(|why| why.contains("not a regular file"))
-            );
-        }
-    }
-
+    #[cfg(unix)]
     #[test]
     fn a_folder_others_may_write_in_is_not_read() {
         let home = tempfile::tempdir().unwrap();

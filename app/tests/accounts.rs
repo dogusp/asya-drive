@@ -2,6 +2,7 @@
 //! link, on a private session bus, against a fake daemon that serves the real interface
 //! (`support/fake_accounts.rs`).
 
+#![cfg(target_os = "linux")] // The daemon that answers is one on a bus of the test's own.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

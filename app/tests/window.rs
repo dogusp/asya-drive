@@ -6,6 +6,7 @@
 //! One test in this file: it changes this process's environment, which must not race with
 //! another test's thread.
 
+#![cfg(target_os = "linux")] // The program on a bus of the test's own.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

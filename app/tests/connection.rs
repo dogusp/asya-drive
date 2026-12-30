@@ -3,6 +3,7 @@
 //!
 //! Each test watches the statuses the link reports, as `DaemonStatus` shows them to QML.
 
+#![cfg(target_os = "linux")] // A bus of the test's own.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

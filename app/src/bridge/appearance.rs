@@ -1,21 +1,18 @@
-//! `Appearance`, the QML singleton `Theme` reads: what the Settings portal says about light or
+//! `Appearance`, the QML singleton `Theme` reads: what the desktop says about light or
 //! dark, contrast, motion and text size (see [`crate::appearance`]).
 
 use std::pin::Pin;
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 
-use crate::{
-    appearance::{Appearance, Desktop, Scheme, Watch},
-    connection::Bus,
-};
+use crate::appearance::{Appearance, Scheme, Watch};
 
 #[cxx_qt::bridge]
 pub(crate) mod qobject {
-    /// Light or dark, as the portal says (see `crate::appearance::Scheme`).
+    /// Light or dark, as the desktop says (see `crate::appearance::Scheme`).
     #[qenum(Appearance)]
     enum Scheme {
-        /// The portal said nothing: follow `Qt.styleHints.colorScheme`.
+        /// It said nothing: follow `Qt.styleHints.colorScheme`.
         Unknown,
         /// Light.
         Light,
@@ -64,14 +61,12 @@ impl Default for AppearanceRust {
 impl cxx_qt::Initialize for qobject::Appearance {
     fn initialize(mut self: Pin<&mut Self>) {
         let thread = self.qt_thread();
-        match crate::runtime::handle() {
-            Ok(runtime) => {
-                let watch = Watch::spawn(&runtime, Bus::Session, Desktop::current(), move |next| {
-                    // Fails only when the singleton is gone, as the window closes.
-                    let _ = thread.queue(move |object| object.apply(next));
-                });
-                self.as_mut().rust_mut().watch = Some(watch);
-            }
+        let watch = Watch::start(move |next| {
+            // Fails only when the singleton is gone, as the window closes.
+            let _ = thread.queue(move |object| object.apply(next));
+        });
+        match watch {
+            Ok(watch) => self.as_mut().rust_mut().watch = Some(watch),
             // The defaults stand: Qt's platform theme decides light or dark.
             Err(error) => tracing::error!(
                 error = %asya_drive_log::chain(&error),

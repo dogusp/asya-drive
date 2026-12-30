@@ -1,6 +1,7 @@
 //! A stand-in for the daemon with made-up accounts, for the desktop tests
 //! (`tools/desktop-tests`): it owns the daemon's name on the session bus and serves the real
-//! interface, for a window started from the program given as its first argument.
+//! interface, for a window started from the program given as its first argument. Windows and macOS have no
+//! bus: there it answers at the place that `ASYA_DRIVE_DEV_PLACE` names, which the window is started with too.
 //!
 //! It reads commands from its standard input, one a line (`FakeAccounts::command` in
 //! `tests/support/fake_accounts.rs`), and answers each with a line `ok` or `error: …`; `calls`
@@ -34,9 +35,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         .enable_all()
         .build()?;
     let served = runtime.block_on(async {
-        let connection = zbus::Connection::session().await?;
+        #[cfg(target_os = "linux")]
+        let at = zbus::Connection::session().await?;
+        #[cfg(not(target_os = "linux"))]
+        let at = &asya_drive_ipc::Place::for_tests(
+            std::env::var_os("ASYA_DRIVE_DEV_PLACE")
+                .ok_or("ASYA_DRIVE_DEV_PLACE is not set")?
+                .as_ref(),
+        );
         Ok::<_, Box<dyn Error>>(
-            fake_accounts::serve(connection, env!("CARGO_PKG_VERSION"), [window]).await?,
+            fake_accounts::serve(at, env!("CARGO_PKG_VERSION"), [window]).await?,
         )
     })?;
     println!("ready");

@@ -2,7 +2,7 @@
 //! of time by `qmlcachegen`) and the bundled fonts and icons, all linked into the binary as Qt
 //! resources. Qt is found through `qmake6`, or the `QMAKE` variable when several are installed.
 //!
-//! The window-system code (`cpp/window_system.cpp`, DESIGN §4.1, §16) also needs:
+//! On Linux the window-system code (`cpp/window_platform_linux.cpp`, DESIGN §4.1, §16) also needs:
 //! - Qt Gui's QPA header `qpa/qplatformnativeinterface.h` (Fedora `qt6-qtbase-private-devel`,
 //!   Debian `qt6-base-private-dev`), for the window's Wayland surface and the xcb plugin's
 //!   startup-id functions. QPA is Qt's semi-private API: it may change in any minor release, and
@@ -13,6 +13,9 @@
 //!   `cpp/protocols/` (wayland-protocols 1.45, MIT), checked against its recorded SHA-256 before
 //!   anything is generated from it, and libwayland-client;
 //! - libxcb, for the startup-notification message of an already open window on X11.
+//!
+//! On Windows and macOS the choosers for files (`cpp/file_chooser.cpp`) need Qt Gui's private headers in the same way;
+//! there Qt is part of the package, so it is always the one the program was built with.
 
 use std::{
     path::{Path, PathBuf},
@@ -149,6 +152,9 @@ const BRIDGES: &[&str] = &[
     "src/bridge/window_system.rs",
 ];
 
+/// The bridges that only Windows and macOS have.
+const BRIDGES_SYSTEM: &[&str] = &["src/bridge/file_chooser.rs"];
+
 /// Hand-written C++: the network guard (ARCHITECTURE §10), Qt's messages in the log
 /// (ARCHITECTURE §12), Qt's disk caches turned off, the clipboard and the clock, the window
 /// system's part of single instance and of the remembered size (DESIGN §4.1), and the unit tests'
@@ -160,6 +166,19 @@ const CPP: &[&str] = &[
     "cpp/qt_messages.cpp",
     "cpp/test_objects.cpp",
     "cpp/window_system.cpp",
+];
+
+/// Linux' part: Wayland and X11, and which QML modules are trusted.
+const CPP_LINUX: &[&str] = &[
+    "cpp/network_guard_linux.cpp",
+    "cpp/window_platform_linux.cpp",
+];
+
+/// The same on Windows and macOS, and their own dialogs for files.
+const CPP_SYSTEM: &[&str] = &[
+    "cpp/file_chooser.cpp",
+    "cpp/network_guard_system.cpp",
+    "cpp/window_platform_system.cpp",
 ];
 
 /// The Wayland protocols the window binds itself, in `cpp/protocols/`, each with the SHA-256 of
@@ -209,20 +228,36 @@ fn qt_query(qmake: &str, name: &str) -> String {
         .to_owned()
 }
 
-/// The folder of Qt Gui's QPA headers (`<headers>/QtGui/<version>/QtGui`, holding `qpa/`).
-fn qpa_headers() -> PathBuf {
+/// The folders of Qt's private headers that the C++ here uses: `<headers>/<module>/<version>/<module>`, which holds `qpa`
+/// and `private`, and the one above it. On macOS the headers are in the module's framework.
+fn private_headers() -> Vec<PathBuf> {
     let qmake = qmake();
-    let folder = Path::new(&qt_query(&qmake, "QT_INSTALL_HEADERS"))
-        .join("QtGui")
-        .join(qt_query(&qmake, "QT_VERSION"))
-        .join("QtGui");
-    assert!(
-        folder.join("qpa/qplatformnativeinterface.h").is_file(),
-        "Qt Gui's QPA headers are missing ({}): install Qt's private development package \
-         (Fedora qt6-qtbase-private-devel, Debian qt6-base-private-dev)",
-        folder.display()
-    );
-    folder
+    let version = qt_query(&qmake, "QT_VERSION");
+    let headers = PathBuf::from(qt_query(&qmake, "QT_INSTALL_HEADERS"));
+    let frameworks = PathBuf::from(qt_query(&qmake, "QT_INSTALL_LIBS"));
+    let mut folders = Vec::new();
+    for (module, needed) in [
+        ("QtGui", "qpa/qplatformnativeinterface.h"),
+        ("QtCore", "private/qobject_p.h"),
+    ] {
+        let of = |place: PathBuf| place.join(&version).join(module);
+        let folder = [
+            of(headers.join(module)),
+            of(frameworks.join(format!("{module}.framework/Headers"))),
+        ]
+        .into_iter()
+        .find(|folder| folder.join(needed).is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "Qt's private headers are missing ({module}'s {needed}, below {}): install Qt's private development \
+                 package (Fedora qt6-qtbase-private-devel, Debian qt6-base-private-dev)",
+                headers.display()
+            )
+        });
+        folders.extend(folder.parent().map(Path::to_owned));
+        folders.push(folder);
+    }
+    folders
 }
 
 /// Generates each Wayland protocol's client header and code into `out` with `wayland-scanner`
@@ -268,17 +303,26 @@ fn wayland_protocols(out: &Path) {
 fn main() {
     println!("cargo::rerun-if-changed=cpp/desktop.h");
     println!("cargo::rerun-if-changed=cpp/disk_caches.h");
+    println!("cargo::rerun-if-changed=cpp/file_chooser.h");
     println!("cargo::rerun-if-changed=cpp/network_guard.h");
+    println!("cargo::rerun-if-changed=cpp/network_guard_platform.h");
     println!("cargo::rerun-if-changed=cpp/qt_messages.h");
     println!("cargo::rerun-if-changed=cpp/test_objects.h");
+    println!("cargo::rerun-if-changed=cpp/window_platform.h");
     println!("cargo::rerun-if-changed=cpp/window_system.h");
     let out = PathBuf::from(
         std::env::var_os("OUT_DIR")
             .unwrap_or_else(|| panic!("cargo sets OUT_DIR for build scripts")),
     );
-    wayland_protocols(&out);
-    println!("cargo::rustc-link-lib=xcb");
-    let qpa = qpa_headers();
+    let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
+    let (cpp, bridges) = if linux {
+        wayland_protocols(&out);
+        println!("cargo::rustc-link-lib=xcb");
+        (CPP_LINUX, &[][..])
+    } else {
+        (CPP_SYSTEM, BRIDGES_SYSTEM)
+    };
+    let private = private_headers();
     let module = QmlModule::new(URI)
         .version(1, 0)
         .qml_files(QML.iter().copied())
@@ -292,18 +336,18 @@ fn main() {
         .qt_module("Gui")
         .qt_module("Quick")
         .qt_module("Network")
-        .cpp_files(CPP.iter().copied())
+        .cpp_files(CPP.iter().chain(cpp).copied())
         .qrc_resources(RESOURCES.iter().copied())
-        .files(BRIDGES.iter().copied());
+        .files(BRIDGES.iter().chain(bridges).copied());
     #[allow(
         unsafe_code,
         reason = "`cc_builder` is `unsafe` only because the closure reaches cxx-qt's own compiler \
-                  settings; it adds two include folders and nothing else"
+                  settings; it adds include folders and nothing else"
     )]
     // SAFETY: the closure only adds include folders, which cxx-qt's build does not depend on.
     let builder = unsafe {
         builder.cc_builder(|cc| {
-            cc.include(&qpa).include(&out);
+            cc.includes(&private).include(&out);
         })
     };
     builder.build();

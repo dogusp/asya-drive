@@ -182,6 +182,12 @@ pub enum Distrust {
     /// It runs inside `asya-drived.service` but is not the unit's main process.
     #[error("It runs inside asya-drived.service but isn't the service's own program.")]
     NotMainProcess,
+    /// Another program answers in the daemon's place (Windows and macOS): which, as the system names it.
+    #[error("It's another program: {}.", isolate(.0))]
+    AnotherProgram(String),
+    /// What answers in the daemon's place runs as another user (Windows and macOS).
+    #[error("It runs as another user.")]
+    OtherUser,
     /// The first unit file or drop-in that failed, as systemd named it.
     #[error(
         "Its service file isn't one your system installed, or someone other than root can \
@@ -221,6 +227,9 @@ pub enum Distrust {
     /// The check did not finish within its bound.
     #[error("The check didn't finish in time: systemd or the message bus didn't answer.")]
     TimedOut,
+    /// The check did not finish within its bound (Windows and macOS).
+    #[error("The check didn't finish in time.")]
+    NoAnswer,
     /// The system bus could not be reached or failed a question: its error.
     #[error("Asya Drive couldn't ask the system's message bus: {}", isolate(.0))]
     SystemBus(String),
@@ -269,6 +278,12 @@ impl Distrust {
         Self::UntrustedFile(from_outside(path))
     }
 
+    /// A [`Distrust::AnotherProgram`] with the program's path from the system, cut and escaped.
+    #[must_use]
+    pub fn another_program(path: &str) -> Self {
+        Self::AnotherProgram(from_outside(path))
+    }
+
     /// A [`Distrust::NotActive`] with the unit's state from systemd, cut and escaped.
     #[must_use]
     pub fn not_active(state: &str) -> Self {
@@ -294,7 +309,11 @@ impl Distrust {
     #[must_use]
     pub const fn body(&self) -> Body {
         match self {
-            Self::NotOurUnit | Self::NotMainProcess | Self::UntrustedFile(_) => Body::Isnt,
+            Self::NotOurUnit
+            | Self::NotMainProcess
+            | Self::UntrustedFile(_)
+            | Self::AnotherProgram(_)
+            | Self::OtherUser => Body::Isnt,
             Self::NotActive(_)
             | Self::NoSystemd
             | Self::OldSystemd
@@ -302,6 +321,7 @@ impl Distrust {
             | Self::NoProcessFd
             | Self::OutOfSight
             | Self::TimedOut
+            | Self::NoAnswer
             | Self::SystemBus(_)
             | Self::OtherBus
             | Self::CouldNotCheck(_) => Body::CouldNotMakeSure,

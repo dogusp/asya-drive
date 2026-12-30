@@ -4,14 +4,21 @@
 //! until the window is closed (or `SIGTERM` or `SIGINT` closes it), then gives the application id
 //! up and remembers its size. Closing the window never stops the daemon (DESIGN §2).
 
+#![cfg_attr(
+    windows,
+    windows_subsystem = "windows" // No terminal of its own.
+)]
+
 use std::{
     io::{self, Write as _},
     process::ExitCode,
 };
 
+#[cfg(unix)]
+use asya_drive::signals;
 use asya_drive::{
     APP_ID, APP_QML, VERSION, cache, connection, disk_caches, launch, network_guard, qt_messages,
-    runtime, signals,
+    runtime,
     single_instance::{self, Claim},
     window_state, window_system,
 };
@@ -32,6 +39,7 @@ fn main() -> ExitCode {
     }
     // Still with one thread: the launch ids leave the environment (`launch`), before Qt or any
     // thread could read them.
+    #[cfg(target_os = "linux")]
     #[allow(
         unsafe_code,
         reason = "the environment changes while the process has one thread: nothing has started one yet"
@@ -39,6 +47,8 @@ fn main() -> ExitCode {
     // SAFETY: nothing before this line starts a thread (logging writes on this one), and
     // `take` checks it again.
     let launch = unsafe { launch::take() };
+    #[cfg(not(target_os = "linux"))]
+    let launch = launch::LaunchIds::default();
     // Qt's own messages go to the same log, escaped and capped like every other line.
     qt_messages::install();
     // How the daemon's owner is checked is read from the environment now, at start, and a
@@ -109,6 +119,7 @@ fn main() -> ExitCode {
     // later starts reach it.
     window_system::attach(engine_ref.as_mut().upcast_pin(), &launch);
 
+    #[cfg(unix)]
     // From now on `SIGTERM` and `SIGINT` close the window the normal way, or end it when it
     // hangs.
     if let Err(problem) = signals::quit_on_signals(window_system::post_quit) {

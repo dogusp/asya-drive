@@ -3,6 +3,7 @@
 //! - `Accounts` (`accounts`): the account screens, for `Workspace.qml` and its pages.
 //! - `DaemonStatus` (`daemon_status`): the window's link to the daemon, for `Main.qml`.
 //! - `Appearance` (`appearance`): light or dark, contrast, motion and text scale, for `Theme`.
+//! - `file_chooser`: the system's own dialogs for files and folders, on Windows and a Mac.
 //! - `IconSet` (`icon_set`): the bundled icons' path data, for the `Icon` control.
 //! - [`network_guard`]: the C++ guard that refuses every network request of the QML engine.
 //! - `RowList` (`row_list`): the rows of the pages with a long list.
@@ -36,6 +37,8 @@ pub(crate) mod appearance;
 pub(crate) mod daemon_status;
 mod desktop;
 pub mod disk_caches;
+#[cfg(not(target_os = "linux"))]
+pub(crate) mod file_chooser;
 pub(crate) mod icon_set;
 pub mod network_guard;
 pub mod qt_messages;

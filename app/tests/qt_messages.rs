@@ -7,6 +7,7 @@
 //! Logging is set up once per process, and Qt's application once per process too, so the test
 //! runs a child process (this program again) and reads its standard error.
 
+#![cfg(target_os = "linux")] // A display of the test's own, and the journal's priorities.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

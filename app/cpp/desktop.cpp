@@ -18,8 +18,19 @@ void copy_text(rust::Str text, bool secret)
         return;
     auto* data = new QMimeData; // The clipboard takes it.
     data->setText(QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())));
-    if (secret)
+    if (secret) {
+        // What each system's clipboard history and managers leave out.
+#if defined(Q_OS_WIN)
+        // The format is there or not; what is in it says nothing.
+        data->setData(QStringLiteral("application/x-qt-windows-mime;value=\""
+                                     "ExcludeClipboardContentFromMonitorProcessing\""),
+                      QByteArrayLiteral("1"));
+#elif defined(Q_OS_MACOS)
+        data->setData(QStringLiteral("application/x-nspasteboard-concealed"), QByteArrayLiteral("1"));
+#else
         data->setData(QStringLiteral("x-kde-passwordManagerHint"), QByteArrayLiteral("secret"));
+#endif
+    }
     QGuiApplication::clipboard()->setMimeData(data);
 }
 

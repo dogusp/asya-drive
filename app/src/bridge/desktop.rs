@@ -65,14 +65,31 @@ impl Clock for SystemClock {
 mod tests {
     use super::*;
 
-    /// Qt's local time is the C library's: the same zone, summer time included.
+    /// What the system itself says of a moment.
+    fn local_time(seconds: i64) -> std::process::Command {
+        let mut command;
+        if cfg!(windows) {
+            command = std::process::Command::new("powershell");
+            command.args(["-NoProfile", "-Command"]).arg(format!(
+                "[DateTimeOffset]::FromUnixTimeSeconds({seconds}).LocalDateTime.ToString('yyyy M d H m')"
+            ));
+        } else {
+            command = std::process::Command::new("date");
+            if cfg!(target_os = "macos") {
+                command.arg("-r").arg(seconds.to_string());
+            } else {
+                command.arg(format!("-d@{seconds}"));
+            }
+            command.arg("+%Y %-m %-d %-H %-M");
+        }
+        command
+    }
+
+    /// Qt's local time is the system's: the same zone, summer time included.
     #[test]
     fn local_times_are_the_system_s() {
         for seconds in [0, 1_797_935_070, 1_782_000_000] {
-            let output = std::process::Command::new("date")
-                .args([&format!("-d@{seconds}"), "+%Y %-m %-d %-H %-M"])
-                .output()
-                .unwrap();
+            let output = local_time(seconds).output().unwrap();
             let expected: Vec<i32> = String::from_utf8(output.stdout)
                 .unwrap()
                 .split_whitespace()

@@ -1,5 +1,4 @@
-//! How the window should look on this desktop: light or dark, high contrast, reduced motion and
-//! the text scale (DESIGN §3.1, §3.2, §13), read from the Settings portal
+//! How the window should look on a Linux desktop, read from the Settings portal
 //! (`org.freedesktop.portal.Settings`) and followed live through its `SettingChanged` signal.
 //!
 //! The portal is the one source that answers the same way on GNOME, Plasma and the other
@@ -24,55 +23,12 @@ use std::{collections::HashMap, time::Duration};
 use futures_util::StreamExt as _;
 use tokio::{runtime::Handle, task::JoinHandle};
 use tracing::{debug, info};
-use zbus::{Connection, OwnedVariant, Variant};
+use zbus::{OwnedVariant, Variant};
 
 use asya_drive_log::chain;
 
+use super::{Appearance, Scheme, clamp_text_scale};
 use crate::connection::Bus;
-
-/// What the user chose in Settings (DESIGN §9.2). The numbers are `Theme.Choice`'s in QML, and the
-/// rows' in the combo box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Choice {
-    /// As the desktop is.
-    #[default]
-    FollowSystem,
-    /// Light.
-    Light,
-    /// Dark.
-    Dark,
-}
-
-impl Choice {
-    /// Every choice, in the order of their numbers.
-    pub const ALL: [Self; 3] = [Self::FollowSystem, Self::Light, Self::Dark];
-
-    /// Its number.
-    #[must_use]
-    pub const fn number(self) -> u8 {
-        match self {
-            Self::FollowSystem => 0,
-            Self::Light => 1,
-            Self::Dark => 2,
-        }
-    }
-
-    /// The word the window's file has for it.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::FollowSystem => "system",
-            Self::Light => "light",
-            Self::Dark => "dark",
-        }
-    }
-
-    /// The choice with this word.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|choice| choice.name() == name)
-    }
-}
 
 /// The portal's appearance namespace.
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -101,49 +57,8 @@ pub const KEYS: [(&str, &str); 7] = [
 /// Plasma's default general font size, in points: a font of this size is a text scale of 1.
 const KDE_DEFAULT_POINT_SIZE: f64 = 10.0;
 
-/// The text scale's bounds (DESIGN §3.2).
-const MIN_TEXT_SCALE: f64 = 1.0;
-const MAX_TEXT_SCALE: f64 = 2.0;
-
 /// How long the portal may take to answer before the window goes on without it.
 const PORTAL_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Light or dark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Scheme {
-    /// The portal said nothing: follow Qt's platform theme.
-    #[default]
-    Unknown,
-    /// Light.
-    Light,
-    /// Dark.
-    Dark,
-}
-
-/// How the window should look.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Appearance {
-    /// Light or dark.
-    pub scheme: Scheme,
-    /// The user asked for high contrast.
-    pub high_contrast: bool,
-    /// The user asked for less motion.
-    pub reduced_motion: bool,
-    /// The factor every text size is multiplied by, 1.0–2.0.
-    pub text_scale: f64,
-}
-
-impl Default for Appearance {
-    /// What the window uses until the portal answers, and when it never does.
-    fn default() -> Self {
-        Self {
-            scheme: Scheme::Unknown,
-            high_contrast: false,
-            reduced_motion: false,
-            text_scale: MIN_TEXT_SCALE,
-        }
-    }
-}
 
 /// Which desktop's settings decide where the portal relays more than one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,13 +247,6 @@ fn kde_font_point_size(description: &str) -> Option<f64> {
     (size > 0.0).then_some(size)
 }
 
-fn clamp_text_scale(scale: Option<f64>) -> f64 {
-    match scale {
-        Some(scale) if scale.is_finite() => scale.clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE),
-        _ => MIN_TEXT_SCALE,
-    }
-}
-
 /// The Settings portal, as the window uses it.
 #[zbus::proxy(
     interface = "org.freedesktop.portal.Settings",
@@ -370,6 +278,24 @@ impl Drop for Watch {
 }
 
 impl Watch {
+    /// [`Watch::spawn`] for the window: on the session bus, for the desktop this process runs on.
+    ///
+    /// # Errors
+    ///
+    /// When there is no runtime ([`crate::runtime::handle`]).
+    pub fn start<F>(report: F) -> Result<Self, crate::runtime::Unavailable>
+    where
+        F: Fn(Appearance) + Send + Sync + 'static,
+    {
+        let runtime = crate::runtime::handle()?;
+        Ok(Self::spawn(
+            &runtime,
+            Bus::Session,
+            Desktop::current(),
+            report,
+        ))
+    }
+
     /// Starts reading the portal on `bus` and calls `report` with the appearance once it
     /// answers and again on every change, on the runtime's thread. Without a portal, `report`
     /// is never called and the window keeps [`Appearance::default`].
@@ -393,14 +319,7 @@ async fn follow<F>(bus: Bus, desktop: Desktop, report: F) -> zbus::Result<()>
 where
     F: Fn(Appearance),
 {
-    let connection = match bus {
-        Bus::Session => Connection::session().await?,
-        Bus::Address(address) => {
-            zbus::connection::Builder::address(address.as_str())
-                .build()
-                .await?
-        }
-    };
+    let connection = bus.connect().await?;
     let portal = PortalProxy::builder(&connection)
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
@@ -436,7 +355,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        super::{MAX_TEXT_SCALE, MIN_TEXT_SCALE},
+        *,
+    };
     use proptest::prelude::*;
 
     fn settings(entries: &[(&str, &str, Setting)]) -> Settings {

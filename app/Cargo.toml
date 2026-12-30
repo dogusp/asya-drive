@@ -16,6 +16,9 @@ path = "src/lib.rs"
 [[bin]]
 name = "asya-drive"
 path = "src/main.rs"
+# It holds no tests, and a test program of it that uses nothing of the library cannot be linked on Windows: the
+# library's static initialisers are asked for all the same.
+test = false
 
 # A program of its own: it needs a process with one thread, which the test harness never is.
 [[test]]
@@ -36,7 +39,6 @@ futures-util.workspace = true
 asya-drive-desktop.workspace = true
 asya-drive-ipc.workspace = true
 asya-drive-log.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "signal", "process"] }
 toml_edit.workspace = true
@@ -44,6 +46,13 @@ tracing.workspace = true
 zbus.workspace = true
 # Overwrites a client's secret once it is on its way to the daemon; the provider crates have it already.
 zeroize = "1.9.2"
+
+[target.'cfg(unix)'.dependencies]
+# The window's own folder and its signals.
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+asya-drive-portable.workspace = true
 
 [build-dependencies]
 cc.workspace = true
@@ -57,14 +66,15 @@ asya-drived.workspace = true
 # The owner check's test constructors (a trusted unit folder, a fake system bus) and its
 # development bypass, for the tests only.
 asya-drive-ipc = { workspace = true, features = ["test-support", "dev-unchecked-daemon"] }
-asya-drive-test-bus.workspace = true
 proptest.workspace = true
-rustix = { workspace = true, features = ["process"] }
 sha2 = { version = "0.11.3", default-features = false }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "time"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+asya-drive-test-bus.workspace = true
 
 # The workspace's lints, except `unsafe_code = "forbid"`: the cxx-qt bridge declares `unsafe
 # extern "C++"` blocks and its generated code implements unsafe traits. The lint stays `deny`, so

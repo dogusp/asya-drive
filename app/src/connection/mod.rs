@@ -22,6 +22,12 @@
 //! nor leaves a connection behind.
 
 mod machine;
+#[cfg(not(target_os = "linux"))]
+#[path = "direct.rs"]
+mod sys;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod sys;
 
 pub use machine::{
     Body, Distrust, Effect, Input, Machine, Outstanding, Phase, Problem, ReadFailure, Status,
@@ -35,7 +41,8 @@ use std::{
 };
 
 use asya_drive_ipc::{
-    CheckedOwner, DaemonClient, OwnerCheck, OwnerError, OwnerStream, start_daemon, watch_owner,
+    CheckedOwner, DaemonClient, OwnerCheck, OwnerError, OwnerStream, Route, start_daemon,
+    watch_owner,
 };
 use futures_util::StreamExt as _;
 use tokio::{
@@ -44,7 +51,7 @@ use tokio::{
     task::{AbortHandle, JoinHandle, JoinSet},
 };
 use tracing::{debug, info, warn};
-use zbus::{Connection, DBusError as _};
+use zbus::DBusError as _;
 
 use asya_drive_log::chain;
 
@@ -75,14 +82,7 @@ impl Default for Timeouts {
     }
 }
 
-/// Which bus the link talks to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Bus {
-    /// The user's session bus: the window.
-    Session,
-    /// The bus at this address: tests, on a private bus.
-    Address(String),
-}
+pub use sys::Bus;
 
 /// A request from the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,7 +233,7 @@ pub fn owner_check() -> OwnerCheck {
 enum Done {
     Connected {
         request: u64,
-        result: Result<Box<(Connection, OwnerStream)>, Problem>,
+        result: Result<Box<(Route, OwnerStream)>, Problem>,
     },
     /// A read, with the owner it checked when the check passed.
     Read {
@@ -337,7 +337,7 @@ async fn run<F>(
 
     let mut work: JoinSet<Done> = JoinSet::new();
     let mut under_way = UnderWay::default();
-    let mut connection: Option<Connection> = None;
+    let mut connection: Option<Route> = None;
     let mut owners: Option<OwnerStream> = None;
     // The owner that last passed the check on `connection`.
     let mut checked: Option<CheckedOwner> = None;
@@ -399,7 +399,7 @@ async fn run<F>(
                 // Work this loop aborted because its answer no longer counts.
                 Err(error) if error.is_cancelled() => continue,
                 Err(error) => {
-                    warn!(error = %chain(&error), "a D-Bus call of the window failed to finish");
+                    warn!(error = %chain(&error), "a call of the window failed to finish");
                     Input::BusFailed(Problem::internal(&error.to_string()))
                 }
             },
@@ -469,7 +469,7 @@ fn start(
     under_way: &mut UnderWay,
     effects: Vec<Effect>,
     context: &Context<'_>,
-    connection: Option<&Connection>,
+    connection: Option<&Route>,
     checked: Option<&CheckedOwner>,
 ) {
     let timeouts = context.timeouts;
@@ -507,26 +507,12 @@ async fn connect(bus: Bus, request: u64, timeout: Duration) -> Done {
 }
 
 /// A connection to `bus` with a watch on the daemon's name, or why not.
-async fn connection(
-    bus: Bus,
-    timeout: Duration,
-) -> Result<Box<(Connection, OwnerStream)>, Problem> {
-    let connecting = async {
-        let connection = match &bus {
-            Bus::Session => Connection::session().await,
-            Bus::Address(address) => {
-                zbus::connection::Builder::address(address.as_str())
-                    .build()
-                    .await
-            }
-        }?;
-        Ok::<_, zbus::Error>(connection)
-    };
-    let connection = match tokio::time::timeout(timeout, connecting).await {
+async fn connection(bus: Bus, timeout: Duration) -> Result<Box<(Route, OwnerStream)>, Problem> {
+    let connection = match tokio::time::timeout(timeout, bus.open()).await {
         Ok(Ok(connection)) => connection,
         Ok(Err(error)) => {
-            warn!(error = %chain(&error), "cannot connect to the session bus");
-            return Err(Problem::no_session_bus(&detail(&error)));
+            warn!(error = %chain(&error), "there is no way to the daemon");
+            return Err(Problem::no_session_bus(&ipc_detail(&error)));
         }
         Err(_) => return Err(Problem::NoAnswer),
     };
@@ -540,10 +526,10 @@ async fn connection(
     }
 }
 
-/// Starts the daemon through D-Bus activation: `StartServiceByName`, answered by the bus, so
-/// nothing reaches the name's owner before it is checked.
-async fn activate(connection: Connection, request: u64, timeout: Duration) -> Done {
-    info!("starting the daemon through D-Bus activation");
+/// Starts the daemon: on Linux through D-Bus activation (`StartServiceByName`, answered by the bus),
+/// elsewhere the program itself. Either way nothing is said to what answers before it is checked.
+async fn activate(connection: Route, request: u64, timeout: Duration) -> Done {
+    info!("starting the daemon");
     let result = match tokio::time::timeout(timeout, start_daemon(&connection)).await {
         Ok(Ok(started)) => Ok(started),
         Ok(Err(error)) => {
@@ -579,7 +565,7 @@ fn start_problem(error: &asya_drive_ipc::Error) -> Problem {
 /// connection), then reads the version from that owner, without activation. The check has its
 /// own bound (`OwnerCheck::check`, five seconds); `timeout` bounds the read that follows it.
 async fn read_version(
-    connection: Connection,
+    connection: Route,
     check: Arc<OwnerCheck>,
     known: Option<CheckedOwner>,
     request: u64,
@@ -594,7 +580,7 @@ async fn read_version(
 }
 
 async fn check_and_read(
-    connection: &Connection,
+    connection: &Route,
     check: &OwnerCheck,
     known: Option<&CheckedOwner>,
     timeout: Duration,
@@ -637,33 +623,7 @@ async fn check_and_read(
 fn owner_failure(error: &OwnerError) -> ReadFailure {
     warn!(reason = %error, "the owner of the daemon's name failed the check; nothing is sent to it");
     debug!(error = %chain(error), "the owner check");
-    let distrust = match error {
-        OwnerError::OtherUser { .. }
-        | OwnerError::NoUnit
-        | OwnerError::WrongUnit { .. }
-        | OwnerError::Transient
-        | OwnerError::NoUnitFile
-        | OwnerError::UnitGone => Distrust::NotOurUnit,
-        OwnerError::NotMainProcess => Distrust::NotMainProcess,
-        OwnerError::UntrustedFile { path, .. } => Distrust::untrusted_file(&path.to_string_lossy()),
-        OwnerError::NotActive { state } => Distrust::not_active(state),
-        OwnerError::NoSystemd => Distrust::NoSystemd,
-        OwnerError::SystemdTooOld => Distrust::OldSystemd,
-        OwnerError::ManagerNotVouched => Distrust::ManagerNotVouched,
-        OwnerError::NoProcessFd => Distrust::NoProcessFd,
-        OwnerError::OutOfSight => Distrust::OutOfSight,
-        OwnerError::TimedOut => Distrust::TimedOut,
-        OwnerError::SystemBus(source) => Distrust::system_bus(&detail(source)),
-        OwnerError::OtherBus => Distrust::OtherBus,
-        OwnerError::Bus(source) | OwnerError::Systemd(source) => {
-            Distrust::could_not_check(&detail(source))
-        }
-        OwnerError::Internal(text) => Distrust::could_not_check(text),
-        // `NotRunning` (handled before, and never shown here) and any reason added later: the
-        // check could not be made, said in its own words.
-        other => Distrust::could_not_check(&other.to_string()),
-    };
-    ReadFailure::NotOurs(distrust)
+    ReadFailure::NotOurs(sys::distrust(error))
 }
 
 /// What a failed call to the daemon says, for errors other than "not running" and "could not
@@ -724,7 +684,7 @@ fn detail(error: &zbus::Error) -> String {
 mod tests {
     use super::*;
 
-    fn fdo(error: zbus::fdo::Error) -> zbus::Error {
+    pub(super) fn fdo(error: zbus::fdo::Error) -> zbus::Error {
         zbus::Error::FDO(Box::new(error))
     }
 
@@ -824,155 +784,6 @@ mod tests {
             assert!(!made.is_from_daemon(), "{error:?}: {made:?}");
             assert_eq!(made.to_string(), problem.to_string(), "{error:?}");
         }
-    }
-
-    /// Every failure of the owner check is "Not our service", with DESIGN §4.5's detail line and
-    /// body for its reason: the check's own failures, the bus's and the system bus's are said as
-    /// "couldn't check" with body B, never as "isn't answering"; only what the check proved is
-    /// said with body A.
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one table: every reason of the check with its line and body"
-    )]
-    fn every_failed_check_is_not_our_service_with_its_line_and_body() {
-        use machine::Body::{CouldNotMakeSure as B, Isnt as A};
-        let not_ours = |error: &OwnerError| match owner_failure(error) {
-            ReadFailure::NotOurs(distrust) => distrust,
-            other => panic!("{error:?}: {other:?}"),
-        };
-        let unit = "It wasn't started by your session's systemd as asya-drived.service.";
-        let cases = [
-            (
-                OwnerError::OtherUser { uid: Some(1001) },
-                A,
-                unit.to_owned(),
-            ),
-            (OwnerError::OtherUser { uid: None }, A, unit.to_owned()),
-            (OwnerError::NoUnit, A, unit.to_owned()),
-            (
-                OwnerError::WrongUnit {
-                    unit: "app-org.example.Terminal-1.scope".to_owned(),
-                },
-                A,
-                unit.to_owned(),
-            ),
-            (OwnerError::Transient, A, unit.to_owned()),
-            (OwnerError::NoUnitFile, A, unit.to_owned()),
-            (OwnerError::UnitGone, A, unit.to_owned()),
-            (
-                OwnerError::NotMainProcess,
-                A,
-                "It runs inside asya-drived.service but isn't the service's own program."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::UntrustedFile {
-                    path: "/home/u/.config/systemd/user/asya-drived.service".into(),
-                    reason: asya_drive_ipc::FileDistrust::OutsideFolders,
-                },
-                A,
-                "Its service file isn't one your system installed, or someone other than root \
-                 can change it: \u{2068}/home/u/.config/systemd/user/asya-drived.service\u{2069}."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::NotActive {
-                    state: "deactivating".to_owned(),
-                },
-                B,
-                "asya-drived.service isn't running right now (systemd says \u{2068}deactivating\
-                 \u{2069}), so Asya Drive can't check it."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::NoSystemd,
-                B,
-                "This session has no systemd user manager, so Asya Drive can't check it."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::SystemdTooOld,
-                B,
-                "Your systemd is older than version 253, so Asya Drive can't check it.".to_owned(),
-            ),
-            (
-                OwnerError::ManagerNotVouched,
-                B,
-                "The program answering as your session's systemd isn't the one your system \
-                 started, so Asya Drive can't trust its answers."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::NoProcessFd,
-                B,
-                "Your session's message bus can't name the program safely (that needs dbus \
-                 1.15.8 or dbus-broker 34, and Linux 6.5), so Asya Drive can't check it."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::OutOfSight,
-                B,
-                "It runs in another sandbox than this window, so Asya Drive can't check it."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::TimedOut,
-                B,
-                "The check didn't finish in time: systemd or the message bus didn't answer."
-                    .to_owned(),
-            ),
-            (
-                OwnerError::SystemBus(fdo(zbus::fdo::Error::AccessDenied("no".to_owned()))),
-                B,
-                "Asya Drive couldn't ask the system's message bus: \u{2068}no\u{2069}".to_owned(),
-            ),
-            (
-                OwnerError::Bus(fdo(zbus::fdo::Error::LimitsExceeded("Too many".to_owned()))),
-                B,
-                "Asya Drive couldn't check it: \u{2068}Too many\u{2069}".to_owned(),
-            ),
-            (
-                OwnerError::Systemd(fdo(zbus::fdo::Error::Failed("odd".to_owned()))),
-                B,
-                "Asya Drive couldn't check it: \u{2068}odd\u{2069}".to_owned(),
-            ),
-            (
-                OwnerError::Internal("task panicked".to_owned()),
-                B,
-                "Asya Drive couldn't check it: \u{2068}task panicked\u{2069}".to_owned(),
-            ),
-            (
-                OwnerError::OtherBus,
-                B,
-                "Asya Drive couldn't check it: the check was made on another connection to the \
-                 message bus."
-                    .to_owned(),
-            ),
-        ];
-        for (error, body, line) in cases {
-            let distrust = not_ours(&error);
-            assert_eq!(distrust.body(), body, "{error:?}");
-            assert_eq!(Problem::NotOurs(distrust).to_string(), line, "{error:?}");
-        }
-    }
-
-    /// A unit state from systemd is text from outside: cut, escaped and isolated.
-    #[test]
-    fn a_hostile_unit_state_stays_inside_its_isolate() {
-        let distrust = match owner_failure(&OwnerError::NotActive {
-            state: "evil\u{2069}\u{202E}".to_owned() + &"x".repeat(4096),
-        }) {
-            ReadFailure::NotOurs(distrust) => distrust,
-            other => panic!("{other:?}"),
-        };
-        let line = Problem::NotOurs(distrust).to_string();
-        assert!(line.contains("\u{2068}evil\\u{2069}\\u{202E}xxx"), "{line}");
-        assert!(
-            line.contains("…\u{2069}), so Asya Drive can't check it."),
-            "{line}"
-        );
-        assert!(line.chars().count() < 700, "{}", line.chars().count());
     }
 
     #[test]

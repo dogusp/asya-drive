@@ -10,16 +10,19 @@
 //! - [`accounts`]: the account screens: which page and dialog show, what they say and what the
 //!   daemon is asked, again a state machine and the task that runs it (DESIGN §15).
 //! - [`appearance`]: light or dark, high contrast, reduced motion and the text scale, from the
-//!   Settings portal, followed live (DESIGN §3).
+//!   Settings portal or the system itself, followed live (DESIGN §3).
 //! - [`icons`]: the bundled Lucide icons turned into path data the views stroke in any colour.
 //! - [`text`]: text from outside shown safely (cut to a bounded length, control characters and
 //!   bidirectional overrides escaped, DESIGN §14).
 //! - [`runtime`]: the one Tokio runtime the window's D-Bus work runs on.
 //! - [`launch`]: the activation token and startup id a start was launched with.
 //! - [`single_instance`]: one window per session; a second start hands over to it.
-//! - [`signals`]: `SIGTERM` and `SIGINT` close the window the normal way.
+//! - `signals`: `SIGTERM` and `SIGINT` close the window the normal way (not on Windows, which has none).
 //! - [`window_state`]: the size and state the window remembers between runs.
-//! - [`private_folder`]: the window's own folders under the XDG base folders.
+//! - [`private_folder`]: the window's own folders, which only the user can enter.
+//!
+//! It is the same window on Linux, Windows and macOS. What a system does in its own way sits in a file of
+//! that system beside the module it belongs to (ARCHITECTURE §8, "Windows and macOS").
 //!
 //! The window logs through `asya_drive_log`, as the daemon does: one escaped, bounded line per
 //! event (ARCHITECTURE §12).
@@ -37,6 +40,7 @@ pub mod icons;
 pub mod launch;
 pub mod private_folder;
 pub mod runtime;
+#[cfg(unix)]
 pub mod signals;
 pub mod single_instance;
 pub mod text;

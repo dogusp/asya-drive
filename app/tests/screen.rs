@@ -7,6 +7,7 @@
 //! None of these tests needs a display or opens one: a program that only answers Wayland's
 //! smallest question, this one started again, plays the compositor.
 
+#![cfg(target_os = "linux")] // The window on a display of the test's own.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

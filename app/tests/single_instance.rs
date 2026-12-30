@@ -11,6 +11,7 @@
 //! passes on and what an owner that is closing answers are tested in-process
 //! (`single_instance`'s unit tests), where the owner can be made to misbehave.
 
+#![cfg(target_os = "linux")] // The name on the session bus.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

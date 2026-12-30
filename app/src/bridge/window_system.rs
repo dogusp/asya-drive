@@ -83,6 +83,9 @@ mod ffi {
 
         /// On the Qt thread, when the last window has closed: later starts no longer reach it.
         fn window_closed();
+
+        /// On the Qt thread, on Windows and a Mac: the user's session ends.
+        fn session_ends();
     }
 
     unsafe extern "C++" {
@@ -98,6 +101,7 @@ mod ffi {
         /// # Safety
         ///
         /// Changes the environment: call it only while the process has one thread.
+        #[cfg(target_os = "linux")]
         unsafe fn forget_launch_environment();
         /// See `window_system.h`.
         fn give_startup_id(startup_id: &str, time: u32);
@@ -142,6 +146,7 @@ static RUNNING: Mutex<bool> = Mutex::new(false);
 ///
 /// Changing the environment while another thread may read it is undefined behaviour: call it
 /// only while the process has one thread ([`crate::launch::take`] checks that first).
+#[cfg(target_os = "linux")]
 pub(crate) unsafe fn forget_launch_environment() {
     // SAFETY: the caller guarantees the process has one thread.
     unsafe { ffi::forget_launch_environment() }
@@ -254,6 +259,12 @@ fn window_closed() {
     DELIVERIES.close();
 }
 
+/// The user logs out, and the program may be ended at any moment: what the window remembers is written now.
+fn session_ends() {
+    info!("the session ends");
+    crate::window_state::save_current();
+}
+
 /// From any thread: the application quits as if its window were closed. Later starts, and one
 /// queued but not yet taken, are refused first, so none is answered that the window would not
 /// show. False, and nothing is
@@ -325,6 +336,7 @@ mod tests {
 
     /// The vendored protocol is the file its README records, byte for byte, and `build.rs`
     /// checks it against that same hash before it generates anything from it.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_protocol_hash_checked_is_the_one_recorded() {
         let readme = include_str!("../../cpp/protocols/README.md");

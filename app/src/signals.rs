@@ -175,7 +175,7 @@ async fn log(write: impl FnOnce() + Send + 'static) {
     reason = "the standard library, rustix and tokio offer no way to restore a signal's default action"
 )]
 fn restore_default(signal: Signal) -> io::Result<()> {
-    // `SIG_DFL` and `SIG_ERR` of `<signal.h>`, the same on every Linux architecture. The
+    // `SIG_DFL` and `SIG_ERR` of `<signal.h>`, the same on every Linux architecture and on macOS. The
     // handler is a pointer in C; `usize` is how the `libc` crate declares it too.
     const DEFAULT: usize = 0;
     const FAILED: usize = usize::MAX;

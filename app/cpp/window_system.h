@@ -7,7 +7,8 @@
 //
 // Every decision is made in Rust (`src/launch.rs`, `src/single_instance.rs`,
 // `src/window_state.rs`): these functions only carry it out, each on the platform where it means
-// something, and do nothing elsewhere (the offscreen platform of the tests, say).
+// something, and do nothing elsewhere (the offscreen platform of the tests, say). What the window
+// systems do in their own way is behind `window_platform.h`.
 //
 // - Wayland: the activation token is given to the compositor through xdg-activation-v1, bound
 //   for each activation on the window's own Wayland connection (Qt's, from
