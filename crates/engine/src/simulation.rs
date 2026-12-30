@@ -1674,6 +1674,10 @@ struct User {
     google: bool,
     /// A folder that is not synced, for pages the user takes away for a while.
     away: PathBuf,
+    /// The desktop's trash, where the user puts what is online only, and what is in it: where that is now,
+    /// and where it was.
+    bin: PathBuf,
+    in_bin: Vec<(PathBuf, PathBuf)>,
     /// Files whose content is on the drive alone, where the folder has them.
     on_demand: Option<Arc<Plain>>,
     /// The engine can answer a program now: else what needs that waits.
@@ -1893,6 +1897,53 @@ impl User {
             let line = format!("user: write into {} = {number}", path.display());
             self.log.push(line);
         }
+    }
+
+    /// The user puts an online-only file, or a folder with one in it, into the desktop's trash, or takes
+    /// something out of there again: to where it was, or somewhere else.
+    fn use_bin(&mut self, script: &mut Script, left_out: &LeftOut) {
+        let Some(plain) = self.on_demand.clone() else {
+            return;
+        };
+        if !self.in_bin.is_empty() && script.one_in(2) {
+            let at = script.below(self.in_bin.len());
+            let (away, from) = self.in_bin[at].clone();
+            let to = if script.one_in(2) {
+                from
+            } else {
+                self.root.join(NAMES[script.below(NAMES.len())])
+            };
+            let is_free = to.symlink_metadata().is_err() && to.parent().is_some_and(Path::is_dir);
+            if !is_free || fs::rename(&away, &to).is_err() {
+                return;
+            }
+            self.in_bin.swap_remove(at);
+            self.moved_to.insert(to.clone());
+            self.placed(&to);
+            self.log.push(format!("user: restore {}", to.display()));
+            self.reported.push((to, Depth::Tree));
+            return;
+        }
+        let mut online = self.all();
+        online.retain(|path| plain.at(path).is_some() || !plain.online_in(path).is_empty());
+        if online.is_empty() {
+            return;
+        }
+        let path = online.swap_remove(script.below(online.len()));
+        let Some(numbers) = self.numbers(&path) else {
+            return;
+        };
+        let spared = left_out.below(&path, |path| self.number_at(path));
+        fs::create_dir_all(&self.bin).unwrap();
+        let number = self.new_content();
+        let away = self.bin.join(number.to_string());
+        if fs::rename(&path, &away).is_err() {
+            return;
+        }
+        self.deleted(numbers, spared);
+        self.log.push(format!("user: trash {}", path.display()));
+        self.reported.push((path.clone(), Depth::Entry));
+        self.in_bin.push((away, path));
     }
 
     /// The user picks something in the file manager's menu.
@@ -2438,6 +2489,8 @@ impl World {
             log: Vec::new(),
             google: false,
             away: dir.path().join("home/away"),
+            bin: dir.path().join("home/bin"),
+            in_bin: Vec::new(),
             on_demand: None,
             is_answered: true,
             programs: Script(seed ^ 0x9b5),
@@ -2585,6 +2638,14 @@ impl World {
         }
     }
 
+    /// The user and the desktop's trash, for what is online only.
+    fn use_bin(&self, script: &mut Script) {
+        if self.plain().is_some() && script.one_in(2) {
+            let left_out = self.left_out();
+            self.user.borrow_mut().use_bin(script, &left_out);
+        }
+    }
+
     /// Whether the file `path` is still as `local` says.
     fn is_as_known(&self, path: &Path, local: &asya_drive_state::LocalState) -> bool {
         let bound = self
@@ -2620,11 +2681,18 @@ impl World {
         if let Some(open) = wishes.iter().find(|(_, wish)| *wish != Wish::Keep) {
             return Err(format!("{open:?} is neither done nor over"));
         }
+        // What lies in the desktop's trash is not in the folder, though it has its mark still. While only
+        // downloading the base goes on knowing it: that it is gone here is not sent, and nobody is told.
+        let here: BTreeSet<u64> = (self.user.borrow().all().iter())
+            .filter_map(|path| by_system::number(path).ok())
+            .collect();
         for (id, _) in wishes {
             let item = store.base_item(self.root, &id).unwrap();
             // Where the user has something else in its place, or nothing, there is nothing to fill.
-            let is_online = item
-                .is_some_and(|item| item.online.is_some() && plain.has(item.local.identity.inode));
+            let is_online = item.is_some_and(|item| {
+                let number = item.local.identity.inode;
+                item.online.is_some() && here.contains(&number) && plain.has(number)
+            });
             if is_online {
                 return Err(format!(
                     "{id:?} is to be kept here, and is online only: {plain:?}"
@@ -2878,6 +2946,15 @@ impl World {
             !went && store.base_item(self.root, &item_id(id)).unwrap().is_some()
         });
         problem.map_or(Ok(()), Err)
+    }
+
+    /// The other computer worked, and `before` it this was in the trash there: what is new in it went by the word of its
+    /// own user, so nobody has to answer for it here.
+    fn was_deleted_elsewhere(&mut self, before: &BTreeSet<String>) {
+        let cloud = self.fake.cloud();
+        let went = |id: &str| cloud.recycled.contains(id) && !before.contains(id);
+        self.questions
+            .retain(|asked| asked.deletes != Whose::There || !went(&asked.id));
     }
 
     /// Cycles until the engine rests.
@@ -3373,6 +3450,9 @@ impl World {
         }
         // Only a world with files on demand does anything with this.
         let mut demands = Script(self.script.0 ^ 0x9d1);
+        // Not in every course, and in none of those below that are played for something else.
+        let mut bins = Script(self.script.0 ^ 0xb7f);
+        let uses_bin = bins.one_in(2);
         let mut worker = Some(self.worker());
         for _ in 0..rounds {
             for _ in 0..self.script.below(4) {
@@ -3409,6 +3489,9 @@ impl World {
                 self.user.borrow_mut().log.push(line);
             }
             self.use_on_demand(&mut demands);
+            if uses_bin {
+                self.use_bin(&mut bins);
+            }
             if settles {
                 self.settle_conflicts(&mut kept);
             }
@@ -3725,6 +3808,7 @@ impl World {
             return Err(format!("{} was left behind", left.display()));
         }
         self.wishes_are_met(worker)?;
+        self.can_be_read(&paths, worker)?;
         let here = user.here();
         let cloud = self.fake.cloud();
         let unknown: BTreeSet<PathBuf> = (worker.issues.list().into_iter())
@@ -3832,6 +3916,29 @@ impl World {
                 if !has_issue && !was_hit && !self.was_listed_again {
                     return Err(format!("{id} = {content} was deleted there and is here"));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a program gets the content of every online-only file among `paths`, or the user is told why not.
+    fn can_be_read(&self, paths: &[PathBuf], worker: &Worker<Fake>) -> Result<(), String> {
+        let Some(plain) = self.plain() else {
+            return Ok(());
+        };
+        for path in paths.iter().filter(|path| !is_ours(path)) {
+            let Some(marked) = plain.at(path) else {
+                continue;
+            };
+            let mark = &marked.shows.mark;
+            let is_there = self.fake.cloud().nodes.contains_key(mark.id.as_str());
+            let is_readable = is_there && plain.supply().knows(marked.file, mark);
+            if !is_readable && !self.is_told_at(path, worker) {
+                return Err(format!(
+                    "{} is online only and cannot be read, and nobody was told: {:?}",
+                    path.display(),
+                    worker.issues.list()
+                ));
             }
         }
         Ok(())
@@ -4501,6 +4608,8 @@ fn two_courses(pair: &mut [World; 2]) -> Result<(), String> {
     let mut kept = Script(pair[0].script.0 ^ 0x5e1);
     let settles = kept.one_in(2);
     let mut demands = Script(pair[0].script.0 ^ 0x9d1);
+    let mut bins = Script(pair[0].script.0 ^ 0xb7f);
+    let uses_bin = bins.one_in(2);
     for _ in 0..2 + pair[0].script.below(5) {
         for (at, worker) in workers.iter_mut().enumerate() {
             let world = &mut pair[at];
@@ -4508,6 +4617,9 @@ fn two_courses(pair: &mut [World; 2]) -> Result<(), String> {
                 world.user.borrow_mut().act(&LeftOut::default());
             }
             world.use_on_demand(&mut demands);
+            if uses_bin {
+                world.use_bin(&mut bins);
+            }
             if settles {
                 world.settle_conflicts(&mut kept);
             }
@@ -4516,8 +4628,10 @@ fn two_courses(pair: &mut [World; 2]) -> Result<(), String> {
                 world.feed();
             }
             world.tell(worker);
+            let before = world.fake.cloud().recycled.clone();
             let end = worker.cycle();
             world.user.borrow_mut().log.push(format!("cycle: {end:?}"));
+            pair[1 - at].was_deleted_elsewhere(&before);
             check(&*pair)?;
             pair[at].lists_conflicts(worker)?;
             pair[at].answer(worker)?;
@@ -4555,7 +4669,9 @@ fn two_come_to_rest(
         let before = pair[0].fake.cloud().clock;
         let mut is_quiet = true;
         for (at, worker) in workers.iter_mut().enumerate() {
+            let recycled = pair[at].fake.cloud().recycled.clone();
             is_quiet &= pair[at].rests(worker)?;
+            pair[1 - at].was_deleted_elsewhere(&recycled);
             check(&*pair)?;
         }
         is_quiet &= pair[0].fake.cloud().clock == before;
@@ -4702,6 +4818,18 @@ fn a_file_in_the_place_of_one_that_was_moved_away_is_its_next_version() {
 fn an_online_only_file_without_its_mark_does_not_go_up_after_a_resync() {
     let seed = 12_347_071_843_336_012_438;
     play_in(World::new(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// What stands for a file that is always kept here lies in the desktop's trash, and not in the folder: there is nothing
+/// here to fill.
+#[test]
+fn a_kept_file_in_the_desktops_trash_is_not_filled() {
+    let seed = 14_569_442_503_134_223_039;
+    play_in(World::new(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+    let seed = 6_315_327_630_281_961_219;
+    play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+    let seed = 5_590_380_428_470_279_612;
+    play_in(World::google(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
 /// `ENGINE_SEED=1234 cargo test -p asya-drive-engine -- --ignored one_course --nocapture`.

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{NameReason, view::Done};
 
-fn googles(seed: u64) -> World {
+pub(super) fn googles(seed: u64) -> World {
     let mut world = World::google(seed);
     world.two_way = true;
     world
@@ -30,7 +30,7 @@ fn told(worker: &Worker<Fake>) -> Vec<(Group, String)> {
         .collect()
 }
 
-fn is_there(world: &World, id: &str) -> bool {
+pub(super) fn is_there(world: &World, id: &str) -> bool {
     world.fake.cloud().nodes.contains_key(id)
 }
 
@@ -611,7 +611,7 @@ fn what_is_put_back_here_after_it_went_to_the_trash_there_is_new() {
 }
 
 /// The user takes `path` away, and can bring it back.
-fn take_away(world: &World, path: &str) -> PathBuf {
+pub(super) fn take_away(world: &World, path: &str) -> PathBuf {
     let away = world.dir.path().join("home/away");
     let path = world.path(path);
     let numbers = world.user.borrow().numbers(&path).unwrap();
@@ -621,7 +621,7 @@ fn take_away(world: &World, path: &str) -> PathBuf {
 }
 
 /// Cycles until the step `at` comes for the `nth` time, where the program ends; whether it came.
-fn crash_at(world: &mut World, at: &'static str, nth: usize) -> bool {
+pub(super) fn crash_at(world: &mut World, at: &'static str, nth: usize) -> bool {
     quiet_crashes();
     world.feed();
     let mut worker = world.worker();
@@ -856,18 +856,14 @@ fn a_document_in_somebody_elses_trashed_folder_is_told_until_it_is_back() {
         world.fake.cloud().remove(&folder);
         world.sync_with(&mut worker);
         fs::rename(&away, world.path("Plan.html")).unwrap();
+        // It is not even asked for: some drives would put it somewhere else, without its folder.
+        let ended = world.fake.cloud().ended;
         world.sync_with(&mut worker);
-        if comes_out_alone {
-            assert_eq!(told(&worker), [(Group::Documents, id.clone())]);
-            assert_eq!(world.fake.cloud().nodes[&id].parent, ROOT);
-            world.agree().unwrap();
-            continue;
-        }
         for _ in 0..2 {
             assert_eq!(told(&worker), [(Group::LinkInTrash, id.clone())]);
-            // The drive was asked, and in this cycle or an earlier one it did not give it back.
-            let detail = worker.view.issues[0].detail.as_deref();
-            assert_eq!(detail, Some("The drive did not restore this document."));
+            // With one the window would not offer to restore it.
+            assert_eq!(worker.view.issues[0].detail, None, "nobody asked for it");
+            assert_eq!(world.fake.cloud().ended, ended);
             assert!(!is_there(&world, &id) && !is_there(&world, &folder));
             *world.now.lock().unwrap() += 2 * 24 * 3600;
             world.sync_with(&mut worker);
@@ -1180,6 +1176,30 @@ fn a_folder_that_comes_back_is_not_made_anew_when_an_answer_fails() {
     }
 }
 
+/// The document's own folder, which the engine put there, stays: then the document is not asked for either.
+#[test]
+fn a_document_whose_folder_the_drive_does_not_give_back_stays_with_it() {
+    for comes_out_alone in [false, true] {
+        let (mut world, away, folder, id) = with_a_folder_in_the_trash(718);
+        world.fake.cloud().comes_out_alone = comes_out_alone;
+        fs::rename(away.join("Plan.html"), world.path("Plan.html")).unwrap();
+        let ended = world.fake.cloud().ended;
+        world.fake.cloud().moods = vec![Mood::Forbids];
+        let mut worker = world.sync();
+        assert_eq!(told(&worker), [(Group::LinkInTrash, id.clone())]);
+        assert!(!is_there(&world, &id) && !is_there(&world, &folder));
+        assert_eq!(world.fake.cloud().ended, ended);
+        *world.now.lock().unwrap() += 25 * 3600;
+        world.sync_with(&mut worker);
+        assert!(is_there(&world, &id) && is_there(&world, &folder));
+        // The base did not have the folder when the document came out, so the page beside it is a copy.
+        assert!(here(&world, "d/Plan.html") && here(&world, "Plan.html"));
+        let copy = (Group::LinkCopy, String::new());
+        assert_eq!(told(&worker), [(Group::Documents, id), copy]);
+    }
+}
+
+/// It is asked for again after a minute, then ever more rarely, and in between not at all.
 #[test]
 fn a_page_without_an_answer_does_not_keep_the_rest_from_syncing_for_ever() {
     let (mut world, away, _, id) = with_a_folder_in_the_trash(35);
@@ -1187,11 +1207,15 @@ fn a_page_without_an_answer_does_not_keep_the_rest_from_syncing_for_ever() {
     let number = world.write("new");
     let mut worker = world.worker();
     for _ in 0..3 {
-        world.fake.cloud().moods = vec![Mood::Fails];
-        world.feed();
-        assert_eq!(worker.cycle(), Ok(Next::Soon));
-        assert_eq!(world.fake.cloud().uploads, 0);
-        assert_eq!(told(&worker), [(Group::LinkInTrash, id.clone())]);
+        for left in 0..2 {
+            world.fake.cloud().moods = vec![Mood::Fails];
+            world.feed();
+            assert_eq!(worker.cycle(), Ok(Next::Waits));
+            assert_eq!(world.fake.cloud().moods.len(), left, "one request");
+            assert_eq!(world.fake.cloud().uploads, 0);
+            assert_eq!(told(&worker), [(Group::LinkInTrash, id.clone())]);
+        }
+        *world.now.lock().unwrap() = worker.wakes.unwrap();
     }
     world.fake.cloud().moods = vec![Mood::Fails];
     world.feed();
@@ -1199,6 +1223,7 @@ fn a_page_without_an_answer_does_not_keep_the_rest_from_syncing_for_ever() {
     let is_new = |node: &Node| node.name == "new" && node.content == Some(number);
     assert!(world.fake.cloud().nodes.values().any(is_new));
     // It is asked for again all the same.
+    *world.now.lock().unwrap() += 3600;
     world.sync_with(&mut worker);
     assert!(is_there(&world, &id));
 }

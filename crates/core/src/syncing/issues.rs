@@ -228,7 +228,8 @@ impl Filed {
             | IssueGroup::LinkDeleted
             | IssueGroup::LinkInTrash
             | IssueGroup::LeftDrive
-            | IssueGroup::OnlineUnknown => IssueSection::Fix,
+            | IssueGroup::OnlineUnknown
+            | IssueGroup::OnlineGone => IssueSection::Fix,
             // A full drive is told louder than here, and from the start.
             IssueGroup::Quota => IssueSection::Waiting,
             IssueGroup::InUse | IssueGroup::Locked | IssueGroup::TryLater => {
@@ -746,6 +747,8 @@ pub(crate) mod tests {
             ("link_deleted", Fix, Fix),
             ("link_in_trash", Fix, Fix),
             ("left_drive", Fix, Fix),
+            ("online_unknown", Fix, Fix),
+            ("online_gone", Fix, Fix),
             ("maybe_overtaken", Info, Info),
             ("not_offered", Info, Info),
             ("hidden_contents", Info, Info),

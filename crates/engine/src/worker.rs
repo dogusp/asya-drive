@@ -272,7 +272,7 @@ pub(crate) struct Worker<D> {
     hashless: (HashSet<RemoteId>, Option<Wait>),
     /// When the change feed was asked for the last time because something waits for news.
     news_asked: Option<i64>,
-    /// How many cycles in a row made no plan, for want of an answer about a page that came back.
+    /// How many cycles in a row made no plan, for want of a whole look at a page that came back.
     pub(crate) waited: u32,
     pub(crate) began: bool,
     pub(crate) cycle: u64,
@@ -907,10 +907,11 @@ impl<D: Drive> Worker<D> {
             self.issues.all_go_on();
             return Ok((Next::Now, looked));
         }
-        let next = match self.bring_documents_back(root, &found, bound.two_way)? {
+        let next = match self.bring_back(root, &found, bound.two_way)? {
             CameBack::Nothing => None,
             CameBack::Something => Some(Next::Now),
             CameBack::Waits => Some(Next::Soon),
+            CameBack::Asks => Some(Next::Waits),
         };
         if let Some(next) = next {
             self.issues.all_go_on();
@@ -2064,6 +2065,10 @@ impl<D: Drive> Worker<D> {
                 _ => None,
             });
             let key = key(id.as_ref().map(asya_drive_sync::RemoteId::as_str), &path);
+            // The plan knows nothing of an item that is gone. It was looked at before, and more is told of it.
+            if group == Group::OnlineUnknown && self.issues.is_met_as(&key, Group::OnlineGone) {
+                continue;
+            }
             // So the next plan knows that the drive refused it, as long as it stays as it is.
             let version = report
                 .local

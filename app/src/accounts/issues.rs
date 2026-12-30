@@ -142,8 +142,8 @@ const GROUPS: &[Group] = &[
             "online-only files are no longer on {service}",
         ],
         "What is in them can't be downloaded any more: they were deleted on {service}, or moved there \
-         into a folder you chose not to sync. Restore them there, or move them back, and they are whole \
-         again.",
+         into a folder you chose not to sync. Restore them from {bin}, or move them back, and they open \
+         again. If you don't need them, delete them here.",
     ),
     group(
         IssueGroup::TooLarge,

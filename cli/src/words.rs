@@ -944,8 +944,8 @@ pub(crate) fn group(group: IssueGroup, service: Service) -> String {
         }
         IssueGroup::OnlineGone => {
             "They are online only, and what is in them can't be downloaded any more: they were deleted on \
-             <drive>, or moved there into a folder you chose not to sync. Restore them there, or move \
-             them back, and they are whole again."
+             <drive>, or moved there into a folder you chose not to sync. Restore them from <bin>, or \
+             move them back, and they open again. If you don't need them, delete them here."
         }
         IssueGroup::TooLarge => {
             "They are larger than <drive> takes, so they are only on this computer."

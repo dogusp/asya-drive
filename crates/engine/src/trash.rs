@@ -13,25 +13,41 @@
 //! it. For as long as it does not, the user is told that the page opens a document in the trash
 //! ([`Group::LinkInTrash`]).
 //!
+//! The same holds for what stands here for a file whose content is on the drive alone (ARCHITECTURE §7):
+//! taken out of the desktop's trash it brings its item back, when the drive had said that it was our request
+//! which put it into the trash ([`Tree::is_own_trash`]). It comes out with the folders of ours above it, and
+//! not at all while a folder above it stays in the trash. In every other case the user is told that the drive
+//! does not have it any more ([`Group::OnlineGone`]).
+//!
 //! [`Store::begin_trash`]: asya_drive_state::Store::begin_trash
+//! [`Tree::is_own_trash`]: asya_drive_state::Tree::is_own_trash
 
-use std::{collections::HashSet, future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use asya_drive_local::{FileState, RelPath, SyncRoot};
 use asya_drive_state::{
-    Answer, BaseKind, BaseUpdate, DeltaItem, DriveKey, ItemId, ItemKind, ItemState, OwnChange,
-    RemoteEntry, RemoteItem, Tombstone, TookAlong,
+    Answer, BaseFacts, BaseKind, BaseUpdate, DeltaItem, DriveKey, ItemId, ItemKind, ItemState,
+    OwnChange, RemoteEntry, RemoteItem, Side, Tombstone, TookAlong,
 };
+use asya_drive_sync::OnlineMark;
 
 use crate::{
     convert,
     database::Database,
     drive::{Drive, DriveError, Recycled, Restored},
     issues::{Group, Retry, key},
+    on_demand::Told,
     scan::Found,
     send::{NotSent, facts_of},
+    system::Marking,
     there::NotNow,
-    view::Done,
+    view::{Done, State},
     worker::{Halt, Worker},
 };
 
@@ -233,20 +249,87 @@ async fn record(
     Ok((taken.before, taken.revision))
 }
 
-/// What became of the pages that came back.
+/// What came of looking after what the user took out of the desktop's trash: pages of documents, and what
+/// stands for online-only files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CameBack {
     /// Nothing that a plan does not know.
     Nothing,
-    /// Something is out of the trash, so both sides are looked at again.
+    /// Something is out of the drive's trash, so both sides are looked at again.
     Something,
-    /// The drive did not say, and is asked again before there is a plan.
+    /// Not everything here was looked at, and there is no plan before that.
     Waits,
+    /// The drive did not say, and is asked again in a while ([`Worker::wakes`]), before there is a plan.
+    Asks,
 }
 
-/// How many cycles in a row wait for a page that came back. One item that never gets an answer must not
-/// keep all others from syncing.
+/// What this cycle did for what came back.
+#[derive(Debug, Default)]
+struct Back {
+    /// The folders that are out of the drive's trash.
+    out: HashSet<ItemId>,
+    /// Those that are not, though they were asked for. No folder is asked for twice in a cycle.
+    stay: HashMap<ItemId, Above>,
+    /// How many online-only files are out of it.
+    files: usize,
+    /// Something is out of it.
+    is_any: bool,
+    /// A plan would do something wrong before all of the sync folder was looked at.
+    looks: bool,
+    /// When the drive is asked again for something without whose answer a plan would do something wrong.
+    until: Option<i64>,
+}
+
+/// What stands here for a file whose content is on the drive alone, and which the base does not have.
+struct Loose {
+    path: RelPath,
+    state: FileState,
+    mark: OnlineMark,
+    id: ItemId,
+    /// The drive said that Asya Drive put the item into its trash.
+    is_own: bool,
+}
+
+/// Whether an item can come out of the drive's trash, by the folders above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Above {
+    /// None of them is in the trash, or one is gone for good: what comes of the item then the drive says.
+    Open,
+    /// One stays in the trash. The drive may put the item somewhere else then, or take it for one that went
+    /// with that folder; so it is not asked for it.
+    Shut,
+    /// The drive did not say whether one comes out.
+    NoAnswer,
+}
+
+/// How many cycles in a row wait for a whole look at a page that came back, and how often the drive is asked
+/// for one item before a plan is made without its answer. One item that never gets an answer must not keep all
+/// others from syncing.
 const PATIENCE: u32 = 3;
+
+/// How many online-only files one cycle takes out of the drive's trash, one after the other. Then both sides
+/// are looked at again.
+pub(crate) const AT_ONCE: usize = 50;
+
+/// The version under which it is told that the drive did not say whether the item `id` comes out of its trash:
+/// it is not asked again before its time. The user's word (`is_wanted`) is a request of its own, so it does not
+/// wait for the time of another.
+fn unheard(id: &ItemId, is_wanted: bool) -> String {
+    let whose = if is_wanted { "wanted" } else { "came back" };
+    format!("{id} unheard, {whose}")
+}
+
+/// Takes the online-only file `id` out of the trash. When the answer is lost the drive is asked once what
+/// became of it: only now is it known where the file lies here, which may be somewhere else by its next news.
+async fn restore_or_look<D: Drive>(drive: &D, id: &ItemId) -> Result<Restored, DriveError> {
+    let end = drive.restore(id).await;
+    if matches!(end, Err(DriveError::Failed(_) | DriveError::Offline))
+        && let Ok(Answer::Item(DeltaItem::Present(entry))) = drive.ask(id).await
+    {
+        return Ok(Restored::Done(Box::new(entry)));
+    }
+    end
+}
 
 impl<D: Drive> Worker<D> {
     /// Waits for `work` of the drive; `None` when it failed at this alone.
@@ -447,21 +530,57 @@ impl<D: Drive> Worker<D> {
         Ok(is_answered)
     }
 
-    /// The pages here whose document is in the drive's trash. One that came back here after Asya Drive had
-    /// put its document there brings it back, and so does the user's word (`Engine::restore_documents`):
-    /// it is what it was. Of every other, and while the drive does not give the document back, the user is
-    /// told.
+    /// Takes out of the drive's trash what came back here, with the folders above it: documents for their
+    /// pages, and files for what stands here for them.
     ///
     /// Before the plan, which would make a new folder on the drive for one that came back here. So there is
-    /// none either while a page that came back has no answer, for some cycles ([`PATIENCE`]).
-    pub(crate) fn bring_documents_back(
+    /// none either while something that came back has no answer, for some requests ([`PATIENCE`]).
+    pub(crate) fn bring_back(
         &mut self,
         root: &mut SyncRoot,
         found: &Found,
         two_way: bool,
     ) -> Result<CameBack, Halt> {
-        let mut out: HashSet<ItemId> = HashSet::new();
-        let (mut is_any, mut waits) = (false, false);
+        let mut back = Back::default();
+        self.bring_documents_back(root, found, two_way, &mut back)?;
+        self.bring_online_back(root, found, two_way, &mut back)?;
+        self.waited = if back.looks && !back.is_any {
+            self.waited.saturating_add(1)
+        } else {
+            0
+        };
+        Ok(match (self.waited, back.until) {
+            _ if back.is_any => CameBack::Something,
+            (1..=PATIENCE, _) => CameBack::Waits,
+            (_, Some(at)) => {
+                self.wakes = Some(at);
+                CameBack::Asks
+            }
+            _ => CameBack::Nothing,
+        })
+    }
+
+    /// There is no plan before the drive was asked again about `name`, which this cycle met: a plan would do
+    /// something wrong. But not for ever.
+    fn hold_the_plan(&self, name: &str, back: &mut Back) {
+        if let Some((tries, at)) = self.issues.tried(name)
+            && tries <= PATIENCE
+        {
+            back.until = Some(back.until.map_or(at, |before| before.min(at)));
+        }
+    }
+
+    /// The pages here whose document is in the drive's trash. One that came back here after Asya Drive had
+    /// put its document there brings it back, and so does the user's word (`Engine::restore_documents`):
+    /// it is what it was. Of every other, and while the drive does not give the document back, the user is
+    /// told.
+    fn bring_documents_back(
+        &mut self,
+        root: &mut SyncRoot,
+        found: &Found,
+        two_way: bool,
+        back: &mut Back,
+    ) -> Result<(), Halt> {
         let pages = self.loose_pages(found)?;
         self.review_wanted(&pages, found.is_whole(), two_way);
         for (path, state, id) in pages {
@@ -489,31 +608,55 @@ impl<D: Drive> Worker<D> {
             }
             if !found.is_whole() {
                 // Whether it is a page of its own the next look tells.
-                waits |= came_back;
+                back.looks |= came_back;
                 self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
                 continue;
             }
+            let no_answer = unheard(&id, is_wanted);
             if !is_wanted && self.issues.defers(&name, id.as_str(), self.now()) {
                 continue;
             }
-            let before = out.len();
-            let is_answered = self.open_the_way(&id, is_wanted, &mut out)?;
-            is_any |= out.len() > before;
-            if !is_answered {
-                waits |= came_back;
-                self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
+            if self.issues.defers(&name, &no_answer, self.now()) {
+                if came_back {
+                    self.hold_the_plan(&name, back);
+                }
                 continue;
+            }
+            match self.open_the_way(&id, is_wanted, back)? {
+                Above::Open => {}
+                Above::Shut => {
+                    self.shared.desk().wanted.remove(&id);
+                    let again = if came_back { Retry::Later } else { Retry::Seen };
+                    let service = self.drive.service();
+                    // After the user's word only: with a detail the window doesn't offer to restore it, and
+                    // that word also brings out a folder that somebody else put there.
+                    let detail = is_wanted
+                        .then(|| format!("The folder it was in stays in the trash of {service}."));
+                    let version = Some(id.as_str().to_owned());
+                    self.tell_in_trash(&path, &id, (detail, version), again);
+                    continue;
+                }
+                Above::NoAnswer => {
+                    self.tell_in_trash(&path, &id, (None, Some(no_answer)), Retry::Soon);
+                    if came_back {
+                        self.hold_the_plan(&name, back);
+                    }
+                    continue;
+                }
             }
             let Some(hash) = self.hash(root, &path, &state)? else {
                 self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
                 continue;
             };
+            self.show_state(State::Syncing);
             crate::step("take a document out of the trash there").map_err(Halt::Database)?;
             let drive = Arc::clone(&self.drive);
             let entry = match self.wait_for(drive.restore(&id))? {
                 None => {
-                    waits |= came_back;
-                    self.tell_in_trash(&path, &id, (None, None), Retry::Soon);
+                    self.tell_in_trash(&path, &id, (None, Some(no_answer)), Retry::Soon);
+                    if came_back {
+                        self.hold_the_plan(&name, back);
+                    }
                     continue;
                 }
                 Some(Restored::Not) => {
@@ -529,18 +672,240 @@ impl<D: Drive> Worker<D> {
             };
             self.shared.desk().wanted.remove(&id);
             self.is_back(root, (entry, seen), (&state, hash), came_back)?;
-            is_any = true;
+            back.is_any = true;
         }
-        self.waited = if waits && !is_any {
-            self.waited.saturating_add(1)
+        Ok(())
+    }
+
+    /// What stands here for a file that the drive has in its trash. When it was Asya Drive that put the file
+    /// there, because this went away here, the file comes out again: it is what it was, wherever this lies
+    /// now, and the plan does the rest. Of every other, and while the drive does not give the file back, the
+    /// user is told.
+    ///
+    /// None of these is a copy that was here all the time: when a file goes and a copy that has its mark is
+    /// here, the planner takes that one for the file, moved, and nothing goes to the trash.
+    fn bring_online_back(
+        &mut self,
+        root: &mut SyncRoot,
+        found: &Found,
+        two_way: bool,
+        back: &mut Back,
+    ) -> Result<(), Halt> {
+        for one in self.loose_online(found)? {
+            let Loose { path, id, .. } = &one;
+            let known = self.database.store().tree(self.key.0).item(id)?;
+            // Another that stands for it may have brought it back a moment ago.
+            let Some(seen) = known.filter(|item| item.state == ItemState::Deleted) else {
+                continue;
+            };
+            let name = key(None, path.as_path());
+            if !one.is_own || !two_way {
+                self.tell_gone(path, id, (None, None), Retry::Seen);
+                continue;
+            }
+            if back.files == AT_ONCE {
+                // The next cycle goes on from here; what is told of the others stays as it is.
+                break;
+            }
+            if self.issues.defers(&name, id.as_str(), self.now()) {
+                continue;
+            }
+            // Of the file itself, and of a folder above it: only the folder would be made anew by a plan.
+            let (no_answer, no_way) = (unheard(id, false), format!("{id} folder unheard"));
+            if self.issues.defers(&name, &no_answer, self.now()) {
+                continue;
+            }
+            if self.issues.defers(&name, &no_way, self.now()) {
+                self.hold_the_plan(&name, back);
+                continue;
+            }
+            match self.open_the_way(id, false, back)? {
+                Above::Open => {}
+                Above::Shut => {
+                    let service = self.drive.service();
+                    let detail = format!(
+                        "It is online only, and the folder it was in stays in the trash of {service}."
+                    );
+                    let version = Some(id.as_str().to_owned());
+                    self.tell_gone(path, id, (Some(detail), version), Retry::Later);
+                    continue;
+                }
+                Above::NoAnswer => {
+                    self.tell_gone(path, id, (None, Some(no_way)), Retry::Soon);
+                    self.hold_the_plan(&name, back);
+                    continue;
+                }
+            }
+            // Only in a folder that the base has can the file be told from a strange one of its name, and
+            // follow to where this lies now. A folder that is out has its turn first: the plan brings it
+            // here, and the next cycle comes back to this. One that never gets here is not synced.
+            if let Some(folder) = &seen.parent
+                && self.is_there(folder)?
+                && !self.has_folder(folder)?
+            {
+                self.tell_gone(path, id, (None, None), Retry::Seen);
+                continue;
+            }
+            self.show_state(State::Syncing);
+            crate::step("take an online-only file out of the trash there")
+                .map_err(Halt::Database)?;
+            let drive = Arc::clone(&self.drive);
+            match self.wait_for(restore_or_look(&*drive, id))? {
+                None => self.tell_gone(path, id, (None, Some(no_answer)), Retry::Soon),
+                Some(Restored::Not) => {
+                    let service = self.drive.service();
+                    let detail = format!("{service} did not restore this file.");
+                    let version = Some(id.as_str().to_owned());
+                    self.tell_gone(path, id, (Some(detail), version), Retry::Later);
+                }
+                Some(Restored::Done(entry)) => {
+                    self.is_back_online(root, *entry, seen, &one)?;
+                    back.is_any = true;
+                    back.files += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What stands here for files that are gone from the drive, and for which the base has nothing.
+    ///
+    /// The base may still have one that came back while its folder was on its way to the trash: it was gone
+    /// here when the drive was asked. Such a one is still written down as about to be deleted there
+    /// ([`Store::removing`](asya_drive_state::Store::removing)). It is forgotten, or the plan would take this
+    /// for something that somebody deleted there, and remove it.
+    fn loose_online(&mut self, found: &Found) -> Result<Vec<Loose>, Halt> {
+        let is_online = |told: &Told| matches!(told, Told::Mark(Marking::OnlineOnly(_)));
+        if !self.marked.values().any(is_online) {
+            return Ok(Vec::new());
+        }
+        let going: HashSet<ItemId> = if self.drive.trashes_each() {
+            let going = self.database.store().removing(self.root, Side::Remote)?;
+            going.into_iter().collect()
         } else {
-            0
+            HashSet::new()
         };
-        Ok(match self.waited {
-            _ if is_any => CameBack::Something,
-            1..=PATIENCE => CameBack::Waits,
-            _ => CameBack::Nothing,
-        })
+        let mut loose = Vec::new();
+        for (path, state) in found.files() {
+            let Some(Told::Mark(Marking::OnlineOnly(mark))) = self.marked.get(&state.identity)
+            else {
+                continue;
+            };
+            let mark = mark.clone();
+            let Ok(id) = ItemId::new(mark.id.as_str()) else {
+                continue;
+            };
+            let supply = self.supply.as_ref();
+            // Nearly all of them end here, and the database is not asked about each.
+            if supply.is_some_and(|supply| supply.knows(state.identity.into(), &mark))
+                && !going.contains(&id)
+            {
+                continue;
+            }
+            let (is_known, is_gone, is_own) = {
+                let store = self.database.store();
+                let tree = store.tree(self.key.0);
+                let item = tree.item(&id)?;
+                (
+                    store.base_item(self.root, &id)?.is_some(),
+                    item.is_some_and(|item| item.state == ItemState::Deleted),
+                    self.drive.trashes_each() && tree.is_own_trash(&id)?,
+                )
+            };
+            if !is_gone || is_known && !is_own {
+                continue;
+            }
+            if is_known {
+                self.forget(&id)?;
+            }
+            loose.push(Loose {
+                path,
+                state,
+                mark,
+                id,
+                is_own,
+            });
+        }
+        Ok(loose)
+    }
+
+    /// Whether the drive has the item `id`, as far as its tree says.
+    fn is_there(&self, id: &ItemId) -> Result<bool, Halt> {
+        let item = self.database.store().tree(self.key.0).item(id)?;
+        Ok(item.is_some_and(|item| item.state == ItemState::Present))
+    }
+
+    /// Whether `folder` is the top folder, or one the base has.
+    fn has_folder(&self, folder: &ItemId) -> Result<bool, Halt> {
+        let store = self.database.store();
+        let top = store.tree(self.key.0).root()?;
+        Ok(top.is_some_and(|top| top.id == *folder)
+            || store.base_item(self.root, folder)?.is_some())
+    }
+
+    /// Records the file `entry`, which came out of the trash for `one`; the tree had `seen` of it. The base
+    /// gets what was synced before it went. So whatever is another now, there or here, is a change like any
+    /// other: its version, its name, and where this lies.
+    fn is_back_online(
+        &mut self,
+        root: &mut SyncRoot,
+        entry: RemoteEntry,
+        seen: RemoteItem,
+        one: &Loose,
+    ) -> Result<(), Halt> {
+        let place = match &entry.parent {
+            Some(folder) if self.has_folder(folder)? => Some((folder.clone(), entry.name.clone())),
+            // The two are strangers then, and nothing is done with this.
+            _ => None,
+        };
+        let update = if place.is_some() {
+            let local = convert::kept_file(&one.state);
+            BaseUpdate {
+                id: Some(entry.id.clone()),
+                place,
+                facts: Some(BaseFacts {
+                    online: Some(one.mark.version.as_str().to_owned()),
+                    ..facts_of(&seen, BaseKind::File, local, None)
+                }),
+                ..BaseUpdate::default()
+            }
+        } else {
+            BaseUpdate::default()
+        };
+        let change = OwnChange {
+            item: DeltaItem::Present(entry),
+            seen: Some(seen),
+        };
+        self.begin(root)?;
+        self.record_there(&[change], &update, None)
+    }
+
+    /// Tells that the drive does not have the item `id`, for which `path` stands; with a detail when more is
+    /// known. Under a version it is not asked for again before its time ([`Issues::defers`]).
+    ///
+    /// [`Issues::defers`]: crate::issues::Issues::defers
+    fn tell_gone(
+        &mut self,
+        path: &RelPath,
+        id: &ItemId,
+        (detail, version): (Option<String>, Option<String>),
+        again: Retry,
+    ) {
+        let (name, now) = (key(None, path.as_path()), self.now());
+        let service = self.drive.service();
+        let detail = detail.unwrap_or_else(|| {
+            format!("It is online only, and {service} does not have it any more.")
+        });
+        self.issues.meet(
+            name.clone(),
+            Group::OnlineGone,
+            path.as_path(),
+            Some(detail),
+            version,
+            again,
+            now,
+        );
+        self.issues.is_about(&name, id.as_str());
     }
 
     /// The user's word for a document holds while one of the `pages` that no item stands for opens it, and
@@ -568,14 +933,7 @@ impl<D: Drive> Worker<D> {
         // In a folder the base does not have the two are strangers, and the plan brings them together when
         // it has done so with the folders.
         let is_known = match &entry.parent {
-            Some(folder) if came_back => {
-                let store = self.database.store();
-                store
-                    .tree(self.key.0)
-                    .root()?
-                    .is_some_and(|top| top.id == *folder)
-                    || store.base_item(self.root, folder)?.is_some()
-            }
+            Some(folder) if came_back => self.has_folder(folder)?,
             _ => false,
         };
         let update = if is_known {
@@ -636,16 +994,15 @@ impl<D: Drive> Worker<D> {
         self.issues.is_about(&name, id.as_str());
     }
 
-    /// Takes the folders above the document `id` out of the trash, the topmost first, since nothing comes
+    /// Takes the folders above the item `id` out of the trash, the topmost first, since nothing comes
     /// out of a folder that is in it; those that Asya Drive put there, and when the user asked for the
-    /// document (`is_wanted`) the others as well. `out` are those of this cycle. Where one stays, what comes
-    /// of the document the drive says itself. Whether the drive answered.
+    /// document (`is_wanted`) the others as well. Where one is to stay, none is taken out.
     fn open_the_way(
         &mut self,
         id: &ItemId,
         is_wanted: bool,
-        out: &mut HashSet<ItemId>,
-    ) -> Result<bool, Halt> {
+        back: &mut Back,
+    ) -> Result<Above, Halt> {
         let mut folders = Vec::new();
         {
             let store = self.database.store();
@@ -657,8 +1014,11 @@ impl<D: Drive> Worker<D> {
                 && let Some(folder) = tree.item(&one)?
             {
                 if folder.state != ItemState::Present {
-                    if !tree.is_in_trash(&one)? || !is_wanted && !tree.is_own_trash(&one)? {
-                        return Ok(true);
+                    if !tree.is_in_trash(&one)? {
+                        break;
+                    }
+                    if !is_wanted && !tree.is_own_trash(&one)? {
+                        return Ok(Above::Shut);
                     }
                     folders.push(one);
                 }
@@ -666,16 +1026,26 @@ impl<D: Drive> Worker<D> {
             }
         }
         for folder in folders.into_iter().rev() {
-            if out.contains(&folder) {
+            if back.out.contains(&folder) {
                 continue;
             }
-            match self.take_folder_out(&folder, out.is_empty())? {
-                Some(true) => out.insert(folder),
-                Some(false) => return Ok(true),
-                None => return Ok(false),
+            if let Some(why) = back.stay.get(&folder) {
+                return Ok(*why);
+            }
+            self.show_state(State::Syncing);
+            let why = match self.take_folder_out(&folder, back.out.is_empty())? {
+                Some(true) => {
+                    back.is_any = true;
+                    back.out.insert(folder);
+                    continue;
+                }
+                Some(false) => Above::Shut,
+                None => Above::NoAnswer,
             };
+            back.stay.insert(folder, why);
+            return Ok(why);
         }
-        Ok(true)
+        Ok(Above::Open)
     }
 
     /// What is deleted there is not to be, for now: an answer of the user's to whether a document goes

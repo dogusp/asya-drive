@@ -2517,8 +2517,9 @@ user's files was taken.
   takes other people's folders out too, with everything Google trashed along with them. That word holds while a page
   of the document is here, and only where the drive may be changed. A copy whose document is gone for good says so
   (`Group::LinkCopy`); a root that only downloads is the one exception, and says nothing of such a copy. While the
-  drive gives no answer about a page that came back there is no plan, for up to three cycles in a row: a plan would
-  make a second folder there.
+  drive gives no answer about a page that came back there is no plan: a plan would make a second folder there. It is
+  asked again after one, two and four minutes, and not in between; then the rest goes on without it. A page whose folder
+  stays in the trash is not asked for at all: Google would put the document somewhere else.
 - **Deleting goes item by item, the deepest first** (`trash.rs`). Google trashes a folder with all that is in it and does
   not say what that was. So each item goes alone and its answer is recorded at once; a folder is empty when its turn
   comes. A long deletion goes in groups of 8 (`send.rs`), and before each one the engine looks whether the items are still
@@ -3353,6 +3354,24 @@ Rules, each with tests that try to break it (§6 comes first):
    stay.
 18. **The scan takes a marked file for online only whatever its size is.** A crash during a fetch leaves a part of the
    content in it. That is only space, and the next fetch begins from nothing.
+19. **"Restore" in the desktop's trash restores an online-only file too** (2026-12-30, found by hand). On Google Drive the
+   engine takes its item out of the drive's trash, with the trashed folders of ours above it, and the item then follows to
+   where the file lies now. That is done only when Google had answered that our request put the item there
+   (`own_trash`, kept in the state database, so also a day and a restart later); what anybody else deleted, or what no
+   answer came for, is never brought back. In those cases, when Google refuses, while only downloading, and on
+   OneDrive, which has no such request for every account, the file stays and the user is told (`Group::OnlineGone`).
+   - While a folder above the item stays in the trash, because somebody else put it there or Google does not give it
+     back, the item is not asked for: Google would put it somewhere else, and it would look as if a folder of ours had
+     taken it along.
+   - Without an answer Google is asked once what became of the item, and else again after a minute, then ever more
+     rarely. What it refused is asked for again after an hour, then ever more rarely.
+   - One cycle takes at most 50 files out (`AT_ONCE`), and the next goes on.
+   - A copy that has the mark too and was here all the time stands for the item once the file itself goes: that is a
+     move, and nothing goes to the trash.
+   - **Known limits:** when the program ends between Google's answer and its record, the item is out at its old place,
+     and a file that was put back somewhere else goes there. And when somebody takes the item out and deletes it again
+     between two looks of the engine, that looks as if nothing had happened: it still counts as put there by us, and
+     comes back with the file. In neither case is a content lost.
 
 **Known limit:** when the mark and the database are lost together, an empty file is all there is, and nothing tells it
 from one the user made. It is uploaded as an ordinary new empty file, or beside the drive's file as a conflict copy;

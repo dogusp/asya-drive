@@ -125,7 +125,8 @@ pub enum Group {
     /// no content, is not uploaded, and nothing but the user takes it away.
     OnlineUnknown,
     /// It is online only, and the drive does not have it any more where it could be fetched from. It stays
-    /// because the user wanted to keep it.
+    /// because the user wanted to keep it, or put it back here after it was deleted. With another detail when
+    /// the drive was asked and did not give it back.
     OnlineGone,
 }
 
@@ -606,6 +607,12 @@ impl Issues {
         })
     }
 
+    /// Of the problem `key`, which this cycle met: how often it was tried, and when it is tried again.
+    pub(crate) fn tried(&self, key: &str) -> Option<(u32, i64)> {
+        let met = self.met.get(key)?;
+        Some((met.tries, met.retry_at?))
+    }
+
     /// What the last cycle told of the document `id`, which the page `key` opens: that the drive did not
     /// take it out of its trash.
     pub(crate) fn not_restored(&self, key: &str, id: &str) -> Option<String> {
@@ -659,6 +666,11 @@ impl Issues {
         });
         kept.filter_map(|(key, issue)| Some((key.as_str(), issue.version.as_deref()?)))
             .collect()
+    }
+
+    /// Whether this cycle told of `key` as one of `group` already.
+    pub(crate) fn is_met_as(&self, key: &str, group: Group) -> bool {
+        self.met.get(key).is_some_and(|met| met.group == group)
     }
 
     /// Whether `key` was told as one of `group` by the last cycle.
