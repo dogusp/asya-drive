@@ -173,8 +173,10 @@ fn error(status: u16, code: &str) -> Answer {
     )
 }
 
-/// When an upload session ends. Far away: the client takes one whose time is over for gone, as it should.
+/// When an upload session ends, and when it does after a part came: each part gives it another day. Far away, as the
+/// client rightly takes a session whose time is over for gone.
 const EXPIRES: &str = "2999-12-29T09:21:55.523Z";
+const EXPIRES_LATER: &str = "2999-12-30T09:21:55.523Z";
 
 impl State {
     /// The answer at the address the drive redirected a download to, and the content where there is one;
@@ -543,7 +545,7 @@ impl State {
                 Some(total) if total == upload.received.len() => json!([]),
                 _ => json!([format!("{}-", upload.received.len())]),
             };
-            json!({ "expirationDateTime": EXPIRES, "nextExpectedRanges": ranges })
+            json!({ "expirationDateTime": EXPIRES_LATER, "nextExpectedRanges": ranges })
         };
         match request.method.as_str() {
             "GET" => (200, wanting(upload)),
