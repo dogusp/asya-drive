@@ -455,6 +455,30 @@ What only the first visible run can confirm:
   there can reach it through the user mapping, and the window opens from the Flatpak's sandbox.
 - That nothing is left behind after each: no process, no `asya-drive-test-screen-…` folder.
 
+## A new version (the owner, 2026-12-30: as in Asya Mail)
+
+- **Settings > About tells of a newer version**, asked at GitHub's public list of releases only when the user
+  presses "Check for a new version": no timer, none at the start, nothing phones home. Asya Drive opens the page of
+  the release and installs nothing itself. Its states: before, looking, none newer, offline, failed, newer than the
+  newest one, a newer one with the sentence of the package this one came in, and three months old. Written in
+  DESIGN first; the question goes through the daemon, since the window uses no network.
+- **Installing over the version before is tried for every package** (Flatpak, .rpm, .deb, .exe, .dmg), with
+  accounts signed in and a sync under way: afterwards the accounts, the settings, the folders and the choice of
+  folders are as they were, no file is changed or sent again, and the new daemon goes on. The .rpm and .deb do
+  the part without an account in `packaging/tests/installed_checks.py`.
+
+## Found with the first real accounts (2026-12-30, Fedora 45, Plasma)
+
+A OneDrive for work with 21 files and a Google Drive with 10,185 files and 98 GB. Mended: the watcher under the
+unit's filter, a change during a long plan, a message that never left. Still open:
+
+- **Files with the same name in one Google folder** (83 there) are only listed, and the user is to rename them on
+  Google Drive. That is a lot to ask: one of them could come down under a name with a number.
+- **The Google client is too hard for most people**, the owner among them. Decide on a client of our own (the owner
+  has to make it): unverified it works for at most 100 users, with Google's warning.
+- **The desktop portal refuses the daemon** in opening a page or the file manager (xdg-desktop-portal 1.22); the way
+  after it works. Probably since the daemon's `/proc` entries cannot be read; not proven.
+
 ## Small points to close before the first release
 
 Findings of the reviews that lose no file, leak nothing and crash nothing (CLAUDE.md, "Check what
