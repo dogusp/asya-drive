@@ -390,9 +390,9 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     It fetches at the store's cursor and applies each page before it asks for the next; a stop at
     any step (sign-out, sign-in again, shutdown) loses at most a page, which is read again. The
     database's calls run off the runtime's threads.
-  - **How often:** every 5 minutes, and at once on `CheckNow`. Graph has no push to a program
-    without a public address, an empty change request is one small call, and five minutes is also
-    the default of `abraunegg/onedrive`. A throttled answer waits Microsoft's time, whatever
+  - **How often:** every 30 seconds, and at once on `CheckNow`. Graph has no push to a program
+    without a public address, and an empty change request is one small call. (Five minutes until 2026-12-30, from the
+    time when no folder was synced yet; the first trial with two computers showed that nobody would wait that long.) A throttled answer waits Microsoft's time, whatever
     the user presses; other failures wait one minute, doubling to 30.
   - **Failures.** Only what is wrong with the change feed itself (a refused link, a resync, a page
     refused, a chain without an end) goes to the store's ladder (§6); being offline, throttled or

@@ -308,9 +308,9 @@ pub struct Timing {
     pub api_look: Duration,
     /// How long Microsoft's `Throttled` without a time is waited out.
     pub throttled: Duration,
-    /// How often a drive's changes are read when nobody asks. Five minutes: a check without
-    /// changes is one small request, well below what Microsoft throttles, and until local
-    /// folders are synced nothing waits for it.
+    /// How often a drive's changes are read when nobody asks. 30 seconds: a change made on
+    /// another computer is soon here, and a check without changes is one small request, well below what
+    /// Microsoft and Google throttle.
     pub changes: Duration,
     /// How long the change feed rests once a drive's changes could not be followed several times
     /// in a row, or keep asking for the whole drive again (6 hours): each try may list the whole
@@ -355,7 +355,7 @@ impl Default for Timing {
             retry_max: Duration::from_secs(30 * 60),
             api_look: Duration::from_secs(20),
             throttled: Duration::from_secs(5 * 60),
-            changes: Duration::from_secs(5 * 60),
+            changes: Duration::from_secs(30),
             rest: Duration::from_secs(6 * 60 * 60),
             rest_gap: Duration::from_secs(5 * 60),
             tree_signal_gap: Duration::from_secs(1),
