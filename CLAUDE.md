@@ -23,7 +23,9 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   "Never lose a file" is proven on each system with its own file system, not taken over from Linux.
 - **The same product on every desktop.** No dependency on KDE, GNOME or any desktop: no Kirigami, no
   desktop styles, no KDE Frameworks, no KIO or GVfs plug-ins. Our own controls draw everything; fonts
-  are bundled. Only freedesktop standards and portals (notifications, Secret Service, trash,
+  are bundled. One exception (the owner, 2026-12-30): small optional add-ons for Dolphin and GNOME Files with
+  the right-click menu and, where they allow it, the marks of files on demand. Asya Drive never needs them:
+  without them everything works the same and the choices are in its window. Only freedesktop standards and portals (notifications, Secret Service, trash,
   background, light/dark preference). The daemon and the CLI also run without a desktop.
 - **The boundary.** All logic and state live in Rust (`crates/`), run by the daemon; QML only draws
   and reports input. The window and the CLI reach the core only through the daemon's D-Bus interface.
@@ -185,6 +187,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   `/work/my-dev/my-drive` on 2026-12-28).
 - **OneDrive first, as a synced folder** (2026-12-14). **Files on demand are in the first release,
   on all three systems** (2026-12-30, the owner; phase 3 until then): FUSE, Cloud Files API, File Provider (ARCHITECTURE §7).
+- **The first release is v1.0.0, with everything in it** (2026-12-30, the owner): both services, three systems, files on
+  demand with the file managers' menus, the new-version button.
 - **OneDrive and Google Drive are both in the first release** (2026-12-29, the owner). Google Drive with a
   client the user makes at Google themselves (ARCHITECTURE §5, DESIGN §18).
 - **The icon** (2026-12-29, the owner): a white folder with a blue cloud on it, on a tile in the accent blue.

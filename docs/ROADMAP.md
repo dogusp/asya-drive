@@ -389,6 +389,12 @@ over by path; hold back unusable items and what is below them, never delete them
 and parent an upload returns, with live uploads of names like `v1.0.0`; report a local name that
 collides with the Personal Vault.
 
+## The first release is v1.0.0 (the owner, 2026-12-30)
+
+With everything: OneDrive and Google Drive, Linux, Windows and macOS, files on demand with the file managers' menus,
+the new-version button. The number is set when the release is prepared. It goes out only when the owner has tried
+it with real accounts and says so.
+
 ## Files on demand (in the first release; the owner, 2026-12-30)
 
 Files that take no space until they are opened, on Linux, Windows and macOS (ARCHITECTURE §7). Nothing of it is
@@ -403,6 +409,8 @@ built yet.
 - **Looking at a folder downloads nothing** (the owner, 2026-12-30; ARCHITECTURE §7, rule 10). Shown before it is the
   default on Linux: a folder of online-only pictures, videos and PDFs opened in Files and in Dolphin with previews on,
   the search index of both desktops, and a backup program (DESIGN §20.11). Nothing may come down.
+- **F7** The add-ons for Dolphin and GNOME Files: "Download now", "Always keep on this device", "Free up space" and the
+  marks (the owner, 2026-12-30; ARCHITECTURE §7). "Download now" is in the window and the CLI too.
 - **F6** Tried with a real drive on each system, with files of our own.
 
 ## Phase 2: Google Drive for everyone

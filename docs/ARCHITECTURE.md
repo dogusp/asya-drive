@@ -3295,6 +3295,13 @@ the open `/dev/fuse` to the daemon over a socket; it takes only the sync roots t
 no network. A folder synced before is moved into the storage by renaming, one recorded step that a crash can finish
 or take back.
 
+**The file managers on Linux** (the owner, 2026-12-30). On Windows and macOS the system brings the menu and the marks. For
+Dolphin and GNOME Files there are optional add-ons, in packages of their own: "Download now" (once), "Always keep on
+this device" and "Free up space" on a right click, for one or several files and folders, only inside a folder whose
+files download when opened, and a mark for online only, on this computer and always kept where the file manager lets an
+add-on show one. An add-on holds no logic: it asks and tells the daemon through our own program, waits for nothing on
+the file manager's thread, and causes no fetch.
+
 **Windows: the Cloud Files API** (`cfapi`, Windows 10 1709 or newer, NTFS only). The system keeps the placeholders
 and shows its own marks and its "Always keep on this device" and "Free up space" in Explorer. The provider answers
 `FETCH_DATA`; every request has 60 s, which each answer renews. In-sync state, USN and an exclusive handle guard
