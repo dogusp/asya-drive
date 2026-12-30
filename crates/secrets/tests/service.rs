@@ -5,6 +5,7 @@
 //! to another program between two calls, refuse encrypted sessions, answer with the wrong shape
 //! or not at all. Nothing here reaches the user's session bus or keyrings.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

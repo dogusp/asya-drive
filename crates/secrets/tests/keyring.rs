@@ -3,6 +3,7 @@
 //! the user's session bus or keyrings: the store only ever uses the connection it is given, which
 //! is to the private bus.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

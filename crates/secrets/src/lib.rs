@@ -17,8 +17,8 @@
 //! | the user unlocked it at our prompt | [`Unlocked::Unlocked`] from [`SecretStore::unlock`] |
 //! | the user dismissed the prompt | [`Error::Dismissed`] |
 //! | the caller's `cancel` completed first | [`Error::Cancelled`] (the desktop's dialog stays open, see [`SecretStore`]) |
-//! | the user unlocked it some other way | [`SecretStore::wait_until_unlocked`] returns |
-//! | a Secret Service appeared on the bus | [`SecretStore::wait_for_service`] returns |
+//! | the user unlocked it some other way | `SecretStore::wait_until_unlocked` returns |
+//! | a Secret Service appeared on the bus | `SecretStore::wait_for_service` returns |
 //! | anything about the service changed | [`StoreChanges::next`] returns, from [`SecretStore::watch`] |
 //! | the service quit or was replaced during the call | [`Error::ServiceVanished`] |
 //! | the service did not answer a call in time | [`Error::TimedOut`] |
@@ -45,6 +45,13 @@
 //! speaks it with the zbus 6 the workspace already uses and the RustCrypto primitives, and
 //! proves it against a real GNOME Keyring in its tests.
 //!
+//! # Windows and macOS
+//!
+//! There the same [`SecretStore`] keeps them in Credential Manager and in the login keychain. Of the table above
+//! only what those have can come: Windows' store is open whenever the user is logged in; the keychain can be
+//! locked, and asks after an update whether the new version may read what the old one stored, which is
+//! [`Availability::Locked`] as well.
+//!
 //! # Secrets in memory
 //!
 //! Tokens are [`secrecy::SecretString`]s: zeroised when dropped, `{:?}` prints `[REDACTED]`.
@@ -55,19 +62,30 @@
 //! the crate's few `debug` lines name object paths only.
 
 mod account;
-mod crypto;
 mod error;
+#[cfg(target_os = "linux")]
+mod linux;
 mod sign_in;
-mod store;
+mod types;
+#[cfg(any(test, not(target_os = "linux")))]
+mod vault;
+
+#[cfg(target_os = "linux")]
+use linux as sys;
+#[cfg(not(target_os = "linux"))]
+use vault as sys;
 
 pub use account::{ACCOUNT_KEY_MAX, AccountKey, InvalidAccountKey, ItemLabel, LABEL_NAME_MAX};
-pub use error::{CryptoFailure, Error};
+pub use error::Error;
+#[cfg(target_os = "linux")]
+pub use linux::CryptoFailure;
 pub use secrecy::{ExposeSecret, SecretString};
 pub use sign_in::{ClientSecrets, OwnClient, SignInSecrets};
-pub use store::{
-    Availability, CALL_TIMEOUT, PromptOwner, SecretStore, StoreChanges, StoreWatch, UnknownItem,
-    Unlocked,
+pub use sys::{
+    Cause,
+    store::{CALL_TIMEOUT, SecretStore, StoreChanges, StoreWatch},
 };
+pub use types::{Availability, PromptOwner, UnknownItem, Unlocked};
 
 /// The `xdg:schema` attribute of every item Asya Drive stores: a refresh token, and in the same
 /// item the client secret and client id that belong to it, if there are any ([`SignInSecrets`]).
@@ -78,4 +96,5 @@ pub const APPLICATION: &str = "asya-drive";
 
 /// The Secret Service's well-known bus name, which the Flatpak talks to
 /// (`--talk-name=org.freedesktop.secrets`, ARCHITECTURE §9).
-pub const SERVICE_NAME: &str = store::SERVICE_NAME;
+#[cfg(target_os = "linux")]
+pub const SERVICE_NAME: &str = sys::store::SERVICE_NAME;

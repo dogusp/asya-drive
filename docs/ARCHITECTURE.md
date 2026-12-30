@@ -3688,8 +3688,15 @@ daemon when nobody answers. Built 2026-12-30 (`crates/ipc/src/direct`, `windows`
   When the daemon stops, each has a second to hear the last event and get its answers.
 
 **Keys.** Credential Manager takes at most 2,560 bytes for one entry, which a refresh token with its
-client secret can pass; a longer one goes into several entries, written so that a crash in between leaves
-the old key whole. The login keychain is used on macOS, as the newer one needs a paid certificate.
+client secret can pass; a longer one goes into several entries (`crates/secrets/src/vault/parts.rs`). New parts get
+new names, then the entry that leads to them is replaced in one step, then the old parts go: a crash in between leaves
+the old key whole or the new one. The entries stay on this computer and are open while the user is logged in.
+
+The login keychain is used on macOS, as the newer one needs a paid certificate. It can be locked, and macOS knows a
+program without such a certificate by its very code: after an update it asks once whether the new version may read what
+the old one stored. Both are told as a locked store, so the question comes only when the user goes on to unlock it.
+Work the user did not start turns the system's questions off for its calls. Neither system tells of a change, so who
+waits for one looks every five seconds.
 
 **Proof.** The crates' tests, the engine's simulation and the planted faults run on `windows-2025`, `macos-26`
 and `macos-15-intel` in CI; Windows also in a virtual machine of our own, where the power can be cut. A

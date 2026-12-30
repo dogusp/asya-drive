@@ -355,8 +355,10 @@ name = "asya-drive-secrets"
 version = "0.1.0-dev"
 dependencies = [
  "aes",
+ "asya-drive-portable",
  "asya-drive-test-bus",
  "cbc",
+ "core-foundation",
  "crypto-bigint",
  "futures-util",
  "getrandom 0.4.4",
@@ -364,10 +366,13 @@ dependencies = [
  "hmac",
  "proptest",
  "secrecy",
+ "security-framework",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
  "zbus",
  "zeroize",
 ]
