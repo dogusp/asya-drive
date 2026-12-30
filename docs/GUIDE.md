@@ -159,7 +159,8 @@ opened, a notification says why.
 Explorer on Windows and Finder on a Mac have such choices on a right click too. For Dolphin and GNOME Files there are add-ons in packages of their own.
 
 - **On Linux** it needs the .rpm or .deb package; the Flatpak can't do it. While Asya Drive is stopped, the folder is empty but for a note that says so.
-- **On a Mac** macOS chooses the folder. You find it in the sidebar of Finder.
+- **On a Mac** macOS chooses the folder. You find it in the sidebar of Finder. The first time, open it there and choose
+  **Enable** at the top of the window: until then macOS shows nothing in it. Asya Drive notices it by itself.
 
 Before you remove Asya Drive, read what [Installing](#installing) says about removing it: files that are online only leave the computer then, and stay on
 the drive.
