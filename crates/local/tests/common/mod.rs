@@ -811,8 +811,11 @@ pub fn check_versions(dir: &Path, root: &Path) -> u64 {
     if cfg!(windows) && !root.join("x").exists() {
         // Stopped between the steps of a replacement. The record, which this test does not keep, would lead to
         // the file that stepped aside, and it would get its name again (`SyncRoot::recover`).
-        let mut aside = walk(root).into_iter();
-        let aside = aside.find(|path| path.extension() == Some(OsStr::new("old")));
+        // One that was stopped after its second step has left another, older one.
+        let aside = walk(root)
+            .into_iter()
+            .filter(|path| path.extension() == Some(OsStr::new("old")))
+            .max_by_key(|path| version(&fs::read_to_string(path).unwrap()));
         fs::rename(aside.expect("the old version"), root.join("x")).unwrap();
     }
     let shown = fs::read(root.join("x")).unwrap();

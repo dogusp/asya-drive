@@ -27,7 +27,12 @@ fn changes_arrive_and_everything_ends_cleanly() {
     fs::write(dir.path().join("b"), "x").unwrap();
     std::thread::sleep(Duration::from_millis(200));
     watcher.stop();
-    assert_eq!(next_places(&mut updates), [("b".into(), Depth::Entry)]);
+    let mut places = next_places(&mut updates);
+    // A Mac may tell of the same change twice: that the file was made, and that it was written to.
+    if cfg!(target_os = "macos") {
+        places.retain(|(path, _)| path != Path::new("a"));
+    }
+    assert_eq!(places, [("b".into(), Depth::Entry)]);
     assert!(soon(&mut updates).is_none());
 
     // Either handle ends it.

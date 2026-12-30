@@ -7,6 +7,7 @@ mod calls;
 mod disk;
 mod lists;
 mod names;
+mod pages;
 mod people;
 mod places;
 mod stat;

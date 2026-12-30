@@ -83,6 +83,7 @@ pub(crate) fn only_for_reading(file: &File) -> Result<File, Errno> {
 /// Writes to the disk what programs changed through memory maps. Only that moves the file's times here, not the
 /// change itself, so it is done before a file is read and once more after it ([`nobody_writes`]).
 pub(crate) fn write_back(file: impl AsFd) -> Result<(), Errno> {
+    super::pages::write_pages(&file)?;
     rustix::fs::fsync(file)
 }
 

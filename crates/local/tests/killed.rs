@@ -57,7 +57,7 @@ fn a_killed_writer_leaves_one_whole_version_and_loses_none() {
         writer.wait().unwrap();
 
         let found = check_versions(world.dir.path(), world.root.path());
-        assert!(found > last, "round {round}");
+        assert!(found > last, "round {round}: {found} after {last}");
         last = found;
     }
     println!("{last} versions");
