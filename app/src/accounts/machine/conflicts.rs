@@ -29,6 +29,7 @@ use crate::accounts::{
     format::Clock,
     paged::{Listed, Paged, Paging as _},
     service::Service,
+    system::HERE,
     view::{Action, Button, ListRow, ListView},
 };
 
@@ -541,11 +542,14 @@ impl Machine {
                 self.decision_holds(id, decided);
                 if undoing {
                     let text = if matches!(decided.decision, Decision::Keep { .. }) {
-                        "It was too late to undo: the other copy is going to the trash."
+                        format!(
+                            "It was too late to undo: the other copy is going to {}.",
+                            HERE.trash
+                        )
                     } else {
-                        "It was too late to undo. Both copies are kept."
+                        "It was too late to undo. Both copies are kept.".to_owned()
                     };
-                    self.toast(text.to_owned());
+                    self.toast(text);
                 }
                 None
             }

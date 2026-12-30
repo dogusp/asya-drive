@@ -14,6 +14,7 @@ use super::{
     format::{Clock, Rounding, ago, size, thousands, wait_end},
     issues,
     service::{Service, Words},
+    system::HERE,
     view::{
         Action, ActivityRow, ActivityView, Button, FolderCard, Tone, TransferRow, TransfersView,
     },
@@ -429,8 +430,8 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
             Tone::Warning,
             &format!("Your {own} folder can't be changed"),
             format!(
-                "The disk with {path} is read-only at the moment; Linux does that after a disk \
-                 error, for example. Syncing waits."
+                "The disk with {path} is read-only at the moment{}. Syncing waits.",
+                HERE.read_only_after
             ),
             open(),
             check_again(),
@@ -970,7 +971,7 @@ const DONE: &[Done] = &[
         ..done(
             ActivityKind::RemovedHere,
             "trash",
-            "Removed from this computer (in the trash)",
+            "Removed from this computer (in {here})",
         )
     },
 ];

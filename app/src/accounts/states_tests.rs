@@ -2,6 +2,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::accounts::format::tests::{NOW, clock};
+use crate::accounts::system::as_here;
 
 const MB: u64 = 1 << 20;
 
@@ -386,10 +387,9 @@ fn the_trash_is_named_when_emptying_it_helps() {
         ..SyncRootStatus::default()
     };
     let detail = |bytes| with(&status, Some(&root(bytes)), None).detail;
-    assert!(
-        detail(Some(300 * MB))
-            .ends_with("300 MB is in the trash from Asya Drive; emptying the trash frees it.")
-    );
+    assert!(detail(Some(300 * MB)).ends_with(&as_here(
+        "300 MB is in the trash from Asya Drive; emptying the trash frees it."
+    )));
     for bytes in [Some(99 * MB), None] {
         assert!(detail(bytes).ends_with("Nothing was deleted."), "{bytes:?}");
     }
@@ -696,7 +696,10 @@ fn what_was_done_on_the_drive_says_where() {
         activity_row(&entry, Service::GOOGLE_DRIVE, &clock()).action
     };
     assert_eq!(google(ActivityKind::Recycled), "Trashed on Google Drive");
-    assert_eq!(google(ActivityKind::Trashed), "Trashed on this computer");
+    assert_eq!(
+        google(ActivityKind::Trashed),
+        as_here("Trashed on this computer")
+    );
 }
 
 #[test]
@@ -706,7 +709,10 @@ fn a_folder_that_was_left_out_says_what_became_of_it() {
         activity_row(&entry, Service::ONEDRIVE, &clock())
     };
     let gone = left(0);
-    assert_eq!(gone.action, "Removed from this computer (in the trash)");
+    assert_eq!(
+        gone.action,
+        as_here("Removed from this computer (in the trash)")
+    );
     assert!(!gone.shows && !gone.stayed, "it is not here any more");
     let partly = left(1200);
     assert_eq!(partly.action, "Partly removed; 1,200 files stayed");

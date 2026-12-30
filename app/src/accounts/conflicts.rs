@@ -9,6 +9,7 @@ use super::{
     format::{Clock, Rounding, moment, size, thousands},
     service::Service,
     states::counted,
+    system::HERE,
     view::{
         Action, BannerView, Button, ConflictView, Line, ListRow, Look, RowKind, Tone, VersionView,
     },
@@ -284,7 +285,13 @@ fn line(
     let text = match conflict.trouble {
         Some(ConflictTrouble::Changed) => CHANGED,
         Some(ConflictTrouble::TrashRefused) => {
-            "The other copy couldn't be moved to the trash, so both are still here."
+            return Line::new(
+                Look::Warning,
+                format!(
+                    "The other copy couldn't be moved to {}, so both are still here.",
+                    HERE.trash
+                ),
+            );
         }
         Some(ConflictTrouble::Unknown) => "That couldn't be done, so both copies are still here.",
         None if is_refused => CHANGED,

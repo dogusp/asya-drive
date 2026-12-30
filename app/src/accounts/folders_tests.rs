@@ -3,6 +3,7 @@ use asya_drive_ipc::types::{
 };
 
 use super::*;
+use crate::accounts::system::as_here;
 use crate::accounts::{
     format::tests::{NOW, clock},
     tree::TOP,
@@ -228,10 +229,11 @@ fn what_cannot_be_chosen_says_why() {
             vec![thing("x", kind, trouble)],
         );
         let row = &super::rows(&tree, Service::GOOGLE_DRIVE)[2];
-        assert_eq!((row.icon, row.text.as_str()), (icon, text), "{kind:?}");
+        let text = as_here(text);
+        assert_eq!((row.icon, &row.text), (icon, &text), "{kind:?}");
         assert_eq!(row.tree.mark, None);
         assert_eq!(row.figure, "", "nothing is counted of it");
-        assert!(row.spoken.starts_with(text), "{}", row.spoken);
+        assert!(row.spoken.starts_with(&text), "{}", row.spoken);
     }
 }
 
@@ -434,10 +436,10 @@ fn the_summary_says_what_comes_and_what_goes() {
     assert_eq!(line.text, "Removes 2 folders (3 GB) from this computer");
     assert_eq!(
         more,
-        [
+        [as_here(
             "They stay on OneDrive. The copies on this computer go to the trash; empty it to get the \
           space back."
-        ]
+        )]
     );
     let (line, _) = says(
         false,

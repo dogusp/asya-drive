@@ -74,6 +74,7 @@ use super::{
     sealed::Sealed,
     service::Service,
     states::{self, Facts, tilde},
+    system::HERE,
     tree::{Ask, Selected},
     view::{
         Action, Button, DialogKind, DialogView, Once, Row, Screen, SignInStage, SignInView, Switch,
@@ -3892,23 +3893,26 @@ fn waiting(host: &str, no_browser: bool, service: Service, again: Option<&str>) 
 fn keyring(creating: bool) -> SignInView {
     let (title, body) = if creating {
         (
-            "Set up your keyring",
+            "Set up your keyring".to_owned(),
             "Asya Drive keeps your sign-in in your system's password store, and it has no keyring \
              open yet. Create one, or unlock your existing one, in the window your desktop \
-             opened.",
+             opened."
+                .to_owned(),
         )
     } else {
         (
-            "Unlock your keyring",
-            "Asya Drive keeps your sign-in in your system's password store, and it is locked. \
-             Unlock it in the window your desktop opened.",
+            format!("Unlock your {}", HERE.keyring),
+            format!(
+                "Asya Drive keeps your sign-in in {}, and it is locked. Unlock it in the window {} opened.",
+                HERE.store, HERE.asks
+            ),
         )
     };
     SignInView {
         stage: SignInStage::Keyring,
-        title: title.to_owned(),
-        body: body.to_owned(),
-        spinner: "Waiting for your keyring",
+        title,
+        body,
+        spinner: HERE.waiting_for_keyring,
         note: words::KEYRING_NOTE,
         cancel: true,
         ..SignInView::default()
@@ -3990,12 +3994,13 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
             }
         }
         OutStage::Unlock { cancelling } => DialogView {
-            title: "Unlock your keyring".to_owned(),
-            body: "Asya Drive needs your keyring unlocked to delete the sign-in. Unlock it in the \
-                   window your desktop opened."
-                .to_owned(),
+            title: format!("Unlock your {}", HERE.keyring),
+            body: format!(
+                "Asya Drive needs your {} unlocked to delete the sign-in. Unlock it in the window {} opened.",
+                HERE.keyring, HERE.asks
+            ),
             note: words::KEYRING_NOTE.to_owned(),
-            spinner: "Waiting for your keyring",
+            spinner: HERE.waiting_for_keyring,
             cancel: cancel.busy(*cancelling),
             ..view
         },

@@ -447,7 +447,7 @@ const REASONS: &[(IssueReason, &str)] = &[
     ),
     (
         IssueReason::Slash,
-        "The name has a /, which separates folders on Linux. Rename it on {service}.",
+        "The name has a /, which separates folders on {system}. Rename it on {service}.",
     ),
     (
         IssueReason::Empty,
@@ -455,7 +455,7 @@ const REASONS: &[(IssueReason, &str)] = &[
     ),
     (
         IssueReason::Dots,
-        "Linux uses this name for folders. Rename it on {service}.",
+        "{system} uses this name for folders. Rename it on {service}.",
     ),
     (
         IssueReason::Nul,
@@ -463,7 +463,7 @@ const REASONS: &[(IssueReason, &str)] = &[
     ),
     (
         IssueReason::TooLong,
-        "The name is too long for Linux. Rename it on {service}.",
+        "The name is too long for {system}. Rename it on {service}.",
     ),
     (
         IssueReason::SameName,
@@ -475,7 +475,7 @@ const REASONS: &[(IssueReason, &str)] = &[
     ),
     (
         IssueReason::PathTooLong,
-        "The folder path is too long for Linux. Move it higher up on {service}.",
+        "The folder path is too long for {system}. Move it higher up on {service}.",
     ),
     (
         IssueReason::TrashRefused,
@@ -714,7 +714,7 @@ fn reason(group: IssueGroup, item: &IssueItem, service: Service) -> String {
         && count > 1
     {
         return service.fill(&format!(
-            "{} in this folder have this name. Linux allows only one. Rename them on {{service}}.",
+            "{} in this folder have this name. {{system}} allows only one. Rename them on {{service}}.",
             counted(count, "item", "items")
         ));
     }

@@ -10,6 +10,7 @@ use super::{
     format::{Rounding, size, thousands},
     service::Service,
     states::{counted, tilde},
+    system::HERE,
     view::{Action, Button, DialogKind, DialogView, Line, Look},
 };
 use crate::text::{details_from_outside, isolated};
@@ -20,8 +21,8 @@ pub fn both_ways(service: Service) -> String {
     format!(
         "Syncing goes both ways. What you change or delete in this folder is changed or deleted on \
          {service} too, and the other way round. What is deleted here goes to {}; what is deleted \
-         there goes to the trash on this computer.",
-        service.bin
+         there goes to {}.",
+        service.bin, HERE.trash_here
     )
 }
 
@@ -277,9 +278,9 @@ pub fn refusal(check: &FolderCheck, service: Service) -> String {
         }
         Some(FolderRefusal::UnsuitableFileSystem) => {
             return format!(
-                "This disk uses {}, where Asya Drive can't sync safely. Choose a folder on a Linux \
-                 disk (ext4, Btrfs or XFS).",
-                system("a file system")
+                "This disk uses {}, where Asya Drive can't sync safely. Choose a folder on {}.",
+                system("a file system"),
+                HERE.good_disk
             );
         }
         Some(FolderRefusal::NotWritable) => "You can't write to this folder.",
@@ -807,7 +808,7 @@ mod tests {
         let text = both_ways(Service::ONEDRIVE);
         assert!(text.contains("change or delete in this folder"));
         assert!(text.contains("the OneDrive recycle bin"));
-        assert!(text.contains("trash on this computer"));
+        assert!(text.contains(HERE.trash_here));
         assert!(both_ways(Service::GOOGLE_DRIVE).contains("goes to the trash on Google Drive;"));
     }
 

@@ -3,16 +3,15 @@
 
 use asya_drive_ipc::types::{Appearance, LoginAnswer, Settings, StartAtLogin};
 
-use super::view::{Action, Button, SwitchView};
+use super::{
+    system::HERE,
+    view::{Action, Button, SwitchView},
+};
 use crate::{appearance::Choice, text::details_from_outside};
 
 /// While the desktop has not answered for a while.
 const ASKING: &str =
     "Waiting for your desktop's answer. It may be asking you in a window of its own.";
-
-/// It does not allow it.
-const DENIED: &str = "Your desktop didn't allow Asya Drive to start at login. You can allow it in \
-                      your desktop's settings for background apps.";
 
 /// It did not answer.
 const UNANSWERED: &str = "Your desktop didn't answer. If it still asks, answer there and this \
@@ -98,7 +97,7 @@ pub fn login(state: &StartAtLogin, request: Request<'_>) -> SwitchView {
         None | Some(LoginAnswer::Asking) => view,
         Some(LoginAnswer::Denied) => SwitchView {
             warning: true,
-            ..line(DENIED)
+            ..line(HERE.login_denied)
         },
         Some(LoginAnswer::Unanswered) => line(UNANSWERED),
         Some(LoginAnswer::NotTurnedOff) => SwitchView {
@@ -196,7 +195,7 @@ mod tests {
             (
                 Some(false),
                 Some(LoginAnswer::Denied),
-                DENIED,
+                HERE.login_denied,
                 false,
                 true,
                 false,

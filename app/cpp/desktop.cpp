@@ -6,6 +6,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
 #include <QtCore/QMimeData>
+#include <QtCore/QTimeZone>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 
@@ -36,7 +37,8 @@ void copy_text(rust::Str text, bool secret)
 
 LocalParts local_parts(std::int64_t seconds)
 {
-    const QDateTime moment = QDateTime::fromSecsSinceEpoch(seconds);
+    // Not Qt::LocalTime: on Windows that takes today's rules for every year.
+    const QDateTime moment = QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::systemTimeZone());
     const QDate date = moment.date();
     const QTime time = moment.time();
     return LocalParts { date.year(), date.month(), date.day(), time.hour(), time.minute() };

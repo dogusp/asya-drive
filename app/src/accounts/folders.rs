@@ -11,6 +11,7 @@ use super::{
     format::{Clock, Rounding, ago, size, thousands},
     service::Service,
     states::counted,
+    system::HERE,
     tree::{Mark, Node, Tree, TreeRow, Walked},
     view::{Action, Button, Line, ListRow, Look, RowKind, TreeCell},
 };
@@ -245,9 +246,9 @@ fn other(
             format!(
                 "The name {} · rename it on {service}",
                 match trouble {
-                    Some(NameTrouble::Slash) => "has a /",
-                    Some(NameTrouble::TooLong) => "is too long",
-                    Some(NameTrouble::Other) | None => "can't be used on Linux",
+                    Some(NameTrouble::Slash) => "has a /".to_owned(),
+                    Some(NameTrouble::TooLong) => "is too long".to_owned(),
+                    Some(NameTrouble::Other) | None => format!("can't be used on {}", HERE.name),
                 }
             ),
         ),
@@ -666,8 +667,9 @@ pub fn summary(facts: Facts<'_>) -> (Line, Vec<Line>) {
         more.push(Line::new(
             Look::Plain,
             format!(
-                "They stay on {service}. The copies on this computer go to the trash; empty it to \
-                 get the space back."
+                "They stay on {service}. The copies on this computer go to {}; empty it to get the space \
+                 back.",
+                HERE.trash
             ),
         ));
     }

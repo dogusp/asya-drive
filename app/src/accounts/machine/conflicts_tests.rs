@@ -4,6 +4,7 @@
 use asya_drive_ipc::types::{ConflictTrouble, ConflictVersion};
 
 use super::*;
+use crate::accounts::system::as_here;
 use crate::accounts::{
     conflicts::NOT_MARKED,
     view::{ConflictView, Tone},
@@ -228,8 +229,10 @@ fn a_choice_can_be_taken_back_for_8_seconds() {
     let toast = daemon.view().toast;
     assert_eq!(
         toast.text,
-        "Kept this computer's version under the original name. The OneDrive version is going to the \
+        as_here(
+            "Kept this computer's version under the original name. The OneDrive version is going to the \
          trash, and stays on OneDrive as an earlier version of the file."
+        )
     );
     assert_eq!(toast.button.action, Some(Action::Undo));
     assert!(toast.stays);
@@ -549,7 +552,7 @@ fn how_the_seconds_ended_is_said_where_the_user_is() {
         card(&daemon, 1)
             .line
             .text
-            .contains("couldn't be moved to the trash")
+            .contains(&as_here("couldn't be moved to the trash"))
     );
 }
 
@@ -571,7 +574,7 @@ fn undo_that_came_too_late_says_what_is() {
         daemon.act(Action::Undo);
         daemon.refuse(DaemonError::UnknownChange(String::new()));
         ends(&mut daemon, ChangeResult::Applied);
-        assert_eq!(read(&mut daemon), text);
+        assert_eq!(read(&mut daemon), as_here(text));
     }
 }
 

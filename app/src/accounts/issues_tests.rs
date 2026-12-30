@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use super::*;
 use crate::accounts::format::tests::{NOW, clock};
+use crate::accounts::system::as_here;
 
 fn counted_in(group: IssueGroup, section: IssueSection, count: u64) -> IssueCount {
     IssueCount {
@@ -146,7 +147,7 @@ fn a_file_changed_in_the_trash_says_where_it_is_and_is_not_shown() {
     let count = counted_in(IssueGroup::ChangedInTrash, IssueSection::Fix, 2);
     assert_eq!(
         title(&count, Service::ONEDRIVE),
-        "2 files were changed as they went to the trash"
+        as_here("2 files were changed as they went to the trash")
     );
     assert_eq!(button(&count, true), Some(GroupButton::Read));
     let mut item = item("plan.txt", "Notes");
@@ -157,7 +158,7 @@ fn a_file_changed_in_the_trash_says_where_it_is_and_is_not_shown() {
         ONE_WAY,
         Service::ONEDRIVE,
     );
-    assert_eq!(row.reason, "In the trash:");
+    assert_eq!(row.reason, as_here("In the trash:"));
     assert!(row.path.ends_with("plan\\u{202E}.txt"));
     assert!(!row.shows, "another file may be at its old place");
     item.trashed = None;
@@ -179,7 +180,7 @@ fn a_file_changed_in_the_trash_says_where_it_is_and_is_not_shown() {
     assert!(row.reason.ends_with("in the trash on this computer."));
     assert_eq!(
         title(&count, Service::GOOGLE_DRIVE),
-        "2 files were changed as they went to the trash on this computer"
+        as_here("2 files were changed as they went to the trash on this computer")
     );
 }
 
@@ -243,7 +244,7 @@ fn at_most_two_banners_show_and_the_rest_are_links() {
         links,
         [
             "3 files can't sync",
-            "1 file was changed as it went to the trash",
+            &as_here("1 file was changed as it went to the trash"),
             "5 Live Photos with only the still picture",
         ]
     );

@@ -8,6 +8,8 @@ use asya_drive_ipc::types::{
     AccountSummary, PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, PROVIDER_ONEDRIVE_NAME,
 };
 
+use super::system::HERE;
+
 /// A service, which has [its words](Words) as fields. In a format string it is its name inside a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Service(&'static Words);
@@ -72,9 +74,9 @@ impl Service {
         move_to_bin: "Move to recycle bin",
         binned: "Moved to recycle bin",
         keeps: "up to ",
-        trash: "the trash",
-        move_to_trash: "Move to trash",
-        trashed: "Moved to trash",
+        trash: HERE.trash,
+        move_to_trash: HERE.move_to_trash,
+        trashed: HERE.trashed,
         storage: PROVIDER_ONEDRIVE_NAME,
         make_room: "Free up space or get more storage from Microsoft to add files to it.",
         no_space: "There is no space left on OneDrive",
@@ -97,9 +99,9 @@ impl Service {
         move_to_bin: "Move to trash on Google Drive",
         binned: "Trashed on Google Drive",
         keeps: "",
-        trash: "the trash on this computer",
-        move_to_trash: "Move to trash on this computer",
-        trashed: "Trashed on this computer",
+        trash: HERE.trash_here,
+        move_to_trash: HERE.move_to_trash_here,
+        trashed: HERE.trashed_here,
         storage: "Google storage",
         make_room: "Free up space in Drive, Gmail or Photos, or get more from Google, to add files.",
         no_space: "Your Google storage is full",
@@ -123,9 +125,9 @@ impl Service {
         move_to_bin: "Move to its trash",
         binned: "Moved to its trash",
         keeps: "up to ",
-        trash: "the trash on this computer",
-        move_to_trash: "Move to trash on this computer",
-        trashed: "Trashed on this computer",
+        trash: HERE.trash_here,
+        move_to_trash: HERE.move_to_trash_here,
+        trashed: HERE.trashed_here,
         storage: "cloud drive",
         make_room: "Free up space there to add files to it.",
         no_space: "There is no space left on your cloud drive",
@@ -160,7 +162,7 @@ impl Service {
 
     /// `text` with the words in the places of the tables: `{service}` and, where a sentence
     /// starts, `{Service}`; `{own}`, `{Company}`, `{malware}`, `{bin}`, `{trash}`, `{binned}` and
-    /// `{trashed}`.
+    /// `{trashed}`; `{system}` is this computer's, and `{here}` its trash.
     #[must_use]
     pub fn fill(self, text: &str) -> String {
         [
@@ -173,6 +175,8 @@ impl Service {
             ("{trash}", self.trash),
             ("{binned}", self.binned),
             ("{trashed}", self.trashed),
+            ("{system}", HERE.name),
+            ("{here}", HERE.trash),
         ]
         .into_iter()
         .fold(text.to_owned(), |text, (place, word)| {
@@ -200,6 +204,7 @@ mod tests {
     use asya_drive_ipc::types::{AccountKind, AccountState};
 
     use super::*;
+    use crate::accounts::system::as_here;
 
     fn of(provider: &str) -> Service {
         Service::of(&AccountSummary {
@@ -237,7 +242,9 @@ mod tests {
         let text = "{Service} has it; it is on {service}, not in {trash}";
         assert_eq!(
             Service::UNKNOWN.fill(text),
-            "Your cloud drive has it; it is on your cloud drive, not in the trash on this computer"
+            as_here(
+                "Your cloud drive has it; it is on your cloud drive, not in the trash on this computer"
+            )
         );
         assert_eq!(Service::GOOGLE_DRIVE.to_string(), "Google Drive");
         assert_eq!(Service::ONEDRIVE.your_folder(), "your OneDrive folder");

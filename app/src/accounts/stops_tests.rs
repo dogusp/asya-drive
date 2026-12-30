@@ -1,4 +1,5 @@
 use super::*;
+use crate::accounts::system::as_here;
 
 fn stop(side: StopSide, count: u64) -> SafetyStop {
     SafetyStop {
@@ -83,11 +84,16 @@ fn deletions_on_the_drive_are_about_this_computer() {
     let cards = cards(&stop, None, Service::ONEDRIVE);
     assert!(cards[0].text.starts_with("Upload the 1,204 files"));
     assert_eq!(cards[1].title, "Delete them on this computer too");
-    assert!(cards[1].text.contains("trash on this computer"));
-    assert!(!cards[1].text.contains("recycle bin"));
-    assert_eq!(cards[1].button.text, "Move to trash");
     assert!(
-        answered(&stop, StopChoice::ApplyDeletions, Service::ONEDRIVE).ends_with("to the trash")
+        cards[1]
+            .text
+            .contains(&as_here("the trash on this computer"))
+    );
+    assert!(!cards[1].text.contains("recycle bin"));
+    assert_eq!(cards[1].button.text, as_here("Move to trash"));
+    assert!(
+        answered(&stop, StopChoice::ApplyDeletions, Service::ONEDRIVE)
+            .ends_with(&as_here("to the trash"))
     );
     assert!(answered(&stop, StopChoice::BringBack, Service::ONEDRIVE).starts_with("Uploading"));
 }
@@ -212,9 +218,9 @@ fn both_sides_of_a_google_account_have_a_trash_with_its_place() {
     assert_eq!(there.button.text, "Move to trash on Google Drive");
     let gone = stop(StopSide::Remote, 7);
     let here = cards(&gone, None, Service::GOOGLE_DRIVE).remove(1);
-    assert_eq!(here.button.text, "Move to trash on this computer");
+    assert_eq!(here.button.text, as_here("Move to trash on this computer"));
     assert!(
         answered(&gone, StopChoice::ApplyDeletions, Service::GOOGLE_DRIVE)
-            .ends_with("to the trash on this computer")
+            .ends_with(&as_here("to the trash on this computer"))
     );
 }

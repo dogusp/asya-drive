@@ -1,5 +1,6 @@
 use super::*;
 use crate::accounts::format::tests::clock;
+use crate::accounts::system::as_here;
 
 /// 15 December 2026, 10:24.
 const CHANGED_AT: i64 = 1_797_330_240;
@@ -136,8 +137,10 @@ fn a_card_says_what_becomes_of_the_choice() {
     assert_eq!(view.line.look, Look::Checking);
     assert_eq!(
         view.line.text,
-        "Keeping only the Google Drive version. The other copy is going to the trash on this computer \
+        as_here(
+            "Keeping only the Google Drive version. The other copy is going to the trash on this computer \
          and the trash on Google Drive."
+        )
     );
     assert_eq!(view.drive.keep, Button::default());
     assert_eq!(view.here.keep, Button::default());
@@ -172,7 +175,7 @@ fn a_card_says_why_nothing_was_done() {
         let mut failed = conflict();
         failed.trouble = Some(trouble);
         let view = card(&failed, Stands::Open, ONEDRIVE);
-        assert_eq!(view.line, Line::new(Look::Warning, text));
+        assert_eq!(view.line, Line::new(Look::Warning, as_here(text)));
         assert!(view.both.action.is_some() && view.here.keep.action.is_some());
     }
     let row = row(&conflict(), Stands::Open, true, None, ONEDRIVE, &clock());
@@ -183,11 +186,15 @@ fn a_card_says_why_nothing_was_done() {
 fn what_is_kept_and_where_the_other_goes_is_said() {
     assert_eq!(
         kept(KeptVersion::Remote, true, None, ONEDRIVE),
-        "Kept the OneDrive version. The other copy is going to the trash and the OneDrive recycle bin."
+        as_here(
+            "Kept the OneDrive version. The other copy is going to the trash and the OneDrive recycle bin."
+        )
     );
     assert_eq!(
         kept(KeptVersion::Local, false, None, ONEDRIVE),
-        "Kept this computer's version under the original name. The other copy is going to the trash."
+        as_here(
+            "Kept this computer's version under the original name. The other copy is going to the trash."
+        )
     );
     assert_eq!(
         kept(
@@ -196,26 +203,34 @@ fn what_is_kept_and_where_the_other_goes_is_said() {
             Some(LeavingWait::Offline),
             GOOGLE
         ),
-        "Kept the Google Drive version. The other copy goes to the trash on this computer once you're \
+        as_here(
+            "Kept the Google Drive version. The other copy goes to the trash on this computer once you're \
          back online."
+        )
     );
     // The bin of the drive has the second copy of the version that stays, not the drive's own.
     assert_eq!(
         kept(KeptVersion::Local, true, None, ONEDRIVE),
-        "Kept this computer's version under the original name. The OneDrive version is going to the \
+        as_here(
+            "Kept this computer's version under the original name. The OneDrive version is going to the \
          trash, and stays on OneDrive as an earlier version of the file."
+        )
     );
     assert_eq!(
         kept(KeptVersion::Local, true, Some(LeavingWait::Paused), GOOGLE),
-        "Kept this computer's version under the original name. The Google Drive version goes to the \
+        as_here(
+            "Kept this computer's version under the original name. The Google Drive version goes to the \
          trash on this computer once you resume, and stays on Google Drive as an earlier version of \
          the file."
+        )
     );
     assert_eq!(
         kept(KeptVersion::Local, true, None, Service::UNKNOWN),
-        "Kept this computer's version under the original name. The version on your cloud drive is \
+        as_here(
+            "Kept this computer's version under the original name. The version on your cloud drive is \
          going to the trash on this computer, and stays on your cloud drive as an earlier version of \
          the file."
+        )
     );
     assert_eq!(marked(1), "Marked 1 conflict as reviewed.");
     assert_eq!(marked(1_200), "Marked 1,200 conflicts as reviewed.");

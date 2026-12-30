@@ -12,6 +12,7 @@ use super::{
     format::{Clock, Rounding, ago, size, wait_end},
     service::{Service, Words},
     states::{self, Facts},
+    system::HERE,
     view::{AccountView, Action, Button, SignInStage, SignInView, StorageView, Tone},
 };
 use crate::text::{details_from_outside, from_outside, isolated};
@@ -19,7 +20,11 @@ use crate::text::{details_from_outside, from_outside, isolated};
 pub mod google;
 
 /// The line under **Cancel** while the password store's window is open (DESIGN §7.3).
-pub const KEYRING_NOTE: &str = "If you cancel, your desktop's window stays open; close it there.";
+pub const KEYRING_NOTE: &str = if cfg!(target_os = "linux") {
+    "If you cancel, your desktop's window stays open; close it there."
+} else {
+    "If you cancel, the system's window stays open; close it there."
+};
 
 /// What a field says of a text that is no client ID (DESIGN §7.3).
 pub const NOT_A_CLIENT_ID: &str =
@@ -310,14 +315,16 @@ fn header(
         AccountState::KeyringLocked => show(
             KEY,
             Tone::Muted,
-            "Waiting for your keyring",
+            HERE.waiting_for_keyring,
             if folder.is_some() {
-                "Unlock it so Asya Drive can keep syncing."
+                "Unlock it so Asya Drive can keep syncing.".to_owned()
             } else {
-                "Asya Drive keeps your sign-in in your keyring, and it's locked. Unlock it so Asya \
-                 Drive can read and save your sign-in."
-            }
-            .to_owned(),
+                format!(
+                    "Asya Drive keeps your sign-in in your {}, and it's locked. Unlock it so Asya Drive can \
+                     read and save your sign-in.",
+                    HERE.keyring
+                )
+            },
             none(),
             Button::new("Unlock", Action::Unlock),
         ),
@@ -334,11 +341,7 @@ fn header(
                      other programs could read on the way, so Asya Drive won't use it. Switch to \
                      one that encrypts them, such as GNOME Keyring, KWallet or KeePassXC.",
                 ),
-                _ => (
-                    "Asya Drive can't reach your password store",
-                    "Asya Drive keeps your sign-in in your system's password store, and it isn't \
-                     answering. Try again, or log out and back in.",
-                ),
+                _ => HERE.no_store.into(),
             };
             show(
                 KEY,
@@ -493,11 +496,18 @@ fn signed_out(
             ..row(
                 KEY,
                 "Asya Drive can't find your sign-in",
-                format!(
-                    "Your password store's default keyring has no sign-in for {email} that Asya \
-                     Drive can use. If you changed your default keyring, make the old one the \
-                     default again and try again; otherwise sign in again."
-                ),
+                if cfg!(target_os = "linux") {
+                    format!(
+                        "Your password store's default keyring has no sign-in for {email} that Asya \
+                         Drive can use. If you changed your default keyring, make the old one the \
+                         default again and try again; otherwise sign in again."
+                    )
+                } else {
+                    format!(
+                        "Your {} has no sign-in for {email} that Asya Drive can use. Sign in again to continue.",
+                        HERE.keyring
+                    )
+                },
             )
         },
         // These three are about Microsoft's own things and its built-in client ID (DESIGN §18.9).
@@ -618,8 +628,9 @@ pub fn administrator_request(client_id: Option<&str>, address: Option<&str>) -> 
     );
     format!(
         "Please approve the app Asya Drive{who} for our organisation. It syncs OneDrive files on \
-         Linux and asks for: read and write the user's files, read the user's profile, stay \
-         signed in. {how}"
+         {} and asks for: read and write the user's files, read the user's profile, stay \
+         signed in. {how}",
+        HERE.name
     )
 }
 
@@ -965,6 +976,10 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
                  on its way. Use a password store that does, such as GNOME Keyring, KWallet or \
                  KeePassXC, then try again.",
             ),
+            _ if !cfg!(target_os = "linux") => {
+                let [title, text] = HERE.no_store;
+                row(KEY, Tone::Warning, title, text)
+            }
             _ => row(
                 KEY,
                 Tone::Warning,
@@ -978,7 +993,7 @@ fn failure_row(error: &SignInError, purpose: Purpose<'_>, clock: &dyn Clock) -> 
             ..row(
                 KEY,
                 Tone::Warning,
-                "The keyring is still locked",
+                &format!("The {} is still locked", HERE.keyring),
                 "Asya Drive can't save your sign-in until it is unlocked.",
             )
         },
@@ -1237,11 +1252,11 @@ fn missing_permissions(missing: &[String]) -> &'static str {
 #[must_use]
 pub fn undeletable(result: SignOutResult, reason: Option<StatusReason>) -> Option<&'static str> {
     match (result, reason) {
-        (SignOutResult::KeyringStillLocked, _) => Some("Your keyring is still locked."),
+        (SignOutResult::KeyringStillLocked, _) => Some(HERE.still_locked),
         (SignOutResult::NoSecretStore, Some(StatusReason::NotRunning)) => {
             Some("No password store is running.")
         }
-        (SignOutResult::NoSecretStore, _) => Some("Your password store isn't answering."),
+        (SignOutResult::NoSecretStore, _) => Some(HERE.silent_store),
         (SignOutResult::NoDefaultKeyring, _) => Some("Your password store has no default keyring."),
         _ => None,
     }
@@ -1289,6 +1304,7 @@ mod tests {
 
     use super::*;
     use crate::accounts::format::tests::{NOW, clock};
+    use crate::accounts::system::as_here;
 
     const TENANT: &str = "11111111-2222-3333-4444-555555555555";
     const CLIENT: &str = "1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f";
@@ -1534,6 +1550,13 @@ mod tests {
             let case = format!("{state:?} {reason:?}");
             assert_eq!(view.icon, icon, "{case}");
             assert_eq!(view.tone, tone, "{case}");
+            // Only Linux has a store that is a program of its own, which may not be running.
+            let only_linux = reason == Some(Reason::NotRunning);
+            let title = if only_linux {
+                title.to_owned()
+            } else {
+                as_here(title)
+            };
             assert_eq!(view.title, title, "{case}");
             assert_eq!(view.secondary.text, secondary, "{case}");
             assert_eq!(view.primary.text, primary, "{case}");
@@ -2112,13 +2135,20 @@ mod tests {
     };
 
     /// Every row of DESIGN §7.3 and §15.1: title, icon, tone and buttons.
+    /// The title of a failed sign-in when the place for the sign-ins cannot be used.
+    const NO_STORE: &str = if cfg!(target_os = "linux") {
+        "Asya Drive couldn't use your password store"
+    } else {
+        HERE.no_store[0]
+    };
+
     #[test]
     #[allow(clippy::too_many_lines, reason = "the table of DESIGN §7.3")]
     fn each_error_has_its_row() {
         let cases = [
             (
                 "no_secret_store",
-                "Asya Drive couldn't use your password store",
+                NO_STORE,
                 "key-round",
                 Tone::Warning,
                 "",
@@ -2271,6 +2301,13 @@ mod tests {
         ];
         for (code, title, icon, tone, secondary, report) in cases {
             let view = failed_sign_in(&failure(code), ADDING, &clock());
+            // Only Linux has several keyrings, of which none may be open.
+            let only_linux = code == "no_keyring_open";
+            let title = if only_linux {
+                title.to_owned()
+            } else {
+                as_here(title)
+            };
             assert_eq!(view.title, title, "{code}");
             assert_eq!(view.icon, icon, "{code}");
             assert_eq!(view.tone, tone, "{code}");
@@ -2307,7 +2344,7 @@ mod tests {
             body(Some(StatusReason::NoEncryption)),
             "Your password store can't take your sign-in safely"
         );
-        assert_eq!(body(None), "Asya Drive couldn't use your password store");
+        assert_eq!(body(None), NO_STORE);
     }
 
     #[test]
@@ -2416,8 +2453,9 @@ mod tests {
             administrator_request(Some(CLIENT), Some(&good)),
             format!(
                 "Please approve the app Asya Drive (client ID {CLIENT}) for our organisation. It \
-                 syncs OneDrive files on Linux and asks for: read and write the user's files, \
-                 read the user's profile, stay signed in. Approve it here: {good}"
+                 syncs OneDrive files on {} and asks for: read and write the user's files, \
+                 read the user's profile, stay signed in. Approve it here: {good}",
+                HERE.name
             )
         );
         // The client ID of an account not added yet is read from the address.
@@ -2440,7 +2478,7 @@ mod tests {
         use SignOutResult as Result;
         assert_eq!(
             undeletable(Result::KeyringStillLocked, None),
-            Some("Your keyring is still locked.")
+            Some(HERE.still_locked)
         );
         assert_eq!(
             undeletable(Result::NoSecretStore, Some(StatusReason::NotRunning)),
@@ -2448,7 +2486,7 @@ mod tests {
         );
         assert_eq!(
             undeletable(Result::NoSecretStore, Some(StatusReason::NotAnswering)),
-            Some("Your password store isn't answering.")
+            Some(HERE.silent_store)
         );
         assert_eq!(
             undeletable(Result::NoDefaultKeyring, None),

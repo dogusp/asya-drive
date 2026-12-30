@@ -3159,6 +3159,22 @@ only, at `fast`; indeterminate progress and spinners stand still.
   where {device} is the "Name of this computer in conflict copies" of Settings › General (by default
   the first label of the host name).
 
+### Each system's own words (2026-12-30)
+
+A text names what is on this computer as its system does; `app/src/accounts/system.rs` is the one place that knows how.
+What is on the drive keeps the service's words.
+
+| | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Where a deletion ends | the trash | the Recycle Bin | the Trash |
+| Its button | Move to trash | Move to Recycle Bin | Move to Trash |
+| Where sign-ins are | your keyring, your system's password store | Credential Manager | your keychain |
+| A good disk for the folder | a Linux disk (ext4, Btrfs or XFS) | a built-in disk with NTFS | a disk with APFS |
+| Start at login was forbidden | your desktop's settings for background apps | Apps, then Startup | General, then Login Items |
+
+States only Linux can have (no password store is running, it doesn't encrypt, no keyring is open, no default one) keep
+Linux' words everywhere.
+
 ## 15. What M1 shows
 
 Decided by ux-designer, 2026-12-15. M1 (ROADMAP) adds and removes OneDrive accounts, keeps each

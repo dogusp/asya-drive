@@ -11,6 +11,7 @@ use asya_drive_ipc::types::{
 use proptest::prelude::*;
 
 use super::*;
+use crate::accounts::system::as_here;
 use crate::accounts::{
     format::tests::{NOW, clock},
     issues,
@@ -1148,7 +1149,7 @@ fn an_account_is_added_from_the_first_run() {
     daemon.step(SignInStep::CreatingKeyring);
     assert_eq!(daemon.view().sign_in.title, "Set up your keyring");
     daemon.step(SignInStep::WaitingForKeyring);
-    assert_eq!(daemon.view().sign_in.title, "Unlock your keyring");
+    assert_eq!(daemon.view().sign_in.title, as_here("Unlock your keyring"));
     daemon.step(SignInStep::BrowserOpened {
         host: "login.example\u{202E}".to_owned(),
     });
@@ -2102,7 +2103,7 @@ fn signing_out_removes_the_card_and_moves_on_to_the_next() {
     daemon.act(Action::CloseDialog);
     assert_eq!(daemon.dialog().kind, DialogKind::SignOut, "its end decides");
     daemon.out(SignOutStep::WaitingForKeyring);
-    assert_eq!(daemon.dialog().title, "Unlock your keyring");
+    assert_eq!(daemon.dialog().title, as_here("Unlock your keyring"));
     daemon.accounts.remove(1);
     // The list can come before the end.
     daemon.input(Input::AccountsChanged);
@@ -3393,7 +3394,7 @@ fn got_it_goes_as_far_as_what_was_shown() {
     assert_eq!(view.list.empty_title, "Everything syncs");
     assert_eq!(
         view.list.news.value,
-        "files were changed as they went to the trash: done"
+        as_here("files were changed as they went to the trash: done")
     );
 
     // Only its card was shown.
@@ -3664,7 +3665,7 @@ fn a_stop_is_answered_and_the_other_side_is_asked_about_next() {
     assert!(view.toast.text.contains("the OneDrive recycle bin"));
     assert_eq!(view.stop.id, id(2));
     assert_eq!(view.stop.note, stops::ONE_MORE);
-    assert_eq!(view.stop.cards[1].button.text, "Move to trash");
+    assert_eq!(view.stop.cards[1].button.text, as_here("Move to trash"));
     assert!(!view.stop.held);
 
     give(&mut daemon, 2, "bringBack");

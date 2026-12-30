@@ -12,6 +12,7 @@ use super::{
     issues,
     service::Service,
     states::counted,
+    system::HERE,
     view::{Action, Button, ListRow, RowKind, StopCard},
 };
 use crate::text::{from_outside, isolated};
@@ -235,8 +236,8 @@ fn card(stop: &SafetyStop, choice: StopChoice, service: Service) -> [String; 3] 
         (_, _) => [
             format!("Delete {them} on this computer too"),
             format!(
-                "{they_go} to the trash on this computer. Choose this if you removed {them} on \
-                 purpose."
+                "{they_go} to {}. Choose this if you removed {them} on purpose.",
+                HERE.trash_here
             ),
             service.move_to_trash.to_owned(),
         ],
