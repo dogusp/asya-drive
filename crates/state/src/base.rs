@@ -15,6 +15,7 @@ use crate::{
     ids::ItemId,
     steps::step,
     store::{DriveKey, Reader, Store, now_secs},
+    wishes,
 };
 
 /// The longest sync root path kept, in bytes: Linux's `PATH_MAX`.
@@ -76,6 +77,8 @@ pub struct SyncRoot {
     pub created_at: i64,
     /// Whether what is missing here may count as deleted by the user ([`Store::set_two_way`]).
     pub two_way: bool,
+    /// Whether new files are only shown here ([`Store::set_on_demand`]).
+    pub on_demand: bool,
 }
 
 /// One of the two sides.
@@ -177,6 +180,35 @@ pub struct BaseItem {
     /// The side Asya Drive itself began to delete it on, written down before it does: after a crash
     /// in between, its absence there is our own doing.
     pub removing: Option<Side>,
+    /// The version of the remote file that an online-only file here stands for (ARCHITECTURE §7).
+    /// [`local`](Self::local) says who that file is, and [`local_hash`](Self::local_hash) is `None`:
+    /// there is no content here. `None` when there is, and for a folder.
+    pub online: Option<String>,
+}
+
+/// What the base says of the content of a file here: the fields are [`BaseItem`]'s. A program that opens an
+/// online-only file changes just this, so it is what a plan made before that has to be compared with
+/// ([`Store::update_base_if`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseContent {
+    /// The local side.
+    pub local: LocalState,
+    /// The hash of the content here.
+    pub local_hash: Option<String>,
+    /// [`BaseItem::online`].
+    pub online: Option<String>,
+}
+
+impl BaseItem {
+    /// What it says of the content here.
+    #[must_use]
+    pub fn content(&self) -> BaseContent {
+        BaseContent {
+            local: self.local,
+            local_hash: self.local_hash.clone(),
+            online: self.online.clone(),
+        }
+    }
 }
 
 /// What both sides have now of an item, as a step read or wrote it: the fields are
@@ -197,10 +229,13 @@ pub struct BaseFacts {
     pub modified_ms: Option<i64>,
     /// The local side.
     pub local: LocalState,
-    /// The hash of the content here. `None` keeps the one recorded before.
+    /// The hash of the content here. `None` keeps the one recorded before, unless the file is
+    /// [`online`](Self::online) only.
     pub local_hash: Option<String>,
     /// [`BaseItem::altered`].
     pub altered: bool,
+    /// [`BaseItem::online`]: `None` says that the content is here.
+    pub online: Option<String>,
 }
 
 /// What a step of a plan changes in the base ([`Store::update_base`]).
@@ -284,7 +319,7 @@ fn sql_round(round: u64) -> Result<i64, Error> {
     i64::try_from(round).map_err(|_| Error::InvalidBase("a round out of range".to_owned()))
 }
 
-const ROOT_COLUMNS: &str = "root_key, drive_key, remote_folder_id, local_path, fs_id, inode, birth_sec, birth_nsec, created_at, marker_id, disk_uuid, round, two_way";
+const ROOT_COLUMNS: &str = "root_key, drive_key, remote_folder_id, local_path, fs_id, inode, birth_sec, birth_nsec, created_at, marker_id, disk_uuid, round, two_way, on_demand";
 
 fn root_from_row(row: &Row<'_>) -> rusqlite::Result<SyncRoot> {
     let path: Vec<u8> = row.get(3)?;
@@ -307,13 +342,14 @@ fn root_from_row(row: &Row<'_>) -> rusqlite::Result<SyncRoot> {
                 .map_err(|_| bad(11, "a negative round"))?,
         },
         two_way: row.get(12)?,
+        on_demand: row.get(13)?,
     })
 }
 
 const BASE_COLUMNS: &str = "item_id, parent_id, name, kind, size, content_hash, etag, ctag, \
      modified_ms, local_fs_id, local_inode, local_birth_sec, local_birth_nsec, local_size, \
      local_mtime_sec, local_mtime_nsec, local_hash, interim_side, interim_name, removing, \
-     interim_fs_id, interim_inode, interim_birth_sec, interim_birth_nsec, altered";
+     interim_fs_id, interim_inode, interim_birth_sec, interim_birth_nsec, altered, online_version";
 
 fn base_from_row(row: &Row<'_>) -> rusqlite::Result<BaseItem> {
     let kind: String = row.get(3)?;
@@ -367,6 +403,7 @@ fn base_from_row(row: &Row<'_>) -> rusqlite::Result<BaseItem> {
         },
         removing: Side::from_sql(19, row.get(19)?)?,
         altered: row.get(24)?,
+        online: row.get(25)?,
     })
 }
 
@@ -391,7 +428,7 @@ pub(crate) const IN_ITSELF: &str = "\
 
 /// The id `?2` as the drive's tree has it, when it does: ids are the same in any letter case, but
 /// are written one way only.
-const SPELLED: &str = "coalesce((SELECT item_id FROM remote_item WHERE item_id = ?2 AND drive_key = \
+pub(crate) const SPELLED: &str = "coalesce((SELECT item_id FROM remote_item WHERE item_id = ?2 AND drive_key = \
      (SELECT drive_key FROM sync_root WHERE root_key = ?1)), ?2)";
 
 /// What was in `?2` is in `?3` now.
@@ -408,10 +445,10 @@ const INSERT: &str = "\
            content_hash, etag, ctag, modified_ms, local_fs_id, local_inode, local_birth_sec, \
            local_birth_nsec, local_size, local_mtime_sec, local_mtime_nsec, local_hash, \
            interim_side, interim_name, removing, interim_fs_id, interim_inode, \
-           interim_birth_sec, interim_birth_nsec, altered) \
+           interim_birth_sec, interim_birth_nsec, altered, online_version) \
     VALUES (?1, coalesce((SELECT item_id FROM known WHERE item_id = ?2), ?2), \
            coalesce((SELECT item_id FROM known WHERE item_id = ?3), ?3), ?4, ?5, ?6, ?7, ?8, ?9, \
-           ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)";
+           ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)";
 
 /// A write to `sync_root` that broke one of its rules met another root.
 fn taken(path: &Path, error: rusqlite::Error) -> Error {
@@ -528,6 +565,7 @@ fn updated(id: &ItemId, before: Option<BaseItem>, update: &BaseUpdate) -> Option
             altered: false,
             interim: None,
             removing: None,
+            online: None,
         },
         _ => return None,
     };
@@ -547,6 +585,10 @@ fn updated(id: &ItemId, before: Option<BaseItem>, update: &BaseUpdate) -> Option
         item.local = facts.local;
         if facts.local_hash.is_some() || facts.kind == BaseKind::Folder {
             item.local_hash.clone_from(&facts.local_hash);
+        }
+        item.online.clone_from(&facts.online);
+        if item.online.is_some() {
+            item.local_hash = None;
         }
         item.altered = facts.altered;
         item.removing = None;
@@ -599,6 +641,7 @@ pub(crate) fn change_base(
             .and_then(|mut statement| statement.execute((root.0, old, id)))
             .map_err(fail)?;
         conflicts::renamed(transaction, root, old, id).map_err(fail)?;
+        wishes::renamed(transaction, root, old, id).map_err(fail)?;
     }
     step("record a step: the other id")?;
     if let Some(item) = updated(id, before, update) {
@@ -621,6 +664,14 @@ fn insert(conn: &Connection, path: &Path, root: RootKey, item: &BaseItem) -> Res
     if item.kind == BaseKind::Folder && item.local_hash.is_some() {
         return Err(Error::InvalidBase(format!(
             "{} is a folder with a content hash",
+            item.id
+        )));
+    }
+    if item.online.as_deref().is_some_and(str::is_empty)
+        || item.online.is_some() && (item.kind == BaseKind::Folder || item.local_hash.is_some())
+    {
+        return Err(Error::InvalidBase(format!(
+            "{} is online only, and no file without a content of a known version",
             item.id
         )));
     }
@@ -672,6 +723,7 @@ fn insert(conn: &Connection, path: &Path, root: RootKey, item: &BaseItem) -> Res
                 given_birth.map(|birth| birth.sec),
                 given_birth.map(|birth| birth.nsec),
                 item.altered,
+                item.online.as_deref(),
             ])
         })
         .map_err(|error| from_sqlite(path, error))?;
@@ -810,8 +862,9 @@ impl Store {
     /// # Errors
     ///
     /// [`Error::UnknownRoot`]; [`Error::InvalidBase`] for an item that is in itself, however deep, a
-    /// folder with a content hash, a size beyond any file, a time out of range or a name given for
-    /// a moment that does not say who has it here; [`Error::Unavailable`], [`Error::Corrupt`].
+    /// folder with a content hash, an online-only one that is a folder or has a hash here, a size
+    /// beyond any file, a time out of range or a name given for a moment that does not say who has it
+    /// here; [`Error::Unavailable`], [`Error::Corrupt`].
     pub fn record_base(&mut self, root: RootKey, item: &BaseItem) -> Result<(), Error> {
         self.with_root(root, |transaction, path| {
             insert(transaction, path, root, item)
@@ -833,6 +886,65 @@ impl Store {
     pub fn update_base(&mut self, root: RootKey, update: &BaseUpdate) -> Result<(), Error> {
         self.with_root(root, |transaction, path| {
             change_base(transaction, path, root, update)
+        })
+    }
+
+    /// As [`update_base`](Self::update_base), but only when the base still says `before` of the content of
+    /// `id`, `None` being that it does not have the item, and `is_still_so` then says that the file is still
+    /// as it was too. Whether it was recorded; when not, nothing was changed.
+    ///
+    /// Both are looked at in the transaction that writes. So a program that opened the file, or cut it to
+    /// nothing, and had that written down here since, is never written over by an older plan.
+    ///
+    /// # Errors
+    ///
+    /// As [`update_base`](Self::update_base).
+    pub fn update_base_if(
+        &mut self,
+        root: RootKey,
+        id: &ItemId,
+        before: Option<&BaseContent>,
+        is_still_so: impl FnOnce() -> bool,
+        update: &BaseUpdate,
+    ) -> Result<bool, Error> {
+        self.with_root(root, |transaction, path| {
+            let now = select(transaction, root, id).map_err(|error| from_sqlite(path, error))?;
+            if now.map(|item| item.content()).as_ref() != before || !is_still_so() {
+                return Ok(false);
+            }
+            change_base(transaction, path, root, update)?;
+            Ok(true)
+        })
+    }
+
+    /// Writes down what the content of `id` here is, `now`, when the base still says `before` of it and
+    /// `is_still_so`, as [`update_base_if`](Self::update_base_if) does. Nothing else of the item changes. An
+    /// item the base does not have is not recorded.
+    ///
+    /// # Errors
+    ///
+    /// As [`record_base`](Self::record_base).
+    pub fn record_content_if(
+        &mut self,
+        root: RootKey,
+        id: &ItemId,
+        before: &BaseContent,
+        is_still_so: impl FnOnce() -> bool,
+        now: &BaseContent,
+    ) -> Result<bool, Error> {
+        self.with_root(root, |transaction, path| {
+            let known = select(transaction, root, id).map_err(|error| from_sqlite(path, error))?;
+            let Some(mut item) = known.filter(|item| item.content() == *before) else {
+                return Ok(false);
+            };
+            if !is_still_so() {
+                return Ok(false);
+            }
+            item.local = now.local;
+            item.local_hash.clone_from(&now.local_hash);
+            item.online.clone_from(&now.online);
+            insert(transaction, path, root, &item)?;
+            Ok(true)
         })
     }
 
@@ -927,6 +1039,7 @@ impl Store {
             transaction
                 .execute(MOVE_CHILDREN, (root.0, &old, new))
                 .map_err(fail)?;
+            wishes::renamed(transaction, root, &old, new).map_err(fail)?;
             step("give a root its new id")?;
             transaction
                 .execute(
@@ -943,7 +1056,8 @@ impl Store {
     /// Binds `root` again, to the drive folder `remote_folder` and to another folder at its path,
     /// which is `identity` and marked `mark`, and empties its base: nothing that was synced before
     /// says anything about that folder, so nothing in it can look deleted. What other roots have,
-    /// and what is known of the drive, stays; so do the conflicts, but not what was to be done to them.
+    /// and what is known of the drive, stays; so do the conflicts, but not what was to be done to them,
+    /// and what is always kept here, but not what was to be fetched or freed once.
     ///
     /// # Errors
     ///
@@ -970,6 +1084,7 @@ impl Store {
                 .execute("DELETE FROM upload_session WHERE root_key = ?1", [root.0])
                 .map_err(|error| from_sqlite(path, error))?;
             conflicts::rebound(transaction, root).map_err(|error| from_sqlite(path, error))?;
+            wishes::rebound(transaction, root).map_err(|error| from_sqlite(path, error))?;
             step("bind a root again")?;
             transaction
                 .execute(
@@ -1354,6 +1469,7 @@ mod tests {
             altered: false,
             interim: None,
             removing: None,
+            online: None,
         }
     }
 

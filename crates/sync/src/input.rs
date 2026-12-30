@@ -68,6 +68,41 @@ impl Hash {
     }
 }
 
+/// A version of a remote file's content, as [`RemoteItem::version`] tells it. Nothing but equal or not
+/// can be read from it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Version(Box<str>);
+
+impl Version {
+    /// `text`, which was [`as_str`](Self::as_str) once.
+    #[must_use]
+    pub fn new(text: &str) -> Self {
+        Self(text.into())
+    }
+
+    /// The version as text, for the mark on the file and for the database.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// What tells it: a hash or one of the tags.
+    pub(crate) fn kind(&self) -> &str {
+        self.0.split(':').next().unwrap_or_default()
+    }
+}
+
+/// What the system's own mark says of a file whose content is not here (ARCHITECTURE §7): it is online
+/// only, and stands for this version of this item. The mark alone proves nothing: it counts when the
+/// base says the same ([`BaseItem::online`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OnlineMark {
+    /// The remote item.
+    pub id: RemoteId,
+    /// The version of its content.
+    pub version: Version,
+}
+
 /// A point in time as the file system gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Timestamp {
@@ -199,13 +234,31 @@ pub struct BaseItem {
     /// [`Action::DeleteRemote`](crate::Action::DeleteRemote) act. After a crash in between, its
     /// absence there is our own doing, and no reason to delete what came back on the other side.
     pub removing: Option<Side>,
+    /// The file is online only here, in this version: [`local`](Self::local) says who the file is that
+    /// stands for it, and [`local_hash`](Self::local_hash) is `None`. `None` for a file whose content is
+    /// here, and for a folder.
+    ///
+    /// Whoever gives such a file its content for another reason than a plan (a program opened it) takes
+    /// this away: with the file's facts and its hash once the content is complete. Before a program may
+    /// cut it to nothing without its content, this is taken away first, with [`Timestamp::NEVER`] and no
+    /// hash: an empty file that has lost its mark is otherwise taken for one nobody wrote. It is taken away
+    /// once more after the mark is gone and before the program gets its answer, for a step may have recorded
+    /// the mark in between. All of this only where the base has this very file for the item, by its identity:
+    /// a copy of what stands for a file is not the file.
+    ///
+    /// Where a file gets its content in place and keeps the size and the time it showed, nothing but the
+    /// system knows whether that was finished. So the scan has to ask the system, and take this away for a
+    /// file that is whole and unchanged. Without it a file whose record was lost is fetched again when the
+    /// drive gives no hash of it, and otherwise is hashed.
+    pub online: Option<Version>,
 }
 
 impl BaseItem {
     /// Whether the provider serves this file otherwise than it describes it: then its description
     /// proves nothing about the copy here.
     pub(crate) fn served_otherwise(&self) -> bool {
-        if self.altered {
+        // Nothing that was served is here.
+        if self.altered || self.online.is_some() {
             return false;
         }
         match (&self.hash, &self.local_hash) {
@@ -358,6 +411,23 @@ pub struct RemoteItem {
     /// The provider has it in several folders at once. It is one item, so it is neither moved nor
     /// deleted from here: what was done to it, or to a folder that is such an item, is put back.
     pub pinned: bool,
+}
+
+impl RemoteItem {
+    /// Which version of its content the drive has: by the hash, or without one by the provider's tags.
+    /// `None` for what is no file with a content of its own, and when nothing would tell the next
+    /// version from this one: such a file is never online only.
+    #[must_use]
+    pub fn version(&self) -> Option<Version> {
+        if self.kind != RemoteKind::File || self.link {
+            return None;
+        }
+        let of = |kind: &str, text: &str| Version(format!("{kind}:{text}").into());
+        let by_hash = self.hash.as_ref().map(|hash| of("hash", hash.as_str()));
+        by_hash
+            .or_else(|| self.ctag.as_deref().map(|tag| of("ctag", tag)))
+            .or_else(|| self.etag.as_deref().map(|tag| of("etag", tag)))
+    }
 }
 
 /// A remote item of a [`RemoteTree`].
@@ -652,6 +722,19 @@ pub struct LocalItem {
     /// It is, byte for byte, a page of ours that opens the item with this id
     /// ([`RemoteItem::link`]). Only for a provider that has such items.
     pub page: Option<RemoteId>,
+    /// The system marks this file as online only: there is no content here, whatever size it shows.
+    /// Its [`hash`](Self::hash) says nothing then, and is never asked for. Of anything but a file this
+    /// says nothing.
+    pub online: Option<OnlineMark>,
+}
+
+impl LocalItem {
+    /// The mark of a file that is online only.
+    pub(crate) fn mark(&self) -> Option<&OnlineMark> {
+        self.online
+            .as_ref()
+            .filter(|_| self.kind == LocalKind::File)
+    }
 }
 
 /// An entry of a [`LocalTree`].
@@ -707,6 +790,7 @@ impl LocalTree {
                     hash: LocalHash::Unknown,
                     skipped: false,
                     page: None,
+                    online: None,
                 }],
                 parent: vec![NONE],
                 partial: vec![false],

@@ -6,6 +6,7 @@
     reason = "a panic is how a test fails"
 )]
 
+mod on_demand;
 mod support;
 
 use std::collections::HashSet;

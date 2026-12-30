@@ -15,13 +15,13 @@ use asya_drive_portable::{join_below, os_name};
 
 use crate::{
     input::{
-        Identity, LocalFacts, LocalKind, LocalRef, NONE, RemoteId, RemoteRef, Side, Timestamp, at,
-        index,
+        Identity, LocalFacts, LocalHash, LocalKind, LocalRef, NONE, RemoteId, RemoteRef, Side,
+        Timestamp, at, index,
     },
     merge::{Content, Fate, Merge, ROOT, Seen},
     names::{NamesHere, with_note},
     naming::Names,
-    plan::{Action, Adopt, BaseUpdate, Choice, LocalPath, Mode, RemoteFolder, Step, StepId, Why},
+    plan::{Action, Adopt, BaseUpdate, Before, LocalPath, Mode, RemoteFolder, Step, StepId, Why},
 };
 
 /// Why something cannot be done yet.
@@ -178,14 +178,31 @@ pub(crate) fn steps(merge: &Merge<'_>, names: &Names) -> (Vec<Step>, Vec<u32>) {
 /// How often items are left out one after another, before all that move on both sides are.
 const ROUNDS: usize = 16;
 
-fn ordered<'m, 'a>(
+/// The steps that are taken even while everything else is withheld ([`Plan::withheld`](crate::Plan)): they put
+/// right what the base or the mark says of a file, where they disagree, and wait for nothing.
+pub(crate) fn settling(merge: &Merge<'_>, names: &Names) -> Vec<Step> {
+    let lookup = Lookup::new(merge);
+    let barred = HashSet::new();
+    let mut order = begin(merge, names, &lookup, &barred);
+    for node in &merge.order {
+        let known = &merge.nodes[at(*node)];
+        match known.content {
+            Content::Settle => order.record_local(*node),
+            Content::Renew if known.fate == Fate::Frozen => order.renew(*node),
+            _ => {}
+        }
+    }
+    order.steps
+}
+
+fn begin<'m, 'a>(
     merge: &'m Merge<'a>,
     names: &'m Names,
     lookup: &'m Lookup,
     barred: &'m HashSet<u32>,
 ) -> Order<'m, 'a> {
     let count = merge.nodes.len();
-    let mut order = Order {
+    Order {
         merge,
         names,
         steps: Vec::new(),
@@ -199,7 +216,16 @@ fn ordered<'m, 'a>(
         released: HashMap::new(),
         recorded: HashMap::new(),
         wanted: HashSet::new(),
-    };
+    }
+}
+
+fn ordered<'m, 'a>(
+    merge: &'m Merge<'a>,
+    names: &'m Names,
+    lookup: &'m Lookup,
+    barred: &'m HashSet<u32>,
+) -> Order<'m, 'a> {
+    let mut order = begin(merge, names, lookup, barred);
     for item in &merge.dropped {
         let step = order.forget(*item, Vec::new());
         order.forgets(*item, step);
@@ -597,8 +623,9 @@ impl<'a> Order<'_, 'a> {
         action: Action,
         id: Option<RemoteId>,
         mut after: Vec<u32>,
-        base: BaseUpdate,
+        mut base: BaseUpdate,
     ) -> u32 {
+        base.before = self.base_before(&action, id.as_ref());
         after.extend(self.place_left(&base));
         after.extend(self.file_left(&action, id.as_ref()));
         after.sort_unstable();
@@ -620,6 +647,42 @@ impl<'a> Order<'_, 'a> {
             base,
         });
         step
+    }
+
+    /// What the base has to say still of a file that is online only before the step or after it
+    /// ([`Before`]).
+    fn base_before(&self, action: &Action, id: Option<&RemoteId>) -> Before {
+        let (Action::Record { local, .. }
+        | Action::RecordLocal { local }
+        | Action::RenewOnline { local, .. }
+        | Action::Fetch { local, .. }
+        | Action::FreeSpace { local, .. }) = action
+        else {
+            return Before::Any;
+        };
+        let Some(id) = id else {
+            return Before::Any;
+        };
+        let base = self.merge.base;
+        let found = base.binary_search_by(|item| item.id.cmp(id)).ok();
+        let known = found.map(|item| &base[item]);
+        let is_online = matches!(
+            action,
+            Action::RenewOnline { .. } | Action::FreeSpace { .. }
+        ) || self.merge.local.get(*local).mark().is_some()
+            || known.is_some_and(|known| known.online.is_some());
+        // Another step of this plan forgets it, maybe before this one.
+        let is_dropped = || found.is_some_and(|item| self.merge.dropped.contains(&index(item)));
+        if !is_online || is_dropped() {
+            return Before::Any;
+        }
+        known.map_or(Before::Absent, |known| {
+            Before::Is(Adopt {
+                local: known.local,
+                local_hash: known.local_hash.clone(),
+                online: known.online.clone(),
+            })
+        })
     }
 
     /// The step that forgets what the base has at the place that is recorded: with two items at one
@@ -668,6 +731,10 @@ impl<'a> Order<'_, 'a> {
             | Action::CreateRemoteFolder { local, .. }
             | Action::Update { local, .. }
             | Action::Replace { local, .. }
+            | Action::RenewOnline { local, .. }
+            | Action::Fetch { local, .. }
+            | Action::FreeSpace { local, .. }
+            | Action::RecordLocal { local }
             | Action::KeepBoth { local, .. } => Some(self.merge.local.item(local.0).facts.identity),
             _ => None,
         };
@@ -1089,7 +1156,14 @@ impl<'a> Order<'_, 'a> {
                 base.is_some_and(|base| base.local.identity == *identity)
                     && matches!(known.fate, Fate::Keep | Fate::Frozen)
                     // Another file takes its place, and the base has that one then.
-                    && !matches!(known.content, Content::Replace | Content::KeepBoth)
+                    && !matches!(
+                        known.content,
+                        Content::Replace
+                            | Content::KeepBoth
+                            | Content::Renew
+                            | Content::Fetch
+                            | Content::Free
+                    )
                     && !self.released.contains_key(&other)
             });
             if !is_known {
@@ -1171,7 +1245,59 @@ impl<'a> Order<'_, 'a> {
         Ok(unit)
     }
 
-    fn emit_removal(&mut self, side: Side, node: u32, unit: Unit) {
+    /// Takes away what stands for an online-only file, by itself: in the trash it would be a file
+    /// without content.
+    fn emit_online_removal(&mut self, node: u32, before: &[u32]) {
+        let mut after = self.way(Side::Local, node);
+        after.extend(before.iter().filter(|step| **step != NONE));
+        let folder = self.folder_of(Side::Local, node);
+        let known = &self.merge.nodes[at(node)];
+        let is_excluded = known.fate == Fate::Evict;
+        let is_counted = self.merge.deletes(known) == Some(Side::Local)
+            && !self.merge.agreed(Side::Local, known);
+        let action = Action::RemoveOnline {
+            local: self.local_ref(node),
+            at: self.local_path(node),
+            why: if is_excluded {
+                Why::Excluded
+            } else {
+                Why::Deleted
+            },
+            remote: is_excluded.then(|| self.remote_ref(node)),
+        };
+        let base = BaseUpdate {
+            remove: self.old_id(node).into_iter().collect(),
+            deleted: is_counted.then_some(Side::Local),
+            ..BaseUpdate::default()
+        };
+        let step = self.push(action, self.old_id(node), after, base);
+        self.goes_through(folder, step);
+        self.local.gone[at(node)] = true;
+        self.local.last[at(node)] = step;
+    }
+
+    /// The same without what is online only, which goes first: a folder is put into the trash once nothing
+    /// in it is without content.
+    fn without_online(&mut self, unit: Unit) -> Unit {
+        let Unit { items, mut after } = unit;
+        let (online, items): (Vec<u32>, Vec<u32>) = items
+            .into_iter()
+            .partition(|item| self.merge.is_online(*item));
+        for item in online {
+            self.emit_online_removal(item, &[]);
+            after.push(self.local.last[at(item)]);
+        }
+        Unit { items, after }
+    }
+
+    fn emit_removal(&mut self, side: Side, node: u32, mut unit: Unit) {
+        if side == Side::Local {
+            if self.merge.is_online(node) {
+                self.emit_online_removal(node, &unit.after);
+                return;
+            }
+            unit = self.without_online(unit);
+        }
         let mut after = self.way(side, node);
         after.extend(unit.after.iter().filter(|step| **step != NONE));
         let nodes = &self.merge.nodes;
@@ -1232,8 +1358,7 @@ impl<'a> Order<'_, 'a> {
         // The user is asked about files, and has the last word about those.
         let deleted = std::iter::once(&node).chain(&unit.items).any(|item| {
             let known = &nodes[at(*item)];
-            self.merge.deletes(known) == Some(side)
-                && self.merge.choice(side, known.base) != Some(Choice::Delete)
+            self.merge.deletes(known) == Some(side) && !self.merge.agreed(side, known)
         });
         let base = BaseUpdate {
             remove: std::iter::once(&node)
@@ -1321,9 +1446,13 @@ impl<'a> Order<'_, 'a> {
     fn content(&mut self, node: u32) {
         let known = &self.merge.nodes[at(node)];
         let (l, r) = (known.has_local(), known.has_remote());
+        if known.content == Content::Settle && !self.released.contains_key(&node) {
+            self.record_local(node);
+            return;
+        }
         if node == ROOT
             || known.fate != Fate::Keep
-                && known.content != Content::Update
+                && !matches!(known.content, Content::Update | Content::Renew)
                 && !(known.folder && known.content == Content::Record)
             || self.released.contains_key(&node)
         {
@@ -1335,9 +1464,12 @@ impl<'a> Order<'_, 'a> {
             let mut after = self.way(Side::Local, known.parent);
             after.extend(self.may_be_in(node, known.parent).unwrap_or_default());
             after.extend(self.freed(Side::Local, node));
-            let action = Action::Download {
-                remote: self.remote_ref(node),
-                to: self.local_path(node),
+            let is_wanted = self.merge.wants_here(known);
+            let (remote, to) = (self.remote_ref(node), self.local_path(node));
+            let action = if is_wanted {
+                Action::Download { remote, to }
+            } else {
+                Action::CreateOnline { remote, to }
             };
             let base = BaseUpdate {
                 replaces: self.replaces(node),
@@ -1376,6 +1508,70 @@ impl<'a> Order<'_, 'a> {
         }
     }
 
+    /// What the base is to say of an item before its step acts ([`Adopt`]).
+    ///
+    /// With the file that was synced still here under another name, a crash after the change and
+    /// before its record would make that one look like an old version of this. And once an
+    /// upload has begun, a file here with the old content is no longer what the drive's newer
+    /// version was made from.
+    fn adopt(&self, node: u32) -> Option<Adopt> {
+        let known = &self.merge.nodes[at(node)];
+        let update = known.content == Content::Update;
+        let old = self.merge.base.get(at(known.base))?;
+        if !(update || known.content == Content::Replace && known.split) {
+            return None;
+        }
+        Some(Adopt {
+            local: LocalFacts {
+                identity: self.merge.local.item(known.local).facts.identity,
+                // Of an online-only file the size here was only shown.
+                size: old
+                    .size
+                    .filter(|_| old.online.is_some())
+                    .unwrap_or(old.local.size),
+                mtime: Timestamp::NEVER,
+            },
+            local_hash: old.local_hash.clone().filter(|_| !update),
+            online: None,
+        })
+    }
+
+    /// Writes what is here into the base, which said something else of it.
+    fn record_local(&mut self, node: u32) {
+        let local = self.local_ref(node);
+        let entry = self.merge.local.get(local);
+        let online = entry.mark().map(|mark| mark.version.clone());
+        let local_hash = match &entry.hash {
+            LocalHash::Known(hash) if online.is_none() => Some(hash.clone()),
+            _ => None,
+        };
+        let base = BaseUpdate {
+            adopt: Some(Adopt {
+                local: entry.facts,
+                local_hash,
+                online,
+            }),
+            ..BaseUpdate::default()
+        };
+        let action = Action::RecordLocal { local };
+        self.push(action, self.old_id(node), Vec::new(), base);
+    }
+
+    /// Marks a file anew that waits for that alone, whatever is to become of it.
+    fn renew(&mut self, node: u32) {
+        let action = Action::RenewOnline {
+            remote: self.remote_ref(node),
+            local: self.local_ref(node),
+            at: self.local_path(node),
+        };
+        let base = BaseUpdate {
+            replaces: self.replaces(node),
+            facts: true,
+            ..BaseUpdate::default()
+        };
+        self.push(action, self.id(node), Vec::new(), base);
+    }
+
     /// The content of an item both sides have, or only its record.
     fn both(&mut self, node: u32) {
         if self.merge.nodes[at(node)].base == NONE && self.placed.contains_key(&node) {
@@ -1409,25 +1605,43 @@ impl<'a> Order<'_, 'a> {
                 local,
                 from: self.local_path(node),
             },
-            Content::Replace | Content::KeepBoth => {
+            Content::Renew => Action::RenewOnline {
+                remote,
+                local,
+                at: self.local_path(node),
+            },
+            Content::Free => Action::FreeSpace {
+                remote,
+                local,
+                synced: self.merge.synced_hash(known).cloned(),
+                at: self.local_path(node),
+            },
+            // It has a step of its own.
+            Content::Settle => return,
+            Content::Replace | Content::KeepBoth | Content::Fetch => {
                 let Some(copy) = self.names.copies.get(&node).cloned() else {
                     return;
                 };
                 let at = self.local_path(node);
-                if known.content == Content::Replace {
-                    Action::Replace {
+                match known.content {
+                    Content::Replace => Action::Replace {
                         remote,
                         local,
                         at,
                         copy,
-                    }
-                } else {
-                    Action::KeepBoth {
+                    },
+                    Content::Fetch => Action::Fetch {
                         remote,
                         local,
                         at,
                         copy,
-                    }
+                    },
+                    _ => Action::KeepBoth {
+                        remote,
+                        local,
+                        at,
+                        copy,
+                    },
                 }
             }
         };
@@ -1440,22 +1654,7 @@ impl<'a> Order<'_, 'a> {
             facts: known.content != Content::Nothing,
             ..BaseUpdate::default()
         };
-        // With the file that was synced still here under another name, a crash after the change and
-        // before its record would make that one look like an old version of this. And once an
-        // upload has begun, a file here with the old content is no longer what the drive's newer
-        // version was made from.
-        let update = known.content == Content::Update;
-        if known.base != NONE && (update || known.content == Content::Replace && known.split) {
-            let old = &self.merge.base[at(known.base)];
-            base.adopt = Some(Adopt {
-                local: LocalFacts {
-                    identity: self.merge.local.item(known.local).facts.identity,
-                    size: old.local.size,
-                    mtime: Timestamp::NEVER,
-                },
-                local_hash: old.local_hash.clone().filter(|_| !update),
-            });
-        }
+        base.adopt = self.adopt(node);
         if known.content == Content::KeepBoth {
             base.forget = self.old_id(node);
             base.replaces = None;

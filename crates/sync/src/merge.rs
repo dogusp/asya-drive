@@ -8,9 +8,9 @@ use std::{
 
 use crate::{
     input::{
-        Base, BaseItem, Existence, Identity, Kind, LocalHash, LocalItem, LocalKind, LocalRef,
-        LocalTree, NONE, RemoteId, RemoteItem, RemoteKind, RemoteRef, RemoteTree, Scope, Side, at,
-        index,
+        Base, BaseItem, Existence, Hash, Identity, Kind, LocalHash, LocalItem, LocalKind, LocalRef,
+        LocalTree, NONE, OnlineMark, RemoteId, RemoteItem, RemoteKind, RemoteRef, RemoteTree,
+        Scope, Side, Version, at, index,
     },
     names::{NameRules, NamesHere},
     plan::{Choice, Mode, Options, Question, Reason, Report, Resync},
@@ -60,6 +60,55 @@ pub(crate) enum Content {
     Update,
     Replace,
     KeepBoth,
+    /// Online only, and the drive has another version.
+    Renew,
+    /// Online only, and wanted here.
+    Fetch,
+    /// Here, and to be online only.
+    Free,
+    /// The base is to say first what is here.
+    Settle,
+}
+
+/// What a file here is, by its mark and by what the base says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// A file like any other.
+    Content,
+    /// Online only: the mark and the base say the same.
+    Online,
+    /// The base says online only, and the content of that very version is here.
+    Arrived,
+    /// It is marked, and the base says something else or nothing.
+    Unsure,
+    /// The base says online only, and it is the same file, empty: only its mark is lost.
+    Bare,
+    /// The base says online only, and it is the same file, untouched, without a mark and with another
+    /// content than that version's. Nobody knows what that is.
+    Broken,
+    /// The same without anything to compare: the drive gives no hash of that version. Or the file is empty
+    /// though somebody touched it since, so its mark is lost or a program emptied it. The drive's version
+    /// takes its place, and what is there is kept beside it when it is another one.
+    Doubtful,
+}
+
+impl Shown {
+    /// Whether there is no content here, or none that is to be trusted.
+    fn is_empty(self) -> bool {
+        !self.has_content()
+    }
+
+    /// Whether there is a content here: the user's, or a version of the drive's.
+    fn has_content(self) -> bool {
+        matches!(self, Self::Content | Self::Arrived)
+    }
+}
+
+/// What the user wants done once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Once {
+    Fetch,
+    Free,
 }
 
 /// Why a file's content cannot be compared yet.
@@ -68,6 +117,8 @@ enum Waits {
     Hash,
     Unreadable,
     Open,
+    /// It is online only, and nobody knows of what.
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +157,15 @@ pub(crate) struct Node<'a> {
     pub(crate) no_remote: bool,
     /// It would go from this computer, once something still to be found out is certain.
     pub(crate) doomed: bool,
+    /// It would go from this computer, once the base or its mark is put right, which is its next step.
+    pub(crate) settles: bool,
+    /// No name was found for what would be put aside, so its content cannot come.
+    pub(crate) nameless: bool,
+    pub(crate) shown: Shown,
+    /// It is always kept on this device, itself or with a folder.
+    kept: bool,
+    /// What is to be done with it once, and the node that was said of.
+    once: Option<(Once, u32)>,
 }
 
 impl Node<'_> {
@@ -555,6 +615,9 @@ impl Links {
                 link(self, &mut claimed, item, entry);
             }
         }
+        self.link_marked(base, remote, local, (&names, rules), (&order, &mut claimed));
+        // What is marked and still nobody's is no version of anything.
+        let is_marked = |entry: u32| local.item(entry).mark().is_some();
         // A file at its own place, for the items the remote side has first: when one is gone there,
         // and the file is that of another which is not at its own place, it was moved here. Then
         // the first says nothing about it.
@@ -570,6 +633,7 @@ impl Links {
             if place != NONE
                 && self.local[item] == NONE
                 && !claimed[at(place)]
+                && !is_marked(place)
                 && is_kind(local.item(place), Kind::File)
                 && local.item(place).facts.identity == base[item].local.identity
                 // An inode is used again where there are no birth times.
@@ -587,6 +651,19 @@ impl Links {
                 }
             }
         }
+        // The very file the base knows, by identity, size and time. Without birth times that is all there is
+        // to tell it from another file that got its number.
+        let is_very = |entry: u32, known: &BaseItem| {
+            let here = local.item(entry);
+            is_kind(here, Kind::File) && here.mark().is_none() && here.facts == known.local
+        };
+        let own_elsewhere = |known: &BaseItem| {
+            entries.of(&known.local.identity).any(|entry| {
+                is_very(entry, known)
+                    || known.local.identity.birth.is_some()
+                        && is_kind(local.item(entry), Kind::File)
+            })
+        };
         // Another file at its place, that is not a synced file moved there: an editor's save by
         // renaming. An identity whose own path still has it is a hard link, no move. What is at
         // the place of a file Asya Drive took away is a new file.
@@ -594,10 +671,17 @@ impl Links {
             if self.local[item] != NONE || stale[item] || base[item].removing == Some(Side::Local) {
                 continue;
             }
+            // What was online only has its content on the drive alone. While not everything here was seen, it may
+            // have been moved, and then this file is no new version that could take the place of that content.
+            // The same when its own file is somewhere else without its mark: that one tells what became of it.
+            if base[item].online.is_some() && (!local.complete || own_elsewhere(&base[item])) {
+                continue;
+            }
             let place = self.at_place(base, local, item, (&names, rules));
             if place != NONE
                 && is_kind(local.item(place), Kind::File)
                 && !claimed[at(place)]
+                && !is_marked(place)
                 && !owned(&owners, local.item(place), |owner| {
                     self.local[at(owner)] == NONE
                         || local.item(self.local[at(owner)]).facts.identity
@@ -615,13 +699,18 @@ impl Links {
         for exact in [true, false] {
             for item in of_kind(Kind::File) {
                 let known = &base[item].local;
-                if self.local[item] != NONE || stale[item] || known.identity.birth.is_none() {
+                let is_known_by_birth = known.identity.birth.is_some();
+                if self.local[item] != NONE
+                    || stale[item]
+                    || !(is_known_by_birth || exact && base[item].online.is_some())
+                {
                     continue;
                 }
                 let found = entries.of(&known.identity).find(|entry| {
                     let here = local.item(*entry);
                     is_kind(here, Kind::File)
                         && !claimed[at(*entry)]
+                        && here.mark().is_none()
                         && (!exact || here.facts == *known)
                 });
                 if let Some(entry) = found {
@@ -638,6 +727,10 @@ impl Links {
                 continue;
             }
             let place = self.at_place(base, local, item, (&names, rules));
+            // Something online only is there, of which nobody knows what it stands for: maybe for this.
+            if place != NONE && !claimed[at(place)] && is_marked(place) {
+                continue;
+            }
             let folder = self.parent[item];
             // It is still here as something that does not sync, such as a folder too deep to be
             // read: that is no deletion, and nothing else can be said of it.
@@ -719,6 +812,92 @@ impl Links {
             }
         }
         self.order = order;
+    }
+
+    /// An online-only file tells by its mark which item it stands for, wherever it is: moved, or put
+    /// there by a step whose record was lost. But where the item's own file is still here without a mark,
+    /// that is the item: it has a content, and the marked one is a copy of what was there before.
+    fn link_marked(
+        &mut self,
+        base: &[BaseItem],
+        remote: &RemoteTree,
+        local: &LocalTree,
+        names: (&NamesHere, &dyn NameRules),
+        (order, claimed): (&[u32], &mut [bool]),
+    ) {
+        let mut marked: HashMap<&RemoteId, Vec<u32>> = HashMap::new();
+        for entry in 1..index(local.items.len()) {
+            if let Some(mark) = local.item(entry).mark() {
+                marked.entry(&mark.id).or_default().push(entry);
+            }
+        }
+        // A lost mark takes nothing away from that: the very empty file the base knows is still what stands for
+        // the item, wherever it was moved.
+        let empty = ByIdentity::new(
+            (1..index(local.items.len()))
+                .filter(|entry| {
+                    let entry = local.item(*entry);
+                    entry.kind == LocalKind::File && entry.online.is_none() && entry.facts.size == 0
+                })
+                .map(|entry| (entry, &local.item(entry).facts.identity)),
+        );
+        for known in base.iter().filter(|known| known.online.is_some()) {
+            let itself = empty.of(&known.local.identity);
+            let mut itself = itself.filter(|entry| local.item(*entry).facts == known.local);
+            if let Some(entry) = itself.next() {
+                marked.entry(&known.id).or_default().push(entry);
+            }
+        }
+        if marked.is_empty() {
+            return;
+        }
+        let unmarked = ByIdentity::new(
+            (1..index(local.items.len()))
+                .filter(|entry| {
+                    let entry = local.item(*entry);
+                    entry.kind == LocalKind::File && entry.online.is_none()
+                })
+                .map(|entry| (entry, &local.item(entry).facts.identity)),
+        );
+        for item in order.iter().map(|item| at(*item)) {
+            if base[item].kind != Kind::File {
+                continue;
+            }
+            let there = self.remote[item];
+            let new_id = (there != NONE).then(|| &remote.item(there).id);
+            let found: Vec<u32> = std::iter::once(&base[item].id)
+                .chain(new_id)
+                .filter_map(|id| marked.get(id))
+                .flatten()
+                .copied()
+                .filter(|entry| !claimed[at(*entry)])
+                .collect();
+            if found.is_empty() || self.local[item] != NONE {
+                continue;
+            }
+            let identity = &base[item].local.identity;
+            let place = self.at_place(base, local, item, names);
+            let is_own_here = unmarked.of(identity).any(|entry| {
+                !claimed[at(entry)]
+                    && !found.contains(&entry)
+                    && (identity.birth.is_some() || entry == place)
+            });
+            if is_own_here {
+                continue;
+            }
+            let is_itself = |entry: &&u32| local.item(**entry).facts.identity == *identity;
+            let entry = found
+                .iter()
+                .find(|entry| **entry == place)
+                .or_else(|| found.iter().find(is_itself))
+                .or_else(|| found.first());
+            if let Some(entry) = entry.copied() {
+                self.local[item] = entry;
+                self.l[item] = Seen::Present;
+                claimed[at(entry)] = true;
+                self.dropped[item] |= local.skipped[at(entry)];
+            }
+        }
     }
 }
 
@@ -835,6 +1014,7 @@ impl<'a> Merge<'a> {
             careless,
         };
         let base_node = merge.make_nodes(&links);
+        merge.look_at_marks();
         merge.place(&links, &base_node);
         merge.break_loops();
         merge.judge(&links, &base_node);
@@ -845,6 +1025,7 @@ impl<'a> Merge<'a> {
         merge.settle_folders();
         merge.wait_with_folders();
         merge.follow_new_ids();
+        merge.read_wishes();
         merge.compare_contents();
         merge
     }
@@ -874,6 +1055,11 @@ impl<'a> Merge<'a> {
             no_local: false,
             no_remote: false,
             doomed: false,
+            settles: false,
+            nameless: false,
+            shown: Shown::Content,
+            kept: false,
+            once: None,
         }
     }
 
@@ -1006,8 +1192,60 @@ impl<'a> Merge<'a> {
         }
     }
 
+    /// Whether an entry here and a remote item have the same names all the way up to a folder that both
+    /// sides are known to have.
+    fn is_same_place(&self, mut entry: u32, mut item: u32) -> bool {
+        let (remote, local) = (self.remote, self.local);
+        loop {
+            let here: &[u8] = &local.item(entry).name;
+            if here != remote.item(item).name.as_bytes() {
+                return false;
+            }
+            (entry, item) = (local.parent[at(entry)], remote.parent[at(item)]);
+            if item == NONE || entry == 0 || item == remote.root {
+                return entry == 0 && item == remote.root;
+            }
+            let node = self.local_node[at(entry)];
+            if node != NONE {
+                return node == self.remote_node[at(item)];
+            }
+        }
+    }
+
+    /// Why something new here can't be sent.
+    fn unfit(&self, entry: u32) -> Option<Reason> {
+        let known = self.local.item(entry);
+        let is_in_root = self.local.parent[at(entry)] == 0;
+        match known.kind {
+            LocalKind::Link => Some(Reason::Link),
+            LocalKind::Special => Some(Reason::Special),
+            LocalKind::NotEntered => Some(Reason::NotEntered),
+            kind => (!self
+                .rules
+                .fits_there(&known.name, kind == LocalKind::Folder, is_in_root))
+            .then_some(Reason::LocalName),
+        }
+    }
+
     fn add_remote(&mut self) {
-        let remote = self.remote;
+        let (remote, local) = (self.remote, self.local);
+        // Without a base an online-only file still tells which item it stands for. Where nothing is synced it
+        // tells nothing, as any file there.
+        let mut marked: HashMap<&RemoteId, Vec<u32>> = HashMap::new();
+        let mut out_here = vec![false; local.items.len()];
+        for entry in 1..index(local.items.len()) {
+            let is_new = self.local_node[at(entry)] == NONE;
+            out_here[at(entry)] = is_new
+                && (out_here[at(local.parent[at(entry)])]
+                    || local.skipped[at(entry)]
+                    || self.unfit(entry).is_some());
+            if let Some(mark) = local.item(entry).mark()
+                && is_new
+                && !out_here[at(entry)]
+            {
+                marked.entry(&mark.id).or_default().push(entry);
+            }
+        }
         let mut out = vec![false; remote.items.len()];
         for item in &remote.order {
             let folder = remote.parent[at(*item)];
@@ -1038,9 +1276,21 @@ impl<'a> Merge<'a> {
             }
             let made = index(self.nodes.len());
             self.remote_node[at(*item)] = made;
+            let here = (known.kind == RemoteKind::File)
+                .then_some(&known.id)
+                .and_then(|id| marked.remove(id))
+                .and_then(|entries| {
+                    // The others are copies of what stands for it.
+                    let mut same = entries.iter().copied();
+                    let in_place = same.find(|entry| self.is_same_place(*entry, *item));
+                    in_place.or(entries.first().copied())
+                });
+            if let Some(entry) = here {
+                self.local_node[at(entry)] = made;
+            }
             self.nodes.push(Self::node(
-                Seen::Never,
-                NONE,
+                here.map_or(Seen::Never, |_| Seen::Present),
+                here.unwrap_or(NONE),
                 Seen::Present,
                 *item,
                 known.kind == RemoteKind::Folder,
@@ -1071,17 +1321,10 @@ impl<'a> Merge<'a> {
             if self.local_node[at(entry)] != NONE {
                 continue;
             }
-            let reason = match known.kind {
-                _ if self.local_out[at(folder)] || local.skipped[at(entry)] => None,
-                LocalKind::Link => Some(Reason::Link),
-                LocalKind::Special => Some(Reason::Special),
-                LocalKind::NotEntered => Some(Reason::NotEntered),
-                kind => {
-                    (!self
-                        .rules
-                        .fits_there(&known.name, kind == LocalKind::Folder, folder == 0))
-                    .then_some(Reason::LocalName)
-                }
+            let reason = if self.local_out[at(folder)] || local.skipped[at(entry)] {
+                None
+            } else {
+                self.unfit(entry)
             };
             if reason.is_some() || self.local_out[at(folder)] || local.skipped[at(entry)] {
                 if let Some(reason) = reason {
@@ -1140,6 +1383,22 @@ impl<'a> Merge<'a> {
     /// is not synced: nobody chose that for this item.
     pub(crate) fn moved_in(&self, node: u32) -> bool {
         self.moved_in[at(node)]
+    }
+
+    /// Whether what stands for an online-only file is all there is of it here.
+    pub(crate) fn is_online(&self, node: u32) -> bool {
+        self.nodes[at(node)].shown == Shown::Online
+    }
+
+    /// Whether the user said that a file is to go from `side`.
+    pub(crate) fn agreed(&self, side: Side, node: &Node<'_>) -> bool {
+        self.choice(side, node.base) == Some(Choice::Delete)
+    }
+
+    /// Whether what stands for an online-only file would go from here, and the user said that it is to come
+    /// back. It has no content that could be brought back, so it only stays.
+    fn stays_shown(&self, base: u32, node: &Node<'_>) -> bool {
+        node.shown == Shown::Online && self.choice(Side::Local, base) == Some(Choice::BringBack)
     }
 
     /// The side a file goes from without anybody having chosen that for it.
@@ -1278,7 +1537,9 @@ impl<'a> Merge<'a> {
                 } else if renamed_l && !bad_l {
                     here
                 } else {
-                    known.map_or(here, |known| known.name.as_bytes())
+                    // Without a base only the mark brought them together, and the remote side has the
+                    // last word on both.
+                    known.map_or(there.as_bytes(), |known| known.name.as_bytes())
                 };
                 // A name one side cannot hold stays where it is until somebody changes it.
                 if bad_r {
@@ -1431,6 +1692,14 @@ impl<'a> Merge<'a> {
     fn local_edited(&self, node: &Node<'_>) -> Option<bool> {
         let known = &self.base[at(node.base)];
         let entry = self.local.item(node.local);
+        if known.online.is_some() {
+            // There was nothing here, so only the hash of that version tells whether this is it.
+            return match (&entry.hash, &known.hash) {
+                (LocalHash::Known(now), Some(before)) => Some(now != before),
+                (LocalHash::Unknown, _) => None,
+                _ => Some(true),
+            };
+        }
         if self.is_link(node) {
             // The name is in the page, so one of an earlier name is another content, and no edit.
             return Some(!self.is_own_page(node) && entry.facts != known.local);
@@ -1494,7 +1763,8 @@ impl<'a> Merge<'a> {
                 current.carried_r = above.l == Seen::Gone && (above.moved_r || above.carried_r);
             }
             let mut unsure = false;
-            if !current.folder && current.has_local() {
+            // What is online only is no content, so nobody edited it.
+            if !current.folder && current.has_local() && current.shown == Shown::Content {
                 let edited = self.local_edited(&current);
                 (current.edited_l, unsure) = (edited.unwrap_or(true), edited.is_none());
             }
@@ -1504,7 +1774,7 @@ impl<'a> Merge<'a> {
             }
             // In a folder that is no longer synced nothing comes back: that it is gone here is as it
             // should be.
-            current.fate = if self.closed(node) {
+            let fate = if self.closed(node) {
                 self.evict(node, &mut current, unsure)
             } else if self.brought_back(*item, &mut current, put_back[at(*item)]) {
                 Fate::Keep
@@ -1522,6 +1792,7 @@ impl<'a> Merge<'a> {
             } else {
                 self.fate(*item, &mut current, unsure)
             };
+            current.fate = self.settle_first(node, &mut current, fate);
             self.nodes[at(node)] = current;
         }
     }
@@ -1535,6 +1806,9 @@ impl<'a> Merge<'a> {
             (Seen::Gone, Seen::Present) => Side::Remote,
             _ => return false,
         };
+        if side == Side::Local && node.shown.is_empty() {
+            return false;
+        }
         let removing = self.base[at(base)].removing;
         let ours = removing.is_some_and(|there| there != side)
             && (node.l, node.r) != (Seen::Present, Seen::Ask);
@@ -1542,7 +1816,10 @@ impl<'a> Merge<'a> {
             return false;
         }
         match side {
-            Side::Local => node.r = Seen::Never,
+            Side::Local => {
+                node.r = Seen::Never;
+                node.shown = Shown::Content;
+            }
             Side::Remote => node.l = Seen::Never,
         }
         node.base = NONE;
@@ -1554,6 +1831,22 @@ impl<'a> Merge<'a> {
         let upload = self.options.resync == Some(Resync::UploadDifferences);
         let is_link = self.is_link(node);
         match (node.l, node.r) {
+            // Until the drive has it again.
+            (Seen::Present, Seen::Gone) if self.stays_shown(base, node) => {
+                self.report(node.local, NONE, Reason::OnlineGone);
+                Fate::Frozen
+            }
+            // Whatever is there without a content to send stays too, and nobody is asked again.
+            (Seen::Present, Seen::Ask)
+                if node.shown.is_empty()
+                    && self.choice(Side::Local, base) == Some(Choice::BringBack) =>
+            {
+                self.questions
+                    .push(Question::Exists(self.base[at(base)].id.clone()));
+                Fate::Frozen
+            }
+            // There is no content here to go up again, wherever it was moved.
+            (Seen::Present, Seen::Gone) if node.shown.is_empty() => Fate::DeleteLocal,
             // A page is worth nothing without what it opens, wherever it was moved. The page tells so itself
             // where the remote side does not know the item any more.
             (Seen::Present, Seen::Gone) if is_link && !node.edited_l || self.is_own_page(node) => {
@@ -1682,6 +1975,13 @@ impl<'a> Merge<'a> {
         if node.folder {
             return Fate::Evict;
         }
+        if self.moved_in(index) && self.stays_shown(node.base, node) {
+            self.report_node(index, Reason::OnlineGone);
+            return Fate::Frozen;
+        }
+        if node.shown.is_empty() {
+            return Fate::Evict;
+        }
         if self.moved_in(index) && self.choice(Side::Local, node.base) == Some(Choice::BringBack) {
             // It stays where it is, as a new file.
             return Fate::Leave;
@@ -1729,6 +2029,32 @@ impl<'a> Merge<'a> {
             self.report_node(index, Reason::InExcluded);
             Fate::Leave
         }
+    }
+
+    /// While the base and the mark do not say the same of a file, it neither goes from here nor anywhere
+    /// else: first the base has to know what is here, and the next plan decides.
+    fn settle_first(&mut self, index: u32, node: &mut Node<'_>, fate: Fate) -> Fate {
+        if matches!(node.shown, Shown::Content | Shown::Online)
+            || node.base == NONE
+            || matches!(fate, Fate::Frozen | Fate::Forget | Fate::DeleteRemote)
+            || fate == Fate::Keep && node.has_remote()
+        {
+            return fate;
+        }
+        // The remote side may have a new id for it, which only a new mark can name.
+        let can_renew = node.has_remote() && self.remote.item(node.remote).version().is_some();
+        match node.shown {
+            Shown::Unsure | Shown::Bare if can_renew => node.content = Content::Renew,
+            Shown::Unsure | Shown::Arrived => node.content = Content::Settle,
+            _ => {
+                self.report_node(index, Reason::OnlineUnknown);
+                return Fate::Frozen;
+            }
+        }
+        // What the next plan would do with it counts for the safety limits now.
+        node.settles = (fate == Fate::DeleteLocal || fate == Fate::Evict && self.moved_in(index))
+            && self.choice(Side::Local, node.base) != Some(Choice::BringBack);
+        Fate::Frozen
     }
 
     /// Whether an item is only here and wanted on the other side, or the other way round.
@@ -1841,7 +2167,8 @@ impl<'a> Merge<'a> {
         page.is_none_or(|page| !there.link || *page == there.id)
     }
 
-    /// A page that is no item's own stays where it is: as a file it would be of no use to anybody.
+    /// A page that is no item's own stays where it is: as a file it would be of no use to anybody. So does
+    /// an online-only file that stands for no item: it is no content.
     fn leave_pages(&mut self) {
         for node in 1..index(self.nodes.len()) {
             let current = &self.nodes[at(node)];
@@ -1849,10 +2176,17 @@ impl<'a> Merge<'a> {
                 && current.base == NONE
                 && current.has_local()
                 && !current.has_remote()
-                && self.local.item(current.local).page.is_some()
             {
+                let entry = self.local.item(current.local);
+                let reason = if entry.mark().is_some() {
+                    Reason::OnlineUnknown
+                } else if entry.page.is_some() {
+                    Reason::LinkCopy
+                } else {
+                    continue;
+                };
                 self.nodes[at(node)].fate = Fate::Leave;
-                self.report_node(node, Reason::LinkCopy);
+                self.report_node(node, reason);
             }
         }
     }
@@ -1901,8 +2235,11 @@ impl<'a> Merge<'a> {
         let mut current = self.nodes[at(node)].clone();
         current.stay = true;
         if self.closed(node) {
-            let unsure = !current.folder && self.local_edited(&current).is_none();
-            current.fate = self.evict(node, &mut current, unsure);
+            let unsure = !current.folder
+                && current.shown == Shown::Content
+                && self.local_edited(&current).is_none();
+            let fate = self.evict(node, &mut current, unsure);
+            current.fate = self.settle_first(node, &mut current, fate);
         } else {
             self.report_node(node, Reason::InExcluded);
         }
@@ -2136,6 +2473,211 @@ impl<'a> Merge<'a> {
         }
     }
 
+    /// What every file here is.
+    fn look_at_marks(&mut self) {
+        for node in 1..index(self.nodes.len()) {
+            let current = &self.nodes[at(node)];
+            if !current.folder && current.has_local() {
+                self.nodes[at(node)].shown = self.shown(current);
+            }
+        }
+    }
+
+    fn shown(&self, node: &Node<'_>) -> Shown {
+        let entry = self.local.item(node.local);
+        let known = self.base.get(at(node.base));
+        let version = known.and_then(|known| known.online.as_ref());
+        match (entry.mark(), known, version) {
+            (Some(mark), Some(known), Some(version))
+                if mark.id == known.id && mark.version == *version =>
+            {
+                Shown::Online
+            }
+            (Some(_), ..) => Shown::Unsure,
+            (None, Some(known), Some(_)) => {
+                let is_same_file = entry.facts.identity == known.local.identity;
+                let is_untouched = entry.facts == known.local;
+                match (&entry.hash, &known.hash) {
+                    (LocalHash::Known(now), Some(before)) if now == before => Shown::Arrived,
+                    _ if is_untouched && entry.facts.size == 0 => Shown::Bare,
+                    _ if is_same_file && entry.facts.size == 0 => Shown::Doubtful,
+                    (LocalHash::Known(_), Some(_)) if is_untouched => Shown::Broken,
+                    (LocalHash::Known(_) | LocalHash::Unknown, None) if is_untouched => {
+                        Shown::Doubtful
+                    }
+                    _ => Shown::Content,
+                }
+            }
+            (None, ..) => Shown::Content,
+        }
+    }
+
+    /// What the user wants of the content of each file: from the folders down.
+    fn read_wishes(&mut self) {
+        let wishes = &self.options.on_demand;
+        if wishes.keep.is_empty() && wishes.fetch.is_empty() && wishes.free.is_empty() {
+            return;
+        }
+        for place in 0..self.order.len() {
+            let node = self.order[place];
+            let current = &self.nodes[at(node)];
+            let above = &self.nodes[at(current.parent)];
+            let (mut kept, mut once) = if node == ROOT {
+                (false, None)
+            } else {
+                (above.kept, above.once)
+            };
+            let ids = self.ids(current);
+            let is_in = |wanted: &HashSet<RemoteId>| {
+                let mut ids = ids.into_iter().flatten();
+                ids.any(|id| wanted.contains(id))
+            };
+            kept |= is_in(&wishes.keep);
+            if is_in(&wishes.fetch) {
+                once = Some((Once::Fetch, node));
+            } else if is_in(&wishes.free) {
+                once = Some((Once::Free, node));
+            }
+            let current = &mut self.nodes[at(node)];
+            (current.kept, current.once) = (kept, once);
+            if current.folder
+                && current.has_remote()
+                && matches!(once, Some((Once::Fetch, _)))
+                && self.remote_unsure[at(current.remote)]
+            {
+                // What is in it is to be fetched too, and it is not known yet what that is.
+                let folder = current.remote;
+                self.ask_inside(folder);
+            }
+        }
+    }
+
+    /// The ids an item is known by: there, and in the base.
+    fn ids(&self, node: &Node<'_>) -> [Option<&'a RemoteId>; 3] {
+        let (base, remote) = (self.base, self.remote);
+        let known = |item: u32| base.get(at(item)).map(|item| &item.id);
+        let there = (node.remote != NONE).then(|| &remote.item(node.remote).id);
+        [there, known(node.base), known(node.replaced)]
+    }
+
+    /// Whether the content of a file the remote side has belongs here, and is not only shown.
+    pub(crate) fn wants_here(&self, node: &Node<'_>) -> bool {
+        !self.options.on_demand.on
+            || node.kept
+            || matches!(node.once, Some((Once::Fetch, _)))
+            || self.remote.item(node.remote).version().is_none()
+    }
+
+    /// Whether a file that needs nothing else, or only a newer version, is to give its space back.
+    fn frees(&self, node: &Node<'_>) -> bool {
+        let Some(known) = self.base.get(at(node.base)) else {
+            return false;
+        };
+        let there = self.remote.item(node.remote).hash.as_ref();
+        // Only a hash proves that the drive has it, or had it before its newer version.
+        let is_proven = if node.edited_r || there.is_none() {
+            !node.split && self.synced_hash(node).is_some()
+        } else {
+            let here = known.local_hash.as_ref();
+            here.is_none_or(|here| there == Some(here))
+        };
+        matches!(node.once, Some((Once::Free, _)))
+            && node.shown == Shown::Content
+            && !self.wants_here(node)
+            && !node.edited_l
+            && is_proven
+            && !known.served_otherwise()
+            && !matches!(
+                self.local.item(node.local).hash,
+                LocalHash::Unreadable | LocalHash::Open
+            )
+    }
+
+    /// The hash of what was synced, where that has to prove that the drive has or had what is freed: it has
+    /// a newer version by now, or gives no hash of the one it has.
+    pub(crate) fn synced_hash(&self, node: &Node<'_>) -> Option<&'a Hash> {
+        let known = self.base.get(at(node.base))?;
+        if !node.edited_r && self.remote.item(node.remote).hash.is_some() {
+            return None;
+        }
+        let here = known.local_hash.as_ref();
+        here.filter(|here| known.hash.as_ref() == Some(*here))
+    }
+
+    /// What was to be done once and is done, or cannot be ([`Plan::wishes_done`](crate::Plan::wishes_done)).
+    pub(crate) fn wishes_done(&self) -> Vec<RemoteId> {
+        let wishes = &self.options.on_demand;
+        if wishes.fetch.is_empty() && wishes.free.is_empty() {
+            return Vec::new();
+        }
+        let mut waiting: HashSet<&RemoteId> = HashSet::new();
+        for node in self.order.iter().map(|node| &self.nodes[at(*node)]) {
+            if let Some((once, of)) = node.once
+                && self.is_waiting(node, once)
+            {
+                waiting.extend(self.ids(&self.nodes[at(of)]).into_iter().flatten());
+            }
+        }
+        let all = wishes.fetch.union(&wishes.free);
+        let mut done: Vec<RemoteId> = all.filter(|id| !waiting.contains(id)).cloned().collect();
+        done.sort_unstable();
+        done
+    }
+
+    fn is_waiting(&self, node: &Node<'_>, once: Once) -> bool {
+        if !matches!(node.fate, Fate::Keep | Fate::Frozen) {
+            return false;
+        }
+        // Nothing is certain about it yet.
+        let is_unsure = node.l == Seen::Held || node.r == Seen::Held || node.r == Seen::Ask;
+        if node.folder {
+            // More may be in it than is known.
+            let is_listed = !node.has_remote() || !self.remote_unsure[at(node.remote)];
+            return once == Once::Fetch && (is_unsure || !is_listed);
+        }
+        if is_unsure {
+            return true;
+        }
+        match once {
+            Once::Fetch if node.has_local() => {
+                // One that waits for nothing this computer could do stays as it is.
+                let can_come = node.fate == Fate::Keep || node.content != Content::Nothing;
+                node.shown.is_empty()
+                    && node.shown != Shown::Broken
+                    && node.has_remote()
+                    && can_come
+                    && !node.nameless
+            }
+            Once::Fetch => node.fate == Fate::Keep && !node.no_local,
+            Once::Free => {
+                node.has_local()
+                    && node.has_remote()
+                    && !node.kept
+                    && node.shown.has_content()
+                    && self.is_to_be_freed_later(node)
+            }
+        }
+    }
+
+    /// Whether a file with a content here, which both sides have, may be freed by a later plan.
+    fn is_to_be_freed_later(&self, node: &Node<'_>) -> bool {
+        let there = self.remote.item(node.remote).hash.as_ref();
+        let here = &self.local.item(node.local).hash;
+        match node.content {
+            Content::Free | Content::Record | Content::Settle => true,
+            // With a hash of the version that comes it can be proven then.
+            Content::Replace if there.is_some() => true,
+            content => {
+                // What the base does not know as a content is looked at first. Once it was, and is not
+                // the drive's, it is the user's and stays.
+                let known = self.base.get(at(node.base));
+                let is_new = known.is_none_or(|known| known.online.is_some());
+                is_new && (content != Content::Nothing || *here == LocalHash::Unknown)
+                    || self.options.awaits_hashes && there.is_none() && !node.edited_l
+            }
+        }
+    }
+
     /// What the content of the files needs that both sides have.
     fn compare_contents(&mut self) {
         for place in 1..self.order.len() {
@@ -2158,6 +2700,8 @@ impl<'a> Merge<'a> {
                 self.folder_record(current)
             } else {
                 match self.file_content(current) {
+                    // A newer version is not downloaded only to be freed.
+                    Ok(Content::Nothing | Content::Replace) if self.frees(current) => Content::Free,
                     Ok(content) => content,
                     Err(waits) => {
                         let local = current.local;
@@ -2166,6 +2710,7 @@ impl<'a> Merge<'a> {
                             Waits::Unreadable => self.report_node(node, Reason::Unreadable),
                             Waits::Hash => self.questions.push(Question::Hash(LocalRef(local))),
                             Waits::Open => {}
+                            Waits::Unknown => self.report_node(node, Reason::OnlineUnknown),
                         }
                         continue;
                     }
@@ -2189,7 +2734,52 @@ impl<'a> Merge<'a> {
         }
     }
 
+    /// What a file needs that has no content here. It is never compared, sent or kept beside another.
+    fn online_content(&self, node: &Node<'_>) -> Result<Content, Waits> {
+        let here = self.local.item(node.local);
+        let there = self.remote.item(node.remote);
+        if node.shown == Shown::Broken {
+            return Err(Waits::Unknown);
+        }
+        if node.shown == Shown::Doubtful || self.wants_here(node) {
+            return Ok(Content::Fetch);
+        }
+        let is_current = |mark: &OnlineMark| {
+            let is_version = |now: &Version| {
+                // The drive began to give a hash, or left it out: that alone is no other version.
+                *now == mark.version
+                    || node.shown == Shown::Online
+                        && !node.edited_r
+                        && now.kind() != mark.version.kind()
+            };
+            mark.id == there.id && there.version().as_ref().is_some_and(is_version)
+        };
+        if !here.mark().is_some_and(is_current) {
+            return Ok(Content::Renew);
+        }
+        let is_known = node.shown == Shown::Online && !node.edited_r && {
+            let known = &self.base[at(node.base)];
+            known.id == there.id
+                && known.local == here.facts
+                && known.removing.is_none()
+                && (known.hash.is_some()
+                    || there.hash.is_none() && known.etag == there.etag && known.ctag == there.ctag)
+        };
+        Ok(if is_known {
+            Content::Nothing
+        } else {
+            Content::Record
+        })
+    }
+
     fn file_content(&self, node: &Node<'_>) -> Result<Content, Waits> {
+        if node.shown.is_empty() {
+            return self.online_content(node);
+        }
+        if node.shown == Shown::Arrived && node.edited_r {
+            // An older version is here, which the base has to say before it is replaced.
+            return Ok(Content::Settle);
+        }
         let here = self.local.item(node.local);
         let there = self.remote.item(node.remote);
         let (edited_l, edited_r) = if node.base == NONE {
@@ -2206,6 +2796,15 @@ impl<'a> Merge<'a> {
         match here.hash {
             LocalHash::Unreadable if edited_l => return Err(Waits::Unreadable),
             LocalHash::Open if edited_l => return Err(Waits::Open),
+            // The content may only have come, without anybody having edited it.
+            LocalHash::Unknown
+                if self
+                    .base
+                    .get(at(node.base))
+                    .is_some_and(|known| known.online.is_some()) =>
+            {
+                return Err(Waits::Hash);
+            }
             _ => {}
         }
         let upload = self.options.resync == Some(Resync::UploadDifferences);
@@ -2237,6 +2836,7 @@ impl<'a> Merge<'a> {
                     || known.local != here.facts
                     // It was not deleted after all: from now on its absence is the user's doing.
                     || known.removing.is_some()
+                    || known.online.is_some()
                     // Without a hash the tags are what tells the next change.
                     || known.hash.is_none() && (known.etag != there.etag || known.ctag != there.ctag)
                     || known.hash.is_none() && there.hash.is_some();

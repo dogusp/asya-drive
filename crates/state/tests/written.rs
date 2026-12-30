@@ -297,6 +297,7 @@ fn a_step_of_ours_is_in_the_tree_and_the_base_or_in_neither() {
         },
         local_hash: Some("h".to_owned()),
         altered: false,
+        online: None,
     };
     let update = BaseUpdate {
         id: Some(id("n")),

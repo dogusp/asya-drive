@@ -24,6 +24,7 @@
 //!
 //! Every call is blocking; the daemon runs them on a thread of its own or in `spawn_blocking`.
 
+mod alone;
 mod answers;
 mod base;
 mod conflicts;
@@ -33,21 +34,24 @@ mod folder;
 mod ids;
 mod model;
 mod outline;
+mod pins;
 mod schema;
 mod shown;
 mod steps;
 mod store;
 mod trash;
 mod tree;
+mod wishes;
 mod written;
 
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
 
+pub use alone::FolderLock;
 pub use answers::{Answer, Answered};
 pub use base::{
-    BaseFacts, BaseItem, BaseKind, BaseUpdate, Deleted, Interim, LocalIdentity, LocalState,
-    RootKey, RootMark, Side, SyncRoot, Timestamp,
+    BaseContent, BaseFacts, BaseItem, BaseKind, BaseUpdate, Deleted, Interim, LocalIdentity,
+    LocalState, RootKey, RootMark, Side, SyncRoot, Timestamp,
 };
 pub use conflicts::{
     ConflictCount, ConflictFile, ConflictKey, ConflictNote, ConflictOrder, ConflictRecord,
@@ -64,10 +68,12 @@ pub use model::{
     UnusableReason,
 };
 pub use outline::{Contents, HeldBack, HeldReason, Outline, TreeSummary};
+pub use pins::{Pin, Pinned, Said};
 pub use store::{DriveKey, MAX_SET_ASIDE, OpenEvent, Opened, Origin, Reader, Store, StoreInfo};
 pub use trash::TookAlong;
 pub use tree::{
     Fate, FolderListing, HeldBackItem, Lookup, MAX_DEPTH, Question, SettledTree, Subfolder, Tree,
     TreePhase, TreeStatus,
 };
+pub use wishes::Wish;
 pub use written::{OwnChange, Taken};

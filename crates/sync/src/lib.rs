@@ -23,6 +23,18 @@
 //! recording. Four things are written down *before* a step acts, for the same reason:
 //! [`BaseUpdate::forget`], [`BaseUpdate::adopt`], the name an [`Interim`] renaming gives, and the
 //! mark [`BaseItem::removing`] on everything a deletion takes away.
+//!
+//! # Files on demand
+//!
+//! A file can be *online only* (ARCHITECTURE §7): shown here, without its content. It is that only where
+//! the system's mark ([`LocalItem::online`]) and the base ([`BaseItem::online`]) name the same version of
+//! the same item. Such a file is no content: never compared, hashed, sent or kept as a second version, so
+//! what was deleted on the drive goes here even when it was moved here, unless the user, asked about it, said
+//! that it stays ([`Choice::BringBack`]). Moving and deleting it here are
+//! the user's doing, as for any file. When mark and base disagree the file is neither deleted nor sent:
+//! the base, or the mark, is put right first and the next plan decides. A crash in the middle of
+//! any of these steps leaves just such a disagreement. A root without them ([`OnDemand::on`]) gets all
+//! content that is missing, and plans nothing else otherwise than it always did.
 
 use std::collections::HashSet;
 
@@ -38,13 +50,14 @@ pub mod simulation;
 
 pub use input::{
     Base, BaseItem, Binding, Existence, Hash, Identity, InputError, Interim, Kind, Lately,
-    LocalFacts, LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, RemoteId, RemoteItem,
-    RemoteKind, RemoteRef, RemoteTree, Scan, Side, Timestamp,
+    LocalFacts, LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, OnlineMark, RemoteId,
+    RemoteItem, RemoteKind, RemoteRef, RemoteTree, Scan, Side, Timestamp, Version,
 };
 pub use names::NameRules;
 pub use plan::{
-    Action, Adopt, BaseUpdate, Check, Choice, Decision, Limits, LocalPath, Mode, Options, Plan,
-    Question, Reason, RemoteFolder, Report, Resync, Step, StepId, Stop, StopReason, Why,
+    Action, Adopt, BaseUpdate, Before, Check, Choice, Decision, Limits, LocalPath, Mode, OnDemand,
+    Options, Plan, Question, Reason, RemoteFolder, Report, Resync, Step, StepId, Stop, StopReason,
+    Why,
 };
 
 use input::{NONE, at};
@@ -104,6 +117,7 @@ pub(crate) fn plan_with(
                 side: Side::Remote,
                 reason: StopReason::FolderMissing,
                 files: Vec::new(),
+                online: Vec::new(),
                 synced: files(&base.items),
             }],
             withheld: true,
@@ -126,7 +140,7 @@ pub(crate) fn plan_with(
     let came_back = came_back(&merge);
     let names = naming::name(&mut merge);
     let ordered = if withheld {
-        Vec::new()
+        order::settling(&merge, &names)
     } else {
         let (ordered, stuck) = order::steps(&merge, &names);
         // While there are steps, one of them may still clear the way.
@@ -136,6 +150,11 @@ pub(crate) fn plan_with(
             }
         }
         ordered
+    };
+    let wishes_done = if withheld {
+        Vec::new()
+    } else {
+        merge.wishes_done()
     };
     let mut questions = merge.questions;
     questions.sort_unstable_by(|a, b| match (a, b) {
@@ -155,6 +174,7 @@ pub(crate) fn plan_with(
         withheld,
         still_asked,
         came_back,
+        wishes_done,
         questions,
         steps: ordered,
         reports,
@@ -201,9 +221,10 @@ fn came_back(merge: &Merge<'_>) -> Vec<(Side, RemoteId)> {
         .collect()
 }
 
-/// The safety limits: the stops, and whether nothing may be done now. Deletions not proven yet and
-/// those of the last hours count too, or a mass deletion in many parts would pass below the limits. A file
-/// the user was asked about is never deleted without an answer, whatever the limits say by now.
+/// The safety limits: the stops, and whether nothing may be done now. Deletions not proven yet, those that
+/// wait until the base or a mark is put right, and those of the last hours count too, or a mass deletion in
+/// many parts would pass below the limits. A file the user was asked about is never deleted without an
+/// answer, whatever the limits say by now.
 fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
     let synced = files(merge.base);
     // What there was before those deletions.
@@ -218,6 +239,7 @@ fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
             Side::Remote => lately.remote,
         };
         let mut pending: Vec<&RemoteId> = Vec::new();
+        let mut online: Vec<RemoteId> = Vec::new();
         for (index, node) in (0..).zip(&merge.nodes) {
             // Deleted before a crash, and not recorded yet.
             done += usize::from(merge.was_deleted(index) == Some(side));
@@ -225,12 +247,16 @@ fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
                 continue;
             }
             let id = &merge.base[at(node.base)].id;
-            let ask = side == Side::Local && node.doomed && node.fate == Fate::Frozen;
+            let ask =
+                side == Side::Local && node.fate == Fate::Frozen && (node.doomed || node.settles);
             let counts = ask || merge.deletes(node) == Some(side);
-            let looks_empty = empty && side == Side::Local;
-            if counts && (looks_empty || merge.choice(side, node.base) != Some(Choice::Delete)) {
+            let is_open = empty && side == Side::Local;
+            if counts && (is_open || !merge.agreed(side, node)) {
                 asked += usize::from(ask);
                 pending.push(id);
+                if merge.is_online(index) {
+                    online.push(id.clone());
+                }
             }
         }
         let reason = if side == Side::Local && empty && !pending.is_empty() {
@@ -247,10 +273,12 @@ fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
         if reason == StopReason::LooksEmpty || asked == 0 {
             let mut files: Vec<RemoteId> = pending.into_iter().cloned().collect();
             files.sort_unstable();
+            online.sort_unstable();
             stops.push(Stop {
                 side,
                 reason,
                 files,
+                online,
                 synced,
             });
         }

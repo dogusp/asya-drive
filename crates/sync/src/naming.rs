@@ -753,7 +753,10 @@ impl Naming<'_, '_> {
         for place in 0..self.merge.order.len() {
             let node = self.merge.order[place];
             let current = &self.merge.nodes[at(node)];
-            if !matches!(current.content, Content::KeepBoth | Content::Replace) {
+            if !matches!(
+                current.content,
+                Content::KeepBoth | Content::Replace | Content::Fetch
+            ) {
                 continue;
             }
             let folder = if current.stay {
@@ -774,7 +777,8 @@ impl Naming<'_, '_> {
             if let Some(copy) = self.free_name(folder, &name, false, length) {
                 self.copies.insert(node, copy);
             } else {
-                self.merge.nodes[at(node)].content = Content::Nothing;
+                let current = &mut self.merge.nodes[at(node)];
+                (current.content, current.nameless) = (Content::Nothing, true);
                 self.merge.report_node(node, Reason::PathTooLong);
             }
         }

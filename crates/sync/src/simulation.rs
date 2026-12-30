@@ -12,7 +12,8 @@
 )]
 //!
 //! Contents are numbers. One is *let go* once a user edits, overwrites or deletes a copy of it;
-//! every other one must be on the disk or in the drive at any moment, not merely in a trash.
+//! every other one must be on the disk or in the drive at any moment, not merely in a trash. What stands
+//! for an online-only file holds no content, so it saves none.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -20,10 +21,11 @@ use std::{
 };
 
 use crate::{
-    Action, Base, BaseItem, Binding, Check, Choice, Decision, Existence, Hash, Identity, Interim,
-    Kind, Lately, Limits, LocalFacts, LocalHash, LocalItem, LocalKind, LocalPath, LocalRef,
-    LocalTree, Mode, NameRules, Options, Plan, Question, RemoteFolder, RemoteId, RemoteItem,
-    RemoteKind, RemoteRef, RemoteTree, Resync, Side, Step, StopReason, Timestamp, Why, plan_with,
+    Action, Base, BaseItem, Before, Binding, Check, Choice, Decision, Existence, Hash, Identity,
+    Interim, Kind, Lately, Limits, LocalFacts, LocalHash, LocalItem, LocalKind, LocalPath,
+    LocalRef, LocalTree, Mode, NameRules, OnDemand, OnlineMark, Options, Plan, Question, Reason,
+    RemoteFolder, RemoteId, RemoteItem, RemoteKind, RemoteRef, RemoteTree, Resync, Side, Step,
+    StopReason, Timestamp, Version, Why, plan_with,
 };
 
 /// A fault put into the engine on purpose, to show that the simulation notices it.
@@ -60,6 +62,17 @@ pub enum Bug {
     LeftOutIsDeleted,
     /// That the disk takes names for one that differ only in capitals is not known.
     CapitalsUnknown,
+    /// Online-only files are taken for the empty files they are ([`run_online`]).
+    MarksUnseen,
+    /// Space is freed without looking again at what is freed ([`run_online`]).
+    FreesUnchecked,
+    /// A file is marked anew without holding it: what a program wrote since the checks is lost
+    /// ([`run_online`]).
+    RenewsUnchecked,
+    /// What stands for a file is removed without holding it ([`run_online`]).
+    RemovesUnchecked,
+    /// What an older plan knew of a mark is recorded whatever the base says by now ([`run_online`]).
+    RecordsStale,
 }
 
 /// What a run did, to see that the runs reach everything.
@@ -80,6 +93,25 @@ pub struct Seen {
     pub spared: usize,
     /// Items that were missing, and came again because nobody had deleted them.
     pub forgotten: usize,
+    /// Files shown as online only.
+    pub shown: usize,
+    pub renewed: usize,
+    pub fetched: usize,
+    pub freed: usize,
+    /// Online-only files that went because their item did.
+    pub unshown: usize,
+    /// How often the base was told what is here, because it said something else.
+    pub settled: usize,
+    /// Files a user opened that were online only.
+    pub opened: usize,
+    /// Those a program cut to nothing.
+    pub emptied: usize,
+    /// How often one was told that has another content than it should, and nobody knows why.
+    pub broken: usize,
+    /// How often one was told that stays though the drive does not have it any more.
+    pub stayed: usize,
+    /// Files with another content than the one that came, which were kept beside it.
+    pub kept_aside: usize,
 }
 
 /// The bytes a run is read from; zeros after their end.
@@ -140,13 +172,31 @@ fn fold(name: &str) -> String {
 
 type Content = u32;
 
+/// The contents of a course with files on demand come after this one, and some of them are empty.
+const ONLINE: Content = 1_000_000;
+
 /// Small, so that different contents often have one size.
 fn size(content: Content) -> u64 {
-    u64::from(content % 2) + 1
+    if content > ONLINE && content.is_multiple_of(5) {
+        0
+    } else {
+        u64::from(content % 2) + 1
+    }
 }
 
 fn hash(content: Content) -> Hash {
     Hash::new(&format!("h{content}"))
+}
+
+/// What an online-only file stands for.
+#[derive(Debug, Clone)]
+struct Mark {
+    id: String,
+    version: Version,
+    /// What that version's content is.
+    content: Content,
+    /// The size it shows.
+    size: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -155,8 +205,13 @@ struct Entry {
     inode: usize,
     parent: usize,
     name: String,
-    /// `None` for a folder.
+    /// `None` for a folder, and for what is online only.
     content: Option<Content>,
+    online: Option<Mark>,
+    /// The mark is lost.
+    bare: bool,
+    /// Its content is not the one that it stood for, which is this, and neither its size nor its time says so.
+    strange: Option<Content>,
     link: bool,
     mtime: i64,
     birth: i64,
@@ -170,6 +225,9 @@ struct Disk {
     old: bool,
     /// It takes `a` and `A` for one name.
     folds: bool,
+    /// What is online only shows its size and gets its content in place, as on Windows; elsewhere an empty
+    /// file is exchanged for the whole one.
+    full: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -216,6 +274,7 @@ struct Engine {
     /// seen to them.
     returned: BTreeMap<String, u64>,
     skip: bool,
+    on_demand: OnDemand,
 }
 
 #[allow(
@@ -265,6 +324,10 @@ struct World<'b> {
     reported: BTreeSet<String>,
     /// The entries here it reported.
     reported_here: BTreeSet<usize>,
+    /// Those of them that stand for no item.
+    unknown: BTreeSet<usize>,
+    /// There are files on demand, and users who use them.
+    online: bool,
     log: String,
 }
 
@@ -307,7 +370,42 @@ impl Disk {
 
     fn is_folder(&self, id: usize) -> bool {
         let entry = &self.entries[&id];
-        entry.content.is_none() && !entry.link
+        entry.content.is_none() && entry.online.is_none() && !entry.link
+    }
+
+    /// The content a file has, or stands for.
+    fn version(&self, id: usize) -> Option<Content> {
+        let entry = &self.entries[&id];
+        entry
+            .content
+            .or_else(|| entry.online.as_ref().map(|mark| mark.content))
+    }
+
+    /// What a user lets go of who writes over a file or deletes it: what it has, and what it had before
+    /// something damaged it.
+    fn had(&self, id: usize) -> impl Iterator<Item = Content> + use<> {
+        let strange = self.entries[&id].strange;
+        self.version(id).into_iter().chain(strange)
+    }
+
+    /// The mark a scan finds.
+    fn mark(&self, id: usize) -> Option<OnlineMark> {
+        let entry = &self.entries[&id];
+        let mark = entry.online.as_ref().filter(|_| !entry.bare)?;
+        Some(OnlineMark {
+            id: RemoteId::new(&mark.id),
+            version: mark.version.clone(),
+        })
+    }
+
+    /// Whether this or anything below it is online only.
+    fn holds_online(&self, id: usize) -> bool {
+        let mut all = self.below(id).into_iter().chain([id]);
+        all.any(|id| {
+            self.entries
+                .get(&id)
+                .is_some_and(|entry| entry.online.is_some())
+        })
     }
 
     fn folders(&self) -> Vec<usize> {
@@ -348,6 +446,9 @@ impl Disk {
                 parent,
                 name: name.to_owned(),
                 content,
+                online: None,
+                bare: false,
+                strange: None,
                 link: false,
                 mtime: now,
                 birth: now,
@@ -365,6 +466,10 @@ impl Disk {
             .filter(|entry| entry.inode == inode)
         {
             entry.content = content.or(entry.content);
+            if content.is_some() {
+                entry.online = None;
+                entry.strange = None;
+            }
             entry.mtime = now;
         }
     }
@@ -393,7 +498,11 @@ impl Disk {
                     nsec: 0,
                 }),
             },
-            size: entry.content.map_or(0, size),
+            size: entry
+                .content
+                .map(size)
+                .or_else(|| entry.online.as_ref().map(|mark| mark.size))
+                .unwrap_or(0),
             mtime: Timestamp {
                 sec: entry.mtime,
                 nsec: 0,
@@ -413,7 +522,7 @@ impl Disk {
         self.entries
             .keys()
             .filter(|id| **id != 0)
-            .map(|id| (self.path(*id), self.entries[id].content))
+            .map(|id| (self.path(*id), self.version(*id)))
             .collect()
     }
 
@@ -631,10 +740,13 @@ impl World<'_> {
                 self.disk.add(folder, &name, None, now);
                 format!("disk: new folder {name} in {folder}")
             }
-            (3 | 4, Some(id)) if self.disk.entries[&id].content.is_some() => {
+            (3 | 4, Some(id)) if self.disk.version(id).is_some() => {
+                if action == 3 && !self.open_to_write(id) {
+                    return;
+                }
                 let content = self.new_content();
                 let old = self.disk.entries[&id].clone();
-                self.let_go.extend(old.content);
+                self.let_go.extend(self.disk.had(id));
                 let path = self.disk.path(id);
                 if action == 3 {
                     self.disk.write(id, Some(content), now);
@@ -687,11 +799,11 @@ impl World<'_> {
                 }
                 line
             }
-            (9, Some(id)) => {
+            // To touch a damaged file would make it look like the user's.
+            (9, Some(id)) if self.disk.entries[&id].strange.is_none() => {
                 if self.odd && self.disk.entries[&id].content.is_some() && self.script.one_in(4) {
                     // Moved elsewhere, with a link in its place.
-                    let gone = self.disk.entries[&id].content;
-                    self.let_go.extend(gone);
+                    self.let_go.extend(self.disk.had(id));
                     let old = self.disk.entries.remove(&id);
                     if let Some(old) = old {
                         let made = self.disk.add(old.parent, &old.name, None, now);
@@ -721,9 +833,10 @@ impl World<'_> {
     /// folder that is left out: there nobody means the drive by it.
     fn delete_here(&mut self, id: usize) -> Vec<Content> {
         for entry in self.disk.below(id).into_iter().chain([id]) {
-            let Some(content) = self.disk.entries[&entry].content else {
+            let Some(content) = self.disk.version(entry) else {
                 continue;
             };
+            self.let_go.extend(self.disk.entries[&entry].strange);
             if self.is_spared(entry, content) {
                 self.spared.insert(content);
                 self.done.spared += 1;
@@ -732,6 +845,320 @@ impl World<'_> {
             }
         }
         self.disk.remove(id)
+    }
+
+    /// A program opens an online-only file: its content comes, when the mark and the base agree on what it is
+    /// and the drive still has that. Whether there is a content now.
+    fn open(&mut self, id: usize) -> bool {
+        let entry = &self.disk.entries[&id];
+        let Some(mark) = entry.online.clone() else {
+            return true;
+        };
+        let item = RemoteId::new(&mark.id);
+        // A copy of what stands for a file is not that file.
+        let identity = self.disk.facts(id).identity;
+        let is_known = self.engine.base.get(&item).is_some_and(|base| {
+            base.online.as_ref() == Some(&mark.version) && base.local.identity == identity
+        });
+        let is_there = self
+            .drive
+            .items
+            .get(&mark.id)
+            .is_some_and(|item| item.content == mark.content);
+        if entry.bare || !is_known || !is_there {
+            return false;
+        }
+        self.done.opened += 1;
+        if let Some(entry) = self.disk.entries.get_mut(&id) {
+            // It keeps the time it showed. With the time of its coming, a program that writes in that very
+            // moment would leave size and time as the base knows them, and nobody would see the edit.
+            entry.content = Some(mark.content);
+            entry.online = None;
+        }
+        // Without this it was cut short after the content came.
+        if !self.script.one_in(4) {
+            let facts = self.disk.facts(id);
+            if let Some(base) = self.engine.base.get_mut(&item) {
+                (base.local, base.local_hash) = (facts, Some(hash(mark.content)));
+                base.online = None;
+            }
+        }
+        true
+    }
+
+    /// The same to write to it: all of it comes first, unless it is cut to nothing. Then the base says
+    /// before that it is an ordinary file.
+    fn open_to_write(&mut self, id: usize) -> bool {
+        let entry = &self.disk.entries[&id];
+        if entry.online.is_none() {
+            return true;
+        }
+        if self.script.one_in(2) {
+            return self.open(id);
+        }
+        self.may_cut(id)
+    }
+
+    /// The base is told that an online-only file is an ordinary one from now on, whose content nobody knows:
+    /// before a program may cut it to nothing. Whether it may.
+    fn may_cut(&mut self, id: usize) -> bool {
+        let Some(mark) = self.disk.mark(id) else {
+            return false;
+        };
+        let identity = self.disk.facts(id).identity;
+        let Some(base) = self.engine.base.get_mut(&mark.id) else {
+            return false;
+        };
+        if base.online.as_ref() != Some(&mark.version) || base.local.identity != identity {
+            return false;
+        }
+        base.local.size = base.size.unwrap_or(base.local.size);
+        base.local.mtime = Timestamp::NEVER;
+        base.online = None;
+        true
+    }
+
+    /// A content of this size; those before it never were.
+    fn content_of(&mut self, wanted: u64) -> Content {
+        loop {
+            let content = self.new_content();
+            if size(content) == wanted {
+                return content;
+            }
+            self.let_go.insert(content);
+        }
+    }
+
+    /// A program writes to a file in place, whatever is there.
+    fn write_in_place(&mut self, id: usize) {
+        if !self.open_to_write(id) {
+            return;
+        }
+        let now = i64::try_from(self.drive.tick()).unwrap_or(0);
+        let content = self.new_content();
+        self.let_go.extend(self.disk.had(id));
+        self.disk.write(id, Some(content), now);
+        self.note(&format!("disk: written in between = {content}"));
+    }
+
+    /// What happens to a file that is online only besides opening it.
+    fn use_mark(&mut self, action: usize) {
+        let now = i64::try_from(self.drive.tick()).unwrap_or(0);
+        let ids: Vec<usize> = self
+            .disk
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.online.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let id = ids[self.script.below(ids.len())];
+        let path = self.disk.path(id);
+        let line = match action {
+            0 => {
+                if !self.may_cut(id) {
+                    return;
+                }
+                let content = self.content_of(0);
+                self.let_go.extend(self.disk.version(id));
+                self.disk.write(id, Some(content), now);
+                self.done.emptied += 1;
+                format!("disk: cut {path} to nothing = {content}")
+            }
+            1 => {
+                // By something that copies what is in the storage, mark and all. Without its mark it would copy an
+                // empty file.
+                if self.disk.entries[&id].bare {
+                    return;
+                }
+                let folders = self.disk.folders();
+                let folder = folders[self.script.below(folders.len())];
+                let name = self.user_name(true);
+                if self.disk.child(folder, &name).is_some() {
+                    return;
+                }
+                let mark = self.disk.entries[&id].online.clone();
+                let made = self.disk.add(folder, &name, None, now);
+                if let Some(entry) = self.disk.entries.get_mut(&made) {
+                    entry.online = mark;
+                }
+                format!("disk: copy the mark {path} to {}", self.disk.path(made))
+            }
+            _ => {
+                // Something damages it, as a tool does that takes such files for ordinary ones.
+                let facts = self.disk.facts(id);
+                let mark = self.disk.mark(id);
+                // Of any other file nobody could tell that this is not the user's doing.
+                let is_known = mark.is_some_and(|mark| {
+                    let base = self.engine.base.get(&mark.id);
+                    base.is_some_and(|base| {
+                        base.local == facts && base.online.as_ref() == Some(&mark.version)
+                    })
+                });
+                // The drive may tell a size that no content here has.
+                if self.disk.old || !(1..=2).contains(&facts.size) || !is_known {
+                    return;
+                }
+                let stood_for = self.disk.version(id);
+                let content = self.content_of(facts.size);
+                self.let_go.insert(content);
+                let inode = self.disk.entries[&id].inode;
+                let entries = self.disk.entries.values_mut();
+                for entry in entries.filter(|entry| entry.inode == inode) {
+                    (entry.content, entry.online) = (Some(content), None);
+                    entry.strange = stood_for;
+                }
+                format!("disk: {path} is {content} without anybody's doing")
+            }
+        };
+        self.note(&line);
+    }
+
+    /// The user opens a file, or says what of the drive is to be here.
+    fn use_on_demand(&mut self) {
+        let action = self.script.below(12);
+        if let Some(other) = action.checked_sub(8) {
+            return self.use_mark(other);
+        }
+        let line = if action < 3 {
+            let ids: Vec<usize> = self
+                .disk
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.online.is_some())
+                .map(|(id, _)| *id)
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            let id = ids[self.script.below(ids.len())];
+            let path = self.disk.path(id);
+            format!("disk: open {path}: {}", self.open(id))
+        } else if action == 7 {
+            if self.script.one_in(4) {
+                self.engine.on_demand.on = !self.engine.on_demand.on;
+            }
+            format!("files on demand: {}", self.engine.on_demand.on)
+        } else {
+            let ids: Vec<String> = self.drive.items.keys().cloned().collect();
+            if ids.is_empty() {
+                return;
+            }
+            let id = RemoteId::new(&ids[self.script.below(ids.len())]);
+            let below = self.drive.below(id.as_str());
+            let wishes = &mut self.engine.on_demand;
+            if action > 3 {
+                // The later word holds for all that is in it.
+                for id in below {
+                    let id = RemoteId::new(&id);
+                    wishes.fetch.remove(&id);
+                    wishes.free.remove(&id);
+                }
+            }
+            let line = format!("wish {action}: {id:?}");
+            match action {
+                3 => {
+                    if !wishes.keep.remove(&id) {
+                        wishes.keep.insert(id);
+                    }
+                }
+                4 => {
+                    wishes.free.remove(&id);
+                    wishes.fetch.insert(id);
+                }
+                _ => {
+                    wishes.fetch.remove(&id);
+                    wishes.free.insert(id);
+                }
+            }
+            line
+        };
+        self.note(&line);
+    }
+
+    /// A disk that fills a file in place goes on saying that it is whole and unchanged, as Windows does. So when
+    /// the record of its coming was lost, the scan finds that out and tells the base. Nobody else could: the
+    /// file has the size and the time it had while it was empty.
+    fn tell_what_is_whole(&mut self) {
+        if !self.disk.full {
+            return;
+        }
+        let whole: Vec<(LocalFacts, Content)> = self
+            .disk
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.strange.is_none())
+            .filter_map(|(id, entry)| Some((self.disk.facts(*id), entry.content?)))
+            .collect();
+        for base in self.engine.base.values_mut() {
+            let found = whole.iter().find(|(facts, _)| *facts == base.local);
+            if base.online.is_some()
+                && let Some((_, content)) = found
+            {
+                (base.local_hash, base.online) = (Some(hash(*content)), None);
+            }
+        }
+    }
+
+    /// The marks of some online-only files get lost, on a disk where nothing else is known of them. Only
+    /// for one cycle, and not while the drive's ids or a resync could take the base away: nobody can tell
+    /// an empty file without a mark and without a base from a new one.
+    fn lose_marks(&mut self) {
+        let is_told_apart = !self.disk.old && !self.disk.full && !self.odd && !self.bare;
+        if !is_told_apart || self.engine.resync.is_some() || self.engine.cursor.is_none() {
+            return;
+        }
+        let ids: Vec<usize> = self.disk.entries.keys().copied().collect();
+        for id in ids {
+            let is_known = self.disk.mark(id).is_some_and(|mark| {
+                let base = self.engine.base.get(&mark.id);
+                base.is_some_and(|base| {
+                    base.online.as_ref() == Some(&mark.version)
+                        && base.local.identity == self.disk.facts(id).identity
+                })
+            });
+            if is_known
+                && self.script.one_in(4)
+                && let Some(entry) = self.disk.entries.get_mut(&id)
+            {
+                entry.bare = true;
+            }
+        }
+    }
+
+    fn find_marks(&mut self) {
+        for entry in self.disk.entries.values_mut() {
+            entry.bare = false;
+        }
+    }
+
+    /// The user deletes what they were told stands for nothing, or for nothing that is still there; whether
+    /// there was any.
+    fn tidy(&mut self) -> bool {
+        let unknown = std::mem::take(&mut self.unknown);
+        let mut is_changed = false;
+        for id in unknown {
+            if self.disk.entries.contains_key(&id) {
+                let path = self.disk.path(id);
+                self.delete_here(id);
+                self.note(&format!("disk: delete {path}, which stands for nothing"));
+                is_changed = true;
+            }
+        }
+        is_changed
+    }
+
+    /// What stands for an item that is online only from now on.
+    fn mark_of(&self, id: &str) -> Option<Mark> {
+        let item = self.describe(id);
+        Some(Mark {
+            id: id.to_owned(),
+            version: item.version()?,
+            content: self.drive.items[id].content,
+            size: item.size.filter(|_| self.disk.full).unwrap_or(0),
+        })
     }
 
     /// Whether a file is here in a folder that is left out, synced in there, and as the drive has it.
@@ -960,7 +1387,9 @@ impl World<'_> {
             return;
         }
         for _ in 0..self.script.below(most + 1) {
-            if self.script.one_in(2) {
+            if self.online && self.script.one_in(3) {
+                self.use_on_demand();
+            } else if self.script.one_in(2) {
                 self.use_disk();
             } else {
                 self.use_drive();
@@ -997,7 +1426,8 @@ impl World<'_> {
     /// Brings what the engine knows of the drive up to date: with the changes, or by listing all
     /// of it, which may leave things out and takes its time.
     fn read_drive(&mut self) {
-        if !self.quiet && self.script.one_in(12) {
+        let is_bare = self.disk.entries.values().any(|entry| entry.bare);
+        if !self.quiet && !is_bare && self.script.one_in(12) {
             self.engine.cursor = None;
             self.engine.resync = Some(if self.script.one_in(2) {
                 Resync::ApplyDifferences
@@ -1111,6 +1541,7 @@ impl World<'_> {
 
     /// Scans the disk; also which entry is which file.
     fn scan(&mut self) -> Result<(LocalTree, Vec<usize>), String> {
+        self.tell_what_is_whole();
         let mut scan = LocalTree::scan(self.disk.facts(0).identity);
         let mut files = vec![0];
         let mut next = 0;
@@ -1131,6 +1562,7 @@ impl World<'_> {
                 }
                 let entry = self.disk.entries[&id].clone();
                 let facts = self.disk.facts(id);
+                let mark = self.disk.mark(id);
                 let known = self
                     .engine
                     .hashes
@@ -1143,12 +1575,13 @@ impl World<'_> {
                         LocalItem {
                             skipped: self.engine.skip && entry.name.ends_with('~'),
                             page: None,
+                            online: mark.filter(|_| self.bug != Bug::MarksUnseen),
                             name: entry.name.into_bytes().into(),
                             kind: if entry.link {
                                 LocalKind::Link
                             } else if self.too_deep(id) {
                                 LocalKind::NotEntered
-                            } else if entry.content.is_some() {
+                            } else if entry.content.is_some() || entry.online.is_some() {
                                 LocalKind::File
                             } else {
                                 LocalKind::Folder
@@ -1248,7 +1681,7 @@ impl World<'_> {
     /// How many files a step deletes that nobody was asked about, and where.
     fn unasked(&self, step: &Step) -> Option<(Side, BTreeSet<RemoteId>)> {
         let side = match &step.action {
-            Action::TrashLocal { .. } => Side::Local,
+            Action::TrashLocal { .. } | Action::RemoveOnline { .. } => Side::Local,
             Action::DeleteRemote { .. } => Side::Remote,
             _ => return None,
         };
@@ -1259,6 +1692,9 @@ impl World<'_> {
             let chosen = matches!(
                 &step.action,
                 Action::TrashLocal {
+                    why: Why::Excluded,
+                    ..
+                } | Action::RemoveOnline {
                     why: Why::Excluded,
                     ..
                 }
@@ -1342,6 +1778,7 @@ impl World<'_> {
             path_limit: 4000,
             refused: HashSet::new(),
             awaits_hashes: false,
+            on_demand: self.engine.on_demand.clone(),
         };
         let careless = self.bug == Bug::MovedOutForgotten;
         let names = self.names();
@@ -1407,19 +1844,39 @@ impl World<'_> {
             self.engine.binding.remote_root = root;
         }
         self.answer(&plan, &local, &files);
-        if !plan.withheld {
-            self.count_deletions(&plan)?;
-            self.execute(&plan, &remote, &local, &files)?;
-        } else if !plan.steps.is_empty() {
+        if let Some(fault) = self.fault {
+            return Err(fault.to_owned());
+        }
+        for id in &plan.wishes_done {
+            self.engine.on_demand.fetch.remove(id);
+            self.engine.on_demand.free.remove(id);
+        }
+        let settles = |step: &Step| {
+            matches!(
+                step.action,
+                Action::RecordLocal { .. } | Action::RenewOnline { .. }
+            )
+        };
+        if plan.withheld && !plan.steps.iter().all(settles) {
             return Err("a stopped plan has steps".to_owned());
         }
+        self.see_reports(&plan, &files);
+        self.count_deletions(&plan)?;
+        self.execute(&plan, &remote, &local, &files)?;
         if plan.is_empty() && self.engine.resync.is_some() {
             self.engine.resync = None;
             return Ok(false);
         }
         if plan.is_empty() {
-            self.engine.decisions.clear();
-            self.engine.asked.clear();
+            // What stays only because of an answer needs it still.
+            let is_open = |side: Side, id: &RemoteId| {
+                self.online && plan.still_asked.contains(&(side, id.clone()))
+            };
+            let engine = &mut self.engine;
+            engine
+                .decisions
+                .retain(|decided| is_open(decided.side, &decided.id));
+            engine.asked.retain(|(side, id)| is_open(*side, id));
             if std::mem::take(&mut self.engine.answered) {
                 self.engine.lately.clear();
                 self.deleted.clear();
@@ -1453,8 +1910,31 @@ impl World<'_> {
                 .filter_map(|report| report.local)
                 .map(|entry| files[entry.0 as usize])
                 .collect();
+            self.unknown = plan
+                .reports
+                .iter()
+                .filter(|report| {
+                    matches!(report.reason, Reason::OnlineUnknown | Reason::OnlineGone)
+                })
+                .filter_map(|report| report.local)
+                .map(|entry| files[entry.0 as usize])
+                .collect();
         }
         Ok(plan.is_empty() && self.engine.cursor.is_some())
+    }
+
+    /// Counts what is told of files that are online only.
+    fn see_reports(&mut self, plan: &Plan, files: &[usize]) {
+        for report in &plan.reports {
+            let entry = report.local.map(|entry| files[entry.0 as usize]);
+            let entry = entry.and_then(|entry| self.disk.entries.get(&entry));
+            let is_strange = entry.is_some_and(|entry| entry.strange.is_some());
+            match report.reason {
+                Reason::OnlineUnknown if is_strange => self.done.broken += 1,
+                Reason::OnlineGone => self.done.stayed += 1,
+                _ => {}
+            }
+        }
     }
 
     fn answer(&mut self, plan: &Plan, local: &LocalTree, files: &[usize]) {
@@ -1489,6 +1969,9 @@ impl World<'_> {
         for question in &plan.questions {
             match question {
                 Question::Hash(entry) => {
+                    if local.get(*entry).online.is_some() {
+                        self.fault = Some("an online-only file was to be hashed");
+                    }
                     let id = files[entry.0 as usize];
                     if let Some(content) =
                         self.disk.entries.get(&id).and_then(|entry| entry.content)
@@ -1669,7 +2152,8 @@ impl World<'_> {
         let here = self.disk.entries.values().filter_map(|entry| entry.content);
         let there = self.drive.items.values().map(|item| item.content);
         let kept: BTreeSet<Content> = here.chain(there).collect();
-        match (1..=self.contents)
+        let first = if self.online { ONLINE } else { 0 };
+        match (first + 1..=self.contents)
             .find(|content| !self.let_go.contains(content) && !kept.contains(content))
         {
             Some(lost) => Err(format!("content {lost} is lost")),
@@ -1687,6 +2171,7 @@ impl World<'_> {
                     && is_folder == (then.kind == LocalKind::Folder)
                     && self.disk.entries[&id].link == (then.kind == LocalKind::Link)
                     && (is_folder || now == then.facts)
+                    && self.disk.mark(id) == then.online
             }
         };
         let as_seen = |item: RemoteRef| {
@@ -1758,6 +2243,78 @@ impl World<'_> {
                 let here = self.disk.entries.get(&id).and_then(|entry| entry.content);
                 here.is_some() && run.remote.get(*item).hash == here.map(hash)
             }
+            Check::ContentIs(entry, expected) => {
+                let id = run.files[entry.0 as usize];
+                let here = self.disk.entries.get(&id).and_then(|entry| entry.content);
+                here.map(hash).as_ref() == Some(expected)
+            }
+            Check::BaseAsPlanned(id, before) => {
+                self.bug == Bug::RecordsStale
+                    || self.is_as_planned(id, before) && self.has_its_mark(run, step)
+            }
+        }
+    }
+
+    /// Whether the base says what it said when the plan was made.
+    fn is_as_planned(&self, id: &RemoteId, before: &Before) -> bool {
+        let now = self.engine.base.get(id);
+        match before {
+            Before::Any => true,
+            Before::Absent => now.is_none(),
+            Before::Is(then) => now.is_some_and(|now| {
+                (now.local, &now.local_hash, &now.online)
+                    == (then.local, &then.local_hash, &then.online)
+            }),
+        }
+    }
+
+    /// Whether a file that was scanned with a mark still has it, for a step that only records that.
+    fn has_its_mark(&self, run: &Run<'_>, step: &Step) -> bool {
+        let (Action::Record { local, .. } | Action::RecordLocal { local }) = &step.action else {
+            return true;
+        };
+        let then = &run.local.get(*local).online;
+        let id = run.files[local.0 as usize];
+        then.is_none() || self.disk.entries.contains_key(&id) && self.disk.mark(id) == *then
+    }
+
+    /// A program opens the file of a step that marks or removes it, and writes to it, after the checks. The
+    /// engine holds the file and looks once more, so then it does nothing; whether it goes on.
+    fn is_held(&mut self, run: &Run<'_>, step: &Step) -> bool {
+        let (local, bug) = match &step.action {
+            Action::RenewOnline { local, .. } => (*local, Bug::RenewsUnchecked),
+            Action::RemoveOnline { local, .. } => (*local, Bug::RemovesUnchecked),
+            Action::FreeSpace { local, .. } => (*local, Bug::FreesUnchecked),
+            _ => return true,
+        };
+        if !self.online || self.quiet || !self.script.one_in(4) {
+            return true;
+        }
+        let id = run.files[local.0 as usize];
+        if self.disk.entries.contains_key(&id) {
+            self.write_in_place(id);
+        }
+        self.bug == bug
+            || self.bug == Bug::NoChecks
+            || step
+                .checks()
+                .iter()
+                .all(|check| self.holds(run, step, check))
+    }
+
+    /// The base says of no file that it is online only after a program has written to it.
+    fn check_mark(&mut self, step: &Step, run: &Run<'_>) {
+        let (Action::Record { local, .. } | Action::RecordLocal { local }) = &step.action else {
+            return;
+        };
+        let id = run.files[local.0 as usize];
+        let is_written = self
+            .disk
+            .entries
+            .get(&id)
+            .is_some_and(|entry| entry.content.is_some());
+        if is_written && step.base.before != Before::Any && run.local.get(*local).online.is_some() {
+            self.fault = Some("a mark was recorded that a program had taken away");
         }
     }
 
@@ -1772,7 +2329,10 @@ impl World<'_> {
         if !self.quiet && self.script.one_in(48) {
             return End::Crashed;
         }
+        let is_unchecked =
+            self.bug == Bug::FreesUnchecked && matches!(step.action, Action::FreeSpace { .. });
         if self.bug != Bug::NoChecks
+            && !is_unchecked
             && !step
                 .checks()
                 .iter()
@@ -1781,9 +2341,9 @@ impl World<'_> {
             return End::Refused;
         }
         if !self.quiet && self.script.one_in(48) {
-            // These two only write the database: when that fails, nothing more may be done.
+            // These only write the database: when that fails, nothing more may be done.
             return match &step.action {
-                Action::Record { .. } | Action::Forget => End::Crashed,
+                Action::Record { .. } | Action::Forget | Action::RecordLocal { .. } => End::Crashed,
                 _ => End::Refused,
             };
         }
@@ -1801,12 +2361,13 @@ impl World<'_> {
             self.engine.base.remove(id);
             self.came_back(id);
         }
-        if self.bug != Bug::ForgetsLate
+        if (self.bug != Bug::ForgetsLate || matches!(step.action, Action::RecordLocal { .. }))
             && let (Some(adopt), Some(id)) = (&step.base.adopt, &step.id)
             && let Some(base) = self.engine.base.get_mut(id)
         {
             base.local = adopt.local;
             base.local_hash.clone_from(&adopt.local_hash);
+            base.online.clone_from(&adopt.online);
         }
         if let Action::MoveLocal {
             interim: true,
@@ -1832,7 +2393,7 @@ impl World<'_> {
             self.interim(step, Side::Remote, name, None);
         }
         let side = match &step.action {
-            Action::TrashLocal { .. } => Side::Local,
+            Action::TrashLocal { .. } | Action::RemoveOnline { .. } => Side::Local,
             _ => Side::Remote,
         };
         // Forgetting what an earlier step deleted leaves the mark of that one.
@@ -1844,11 +2405,19 @@ impl World<'_> {
         }
         if !self.quiet
             && self.script.one_in(48)
-            && !matches!(step.action, Action::Record { .. } | Action::Forget)
+            && !matches!(
+                step.action,
+                Action::Record { .. } | Action::Forget | Action::RecordLocal { .. }
+            )
         {
             return End::Refused;
         }
+        if !self.is_held(run, step) {
+            return End::Refused;
+        }
+        self.check_mark(step, run);
         self.check_deletion(step, run);
+        self.check_online(step, run);
         self.deleted.extend(
             self.unasked(step)
                 .map(|(side, files)| (self.cycles, side, files)),
@@ -1860,6 +2429,74 @@ impl World<'_> {
         let mut pair: Option<(usize, String)> = None;
         match &step.action {
             Action::Forget => {}
+            // The base has it by now.
+            Action::RecordLocal { .. } => self.done.settled += 1,
+            Action::CreateOnline { remote, to } => {
+                let id = remote_id(*remote);
+                let Some(folder) = self.folder(to) else {
+                    return End::Refused;
+                };
+                let name = to.name.to_string_lossy();
+                if !self.drive.items.contains_key(&id) || self.disk.child(folder, &name).is_some() {
+                    return End::Refused;
+                }
+                let made = self.disk.add(folder, &name, None, now);
+                let mark = self.mark_of(&id);
+                if let Some(entry) = self.disk.entries.get_mut(&made) {
+                    entry.online = mark;
+                }
+                self.done.shown += 1;
+                pair = Some((made, id));
+            }
+            Action::RenewOnline { remote, local, .. }
+            | Action::Fetch { remote, local, .. }
+            | Action::FreeSpace { remote, local, .. } => {
+                let (id, old) = (remote_id(*remote), file(*local));
+                if !self.drive.items.contains_key(&id) || !self.disk.entries.contains_key(&old) {
+                    return End::Refused;
+                }
+                let is_fetch = matches!(step.action, Action::Fetch { .. });
+                let is_free = matches!(step.action, Action::FreeSpace { .. });
+                match (is_fetch, is_free) {
+                    (true, _) => self.done.fetched += 1,
+                    (_, true) => self.done.freed += 1,
+                    _ => self.done.renewed += 1,
+                }
+                let before = self.disk.entries[&old].clone();
+                let content = is_fetch.then(|| self.drive.items[&id].content);
+                // Nobody could tell what was there: it is kept when it is not what came.
+                let is_aside = is_fetch && before.content.is_some() && before.content != content;
+                let is_linked = |entry: &&Entry| entry.inode == before.inode;
+                let is_shared = self.disk.entries.values().filter(is_linked).count() > 1;
+                // Another file is put in its place, or it changes itself.
+                let is_exchanged = (is_fetch || is_free) && (!self.disk.full || is_shared);
+                let made = if let (true, Action::Fetch { copy, .. }) = (is_aside, &step.action) {
+                    if self.disk.child(before.parent, copy).is_some() {
+                        return End::Refused;
+                    }
+                    if let Some(entry) = self.disk.entries.get_mut(&old) {
+                        entry.name.clone_from(copy);
+                        entry.strange = None;
+                    }
+                    self.done.kept_aside += 1;
+                    self.disk.add(before.parent, &before.name, None, now)
+                } else if is_exchanged {
+                    self.disk.entries.remove(&old);
+                    self.disk.add(before.parent, &before.name, None, now)
+                } else {
+                    old
+                };
+                let mark = self.mark_of(&id).filter(|_| !is_fetch);
+                if let Some(entry) = self.disk.entries.get_mut(&made) {
+                    (entry.content, entry.online) = (content, mark);
+                    (entry.bare, entry.strange, entry.mtime) = (false, None, now);
+                }
+                pair = Some((made, id));
+            }
+            Action::RemoveOnline { local, .. } => {
+                self.disk.remove(file(*local));
+                self.done.unshown += 1;
+            }
             Action::Record { local, remote } => {
                 // Exactly what was compared, whatever is there by now.
                 let entry = run.local.get(*local);
@@ -1870,7 +2507,11 @@ impl World<'_> {
                 self.record(
                     step,
                     run,
-                    (entry.facts, here),
+                    (
+                        entry.facts,
+                        here,
+                        entry.online.as_ref().map(|mark| mark.version.clone()),
+                    ),
                     &run.remote.get(*remote).clone(),
                 );
                 return End::Done;
@@ -2092,7 +2733,8 @@ impl World<'_> {
             let facts = self.disk.facts(entry);
             let item = self.describe(&id);
             let here = self.disk.entries[&entry].content.map(hash);
-            self.record(step, run, (facts, here), &item);
+            let online = self.disk.mark(entry).map(|mark| mark.version);
+            self.record(step, run, (facts, here, online), &item);
             if matches!(step.action, Action::Upload { .. } | Action::Update { .. }) {
                 self.meddle(&id);
             }
@@ -2120,6 +2762,22 @@ impl World<'_> {
         }
     }
 
+    /// What is online only is no content: it is not sent, kept as a version or put into a trash.
+    fn check_online(&mut self, step: &Step, run: &Run<'_>) {
+        let local = match &step.action {
+            Action::Upload { local, .. }
+            | Action::Update { local, .. }
+            | Action::Replace { local, .. }
+            | Action::KeepBoth { local, .. }
+            | Action::TrashLocal { local, .. } => *local,
+            _ => return,
+        };
+        let id = run.files[local.0 as usize];
+        if self.disk.entries.contains_key(&id) && self.disk.holds_online(id) {
+            self.fault = Some("an online-only file was taken for a content");
+        }
+    }
+
     /// What is deleted on one side because it was deleted on the other must really be gone there,
     /// even when its content would survive.
     fn check_deletion(&mut self, step: &Step, run: &Run<'_>) {
@@ -2129,12 +2787,20 @@ impl World<'_> {
                 why: Why::Excluded,
                 local,
                 ..
+            }
+            | Action::RemoveOnline {
+                why: Why::Excluded,
+                local,
+                ..
             } => {
                 if !self.may_leave(run.files[local.0 as usize]) {
                     self.fault = Some("what was moved out of an excluded folder goes to the trash");
                 }
             }
             Action::TrashLocal {
+                why: Why::Deleted, ..
+            }
+            | Action::RemoveOnline {
                 why: Why::Deleted, ..
             } => {
                 if ids
@@ -2270,7 +2936,11 @@ impl World<'_> {
         };
         let entries = disk.entries.keys().copied();
         let mut found: Vec<usize> = entries
-            .filter(|entry| disk.facts(*entry).identity == item.local.identity)
+            .filter(|entry| {
+                // A copied mark stands for its item as well as the first one does.
+                disk.facts(*entry).identity == item.local.identity
+                    || disk.mark(*entry).is_some_and(|mark| mark.id == item.id)
+            })
             .collect();
         if left > 0 {
             let interim = item.interim.as_ref().map(|interim| interim.name.as_str());
@@ -2312,7 +2982,7 @@ impl World<'_> {
         &mut self,
         step: &Step,
         run: &Run<'_>,
-        (local, here): (LocalFacts, Option<Hash>),
+        (local, here, online): (LocalFacts, Option<Hash>, Option<Version>),
         remote: &RemoteItem,
     ) {
         let old = step.base.replaces.as_ref().unwrap_or(&remote.id);
@@ -2353,15 +3023,17 @@ impl World<'_> {
             ctag: remote.ctag.clone(),
             local,
             local_hash: here
-                .or_else(|| before.as_ref().and_then(|before| before.local_hash.clone())),
+                .or_else(|| before.as_ref().and_then(|before| before.local_hash.clone()))
+                .filter(|_| online.is_none()),
             altered: false,
             interim,
             removing: None,
+            online,
         };
         if let (false, Some(before)) = (step.base.facts, before) {
             (item.size, item.hash) = (before.size, before.hash);
             (item.etag, item.ctag, item.local) = (before.etag, before.ctag, before.local);
-            item.local_hash = before.local_hash;
+            (item.local_hash, item.online) = (before.local_hash, before.online);
         }
         self.engine.base.insert(item.id.clone(), item);
     }
@@ -2377,6 +3049,13 @@ impl World<'_> {
             self.drive.items.insert(new(&id), item);
         }
         self.engine.excluded = self.engine.excluded.iter().map(|id| new(id)).collect();
+        let wishes = &mut self.engine.on_demand;
+        for ids in [&mut wishes.keep, &mut wishes.fetch, &mut wishes.free] {
+            *ids = ids
+                .iter()
+                .map(|id| RemoteId::new(&new(id.as_str())))
+                .collect();
+        }
         self.engine.cursor = None;
         self.engine.resync = Some(Resync::UploadDifferences);
         self.note("drive: every id is new");
@@ -2535,6 +3214,28 @@ impl World<'_> {
         if here.len() != self.engine.base.len() {
             return Err("the base does not have what both sides have".to_owned());
         }
+        self.compare_on_demand()
+    }
+
+    /// Everything is here that is to be, and nothing is still to be done.
+    fn compare_on_demand(&self) -> Result<(), String> {
+        let wishes = &self.engine.on_demand;
+        if !wishes.fetch.is_empty() || !wishes.free.is_empty() {
+            return Err(format!("a wish does not end: {wishes:?}"));
+        }
+        let entries = self.disk.entries.iter();
+        for (id, mark) in entries.filter_map(|(id, entry)| Some((id, entry.online.as_ref()?))) {
+            let mut above = mark.id.as_str();
+            let mut is_kept = !wishes.on;
+            while let Some(item) = self.drive.items.get(above) {
+                is_kept |= wishes.keep.contains(&RemoteId::new(above));
+                above = &item.parent;
+            }
+            if is_kept {
+                let path = self.disk.path(*id);
+                return Err(format!("{path} is online only, and was to be kept here"));
+            }
+        }
         Ok(())
     }
 }
@@ -2610,7 +3311,8 @@ impl World<'_> {
                     self.drive.items.get(id).is_some_and(|there| {
                         self.is_in_told(id)
                             || self.drive.path(id) == path
-                                && (known.content.is_none() || known.content == Some(there.content))
+                                && (known.content.is_none()
+                                    || self.disk.version(*entry) == Some(there.content))
                     })
                 });
             if !fine {
@@ -2644,10 +3346,11 @@ impl World<'_> {
             // A folder stays there too while something in it is still here in another place, which
             // then is no proof that it was deleted.
             let is_here = |other: &String| {
-                // The drive may have given it a new id that the engine has not taken over.
-                let mut base = self.engine.base.values();
-                let base = base.find(|base| is_same(base.id.as_str(), other));
-                base.is_some_and(|base| {
+                // The drive may have given it a new id that the engine has not taken over, or knows beside the
+                // one it had before.
+                let base = self.engine.base.values();
+                let mut base = base.filter(|base| is_same(base.id.as_str(), other));
+                base.any(|base| {
                     let mut entries = self.disk.entries.keys();
                     entries.any(|entry| {
                         self.disk.facts(*entry).identity == base.local.identity
@@ -2737,13 +3440,39 @@ pub fn run(bytes: &[u8], bug: Bug) -> Result<Seen, String> {
 ///
 /// As for [`run`].
 pub fn run_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
+    run_with(bytes, bug, folds, false)
+}
+
+/// The same with files on demand: users who open what is online only, keep, fetch and free, and turn
+/// the whole on and off; programs that cut one to nothing, copy its mark or damage it; marks that get lost;
+/// and disks that show such a file in either of two ways.
+///
+/// # Errors
+///
+/// As for [`run`].
+pub fn run_online(bytes: &[u8], bug: Bug) -> Result<Seen, String> {
+    run_online_on(bytes, bug, false)
+}
+
+/// The same, on a disk that takes names for one that differ only in capitals if it `folds`.
+///
+/// # Errors
+///
+/// As for [`run`].
+pub fn run_online_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
+    run_with(bytes, bug, folds, true)
+}
+
+fn run_with(bytes: &[u8], bug: Bug, folds: bool, online: bool) -> Result<Seen, String> {
     let mut script = Script { bytes };
     let kind = script.next();
+    let shows = if online { script.next() } else { 0 };
     let mut world = World {
         disk: Disk {
             entries: BTreeMap::new(),
             old: kind & 1 != 0 && kind & 2 != 0,
             folds,
+            full: shows & 1 != 0,
         },
         drive: Drive {
             root: "root".to_owned(),
@@ -2770,8 +3499,12 @@ pub fn run_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
             excluded: BTreeSet::new(),
             returned: BTreeMap::new(),
             skip: false,
+            on_demand: OnDemand {
+                on: shows & 6 != 0,
+                ..OnDemand::default()
+            },
         },
-        contents: 0,
+        contents: if online { ONLINE } else { 0 },
         let_go: BTreeSet::new(),
         spared: BTreeSet::new(),
         busy: false,
@@ -2800,6 +3533,8 @@ pub fn run_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
         fault: None,
         reported: BTreeSet::new(),
         reported_here: BTreeSet::new(),
+        unknown: BTreeSet::new(),
+        online,
         log: String::new(),
         script,
         bug,
@@ -2811,6 +3546,9 @@ pub fn run_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
             parent: 0,
             name: String::new(),
             content: None,
+            online: None,
+            bare: false,
+            strange: None,
             link: false,
             mtime: 0,
             birth: 0,
@@ -2854,6 +3592,10 @@ fn course(world: &mut World<'_>) -> Result<(), String> {
                 world.engine.lately.clear();
                 world.engine.asked.clear();
                 world.engine.answered = false;
+                world.engine.on_demand = OnDemand {
+                    on: world.engine.on_demand.on,
+                    ..OnDemand::default()
+                };
                 world.deleted.clear();
                 world.note("engine: a new database");
             }
@@ -2861,7 +3603,11 @@ fn course(world: &mut World<'_>) -> Result<(), String> {
             40..=44 if world.odd => world.change_a_choice()?,
             _ => {}
         }
+        if world.online && world.script.one_in(4) {
+            world.lose_marks();
+        }
         world.cycle()?;
+        world.find_marks();
     }
     world.quiet = true;
     world.note("quiet");
@@ -2880,6 +3626,9 @@ fn course(world: &mut World<'_>) -> Result<(), String> {
     world.engine.cursor = None;
     for _ in 0..40 {
         if world.cycle()? {
+            if world.tidy() {
+                continue;
+            }
             world.compare()?;
             // And nothing is left to do.
             return if world.cycle()? {

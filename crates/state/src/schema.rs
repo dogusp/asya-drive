@@ -20,13 +20,19 @@ pub(crate) struct Migration {
 }
 
 /// Every migration, in order, from version 1.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("schema/v1.sql"),
-}];
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("schema/v1.sql"),
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("schema/v2.sql"),
+    },
+];
 
 /// The version this build creates and the newest it reads.
-pub(crate) const LATEST: i64 = 1;
+pub(crate) const LATEST: i64 = 2;
 
 /// The schema version of `conn`'s database.
 pub(crate) fn version(conn: &Connection) -> rusqlite::Result<i64> {
@@ -100,7 +106,8 @@ mod tests {
     /// before the first release may the fingerprint be updated with the migration.
     #[test]
     fn released_migrations_are_not_edited() {
-        let pinned: &[(i64, u64)] = &[(1, 0xace1_9ee9_21f6_0265)];
+        let pinned: &[(i64, u64)] = &[(1, 0xace1_9ee9_21f6_0265), (2, 0x063d_b0aa_1687_8d99)];
+        assert_eq!(pinned.len(), MIGRATIONS.len());
         for (version, expected) in pinned {
             let migration = MIGRATIONS
                 .iter()
@@ -127,11 +134,13 @@ mod tests {
             [
                 "base_item",
                 "conflict_pair",
+                "content_wish",
                 "drive",
                 "excluded_folder",
                 "recent_deletion",
                 "remote_item",
                 "returned_folder",
+                "shown_pin",
                 // SQLite's own, for the drive keys that are never given twice.
                 "sqlite_sequence",
                 "store",
@@ -156,9 +165,60 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(rows.len(), 10);
+        assert_eq!(rows.len(), 12);
         for (name, strict) in rows {
             assert_eq!(strict, 1, "{name} is not STRICT");
+        }
+    }
+
+    /// A database from before files on demand keeps all it had: every file's content is here, and no root
+    /// has them.
+    #[test]
+    fn a_database_of_version_1_goes_on() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_with(&mut conn, &MIGRATIONS[..1]).unwrap();
+        assert_eq!(version(&conn).unwrap(), 1);
+        conn.execute_batch(
+            "INSERT INTO drive (drive_key, drive_id, hash_kind) VALUES (1, 'd', 'quick_xor');
+             INSERT INTO sync_root (root_key, drive_key, remote_folder_id, local_path, fs_id, inode,
+                   marker_id, round, created_at, two_way)
+               VALUES (1, 1, 'root', x'2f61', x'0000000000000001', 2, zeroblob(16), 3, 4, 1);
+             INSERT INTO base_item (root_key, item_id, parent_id, name, kind, local_fs_id, local_inode,
+                   local_size, local_mtime_sec, local_mtime_nsec, local_hash)
+               VALUES (1, 'f', 'root', 'f', 'folder', x'0000000000000001', 5, 0, 6, 7, NULL),
+                      (1, 'a', 'f', 'a', 'file', x'0000000000000001', 8, 9, 6, 7, 'h');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        assert_eq!(version(&conn).unwrap(), LATEST);
+        let root: (i64, bool, bool) = conn
+            .query_row(
+                "SELECT round, two_way, on_demand FROM sync_root",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(root, (3, true, false));
+        let items: Vec<(String, Option<String>, Option<String>)> = conn
+            .prepare("SELECT item_id, local_hash, online_version FROM base_item ORDER BY item_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("a".to_owned(), Some("h".to_owned()), None),
+                ("f".to_owned(), None, None)
+            ]
+        );
+        // The rules hold for what was there before, too.
+        for wrong in [
+            "UPDATE base_item SET online_version = 'v'",
+            "UPDATE sync_root SET on_demand = 2",
+        ] {
+            assert!(conn.execute(wrong, []).is_err(), "{wrong}");
         }
     }
 
@@ -173,19 +233,19 @@ mod tests {
             [],
         )
         .unwrap();
-        let later = [
-            MIGRATIONS[0],
+        let mut later = MIGRATIONS.to_vec();
+        later.extend([
             Migration {
-                version: 2,
+                version: LATEST + 1,
                 sql: "ALTER TABLE drive ADD COLUMN note TEXT NOT NULL DEFAULT 'kept';",
             },
             Migration {
-                version: 3,
+                version: LATEST + 2,
                 sql: "CREATE TABLE half (x INTEGER) STRICT; INSERT INTO nowhere VALUES (1);",
             },
-        ];
+        ]);
         assert!(migrate_with(&mut conn, &later).is_err());
-        assert_eq!(version(&conn).unwrap(), 2);
+        assert_eq!(version(&conn).unwrap(), LATEST + 1);
         assert!(!tables(&conn).contains(&"half".to_owned()));
         let (drive, note): (String, String) = conn
             .query_row("SELECT drive_id, note FROM drive", [], |row| {
@@ -193,17 +253,14 @@ mod tests {
             })
             .unwrap();
         assert_eq!((drive.as_str(), note.as_str()), ("d", "kept"));
-        // Fixed, it runs on from version 2.
-        let fixed = [
-            later[0],
-            later[1],
-            Migration {
-                version: 3,
-                sql: "CREATE TABLE half (x INTEGER) STRICT;",
-            },
-        ];
-        migrate_with(&mut conn, &fixed).unwrap();
-        assert_eq!(version(&conn).unwrap(), 3);
+        // Fixed, it runs on from there.
+        later.pop();
+        later.push(Migration {
+            version: LATEST + 2,
+            sql: "CREATE TABLE half (x INTEGER) STRICT;",
+        });
+        migrate_with(&mut conn, &later).unwrap();
+        assert_eq!(version(&conn).unwrap(), LATEST + 2);
         assert!(tables(&conn).contains(&"half".to_owned()));
     }
 }

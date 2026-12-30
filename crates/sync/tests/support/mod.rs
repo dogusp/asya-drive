@@ -4,6 +4,11 @@
 //! `=<content>` for a file, then flags (` !deleted`). An entry's number is its remote id, and
 //! here its inode, so the same number on both sides and in the base is the same item. Content is
 //! its own hash.
+//!
+//! A file with ` !online` is online only, in the version its content names or `!online:<content>` does, and
+//! marked as the item of its number or of `!of:<number>`. It is an empty file, or with ` !full` one that
+//! shows its size. ` !bare` is such an empty file that has lost its mark. A version with a colon names what
+//! tells it itself (`!online:ctag:7`). With ` !no-base-hash` the base has no hash from the drive.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -12,8 +17,9 @@ use std::{
 
 use asya_drive_sync::{
     Action, Base, BaseItem, Binding, Existence, Hash, Identity, Interim, Kind, Limits, LocalFacts,
-    LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, Mode, NameRules, Options, Plan, Question,
-    RemoteFolder, RemoteId, RemoteItem, RemoteKind, RemoteRef, RemoteTree, Side, Timestamp, plan,
+    LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, Mode, NameRules, OnDemand, OnlineMark,
+    Options, Plan, Question, RemoteFolder, RemoteId, RemoteItem, RemoteKind, RemoteRef, RemoteTree,
+    Side, Timestamp, Version, plan,
 };
 
 /// The files every tree has besides the ones of the case, so that one deletion is no mass
@@ -86,6 +92,21 @@ impl Entry {
         self.path.rsplit_once('/').unwrap_or(("", &self.path))
     }
 
+    /// The version of what is online only.
+    fn online(&self) -> Option<Version> {
+        let content = self.content.as_deref()?;
+        let of = |content: &str| {
+            if content.contains(':') {
+                Version::new(content)
+            } else {
+                Version::new(&format!("hash:{content}"))
+            }
+        };
+        self.value("online")
+            .or_else(|| self.has("online").then_some(content))
+            .map(of)
+    }
+
     fn inode(&self) -> u64 {
         self.value("inode").unwrap_or(&self.number).parse().unwrap()
     }
@@ -133,7 +154,9 @@ fn identity(entry: &Entry) -> Identity {
 }
 
 fn facts(entry: &Entry) -> LocalFacts {
-    let text = entry.content.as_deref().unwrap_or_default();
+    let is_empty = (entry.online().is_some() || entry.has("bare")) && !entry.has("full");
+    let text = entry.content.as_deref().filter(|_| !is_empty);
+    let text = text.unwrap_or_default();
     LocalFacts {
         identity: identity(entry),
         size: text.len() as u64,
@@ -210,9 +233,10 @@ pub(crate) fn base(text: &str, binding: Binding) -> Base {
                 local_hash: served
                     .map(Hash::new)
                     .or_else(|| hash.clone())
-                    .filter(|_| !begun),
+                    .filter(|_| !begun && entry.online().is_none()),
+                online: entry.online(),
                 altered: entry.has("altered"),
-                hash,
+                hash: hash.filter(|_| !entry.has("no-base-hash")),
                 interim: entry
                     .value("interim-here")
                     .map(|name| (Side::Local, name))
@@ -310,6 +334,7 @@ fn refused(text: &str) -> HashSet<LocalRef> {
             hash: LocalHash::Unknown,
             skipped: false,
             page: None,
+            online: None,
         };
         let added = scan.add(LocalRef::ROOT, item).unwrap();
         if entry.has("refused") {
@@ -360,7 +385,11 @@ pub(crate) fn local(text: &str, top: u64, with_others: bool) -> (LocalTree, Vec<
                     kind,
                     facts: facts(entry),
                     hash: match &entry.content {
-                        _ if entry.has("unhashed") => LocalHash::Unknown,
+                        _ if entry.has("unhashed") || entry.has("bare") => LocalHash::Unknown,
+                        _ if entry.online().is_some() => LocalHash::Unknown,
+                        _ if entry.value("reads").is_some() => {
+                            LocalHash::Known(Hash::new(entry.value("reads").unwrap()))
+                        }
                         _ if entry.has("unreadable") => LocalHash::Unreadable,
                         _ if entry.has("open") => LocalHash::Open,
                         Some(content) => LocalHash::Known(Hash::new(content)),
@@ -368,6 +397,10 @@ pub(crate) fn local(text: &str, top: u64, with_others: bool) -> (LocalTree, Vec<
                     },
                     skipped: entry.has("skipped"),
                     page: entry.value("page").map(RemoteId::new),
+                    online: entry.online().map(|version| OnlineMark {
+                        id: RemoteId::new(entry.value("of").unwrap_or(&entry.number)),
+                        version,
+                    }),
                 },
             )
             .unwrap();
@@ -392,6 +425,7 @@ pub(crate) fn options() -> Options {
         path_limit: 4000,
         refused: HashSet::new(),
         awaits_hashes: false,
+        on_demand: OnDemand::default(),
     }
 }
 
@@ -504,6 +538,20 @@ pub(crate) fn text(plan: &Plan, remote: &RemoteTree, paths: &[String]) -> Vec<St
             Action::Download { remote, to } => {
                 format!("download {} to {}", id(remote), to.path().display())
             }
+            Action::CreateOnline { remote, to } => {
+                format!("show {} at {}", id(remote), to.path().display())
+            }
+            Action::RenewOnline { remote, at, .. } => {
+                format!("renew {} as {}", at.path().display(), id(remote))
+            }
+            Action::Fetch { remote, at, .. } => {
+                format!("fetch {} to {}", id(remote), at.path().display())
+            }
+            Action::FreeSpace { at, .. } => format!("free {}", at.path().display()),
+            Action::RemoveOnline { at, why, .. } => {
+                format!("unshow {} {why:?}", at.path().display())
+            }
+            Action::RecordLocal { local } => format!("settle {}", here(local)),
             Action::Replace { remote, at, .. } => {
                 format!("replace {} with {}", at.path().display(), id(remote))
             }
@@ -548,7 +596,8 @@ pub(crate) fn text(plan: &Plan, remote: &RemoteTree, paths: &[String]) -> Vec<St
             // Once an upload has begun, the old content counts for nothing.
             assert!(step.base.adopt.as_ref().unwrap().local_hash.is_none());
         }
-        if step.base.adopt.is_some() && !update {
+        let settles = matches!(step.action, Action::RecordLocal { .. });
+        if step.base.adopt.is_some() && !update && !settles {
             line.push_str(", adopt it first");
         }
         if step.action == Action::Forget && step.base.deleted.is_some() {

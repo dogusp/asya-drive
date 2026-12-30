@@ -79,6 +79,7 @@ fn synced(item: &str, inode: u64) -> BaseUpdate {
             },
             local_hash: None,
             altered: false,
+            online: None,
         }),
         ..BaseUpdate::default()
     }

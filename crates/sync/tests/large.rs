@@ -115,6 +115,7 @@ fn local(count: usize) -> LocalTree {
                     },
                     skipped: false,
                     page: None,
+                    online: None,
                 },
             )
             .unwrap();
@@ -145,6 +146,7 @@ fn base(count: usize) -> Base {
                 altered: false,
                 interim: None,
                 removing: None,
+                online: None,
             }
         })
         .collect();
@@ -182,6 +184,7 @@ fn plans_with_very_many_items() {
         path_limit: 4000,
         refused: std::collections::HashSet::new(),
         awaits_hashes: false,
+        on_demand: asya_drive_sync::OnDemand::default(),
     };
     let (before, _) = memory();
     for (what, based, there, here) in [

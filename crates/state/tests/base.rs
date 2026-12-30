@@ -65,6 +65,7 @@ fn facts(version: u64) -> BaseFacts {
         },
         local_hash: Some(format!("here-{version}")),
         altered: false,
+        online: None,
     }
 }
 
@@ -578,6 +579,7 @@ fn stepped(
         local: item.local,
         local_hash: item.local_hash,
         altered: item.altered,
+        online: item.online,
     }));
     if let (Some((parent, name)), Some(new)) = (place, new) {
         if parent == *id {
@@ -596,8 +598,10 @@ fn stepped(
             local: new.local,
             local_hash: new
                 .local_hash
-                .or(old_hash.filter(|_| new.kind == BaseKind::File)),
+                .or(old_hash.filter(|_| new.kind == BaseKind::File))
+                .filter(|_| new.online.is_none()),
             altered: new.altered,
+            online: new.online,
             interim,
             removing,
         };
@@ -732,6 +736,8 @@ fn some_facts() -> impl Strategy<Value = BaseFacts> {
         },
         local_hash: (hashed && !folder).then(|| format!("here-{version}")),
         altered: hashed && version == 4,
+        // Also with a hash, which is not kept then.
+        online: (version == 3 && !folder).then(|| "hash:there-3".to_owned()),
         ..facts(version)
     })
 }
@@ -775,8 +781,9 @@ fn op() -> impl Strategy<Value = Op> {
                 ctag: facts.ctag,
                 modified_ms: facts.modified_ms,
                 local: facts.local,
-                local_hash: facts.local_hash,
+                local_hash: facts.local_hash.filter(|_| facts.online.is_none()),
                 altered: facts.altered,
+                online: facts.online,
                 interim,
                 removing: None,
             })

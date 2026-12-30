@@ -12,7 +12,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use asya_drive_sync::simulation::{Bug, Seen, run, run_on};
+use asya_drive_sync::simulation::{Bug, Seen, run, run_on, run_online, run_online_on};
 use proptest::prelude::*;
 
 proptest! {
@@ -30,6 +30,26 @@ proptest! {
         bytes in proptest::collection::vec(any::<u8>(), 0..1000),
     ) {
         if let Err(error) = run_on(&bytes, Bug::None, true) {
+            return Err(TestCaseError::fail(error));
+        }
+    }
+
+    /// No online-only file is ever taken for a content, nothing is lost with one, and the plan after the
+    /// last one is empty.
+    #[test]
+    fn nothing_is_lost_with_files_on_demand(
+        bytes in proptest::collection::vec(any::<u8>(), 0..1000),
+    ) {
+        if let Err(error) = run_online(&bytes, Bug::None) {
+            return Err(TestCaseError::fail(error));
+        }
+    }
+
+    #[test]
+    fn nothing_is_lost_with_files_on_demand_where_the_disk_ignores_capitals(
+        bytes in proptest::collection::vec(any::<u8>(), 0..1000),
+    ) {
+        if let Err(error) = run_online_on(&bytes, Bug::None, true) {
             return Err(TestCaseError::fail(error));
         }
     }
@@ -116,6 +136,79 @@ fn the_courses_end_on_a_disk_that_ignores_capitals_too() {
     for_each(&seeds, |seed| {
         run_on(&course(seed), Bug::None, true).unwrap_or_else(|error| panic!("{seed}: {error}"))
     });
+}
+
+#[test]
+fn the_courses_with_files_on_demand_reach_everything() {
+    let mut all = Seen::default();
+    let seeds: Vec<u64> = (1..=2400).collect();
+    for seen in for_each(&seeds, |seed| {
+        run_online(&course(seed), Bug::None).unwrap_or_else(|error| panic!("{seed}: {error}"))
+    }) {
+        all.shown += seen.shown;
+        all.renewed += seen.renewed;
+        all.fetched += seen.fetched;
+        all.freed += seen.freed;
+        all.unshown += seen.unshown;
+        all.settled += seen.settled;
+        all.opened += seen.opened;
+        all.emptied += seen.emptied;
+        all.broken += seen.broken;
+        all.stayed += seen.stayed;
+        all.kept_aside += seen.kept_aside;
+        all.crashes += seen.crashes;
+        all.conflicts += seen.conflicts;
+    }
+    println!("{all:?}");
+    for (what, count) in [
+        ("shown", all.shown),
+        ("renewed", all.renewed),
+        ("fetched", all.fetched),
+        ("freed", all.freed),
+        ("unshown", all.unshown),
+        ("settled", all.settled),
+        ("opened", all.opened),
+        ("crashes", all.crashes),
+        ("conflicts", all.conflicts),
+        ("emptied", all.emptied),
+    ] {
+        assert!(count > 20, "{what}: {count}");
+    }
+    // It takes more than one thing going wrong for these.
+    for (what, count) in [
+        ("broken", all.broken),
+        ("stayed", all.stayed),
+        ("kept aside", all.kept_aside),
+    ] {
+        assert!(count > 0, "{what} was never reached");
+    }
+}
+
+#[test]
+fn the_courses_with_files_on_demand_end_on_a_disk_that_ignores_capitals_too() {
+    let seeds: Vec<u64> = (1..=2400).collect();
+    for_each(&seeds, |seed| {
+        run_online_on(&course(seed), Bug::None, true)
+            .unwrap_or_else(|error| panic!("{seed}: {error}"))
+    });
+}
+
+#[test]
+fn every_fault_planted_in_files_on_demand_is_found() {
+    for bug in [
+        Bug::MarksUnseen,
+        Bug::FreesUnchecked,
+        Bug::RenewsUnchecked,
+        Bug::RemovesUnchecked,
+        Bug::RecordsStale,
+    ] {
+        let found = (1..=40_000).find(|seed| {
+            let bytes = course(*seed);
+            run_online(&bytes, bug).is_err() && run_online(&bytes, Bug::None).is_ok()
+        });
+        println!("{bug:?}: found by course {found:?}");
+        assert!(found.is_some(), "{bug:?} was not found");
+    }
 }
 
 #[test]
