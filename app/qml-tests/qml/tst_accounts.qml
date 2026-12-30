@@ -5252,8 +5252,16 @@ TestCase {
         open("Personal Work")
         const menu = app.titleBar.menu
         // With the mouse nothing is marked, and the button closes it again.
-        click(find("menuButton"))
+        const button = find("menuButton")
+        const tip = Array.from(button.data).find(thing => thing instanceof ToolTip)
+        mouseMove(button, button.width / 2, button.height / 2)
+        tryVerify(() => tip.visible)
+        click(button)
         tryVerify(() => menu.opened)
+        // The pointer is still there, and the tip would lie on the menu.
+        tryVerify(() => !tip.visible)
+        wait(Theme.toolTipDelay + 200)
+        verify(!tip.visible)
         compare(menu.currentIndex, -1)
         mouseClick(find("menuButton"))
         tryVerify(() => !menu.visible)

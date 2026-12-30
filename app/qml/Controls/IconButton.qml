@@ -42,7 +42,8 @@ T.AbstractButton {
 
     ToolTip {
         text: control.shortcut !== "" ? control.text + " (" + Theme.keys(control.shortcut) + ")" : control.text
-        visible: control.hovered || control.visualFocus
+        // What the button opened lies where the tip would be.
+        visible: (control.hovered || control.visualFocus) && !control.lit
     }
 
     Accessible.role: Accessible.Button
