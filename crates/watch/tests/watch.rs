@@ -28,9 +28,13 @@ fn changes_arrive_and_everything_ends_cleanly() {
     std::thread::sleep(Duration::from_millis(200));
     watcher.stop();
     let mut places = next_places(&mut updates);
-    // A Mac may tell of the same change twice: that the file was made, and that it was written to.
+    // A Mac may tell of the same change twice, that the file was made and that it was written to: in the same
+    // report or in one of its own.
     if cfg!(target_os = "macos") {
         places.retain(|(path, _)| path != Path::new("a"));
+        if places.is_empty() {
+            places = next_places(&mut updates);
+        }
     }
     assert_eq!(places, [("b".into(), Depth::Entry)]);
     assert!(soon(&mut updates).is_none());
