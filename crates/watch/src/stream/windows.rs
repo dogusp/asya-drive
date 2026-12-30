@@ -24,7 +24,8 @@ use std::{
 use asya_drive_portable::{join_below, windows::file_id};
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
+        ERROR_ACCESS_DENIED, ERROR_NOTIFY_ENUM_DIR, ERROR_OPERATION_ABORTED, HANDLE, NTSTATUS,
+        STATUS_DELETE_PENDING, WAIT_FAILED, WAIT_OBJECT_0,
     },
     Storage::FileSystem::{
         FILE_ACTION_ADDED, FILE_ACTION_RENAMED_NEW_NAME, FILE_FLAG_BACKUP_SEMANTICS,
@@ -58,12 +59,29 @@ const WANTED: u32 = FILE_NOTIFY_CHANGE_FILE_NAME
     | FILE_NOTIFY_CHANGE_CREATION
     | FILE_NOTIFY_CHANGE_SECURITY;
 
-/// What is at `path`, without following a link there.
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// What the last call of this thread was answered with, before it was made one of the fewer codes of Win32.
+    safe fn RtlGetLastNtStatus() -> NTSTATUS;
+}
+
+/// What is at `path`, without following a link there. What is being deleted is not there any more, though a program still
+/// has it open: Windows refuses it with the code it has for a missing permission.
 pub(super) fn about(path: &Path) -> io::Result<About> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
+        .open(path);
+    let file = file.map_err(|error| {
+        let code = error
+            .raw_os_error()
+            .and_then(|code| u32::try_from(code).ok());
+        if code == Some(ERROR_ACCESS_DENIED) && RtlGetLastNtStatus() == STATUS_DELETE_PENDING {
+            io::ErrorKind::NotFound.into()
+        } else {
+            error
+        }
+    })?;
     about_file(&file)
 }
 
@@ -337,4 +355,46 @@ impl Drop for Reading {
 
 fn is(error: &io::Error, code: u32) -> bool {
     error.raw_os_error() == i32::try_from(code).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
+
+    use std::mem::size_of;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+
+    use super::*;
+
+    #[test]
+    fn what_is_being_deleted_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("goes");
+        std::fs::create_dir(&path).unwrap();
+        assert!(about(&path).is_ok());
+        let open = OpenOptions::new()
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&path)
+            .unwrap();
+        let goes = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let size = u32::try_from(size_of::<FILE_DISPOSITION_INFO>()).unwrap();
+        // SAFETY: the handle is open, and the structure is as long as is said.
+        let done = unsafe {
+            SetFileInformationByHandle(
+                open.as_raw_handle(),
+                FileDispositionInfo,
+                ptr::from_ref(&goes).cast(),
+                size,
+            )
+        };
+        assert_ne!(done, 0, "{}", io::Error::last_os_error());
+        // It goes when the last handle is closed, and nobody can open it before.
+        assert_eq!(about(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
+        drop(open);
+        assert_eq!(about(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 }
