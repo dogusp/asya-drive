@@ -24,8 +24,8 @@ use objc2::{
     rc::Retained, runtime::NSObject, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility as _, NSBitmapImageRep, NSDeviceRGBColorSpace, NSImage, NSMenu, NSMenuItem,
-    NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
+    NSAccessibility as _, NSApplication, NSBitmapImageRep, NSDeviceRGBColorSpace, NSImage, NSMenu,
+    NSMenuItem, NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
 };
 use objc2_foundation::{NSSize, NSString};
 use tokio::sync::{mpsc, watch};
@@ -313,6 +313,8 @@ fn image(which: TrayIcon) -> Option<Retained<NSImage>> {
 #[allow(clippy::unwrap_used, reason = "a check for tests")]
 pub fn check_menu_and_icons(state: &TrayState) {
     let main = MainThreadMarker::new().unwrap();
+    // A menu hands what was chosen to the application, which a program has before it has a menu.
+    let _application = NSApplication::sharedApplication(main);
     let (events, mut commands) = mpsc::channel(QUEUE);
     let mut designed = Menu::default();
     designed.set(state);
