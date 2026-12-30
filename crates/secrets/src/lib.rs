@@ -70,6 +70,9 @@ mod types;
 #[cfg(any(test, not(target_os = "linux")))]
 mod vault;
 
+#[cfg(all(feature = "testing", not(target_os = "linux")))]
+pub use vault::memory::InMemory;
+
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(not(target_os = "linux"))]

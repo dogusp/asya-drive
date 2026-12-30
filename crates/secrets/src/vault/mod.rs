@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) mod memory;
 #[cfg(any(test, windows))]
 mod parts;
 #[cfg_attr(

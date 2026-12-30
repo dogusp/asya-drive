@@ -1,141 +1,17 @@
 //! [`SecretStore`](super::store::SecretStore) over a store in memory that locks, asks and hangs as a system's can.
 
 use std::{
-    collections::HashMap,
     future::{pending, ready},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{Ask, Vault, store::SecretStore};
+use super::{Vault, memory::Memory, store::SecretStore};
 use crate::{
     AccountKey, Availability, Error, ItemLabel, OwnClient, SignInSecrets, UnknownItem, Unlocked,
 };
-
-#[derive(Debug, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is one thing a system can do"
-)]
-struct State {
-    items: HashMap<String, String>,
-    locked: bool,
-    missing: bool,
-    /// A change needs the user's permission.
-    asks: bool,
-    /// The user refuses.
-    refuses: bool,
-    /// The user does not answer.
-    thinks: bool,
-    /// The system does not.
-    hangs: bool,
-    /// What is written is not kept.
-    forgets: bool,
-    asked: usize,
-}
-
-#[derive(Debug, Default)]
-struct Memory {
-    state: Mutex<State>,
-    changed: Condvar,
-}
-
-impl Memory {
-    fn set(&self, change: impl FnOnce(&mut State)) {
-        change(&mut self.state.lock().unwrap());
-        self.changed.notify_all();
-    }
-
-    fn get<T>(&self, look: impl FnOnce(&State) -> T) -> T {
-        look(&self.state.lock().unwrap())
-    }
-
-    /// One call: waits while it hangs, and asks when it has to.
-    fn call<T>(
-        &self,
-        change: Option<Ask>,
-        done: impl FnOnce(&mut State) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        let mut state = self.state.lock().unwrap();
-        if state.missing {
-            return Err(Error::NoKeyring);
-        }
-        if state.locked {
-            return Err(Error::Locked);
-        }
-        if change.is_some() && state.asks {
-            if change == Some(Ask::Never) {
-                return Err(Error::PromptNeeded);
-            }
-            state.asked += 1;
-            state = self
-                .changed
-                .wait_while(state, |state| state.thinks)
-                .unwrap();
-            if state.refuses {
-                return Err(Error::Dismissed);
-            }
-        } else {
-            state = self.changed.wait_while(state, |state| state.hangs).unwrap();
-        }
-        done(&mut state)
-    }
-}
-
-impl Vault for Memory {
-    fn availability(&self) -> Result<Availability, Error> {
-        match self.call(None, |_| Ok(())) {
-            Ok(()) => Ok(Availability::Unlocked),
-            Err(Error::Locked) => Ok(Availability::Locked),
-            Err(_) => Ok(Availability::NoDefaultKeyring),
-        }
-    }
-
-    fn unlock(&self) -> Result<(), Error> {
-        let mut state = self.state.lock().unwrap();
-        state.asked += 1;
-        state = self
-            .changed
-            .wait_while(state, |state| state.thinks)
-            .unwrap();
-        if state.refuses {
-            return Err(Error::Dismissed);
-        }
-        state.locked = false;
-        Ok(())
-    }
-
-    fn read(&self, account: &AccountKey) -> Result<Option<SecretString>, Error> {
-        self.call(None, |state| {
-            let text = state.items.get(account.as_str());
-            Ok(text.map(|text| SecretString::from(text.as_str())))
-        })
-    }
-
-    fn write(
-        &self,
-        account: &AccountKey,
-        _: &ItemLabel,
-        text: &SecretString,
-        ask: Ask,
-    ) -> Result<(), Error> {
-        self.call(Some(ask), |state| {
-            if !state.forgets {
-                let text = text.expose_secret().to_owned();
-                state.items.insert(account.as_str().to_owned(), text);
-            }
-            Ok(())
-        })
-    }
-
-    fn delete(&self, account: &AccountKey, ask: Ask) -> Result<usize, Error> {
-        self.call(Some(ask), |state| {
-            Ok(usize::from(state.items.remove(account.as_str()).is_some()))
-        })
-    }
-}
 
 fn store() -> (Arc<Memory>, SecretStore) {
     let memory = Arc::new(Memory::default());
