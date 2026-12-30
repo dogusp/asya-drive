@@ -1107,12 +1107,16 @@ mod tests {
             ),
             (
                 crate::trash::OWN,
-                &["USING INDEX remote_item_own_trash (drive_key=? AND own_trash=?)"],
+                &["INDEX remote_item_own_trash (drive_key=? AND own_trash=? AND kind=?)"],
+            ),
+            (
+                crate::base::REMOVING,
+                &["INDEX base_item_removing (root_key=? AND removing=?)"],
             ),
             (
                 crate::trash::TOOK_ALONG,
                 &[
-                    "SEARCH top USING INDEX remote_item_own_trash (drive_key=? AND own_trash=?)",
+                    "INDEX remote_item_own_trash (drive_key=? AND own_trash=? AND kind=?)",
                     "SEARCH child USING COVERING INDEX remote_item_gone_children (drive_key=? AND parent_id=?",
                     by_id,
                 ],

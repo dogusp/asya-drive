@@ -36,7 +36,8 @@ pub struct OwnChange {
     /// The item now, as the provider answered; a [`Tombstone`] when it was deleted. A
     /// [`DeltaItem::Trashed`] folder or document is remembered as put there by Asya Drive
     /// ([`Tree::is_own_trash`](crate::Tree::is_own_trash)), and one that was in the trash already (not
-    /// `by_itself`) as belonging there.
+    /// `by_itself`) as belonging there. An ordinary file is remembered only when Asya Drive had asked for
+    /// it ([`Store::begin_trash`]) and it was that request which put it there.
     pub item: DeltaItem,
     /// What the tree had when the change was made; `None` for an item that was made.
     pub seen: Option<RemoteItem>,
@@ -110,6 +111,22 @@ fn write(
     let id = change.item.id();
     let known = known(transaction, drive, id)?;
     if !is_as_seen(known.as_ref().map(|(item, _)| item), change.seen.as_ref()) {
+        if matches!(
+            &change.item,
+            DeltaItem::Trashed {
+                by_itself: Some(true),
+                ..
+            }
+        ) {
+            // The feed told of it first, and does not know whose doing it was. The answer does.
+            transaction
+                .prepare_cached(
+                    "UPDATE remote_item SET own_trash = 'done' \
+                      WHERE drive_key = ?1 AND item_id = ?2 AND kind = 'file' \
+                        AND own_trash = 'asked' AND trashed IS NOT NULL",
+                )?
+                .execute((drive.0, id))?;
+        }
         return Ok(Outcome::Ahead);
     }
     match &change.item {
@@ -137,6 +154,8 @@ fn write(
                     .prepare_cached(
                         "UPDATE remote_item SET known_trash = ?3, \
                          own_trash = CASE WHEN kind IN ('folder', 'document', 'encrypted') \
+                                     THEN 'done' \
+                                     WHEN kind = 'file' AND own_trash IS NOT NULL AND ?3 = 0 \
                                      THEN 'done' END \
                          WHERE drive_key = ?1 AND item_id = ?2",
                     )?

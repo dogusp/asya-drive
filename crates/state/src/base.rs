@@ -18,6 +18,11 @@ use crate::{
     wishes,
 };
 
+/// What is about to be deleted on one side.
+pub(crate) const REMOVING: &str = "\
+    SELECT item_id FROM base_item INDEXED BY base_item_removing \
+     WHERE root_key = ?1 AND removing = ?2";
+
 /// The longest sync root path kept, in bytes: Linux's `PATH_MAX`.
 pub(crate) const MAX_PATH: usize = 4096;
 
@@ -989,6 +994,23 @@ impl Store {
         })
     }
 
+    /// What of the base Asya Drive began to delete on `side` ([`mark_removing`](Self::mark_removing)): what a
+    /// crash cut off, and what came back on the other side in the meantime.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn removing(&self, root: RootKey, side: Side) -> Result<Vec<ItemId>, Error> {
+        self.conn
+            .prepare_cached(REMOVING)
+            .and_then(|mut statement| {
+                statement
+                    .query_map((root.0, side.as_sql()), |row| row.get(0))?
+                    .collect()
+            })
+            .map_err(|error| from_sqlite(&self.path, error))
+    }
+
     /// Writes down that Asya Drive is about to delete `ids` on `side`, before it does; with `None`,
     /// that it did not. All of them or none. An id the base does not have is passed over.
     ///
@@ -1648,19 +1670,6 @@ mod tests {
         otherwise.altered = true;
         store.record_base(root, &otherwise).unwrap();
         assert_eq!(store.base_item(root, &id("a")).unwrap(), Some(otherwise));
-        // In the middle of a swap, and of a deletion.
-        for (side, removing) in [(Side::Local, Side::Remote), (Side::Remote, Side::Local)] {
-            let mut halfway = a.clone();
-            halfway.interim = Some(Interim {
-                side,
-                name: ".asya-drive-tmp-1".to_owned(),
-                identity: (side == Side::Local).then(|| identity(u64::MAX, Some(3))),
-            });
-            halfway.removing = Some(removing);
-            store.record_base(root, &halfway).unwrap();
-            // The id in other letters is the same item.
-            assert_eq!(store.base_item(root, &id("A")).unwrap(), Some(halfway));
-        }
         assert_eq!(store.base_children(root, &id("ROOT")).unwrap().len(), 3);
         let mut folder = a.clone();
         folder.kind = BaseKind::Folder;
@@ -1674,5 +1683,30 @@ mod tests {
             store.record_base(root, &huge),
             Err(Error::InvalidBase(_))
         ));
+    }
+
+    /// In the middle of a swap, and of a deletion.
+    #[test]
+    fn what_is_halfway_is_kept_and_found() {
+        let (mut store, drive) = store();
+        let home = absolute("/home/u/OneDrive");
+        let root = store
+            .add_sync_root(drive, &id("root"), &home, identity(1, Some(1)), &mark(1))
+            .unwrap();
+        let a = item("a", 10, Some(100));
+        for (side, removing) in [(Side::Local, Side::Remote), (Side::Remote, Side::Local)] {
+            let mut halfway = a.clone();
+            halfway.interim = Some(Interim {
+                side,
+                name: ".asya-drive-tmp-1".to_owned(),
+                identity: (side == Side::Local).then(|| identity(u64::MAX, Some(3))),
+            });
+            halfway.removing = Some(removing);
+            store.record_base(root, &halfway).unwrap();
+            // The id in other letters is the same item.
+            assert_eq!(store.base_item(root, &id("A")).unwrap(), Some(halfway));
+            assert_eq!(store.removing(root, removing).unwrap(), [id("a")]);
+            assert_eq!(store.removing(root, side).unwrap(), [] as [ItemId; 0]);
+        }
     }
 }

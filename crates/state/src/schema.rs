@@ -29,10 +29,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 2,
         sql: include_str!("schema/v2.sql"),
     },
+    Migration {
+        version: 3,
+        sql: include_str!("schema/v3.sql"),
+    },
 ];
 
 /// The version this build creates and the newest it reads.
-pub(crate) const LATEST: i64 = 2;
+pub(crate) const LATEST: i64 = 3;
 
 /// The schema version of `conn`'s database.
 pub(crate) fn version(conn: &Connection) -> rusqlite::Result<i64> {
@@ -106,7 +110,11 @@ mod tests {
     /// before the first release may the fingerprint be updated with the migration.
     #[test]
     fn released_migrations_are_not_edited() {
-        let pinned: &[(i64, u64)] = &[(1, 0xace1_9ee9_21f6_0265), (2, 0x063d_b0aa_1687_8d99)];
+        let pinned: &[(i64, u64)] = &[
+            (1, 0xace1_9ee9_21f6_0265),
+            (2, 0x063d_b0aa_1687_8d99),
+            (3, 0xa109_bbf6_b298_6977),
+        ];
         assert_eq!(pinned.len(), MIGRATIONS.len());
         for (version, expected) in pinned {
             let migration = MIGRATIONS
@@ -220,6 +228,68 @@ mod tests {
         ] {
             assert!(conn.execute(wrong, []).is_err(), "{wrong}");
         }
+    }
+
+    /// What was put into the provider's trash, and what is about to be deleted, is known as before.
+    #[test]
+    fn a_database_of_version_2_goes_on() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_with(&mut conn, &MIGRATIONS[..2]).unwrap();
+        assert_eq!(version(&conn).unwrap(), 2);
+        conn.execute_batch(
+            "INSERT INTO drive (drive_key, drive_id, hash_kind) VALUES (1, 'd', 'quick_xor');
+             INSERT INTO sync_root (root_key, drive_key, remote_folder_id, local_path, fs_id, inode,
+                   marker_id, round, created_at, two_way, on_demand)
+               VALUES (1, 1, 'root', x'2f61', x'0000000000000001', 2, zeroblob(16), 3, 4, 1, 1);
+             INSERT INTO base_item (root_key, item_id, parent_id, name, kind, local_fs_id, local_inode,
+                   local_size, local_mtime_sec, local_mtime_nsec, online_version, removing)
+               VALUES (1, 'a', 'root', 'a', 'file', x'0000000000000001', 5, 0, 6, 7, 'v', 'remote'),
+                      (1, 'b', 'root', 'b', 'file', x'0000000000000001', 8, 0, 6, 7, 'v', 'local'),
+                      (1, 'c', 'root', 'c', 'file', x'0000000000000001', 9, 0, 6, 7, 'v', NULL);",
+        )
+        .unwrap();
+        let all = |conn: &Connection| -> Vec<(String, Option<String>, Option<String>)> {
+            conn.prepare("SELECT item_id, online_version, removing FROM base_item ORDER BY item_id")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let before = all(&conn);
+        assert_eq!(before.len(), 3);
+        migrate(&mut conn).unwrap();
+        assert_eq!(version(&conn).unwrap(), LATEST);
+        assert_eq!(all(&conn), before);
+        let columns = |index: &str| -> Vec<String> {
+            conn.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")
+                .unwrap()
+                .query_map([index], |row| row.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(
+            columns("remote_item_own_trash"),
+            ["drive_key", "own_trash", "kind", "item_id"]
+        );
+        assert_eq!(
+            columns("base_item_removing"),
+            ["root_key", "removing", "item_id"]
+        );
+        let going: String = conn
+            .query_row(
+                "SELECT item_id FROM base_item INDEXED BY base_item_removing \
+                  WHERE root_key = 1 AND removing = 'remote'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(going, "a");
+        let damage: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(damage, "ok");
     }
 
     /// A later migration keeps what the earlier ones stored, and one that fails leaves the

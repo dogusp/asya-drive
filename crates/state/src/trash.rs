@@ -14,6 +14,10 @@
 //!
 //! Documents are remembered in the same way: a page brought back from the desktop's trash brings its
 //! document back, if it was Asya Drive that put it there ([`Tree::is_own_trash`]).
+//!
+//! So are ordinary files, for what stands here for one whose content is on the drive alone
+//! (ARCHITECTURE §7), but only after an answer that said so. Without one it
+//! may as well have been somebody else, and what others deleted is never brought back.
 
 use std::collections::HashSet;
 
@@ -100,8 +104,6 @@ impl Store {
             return Err(Error::NotAFolder(item.clone()));
         };
         if is_folder && !is_asked {
-            // What a folder of ours below this one took along is not known: it still has to be told.
-            let unseen: HashSet<ItemId> = unseen(&transaction, drive).map_err(fail)?;
             let along: Vec<ItemId> = below(
                 &transaction,
                 drive,
@@ -109,6 +111,13 @@ impl Store {
                 "trashed = 'along' AND known_trash = 0",
             )
             .map_err(fail)?;
+            // What a folder of ours below this one took along is not known: it still has to be told. Not
+            // looked for in vain, since that reads everything that was ever put there.
+            let unseen: HashSet<ItemId> = if along.is_empty() {
+                HashSet::new()
+            } else {
+                unseen(&transaction, drive).map_err(fail)?
+            };
             for id in along.iter().filter(|id| !unseen.contains(*id)) {
                 know(&transaction, drive, id).map_err(fail)?;
             }
@@ -220,8 +229,10 @@ impl Tree<'_> {
             .map_err(|error| self.fail(error))
     }
 
-    /// Whether `id` is a folder or a document in the trash that Asya Drive put there: also when nobody
-    /// heard the answer to its request, and the item is there.
+    /// Whether `id` is in the trash because Asya Drive put it there. Of a folder or a document that is so
+    /// also when nobody heard the answer to its request, and the item is there; of an ordinary file only
+    /// when the answer said so: else it may as well have been another device, or somebody on the web.
+    /// Forgotten as soon as the provider has the item again, or it is gone for good.
     ///
     /// # Errors
     ///
@@ -230,7 +241,8 @@ impl Tree<'_> {
         self.is_one(
             "SELECT EXISTS (SELECT 1 FROM remote_item \
               WHERE drive_key = ?1 AND item_id = ?2 \
-                AND (own_trash = 'done' OR own_trash = 'asked' AND trashed IS NOT NULL))",
+                AND (own_trash = 'done' OR own_trash = 'asked' AND trashed IS NOT NULL \
+                     AND kind IS NOT 'file'))",
             id,
         )
     }

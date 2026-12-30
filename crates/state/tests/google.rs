@@ -405,6 +405,75 @@ fn what_we_were_about_to_trash_and_is_there_is_ours() {
     store.check_integrity().unwrap();
 }
 
+/// An ordinary file is ours only when an answer said that our request put it there.
+#[test]
+fn only_an_answer_makes_a_trashed_file_ours() {
+    let (mut store, drive) = listed(vec![
+        file("heard", "root", "heard", 1),
+        file("feed-first", "root", "feed-first", 1),
+        file("was-there", "root", "was-there", 1),
+        file("lost", "root", "lost", 1),
+        file("others", "root", "others", 1),
+        file("not-asked", "root", "not-asked", 1),
+    ]);
+    let own = |store: &Store| {
+        let tree = store.tree(drive);
+        let mut files = vec![
+            "feed-first",
+            "heard",
+            "lost",
+            "not-asked",
+            "others",
+            "was-there",
+        ];
+        files.retain(|file| tree.is_own_trash(&id(file)).unwrap());
+        files
+    };
+    let nothing = [] as [&str; 0];
+    for item in ["heard", "feed-first", "was-there", "lost"] {
+        store.begin_trash(drive, &id(item)).unwrap();
+    }
+    assert_eq!(own(&store), nothing, "asked is not done");
+    put_away(&mut store, drive, "heard", Some(true));
+    // It was in the trash when our request came: whoever did that.
+    put_away(&mut store, drive, "was-there", None);
+    put_away(&mut store, drive, "not-asked", Some(true));
+    assert_eq!(own(&store), ["heard"]);
+
+    // The feed tells of it before our answer is recorded, which then changes nothing else.
+    let seen = store.tree(drive).item(&id("feed-first")).unwrap();
+    let told = ["feed-first", "lost", "others"].map(|item| trashed(item, "root", Some(true)));
+    apply(&mut store, drive, &last(told.to_vec(), "1"));
+    assert_eq!(own(&store), ["heard"]);
+    let answer = OwnChange {
+        item: trashed("feed-first", "root", Some(true)),
+        seen,
+    };
+    assert_eq!(store.record_written(drive, &[answer]).unwrap().taken, 0);
+    assert_eq!(own(&store), ["feed-first", "heard"]);
+    assert!(store.tree(drive).is_own_trash(&id("heard")).unwrap());
+    // Without an answer it is only looked for, and found there it may be anybody's.
+    assert!(!store.tree(drive).is_own_trash(&id("lost")).unwrap());
+    put_away(&mut store, drive, "lost", None);
+    assert_eq!(own(&store), ["feed-first", "heard"]);
+
+    // What the feed says again changes nothing. What came out or is gone for good is forgotten, and also when
+    // somebody else puts it there later.
+    let again = vec![
+        trashed("heard", "root", Some(true)),
+        file("feed-first", "root", "feed-first", 1),
+    ];
+    apply(&mut store, drive, &last(again, "2"));
+    assert_eq!(own(&store), ["heard"]);
+    let later = vec![
+        common::deleted("heard"),
+        trashed("feed-first", "root", Some(true)),
+    ];
+    apply(&mut store, drive, &last(later, "3"));
+    assert_eq!(own(&store), nothing);
+    store.check_integrity().unwrap();
+}
+
 /// Asked about by its id, an item in the trash is gone, and counts like one the feed told of.
 #[test]
 fn an_answer_from_the_trash_is_a_deletion() {
