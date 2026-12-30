@@ -3283,8 +3283,9 @@ Rules, each with tests that try to break it (§6 comes first):
 **Linux: FUSE** (`crates/vfs`, `fuser`), in the .rpm and .deb only; the Flatpak says why it lacks it. The sync folder
 is the mount; what is here lies in a storage folder of ours (0700) on the same file system, where the engine scans
 and writes. An online-only file is there as an empty file with an extended attribute naming the item and version.
-Mounted without `allow_other` or `allow_root`, with `default_permissions`. While it is not mounted the place is an
-empty folder without write permission, so nothing can be saved below the mount by mistake. The daemon's
+Mounted without `allow_other` or `allow_root`, with `default_permissions`. While it is not mounted the place is a
+folder without write permission, so nothing can be saved below the mount by mistake; all it holds is one read-only
+text of ours that says where the files are (DESIGN §20.7), which is never synced or counted. The daemon's
 `NoNewPrivileges=yes` stops the setuid `fusermount3`: a small program in a unit of its own makes the mount and hands
 the open `/dev/fuse` to the daemon over a socket; it takes only the sync roots the daemon has, reads no file and has
 no network. A folder synced before is moved into the storage by renaming, one recorded step that a crash can finish
