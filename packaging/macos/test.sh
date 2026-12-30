@@ -77,7 +77,7 @@ say "installs the older version"
 put "$older"
 [[ $(version_there) == 0.0.1 && -s $app/Contents/Resources/old.txt ]] || fail "this is not the older one"
 for name in asya-drive asya-drived asya-drive-cli; do
-  lipo "$programs/$name" -verify_arch arm64 x86_64
+  for arch in arm64 x86_64; do lipo "$programs/$name" -verify_arch "$arch"; done
   codesign --display --verbose=2 "$programs/$name" > "$kept/signature-$name.txt" 2>&1
 done
 # What a user is told of it. Without a paid certificate the right answer is "rejected".

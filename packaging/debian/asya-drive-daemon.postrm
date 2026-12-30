@@ -12,8 +12,8 @@ if [ "$1" = remove ]; then
 Asya Drive was removed. Files, accounts and settings of its users stay.
 If a folder downloaded its files only when they were opened, it looks empty now.
 What was on this computer is in a hidden folder beside it, whose name ends in
-"(Asya Drive)"; the rest is in the cloud drive. To make it an ordinary folder,
-install Asya Drive again, run "asya-drive-cli before-removal" as the user whose
+"(Asya Drive)"; the rest is in the cloud drive. To make it an ordinary folder:
+Install Asya Drive again, run "asya-drive-cli before-removal" as the user whose
 folder it is, and remove it then.
 EOF
 fi

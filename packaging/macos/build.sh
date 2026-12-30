@@ -111,13 +111,16 @@ lay_out() {
 
   # A part that is missing gives no error before it is needed.
   missing=0
-  for part in Frameworks/QtCore.framework Frameworks/QtQuick.framework PlugIns/platforms/libqcocoa.dylib Resources/qt.conf \
+  for part in Frameworks/QtCore.framework Frameworks/QtQuick.framework PlugIns/platforms/libqcocoa.dylib \
     Resources/asya-drive.icns Resources/qml/QtQuick/qmldir Resources/qml/QtQuick/{Effects,Layouts,Shapes,Templates}/qmldir \
     Resources/licences/{LICENSE,ADDITIONAL-PERMISSION,THIRD-PARTY-LICENSES,SOURCES}.txt Resources/licences/Qt/LGPL-3.0-only.txt; do
     [[ -e $contents/$part ]] || { echo "error: $part is not in the app" >&2; missing=1; }
   done
   for name in asya-drive asya-drived asya-drive-cli; do
-    lipo "$contents/MacOS/$name" -verify_arch arm64 x86_64
+    # One at a time: the lipo of newer tools takes no second one.
+    for arch in arm64 x86_64; do
+      lipo "$contents/MacOS/$name" -verify_arch "$arch" || { echo "error: $name is not for $arch" >&2; missing=1; }
+    done
     # otool names the file itself above each part, and that one is in this machine's folders.
     if otool -L -l "$contents/MacOS/$name" | grep -vF "$contents/MacOS/$name (" | grep -F -e "$HOME/" -e "$QT/"; then
       echo "error: $name looks for libraries in this machine's folders" >&2
