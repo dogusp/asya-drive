@@ -1,0 +1,21 @@
+Asya Drive
+Copyright (C) 2026 The Asya Drive contributors
+
+Asya Drive is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. The
+licence is in the file LICENSE.
+
+
+Additional permission under GNU GPL version 3 section 7
+
+If you modify this Program, or any covered work, by linking or combining it with the Microsoft Visual C++ runtime
+libraries (or a modified version of those libraries), containing parts covered by the terms of the licence of Microsoft
+Visual Studio, the licensors of this Program grant you additional permission to convey the resulting work. Corresponding
+Source for a non-source form of such a combination need not include the source code for the parts of those libraries used.
+
+
+What it is for: Qt and the compiler of Asya Drive for Windows need these libraries (vcruntime140.dll, msvcp140.dll and the
+others of their kind), so the installer brings them. They are not free software. The permission covers nothing else, and as
+section 7 says, you may remove it from your own copy.
+
+Whoever contributes to Asya Drive gives their contribution under the same licence with the same permission.
