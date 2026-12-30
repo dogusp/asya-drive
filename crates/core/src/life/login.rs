@@ -311,6 +311,8 @@ pub(super) async fn run(shared: Arc<Shared>, autostart: Autostart) {
 
 fn is_first_account(shared: &Shared) -> bool {
     !shared.life.with(|inner| inner.kept.login.offered)
+        // One that is not installed yet, as on a Mac's disk image, leaves it to the one that will be.
+        && !shared.life.with(|inner| inner.login.answer == Some(LoginAnswer::NotInstalled))
         && shared.with(|state| state.accounts.iter().any(Live::has_folder))
 }
 

@@ -6,17 +6,22 @@
 //! module), and stops it when something does, always waiting for its end off the runtime's threads;
 //! and hands on what the engine shows, at most twice a second.
 //!
+//! While the user has the account paused and its files are downloaded when they are opened, it has a
+//! [`Serving`] in the engine's place: programs get what they open, and nothing else moves (ARCHITECTURE
+//! §7).
+//!
 //! The engine is started and stopped nowhere else. While it exists this task has the account's seat,
 //! for which [`super::AccountSync::hold`] waits.
 
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 use asya_drive_engine::{
-    Engine, FolderProblem as Problem, GoogleDrive, Limits, OneDrive, Settings, State, View,
+    Engine, FolderProblem as Problem, GoogleDrive, Limits, OneDrive, Serving, Settings, State,
+    Supply, View,
 };
 use asya_drive_ipc::{
     Event,
@@ -26,6 +31,7 @@ use asya_drive_local::{DiskId, Found};
 use asya_drive_log::chain;
 use asya_drive_state::{
     ConflictCount, DriveId, DriveKey, HeldReason, ItemId, RootKey, UnusableReason as Unusable,
+    Wish::Free,
 };
 use tokio::sync::{OwnedMutexGuard, watch};
 use tracing::{debug, info, warn};
@@ -33,14 +39,16 @@ use tracing::{debug, info, warn};
 use super::{
     AccountSync, conflicts, disk,
     issues::{self, Held},
-    leaving,
-    record::{FolderRecord, FolderState},
+    leaving, opening,
+    record::{FolderRecord, FolderState, Step},
+    shelf::{self, Shelved},
     shown::{LIMIT_FILES, LIMIT_PERCENT, Wish, waits_for},
 };
 use crate::{
     Machine,
     cancel::either,
     file::{DatabaseEvent, TreeNoticeRecord},
+    on_demand::moves,
     provider::Drive as ProviderDrive,
     shared::{Live, Runtime, Shared},
     tree::{AccountTree, Figures, Settled, TreeError, unix_at},
@@ -68,18 +76,22 @@ struct Host {
     tidied: bool,
     /// Looks for the folders that are to leave that failed in a row.
     looks: u32,
+    /// Steps with the files of a folder with files on demand that failed in a row.
+    moves: u32,
 }
 
 /// What the host does next.
 enum Next {
     Start(Box<Start>),
+    /// Only bring what programs open.
+    Serve(Box<Start>, Arc<Supply>),
     /// Look again at once.
     Again,
     /// Look again when something changed, or after this long.
     Wait(Option<Duration>),
 }
 
-/// Everything an engine needs.
+/// Everything an engine needs, or what serves programs in its place.
 struct Start {
     seat: OwnedMutexGuard<()>,
     drive: ProviderDrive,
@@ -116,7 +128,9 @@ pub(crate) async fn run(
         failures: 0,
         tidied: false,
         looks: 0,
+        moves: 0,
     };
+    opening::listen(&host.shared, &host.id, &host.sync);
     let (stop, stop_all) = (host.runtime.stop.clone(), host.shared.stop.clone());
     loop {
         // Before anything is looked at, so nothing that changes meanwhile is missed.
@@ -129,6 +143,10 @@ pub(crate) async fn run(
         let delay = match next {
             Next::Again => continue,
             Next::Start(start) => match host.sync(*start).await {
+                Ok(()) => continue,
+                Err(delay) => Some(delay),
+            },
+            Next::Serve(start, supply) => match host.serve(*start, supply).await {
                 Ok(()) => continue,
                 Err(delay) => Some(delay),
             },
@@ -180,6 +198,9 @@ impl Host {
 
     /// Finishes a setup, or gets everything an engine needs.
     async fn prepare(&mut self) -> Next {
+        if self.shared.is_removed.load(Ordering::SeqCst) {
+            return Next::Wait(None);
+        }
         let of_account = self.shared.with(|state| {
             let live = state.live(&self.id)?;
             Some((live.wish(), live.record.folder.clone()?))
@@ -187,6 +208,18 @@ impl Host {
         let Some((wish, folder)) = of_account else {
             return Next::Wait(None);
         };
+        // Where the files are comes first, also of an account that is paused, signed out or without its database:
+        // what is here can be used all the same.
+        let handles = (&self.tree, &self.sync);
+        match shelf::shelve(&self.shared, &self.id, handles, &folder).await {
+            Shelved::Ready => self.moves = 0,
+            Shelved::Again => return Next::Again,
+            Shelved::Waits => return Next::Wait(None),
+            Shelved::Later | Shelved::Not(_) => {
+                self.moves = self.moves.saturating_add(1);
+                return Next::Wait(Some(backoff(&self.shared, self.moves - 1)));
+            }
+        }
         // The feed opens it, and says so.
         if folder.state == FolderState::Again || !self.tree.view().is_ready() {
             return Next::Wait(None);
@@ -207,7 +240,8 @@ impl Host {
         };
         let session = self.runtime.session.borrow().clone();
         let binding = folder.state == FolderState::Binding;
-        if !binding && (!wish.may_run || session.is_none()) {
+        let supply = (self.sync.shelf.supply(&folder)).filter(|_| wish.only_paused);
+        if !binding && (!(wish.may_run || supply.is_some()) || session.is_none()) {
             return Next::Wait(rest);
         }
         let mut holds = self.sync.holds.subscribe();
@@ -235,6 +269,12 @@ impl Host {
             self.ask_again().await;
             return Next::Wait(None);
         };
+        // What the user wanted freed waits for the engine that frees it, with what is opened until then.
+        if supply.is_none()
+            && let Err(error) = self.settle_on_demand(&folder, &wish, root.on_demand).await
+        {
+            return self.database_trouble(&error);
+        }
         let drive = session.and_then(|session| {
             self.shared
                 .with(|state| session.drive(&state.live(&self.id)?.record.identity))
@@ -248,12 +288,87 @@ impl Host {
             let key = super::journal_key(&folder.marker, &wish.drive);
             self.forget_journals(key).await;
         }
-        Next::Start(Box::new(Start {
+        let start = Box::new(Start {
             seat,
             drive,
             keys: (drive_key, root.key),
             wish,
-        }))
+        });
+        match supply {
+            Some(supply) => Next::Serve(start, supply),
+            None => Next::Start(start),
+        }
+    }
+
+    /// Has the state database say how the files of `folder` are to be kept, before an engine reads it: whether new
+    /// ones are only shown, and what the user wanted freed once the files were in the storage folder.
+    async fn settle_on_demand(
+        &self,
+        folder: &FolderRecord,
+        wish: &Wish,
+        is_on: bool,
+    ) -> Result<(), TreeError> {
+        let shows_only = folder.is_stored() && folder.when_opened;
+        let frees = shows_only && folder.free_up;
+        if is_on == shows_only && !frees {
+            return Ok(());
+        }
+        let Ok(drive) = DriveId::new(&wish.drive) else {
+            return Ok(());
+        };
+        self.tree.show_only(drive.clone(), shows_only).await?;
+        if frees {
+            self.tree.wish(drive, Vec::new(), Free).await?;
+            self.shared.update(&self.id, |live| {
+                if let Some(folder) = &mut live.record.folder {
+                    folder.free_up = false;
+                }
+            });
+            // Should it not be written, the space of what was opened since is freed once more.
+            self.shared.persist_or_log().await;
+        }
+        Ok(())
+    }
+
+    /// Every file is here that was to be: the folder can be an ordinary one again.
+    async fn ends_on_demand(&self) {
+        let Some(folder) = self.folder() else {
+            return;
+        };
+        if !folder.is_stored() || folder.when_opened {
+            return;
+        }
+        let drive = self.shared.with(|state| {
+            let drive = state.live(&self.id)?.record.identity.drive_id()?.to_owned();
+            DriveId::new(&drive).ok()
+        });
+        let Some(drive) = drive else {
+            return;
+        };
+        if !matches!(self.tree.has_online(drive).await, Ok(false)) {
+            return;
+        }
+        let before = self.shared.update(&self.id, |live| {
+            let folder = live.record.folder.as_mut()?;
+            let is_so = folder.is_stored() && !folder.when_opened;
+            let storage = folder.storage.as_mut().filter(|_| is_so)?;
+            storage.step = Step::Back;
+            Some(())
+        });
+        // Written before the first step is made, which it is not while the engine runs.
+        if before.flatten().is_some()
+            && let Err(error) = self.shared.persist().await
+        {
+            warn!(account = %self.id, error = %chain(&error), "cannot write the account file; the folder stays as it is for now");
+            self.shared.update(&self.id, |live| {
+                let folder = live.record.folder.as_mut();
+                if let Some(storage) = folder.and_then(|folder| folder.storage.as_mut())
+                    && storage.step == Step::Back
+                {
+                    storage.step = Step::There;
+                }
+            });
+        }
     }
 
     /// Nothing syncs before the user confirmed the folder again.
@@ -371,6 +486,7 @@ impl Host {
             settings.limits = limits;
         }
         settings.two_way = two_way;
+        settings.on_demand = (self.folder()).and_then(|folder| self.sync.shelf.on_demand(&folder));
         settings.large_files_wait = self.sync.large_wait();
         if let Some(quiet) = self.shared.env.timing.sync_quiet {
             settings.open_quiet = quiet;
@@ -475,6 +591,78 @@ impl Host {
         }
     }
 
+    /// Brings what programs open in the folder of a paused account, until the account goes on or something
+    /// else keeps it from that; `Err` with a pause when it could not begin. The account is shown as paused.
+    async fn serve(&mut self, start: Start, supply: Arc<Supply>) -> Result<(), Duration> {
+        let Start {
+            seat,
+            drive,
+            keys,
+            wish,
+        } = start;
+        let serving = match self.tree.database().await {
+            Err(error) => Err(chain(&error)),
+            Ok(database) => {
+                let is_library = self.is_library();
+                let runtime = tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || {
+                    let serving = match drive {
+                        ProviderDrive::OneDrive { graph, id } => {
+                            let drive = OneDrive::new(graph, id).in_library(is_library);
+                            Serving::start(&database, drive, keys, supply, &runtime)
+                        }
+                        ProviderDrive::Google(drive) => {
+                            let drive = GoogleDrive::new(drive);
+                            Serving::start(&database, drive, keys, supply, &runtime)
+                        }
+                    };
+                    serving.map_err(|error| chain(&error))
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+            }
+        };
+        let serving = match serving {
+            Ok(serving) => serving,
+            Err(said) => {
+                warn!(account = %self.id, error = %said, "online-only files of a paused account cannot be opened; trying again");
+                return Err(self.next_backoff());
+            }
+        };
+        self.failures = 0;
+        // It writes to the database too, though only what a program had fetched.
+        self.tree.engine_runs(true);
+        debug!(account = %self.id, "programs get what they open while an account is paused");
+        tokio::select! {
+            () = self.has_to_end(&wish) => {}
+            () = self.keeps_rest_known() => {}
+        }
+        if let Err(error) = tokio::task::spawn_blocking(move || serving.stop()).await {
+            warn!(account = %self.id, %error, "bringing files for programs did not stop as it should");
+        }
+        self.tree.engine_runs(false);
+        drop(seat);
+        Ok(())
+    }
+
+    /// Finds out what [`prepare`](Self::prepare) finds out of a paused account whenever it is not known. It
+    /// never ends.
+    async fn keeps_rest_known(&self) {
+        let mut pokes = self.sync.pokes.subscribe();
+        let mut looks = 0;
+        loop {
+            pokes.borrow_and_update();
+            if self.knows_rest() || self.look_at_rest().await {
+                looks = 0;
+                // The sender lives in `sync`: there is no error.
+                let _ = pokes.changed().await;
+            } else {
+                tokio::time::sleep(backoff(&self.shared, looks)).await;
+                looks += 1;
+            }
+        }
+    }
+
     /// The engine could not start, or ended by itself: shown, and tried again.
     fn failed(&mut self, said: String) -> Duration {
         warn!(account = %self.id, error = %said, "an account's sync engine does not run; trying again");
@@ -493,6 +681,9 @@ impl Host {
             let goes_on = *holds.borrow_and_update() == 0
                 && session.borrow_and_update().is_some()
                 && self.tree.view().is_ready()
+                && self
+                    .shared
+                    .with(|state| state.live(&self.id).is_some_and(Live::is_shelved))
                 && self
                     .shared
                     .with(|state| state.live(&self.id).map(Live::wish))
@@ -530,6 +721,9 @@ impl Host {
             if now.feed_wanted > feed_wanted {
                 feed_wanted = now.feed_wanted;
                 self.runtime.feed_soon.notify_one();
+            }
+            if now.state == State::UpToDate {
+                self.ends_on_demand().await;
             }
             let before = (last.view.clone(), last.revision);
             self.show(&now, last).await;
@@ -667,6 +861,10 @@ impl Host {
         let Some((progress, done)) = changed else {
             return;
         };
+        let is_shown = |folder: FolderRecord| self.sync.shelf.shows(&folder);
+        if view_changed && self.folder().is_some_and(is_shown) {
+            shelf::changed(&self.shared, &self.id, &self.sync);
+        }
         for (event, is_due) in [
             (Event::SyncProgressChanged(self.id.clone()), progress),
             (Event::ActivityChanged(self.id.clone()), done),
@@ -719,7 +917,7 @@ impl Host {
         };
         let shared = Arc::clone(&self.shared);
         let folder = self.folder()?;
-        let path = folder.folder().to_owned();
+        let path = folder.files().to_owned();
         let look = move || closer(seen, &folder, &shared.env.machine);
         // A disk that does not answer tells no more than the engine did.
         Some(self.look_in(path, look).await.unwrap_or(seen))
@@ -736,8 +934,8 @@ impl Host {
         let Some(folder) = self.folder() else {
             return (TrashProblem::Failed, None);
         };
-        let path = folder.folder().to_owned();
-        let look = move || disk::trash(folder.folder(), &shared.env.machine.data_home);
+        let path = folder.files().to_owned();
+        let look = move || disk::trash(folder.files(), &shared.env.machine.data_home);
         match self.look_in(path, look).await.flatten() {
             Some(disk::NoTrash::Missing(command)) => (TrashProblem::NoTrash, command),
             Some(disk::NoTrash::OutOfReach) => (TrashProblem::OutOfReach, None),
@@ -834,7 +1032,7 @@ pub(super) fn closer(
             let disk = folder.root().and_then(|root| root.disk);
             // Not every file system with a UUID is one that udev lists: its place says it first.
             let is_away = disk.is_some_and(|disk| {
-                DiskId::at(folder.folder()) != Some(disk)
+                DiskId::at(folder.files()) != Some(disk)
                     && machine.disks.is_connected(disk) == Some(false)
             });
             if is_away {
@@ -843,8 +1041,12 @@ pub(super) fn closer(
                 seen
             }
         }
+        FolderProblem::Unmarked if folder.storage.is_some() => match moves::count(folder) {
+            Ok(0) => FolderProblem::Emptied,
+            _ => seen,
+        },
         FolderProblem::Unmarked => {
-            let found = asya_drive_local::check(folder.folder(), &machine.places, &[]);
+            let found = asya_drive_local::check(folder.files(), &machine.places, &[]);
             match found.map(|checked| checked.found) {
                 Ok(Found::Empty) => FolderProblem::Emptied,
                 Ok(Found::Holds(has)) if has.files == 0 && has.others == 0 && !has.more => {
@@ -881,6 +1083,7 @@ fn begins(live: &mut Live, first: Arc<View>) {
 fn begins_anew(live: &mut Live) {
     let synced = &mut live.synced;
     synced.in_step_from = 0;
+    synced.opening.clear();
     synced.leaving.clear();
     synced.leaving_known = false;
     synced.conflicts = ConflictCount::default();
@@ -932,7 +1135,9 @@ fn note_wait(synced: &mut super::Synced, state: &State, timing: &crate::Timing) 
         if *state != State::SignInAgain {
             synced.working = Some(state.clone());
         }
-        synced.waiting = None;
+        if synced.waiting.take().is_some() {
+            synced.opening.is_reached();
+        }
         synced.waits_since = None;
         synced.retry_at = None;
         return;

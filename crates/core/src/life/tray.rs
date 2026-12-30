@@ -56,6 +56,7 @@ fn needs_the_user(status: &AccountStatus) -> bool {
         | AccountState::NoDefaultKeyring
         | AccountState::DriveReplaced
         | AccountState::SafetyStop
+        | AccountState::FilesUnavailable
         | AccountState::DatabaseNewer
         | AccountState::Database
         | AccountState::SetupAgain

@@ -1022,8 +1022,9 @@ async fn a_trash_that_takes_nothing_keeps_the_folder_here() {
     assert_eq!(removed(&core, &id).await, Vec::new());
 
     fs::remove_file(&in_the_way).unwrap();
-    if had_one {
-        fs::rename(&before, &in_the_way).unwrap();
+    if had_one && let Err(error) = fs::rename(&before, &in_the_way) {
+        // The daemon was quicker, and made itself a new one.
+        assert!(in_the_way.is_dir(), "{error}");
     }
     until_in_step(&core, &id).await;
     assert!(!folder.join("Documents").exists());

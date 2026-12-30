@@ -30,7 +30,8 @@ use asya_drive_desktop::{APPLICATION_ID, Surroundings, autostart::UNIT, tray::Tr
 use asya_drive_ipc::{
     Backend as _, Event,
     types::{
-        AccountState, AccountStatus, FolderProblem, Page, RequestedPage, SetupResult, StatusReason,
+        AccountState, AccountStatus, FolderProblem, LoginAnswer, Page, RequestedPage, SetupResult,
+        StatusReason,
     },
 };
 use asya_drive_test_bus::TestBus;
@@ -242,6 +243,31 @@ async fn starting_at_login_is_turned_on_once() {
         assert_eq!(systemd.calls("EnableUnitFiles").len(), 1, "{text:?}");
         daemon.stop().await;
     }
+}
+
+/// A daemon that is not installed, as on a Mac's disk image, can't turn it on, and leaves that to the one that is
+/// installed later.
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_at_login_is_turned_on_once_it_is_installed() {
+    let mut world = world().await;
+    let unit = Arc::new(Mutex::new("not-found".to_owned()));
+    let systemd = systemd(world.bus(), &unit).await;
+    world.desktop = session(&world).await;
+    let mut daemon = world.core().await;
+    let (id, _) = set_up(&world, &mut daemon).await;
+    until_state(&daemon.core, &id, AccountState::UpToDate).await;
+    support::settle().await;
+    let login = daemon.core.settings().await.unwrap().start_at_login;
+    assert_eq!(login.on, Some(false));
+    assert_eq!(login.answer, Some(LoginAnswer::NotInstalled));
+    assert!(systemd.calls("EnableUnitFiles").is_empty());
+    daemon.stop().await;
+
+    "disabled".clone_into(&mut unit.lock().unwrap());
+    let daemon = world.core().await;
+    systemd.called("EnableUnitFiles", 1).await;
+    until_login(&daemon.core, true).await;
+    daemon.stop().await;
 }
 
 /// Whoever said no before there was an account is not overruled by it.
@@ -589,6 +615,7 @@ async fn a_folder_that_is_gone_is_told_and_opens_the_window() {
         page: Some(Page::Account),
         account: Some(id.clone()),
         sign_in: None,
+        files_here: None,
     };
     assert_eq!(page, wanted);
     // Once.
@@ -662,6 +689,7 @@ async fn a_google_sign_in_whose_time_is_over_is_told_and_leads_to_a_new_one() {
         page: Some(Page::Account),
         account: Some(id.clone()),
         sign_in: Some(true),
+        files_here: None,
     };
     assert_eq!(core.take_requested_page().await.unwrap(), wanted);
 

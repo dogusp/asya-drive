@@ -52,6 +52,14 @@ pub(crate) enum Subject {
     Conflict(i64),
     /// Keeping both versions of all conflicts with these keys.
     Conflicts(BTreeSet<i64>),
+    /// Always keeping these items on this computer. It takes back that they are kept no longer, or freed.
+    Keeps(BTreeSet<String>),
+    /// Downloading these items once.
+    Fetches(BTreeSet<String>),
+    /// Keeping these items no longer.
+    StopsKeeping(BTreeSet<String>),
+    /// Freeing the space of these items; with none of everything that is not always kept.
+    Frees(BTreeSet<String>),
 }
 
 impl Subject {
@@ -63,6 +71,13 @@ impl Subject {
             (Self::Conflict(new), Self::Conflict(old)) => new == old,
             // One that is about fewer would let the rest go.
             (Self::Conflicts(new), Self::Conflicts(old)) => new.is_superset(old),
+            (Self::Keeps(new) | Self::StopsKeeping(new), Self::StopsKeeping(old)) => {
+                new.is_superset(old)
+            }
+            (Self::Frees(new), Self::Frees(_)) if new.is_empty() => true,
+            (Self::Keeps(new) | Self::Fetches(new) | Self::Frees(new), Self::Frees(old)) => {
+                !old.is_empty() && new.is_superset(old)
+            }
             _ => false,
         }
     }
@@ -515,6 +530,28 @@ mod tests {
     use super::*;
     use crate::testing::Session;
     use crate::{Timing, file::tests::record, shared::Live};
+
+    #[test]
+    fn a_newer_word_about_the_same_files_replaces_the_older_one() {
+        let of = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| (*id).to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        let (few, many) = (of(&["A"]), of(&["A", "B"]));
+        let keeps = Subject::Keeps(many.clone());
+        assert!(keeps.replaces(&Subject::StopsKeeping(few.clone())));
+        assert!(keeps.replaces(&Subject::Frees(few.clone())));
+        assert!(!Subject::Keeps(few.clone()).replaces(&Subject::Frees(many.clone())));
+        // What is not named but is always kept is no part of "everything", and is still freed.
+        let everything = Subject::Frees(BTreeSet::new());
+        assert!(!keeps.replaces(&everything));
+        assert!(everything.replaces(&Subject::Frees(many.clone())));
+        assert!(!Subject::Frees(many.clone()).replaces(&everything));
+        assert!(Subject::Fetches(many.clone()).replaces(&Subject::Frees(few.clone())));
+        // Taking back that something is kept says nothing of freeing it.
+        assert!(!Subject::StopsKeeping(many).replaces(&Subject::Frees(few)));
+    }
 
     /// Long enough that no test ever sees it end.
     const LONG: Duration = Duration::from_secs(600);

@@ -67,7 +67,8 @@ pub(crate) struct SyncedFile {
     /// The hash of what was here when it was synced, where it is known.
     pub(crate) hash: Option<String>,
     /// Unchanged here, it goes with its folder. Not when the drive has a newer version by now, or none that
-    /// can be compared: then what is here is not what the drive has.
+    /// can be compared: then what is here is not what the drive has. What is online only always goes: there is
+    /// nothing in it.
     pub(crate) goes: bool,
     /// An edit of it can be sent. Not when the drive has a newer version, or serves the file otherwise than
     /// it describes it, or when it is the page of a document.
@@ -83,7 +84,9 @@ impl SyncedFile {
         let is_other = is_served_otherwise(base) || now.is_some_and(|now| is_newer(base, now));
         Self {
             local: base.local,
-            goes: is_page || !is_other && now.is_none_or(|now| now.hash.is_some()),
+            goes: is_page
+                || base.online.is_some()
+                || !is_other && now.is_none_or(|now| now.hash.is_some()),
             takes_edits: !is_page && !is_other,
             hash: base.local_hash.clone(),
         }
@@ -392,6 +395,9 @@ fn here(
         let still_out: HashSet<ItemId> = still_out.into_iter().collect();
         // Nothing goes of one that comes back; only its bytes count.
         let mut found = |_: PathBuf, item: &BaseItem| -> Result<(), StateError> {
+            if item.online.is_some() {
+                return Ok(());
+            }
             let bytes = item.size.unwrap_or(item.local.size);
             here.bytes_back = here.bytes_back.saturating_add(bytes);
             Ok(())
@@ -426,7 +432,8 @@ fn is_newer(base: &BaseItem, now: &RemoteItem) -> bool {
 /// Whether the drive serves the file otherwise than it describes it: the sync engine then never takes an
 /// edit in a folder that leaves for a newer version of it.
 fn is_served_otherwise(item: &BaseItem) -> bool {
-    if item.altered {
+    // Of one that is online only nothing was served, and what stands for it here has a size of its own.
+    if item.altered || item.online.is_some() {
         return false;
     }
     match (&item.hash, &item.local_hash) {
@@ -954,6 +961,7 @@ mod tests {
                 mtime: asya_drive_state::Timestamp { sec: 1, nsec: 0 },
             },
             local_hash: None,
+            online: None,
             altered: false,
             interim: None,
             removing: None,
@@ -981,6 +989,11 @@ mod tests {
             )
             .unwrap();
         let reader = store.reader().unwrap();
+        // Of an online-only file no bytes are here.
+        let online = BaseItem {
+            online: Some("hash:h1".to_owned()),
+            ..base(21, 2, BaseKind::File)
+        };
         let mut folders = vec![(1, 0), (2, 0), (3, 0)];
         folders.extend((10..16).map(|folder| (folder, 1)));
         let mut files = vec![(20, 2), (30, 3)];
@@ -990,6 +1003,7 @@ mod tests {
                 store.record_base(root, &base(item, parent, kind)).unwrap();
             }
         }
+        store.record_base(root, &online).unwrap();
         let bound = reader.sync_roots(key).unwrap().remove(0);
         let look = |changes: Changes, cancel: &Cancel| {
             here(&reader, bound.clone(), &reader.tree(key), changes, cancel).unwrap()
@@ -1077,6 +1091,21 @@ mod tests {
             ..base.clone()
         };
         assert_eq!(of(&otherwise, Some(&there)), (false, false));
+        // Online only, what stands for it here is empty, and goes with its folder.
+        let mut online = BaseItem {
+            local_hash: None,
+            online: Some("hash:h1".to_owned()),
+            ..base.clone()
+        };
+        online.local.size = 0;
+        assert_eq!(of(&online, Some(&there)), (true, true));
+        // Whatever the drive has by now, and says of it.
+        let newer = RemoteItem {
+            hash: Some("h2".to_owned()),
+            ..there.clone()
+        };
+        assert_eq!(of(&online, Some(&newer)), (true, false));
+        assert_eq!(of(&online, Some(&unknown)), (true, true));
         // Deleted there, it goes here as well.
         let deleted = RemoteItem {
             state: ItemState::Deleted,

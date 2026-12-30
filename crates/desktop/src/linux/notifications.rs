@@ -373,7 +373,7 @@ impl Speaker {
             .as_deref()
             .map(|button| Sentence::from(button).to_text(BUTTON_LIMIT));
         let (id, since) = if self.portal {
-            let message = portal_notification(&title, &body, button.as_deref());
+            let message = portal_notification(&title, &body, button.as_deref(), notification.quiet);
             let reply = self
                 .service
                 .call_owner(&owner, "AddNotification", &(key.as_str(), message))
@@ -395,7 +395,7 @@ impl Speaker {
             }
             let hints = HashMap::from([
                 ("desktop-entry", Variant::from(APPLICATION_ID)),
-                ("urgency", Variant::from(1_u8)),
+                ("urgency", Variant::from(u8::from(!notification.quiet))),
             ]);
             // -1: the server decides how long it stays.
             let arguments = (
@@ -559,11 +559,13 @@ fn portal_notification<'a>(
     title: &'a str,
     body: &'a str,
     button: Option<&'a str>,
+    quiet: bool,
 ) -> HashMap<&'static str, Variant<'a>> {
+    let priority = if quiet { "low" } else { "normal" };
     let mut notification = HashMap::from([
         ("title", Variant::from(title)),
         ("body", Variant::from(body)),
-        ("priority", Variant::from("normal")),
+        ("priority", Variant::from(priority)),
         ("default-action", Variant::from(DEFAULT_ACTION)),
     ]);
     if let Some(button) = button {

@@ -1,8 +1,6 @@
 //! A program that is started and then goes on by itself, watched for a moment.
 
-use std::{io, time::Duration};
-
-use tokio::process::Child;
+use std::{future::Future, io, process::ExitStatus, time::Duration};
 
 /// How long a program that was started is watched for an early end, by default.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
@@ -19,9 +17,13 @@ pub enum NotStarted {
     Ended(Option<i32>),
 }
 
-/// Watches `child` for `grace`. One that has ended by then without a fault had nothing to do.
-pub(crate) async fn watch(mut child: Child, grace: Duration) -> Result<(), NotStarted> {
-    match tokio::time::timeout(grace, child.wait()).await {
+/// Watches a program for `grace`, whose end is what `ended` waits for. One that has ended by then without a fault had
+/// nothing to do.
+pub(crate) async fn watch(
+    ended: impl Future<Output = io::Result<ExitStatus>>,
+    grace: Duration,
+) -> Result<(), NotStarted> {
+    match tokio::time::timeout(grace, ended).await {
         // It runs, and is left alone.
         Err(_) => Ok(()),
         Ok(Ok(status)) if status.success() => Ok(()),
@@ -59,7 +61,10 @@ pub(crate) mod tests {
             return;
         }
         let long = Duration::from_secs(20);
-        let start = |part: &str| this_program(part).spawn().unwrap();
+        let start = |part: &str| {
+            let mut child = this_program(part).spawn().unwrap();
+            async move { child.wait().await }
+        };
         watch(start("0"), long).await.unwrap();
         let failed = watch(start("3"), long).await;
         assert!(

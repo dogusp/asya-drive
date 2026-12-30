@@ -48,6 +48,9 @@ pub struct Notification {
     /// The one button, if any: "Review", "Sign in". A click on the notification itself is always
     /// an answer.
     pub button: Option<String>,
+    /// It makes no sound and may stay out of the way: for something that goes on by itself. Linux only has a word for
+    /// it.
+    pub quiet: bool,
 }
 
 /// What the user pressed.

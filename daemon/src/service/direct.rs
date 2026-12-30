@@ -2,6 +2,8 @@
 
 use std::{future::Future, sync::Arc};
 
+#[cfg(any(windows, target_os = "macos"))]
+use asya_drive_core::OnDemand;
 use asya_drive_core::{
     Core, DesktopBrowser, Environment, GoogleOnline, MicrosoftOnline, Session, Timing,
 };
@@ -89,6 +91,15 @@ pub(super) async fn run_here(
 async fn start(place: &Place, setup: Setup) -> Result<Started, RunError> {
     debug!("taking {PLACE}");
     let mut machine = setup.here.machine();
+    #[cfg(windows)]
+    if setup.desktop.is_some() {
+        // No folder is touched before the core starts, which is after the pipe below is the daemon's.
+        machine.on_demand = OnDemand::cloud_files(setup.state_folder.join("downloads"));
+    }
+    #[cfg(target_os = "macos")]
+    if setup.desktop.is_some() {
+        machine.on_demand = OnDemand::file_provider(machine.device.clone());
+    }
     machine.desktop = setup.desktop.unwrap_or_default();
     let (core, events) = Core::with_google(
         Environment {

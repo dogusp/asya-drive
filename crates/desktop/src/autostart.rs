@@ -35,7 +35,7 @@ pub enum AutostartError {
     /// [`Autostart::granted`] tells.
     #[error("the desktop did not answer in time")]
     Unanswered,
-    /// Asya Drive is not installed: the daemon runs from a build folder.
+    /// Asya Drive is not installed: the daemon runs from a build folder, or on a Mac from the disk image it came in.
     #[error("the daemon is not installed")]
     NotInstalled,
     /// Only on Linux: the unit is masked, which only whoever masked it should undo.
@@ -59,6 +59,28 @@ pub enum AutostartError {
     System(#[source] std::io::Error),
 }
 
+/// Whether the program at `program` (as the system calls it, without links) is on a Mac where it stays: not on a disk
+/// that may be gone at the next login, as the disk image is that Asya Drive comes in, and not in the passing place from
+/// which macOS runs an app that was opened where it was downloaded ("App Translocation").
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn stays_there(program: &std::path::Path) -> bool {
+    use std::path::Component;
+
+    let mut names = program
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .peekable();
+    // A Mac's names are the same in capitals.
+    let is = |name: &std::ffi::OsStr, other: &str| name.eq_ignore_ascii_case(other);
+    if names.peek().is_some_and(|name| is(name, "Volumes")) {
+        return false;
+    }
+    !names.any(|name| is(name, "AppTranslocation"))
+}
+
 /// Does `work` where waiting for the disk or the system stops nothing else.
 #[cfg(not(target_os = "linux"))]
 pub(crate) async fn elsewhere<T: Send + 'static>(
@@ -69,4 +91,34 @@ pub(crate) async fn elsewhere<T: Send + 'static>(
     tokio::task::spawn_blocking(move || work(&autostart))
         .await
         .unwrap_or_else(|error| Err(AutostartError::System(std::io::Error::other(error))))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::stays_there;
+
+    #[test]
+    fn a_disk_image_is_no_place_to_stay() {
+        for passing in [
+            "/Volumes/Asya Drive/Asya Drive.app/Contents/MacOS/asya-drived",
+            "/Volumes/Asya Drive 1/Asya Drive.app/Contents/MacOS/asya-drived",
+            "/volumes/Asya Drive/Asya Drive.app/Contents/MacOS/asya-drived",
+            "/private/var/folders/x1/abc/T/AppTranslocation/0A1B-2C/d/Asya Drive.app/Contents/MacOS/asya-drived",
+            "/var/folders/x1/abc/T/AppTranslocation/0A1B-2C/d/Asya Drive.app/Contents/MacOS/asya-drived",
+        ] {
+            assert!(!stays_there(Path::new(passing)), "{passing}");
+        }
+        for lasting in [
+            "/Applications/Asya Drive.app/Contents/MacOS/asya-drived",
+            "/Users/you/Applications/Asya Drive.app/Contents/MacOS/asya-drived",
+            // Only the name at the top is that of the disks.
+            "/Users/you/Volumes/Asya Drive.app/Contents/MacOS/asya-drived",
+            "/VolumesOfMine/asya-drived",
+            "/Users/you/AppTranslocation Tools/asya-drived",
+        ] {
+            assert!(stays_there(Path::new(lasting)), "{lasting}");
+        }
+    }
 }

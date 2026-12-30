@@ -266,6 +266,7 @@ mod tests {
             title: Sentence::from(title),
             body: Sentence::from("body"),
             button: button.map(ToOwned::to_owned),
+            quiet: false,
         }
     }
 

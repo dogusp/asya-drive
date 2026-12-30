@@ -185,6 +185,8 @@ fn never_goes_up(issue: &Issue) -> bool {
         | Group::Links
         | Group::LinkInTrash
         | Group::LinkCopy
+        | Group::OnlineUnknown
+        | Group::OnlineGone
         | Group::Special
         | Group::OtherDisk => true,
         // One that does not come down says nothing of what is here.
@@ -286,7 +288,9 @@ impl Look {
         if self.going.is_empty() {
             return Some(Vec::new());
         }
+        // What is online only is told by the facts the state database has of it, as any other file, and never read.
         let root = SyncRoot::open(&self.root, self.record)
+            .map(SyncRoot::with_online_only)
             .inspect_err(|error| {
                 debug!(error = %chain(error), "cannot look through the folders that would leave");
             })
@@ -554,7 +558,7 @@ impl Running {
         let (excluded, include) = (ids(excluded)?, ids(include)?);
         let own = self.visible(account, |live| {
             let folder = live.record.folder.as_ref()?;
-            Some((folder.folder().to_owned(), live.is_two_way()))
+            Some((folder.files().to_owned(), live.is_two_way()))
         })?;
         let (own, two_way) = own.unzip();
         let checked = match check {
@@ -632,7 +636,7 @@ impl Running {
             let folder = live.record.folder.as_ref()?;
             let not_sent = not_sent(live.synced.view.as_ref());
             let service = live.record.identity.service();
-            Some((folder.folder().to_owned(), service, not_sent))
+            Some((folder.files().to_owned(), service, not_sent))
         })?;
         let names: Vec<String> = going
             .iter()
@@ -949,12 +953,20 @@ mod tests {
             down,
             issue("too_large", "Work/large", 1, None),
             issue("link_copy", "Work/Plan.html", 1, None),
+            issue("online_unknown", "Work/copy", 1, None),
+            issue("online_gone", "Work/kept", 1, None),
             // These only wait, or get another name.
             issue("quota", "Work/full", 1, Some(2)),
             issue("locked", "Work/open", 1, Some(2)),
             issue("rename_here", "Work/taken", 1, None),
         ]);
-        let expected = ["Work/up", "Work/large", "Work/Plan.html"];
+        let expected = [
+            "Work/up",
+            "Work/large",
+            "Work/Plan.html",
+            "Work/copy",
+            "Work/kept",
+        ];
         assert_eq!(
             not_sent(Some(&Arc::new(now))),
             HashSet::from(expected.map(PathBuf::from))

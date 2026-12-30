@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ffi::OsStr, sync::Arc};
 
-use asya_drive_core::{Desktop, DesktopFiles, Machine};
+use asya_drive_core::{Desktop, DesktopFiles, Machine, OnDemand};
 use asya_drive_desktop::{FileManager, Surroundings, system::System};
 use asya_drive_local::{Disks, Places};
 
@@ -83,6 +83,7 @@ impl Here {
             disks: self.disks,
             desktop: Desktop::default(),
             system: self.system,
+            on_demand: OnDemand::none(),
         }
     }
 }

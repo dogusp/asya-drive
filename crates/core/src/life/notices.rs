@@ -15,7 +15,10 @@ use asya_drive_desktop::{
     notifications::{Activated, Notification, NotificationKey, Notifications, Pressed},
     window::Window,
 };
-use asya_drive_ipc::types::{Page, RequestedPage};
+use asya_drive_ipc::{
+    Event,
+    types::{Page, RequestedPage},
+};
 use asya_drive_log::chain;
 use tokio::sync::mpsc;
 use tracing::debug;
@@ -26,6 +29,7 @@ use super::{
     words::{self, About, After, Stopped, Subject, Target, Wanted, short},
 };
 use crate::{
+    file::LostFolder,
     shared::{Live, Shared, View},
     syncing::issues,
 };
@@ -190,21 +194,38 @@ impl Board {
 /// Whether one of the windows has the page of `target` before the user, or the account's page, which says
 /// the same.
 fn looks_at<'a>(views: impl IntoIterator<Item = &'a View>, target: &Target) -> bool {
-    views.into_iter().any(|view| {
-        view.focused
-            && view.account.as_ref() == Some(&target.account)
-            && (view.page == target.page || view.page == Page::Account)
-    })
+    !target.only_here
+        && views.into_iter().any(|view| {
+            view.focused
+                && view.account.as_ref() == Some(&target.account)
+                && (view.page == target.page || view.page == Page::Account)
+        })
 }
 
-/// What the notifications look at; `conflicts` says up to which entry of an account's activity the user
+/// What the notifications look at.
+struct Subjects {
+    all: Vec<Subject>,
+    /// When something of it changes by itself.
+    next: Option<Instant>,
+    /// Accounts of which something is no longer told that the window still shows.
+    settled: Vec<String>,
+}
+
+/// What the notifications look at now; `conflicts` says up to which entry of an account's activity the user
 /// knows them.
-fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Vec<Subject> {
+fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Subjects {
     let home = shared.env.machine.places.home.to_string_lossy();
-    shared.with(|state| {
-        let accounts = state.accounts.iter().filter(|live| live.has_folder());
+    let (mut next, mut settled) = (None, Vec::new());
+    let all = shared.with(|state| {
+        let accounts = state.accounts.iter_mut().filter(|live| live.has_folder());
         accounts
             .map(|live| {
+                let opening = live.opening_to_tell();
+                next = [next, opening.next].into_iter().flatten().min();
+                if opening.has_settled {
+                    settled.push(live.record.id.clone());
+                }
+                let (status, stop) = (live.status(), live.stop_in_short());
                 let Live { record, synced, .. } = live;
                 let known = conflicts.get(&record.id).copied().unwrap_or(0);
                 let path = record.folder.as_ref().map(|folder| folder.path.as_str());
@@ -214,16 +235,17 @@ fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Vec<Subject> {
                     provider: record.service(),
                     own_client: !record.client_id.is_builtin(),
                     path: short(path.unwrap_or_default(), &home),
-                    status: live.status(),
-                    stop: live
-                        .stop_in_short()
-                        .map(|(id, side, reason, count)| Stopped {
-                            id,
-                            lost_answers: synced.lost_answers,
-                            side,
-                            reason,
-                            count,
-                        }),
+                    status,
+                    stop: stop.map(|(id, side, reason, count)| Stopped {
+                        id,
+                        lost_answers: synced.lost_answers,
+                        side,
+                        reason,
+                        count,
+                    }),
+                    news: synced.news.clone(),
+                    not_opened: opening.not_opened,
+                    long: opening.long,
                     no_trash: synced.running && synced.trash.is_some(),
                     no_space: issues::wait_for_space(&synced.filed),
                     conflicts: synced
@@ -234,7 +256,8 @@ fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Vec<Subject> {
                 }
             })
             .collect()
-    })
+    });
+    Subjects { all, next, settled }
 }
 
 struct Notifier {
@@ -300,13 +323,23 @@ impl Notifier {
             state: timing.notice_after,
             files: timing.notice_files_after,
         };
-        let subjects = subjects(&self.shared, &self.conflicts);
+        let Subjects {
+            all: subjects,
+            next: changes,
+            settled,
+        } = subjects(&self.shared, &self.conflicts);
+        for account in settled {
+            self.shared.emit(Event::FilesHereChanged(account));
+        }
         self.forget(&subjects).await;
         let (told, online) = self
             .shared
             .life
             .with(|inner| (inner.kept.told.clone(), inner.online));
-        let wanted = words::all(&subjects, &told, online, crate::unix_now(), after);
+        let mut wanted = words::all(&subjects, &told, online, crate::unix_now(), after);
+        let home = self.shared.env.machine.places.home.to_string_lossy();
+        let lost = self.shared.with(|state| state.lost.clone());
+        wanted.extend(lost.iter().map(|lost| words::of_the_lost(lost, &home)));
         let views: Vec<View> = self
             .shared
             .with(|state| state.views.values().cloned().collect());
@@ -324,7 +357,7 @@ impl Notifier {
         for (key, about) in step.seen {
             self.told(&key, about, true).await;
         }
-        let mut next = step.next;
+        let mut next = [step.next, changes].into_iter().flatten().min();
         for (key, notification) in step.show {
             let Some(name) = NotificationKey::new(&key) else {
                 continue;
@@ -349,7 +382,7 @@ impl Notifier {
 
     /// Keeps what is not to be told again after a restart, and the conflicts the user has `seen`.
     async fn told(&mut self, key: &str, about: About, seen: bool) {
-        let Some((_, account)) = key.split_once('.') else {
+        let Some((kind, account)) = key.split_once('.') else {
             return;
         };
         let now = crate::unix_now();
@@ -377,7 +410,27 @@ impl Notifier {
                 told.groups.insert(group, newest);
                 told.groups_at.insert(group, now);
             }),
-            About::State | About::Store | About::Trash | About::Space => return,
+            About::State
+            | About::Store
+            | About::Trash
+            | About::Space
+            | About::Asked
+            | About::NotOpened
+            | About::Download => return,
+            About::Lost => {
+                // The key ends with the folder's marker.
+                if seen {
+                    let marker = account;
+                    self.shared.with(|state| {
+                        let is_it = |lost: &LostFolder| {
+                            lost.marker == marker && words::key_of(lost.kind()) == kind
+                        };
+                        state.lost.retain(|lost| !is_it(lost));
+                    });
+                    self.shared.persist_or_log().await;
+                }
+                return;
+            }
         }
         self.shared.life.save_or_log().await;
     }
@@ -429,13 +482,41 @@ impl Notifier {
             return;
         };
         self.told(key, about, true).await;
-        let signs_in = target.signs_in && answer.pressed == Pressed::Button;
+        let is_button = answer.pressed == Pressed::Button;
+        if let Some(fetch) = target.stops.filter(|_| is_button) {
+            self.stop(&target.account, fetch);
+            return;
+        }
+        let signs_in = target.signs_in && is_button;
+        let is_there = self
+            .shared
+            .with(|state| state.live(&target.account).is_some());
+        let of_the_files = target.page == Page::FilesHere;
         let page = RequestedPage {
-            page: Some(target.page),
-            account: Some(target.account),
+            // A window of before this page opens the account's.
+            page: Some(if of_the_files {
+                Page::Account
+            } else {
+                target.page
+            }),
+            // It can be gone by now.
+            account: is_there.then_some(target.account),
             sign_in: signs_in.then_some(true),
+            files_here: of_the_files.then_some(true),
         };
         open_window(&self.shared, window, page, answer.token.clone());
+    }
+
+    /// Ends the download `fetch`. The program gets an error, and nobody is told: the user knows.
+    fn stop(&self, account: &str, fetch: u64) {
+        let sync = self
+            .shared
+            .with(|state| Some(Arc::clone(&state.live(account)?.sync)));
+        if let Some(sync) = sync {
+            sync.shelf.stop_fetch(fetch);
+            self.shared
+                .emit(Event::SyncProgressChanged(account.to_owned()));
+        }
     }
 }
 
@@ -509,6 +590,39 @@ mod tests {
             [] as [(String, asya_drive_desktop::notifications::Notification); 0]
         );
         assert_eq!(step(&mut board, &[replaced()], later + STATE).show.len(), 1);
+    }
+
+    /// Whoever moved the hidden folder away is told once where it was.
+    #[test]
+    fn files_that_are_gone_are_told_once_with_their_place() {
+        let lost = crate::file::LostFolder {
+            account: "a".to_owned(),
+            name: "Work".to_owned(),
+            marker: "0".repeat(32),
+            storage: "/home/ada/.OneDrive (Asya Drive)".to_owned(),
+            at: 0,
+            kept: false,
+            unsure: false,
+            waits: None,
+        };
+        let wanted = || vec![words::of_the_lost(&lost, "/home/ada")];
+        let (mut board, now) = (Board::default(), Instant::now());
+        let first = board.step(wanted(), |_| false, now);
+        let [(key, notification)] = first.show.as_slice() else {
+            panic!("{first:?}");
+        };
+        assert!(NotificationKey::new(key).is_some());
+        assert!(format!("{notification:?}").contains(".OneDrive (Asya Drive)"));
+        board.is_shown(key);
+        let later = board.step(wanted(), |_| false, now + FORGET * 5);
+        assert!(later.show.is_empty() && later.withdraw.is_empty());
+        // The account's page says nothing of it: who looks at that has not read it.
+        let view = View {
+            account: Some("a".to_owned()),
+            page: Page::Account,
+            focused: true,
+        };
+        assert!(!looks_at([&view], &wanted()[0].target));
     }
 
     /// A notification on the screen has the number of now, and none comes for fewer than were told.
@@ -718,6 +832,8 @@ mod tests {
             account: "a".to_owned(),
             page: Page::Files,
             signs_in: false,
+            stops: None,
+            only_here: false,
         };
         let view = |account: &str, page, focused| View {
             account: Some(account.to_owned()),

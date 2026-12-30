@@ -40,6 +40,7 @@ use asya_drive_ipc::{
     types::{SignOutResult, SignOutStep, StatusReason, WhenStoreUnreachable},
 };
 use asya_drive_secrets::{AccountKey, Availability, Error as StoreError};
+use asya_drive_state::DriveId;
 use tracing::{debug, info, warn};
 use zbus::names::OwnedUniqueName;
 
@@ -49,7 +50,8 @@ use crate::{
     errors::{self, missing_reason},
     file::{MAX_QUEUED, Pending},
     saving,
-    shared::{Leaving, Live, Shared},
+    shared::{Live, Shared},
+    syncing::shelf,
 };
 
 /// A sign-out's id, caller and cancel flag.
@@ -106,8 +108,8 @@ pub(crate) async fn run(
 
 /// The record's position and the record, removed from the state; its state database is queued for
 /// deletion and, with `queue`, so are its sign-in and the prompts left open for it. Its sync folder
-/// stays taken until [`delete_database`] has seen its engine end.
-fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, Live)> {
+/// stays taken until [`delete_database`] has seen its engine end: with the number of that reservation.
+fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, Live, Option<u64>)> {
     shared.with(|state| {
         let index = state
             .accounts
@@ -115,24 +117,23 @@ fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, Live)> 
             .position(|live| live.record.id == account)?;
         let live = state.accounts.remove(index);
         // In the same step, so there is no moment in which another account could take the folder.
-        if let Some(folder) = &live.record.folder {
-            state.leaving.push(Leaving {
-                account: account.to_owned(),
-                name: live.record.name.clone(),
-                folder: folder.clone(),
-            });
-        }
+        let reserved = live
+            .record
+            .folder
+            .clone()
+            .map(|folder| state.reserve(account.to_owned(), live.record.name.clone(), folder));
         state.checks.forget_account(account);
         crate::file::queue_database(&mut state.pending_databases, account);
         if queue {
             Shared::queue_deletion(state, account, live.record.prompts.clone());
         }
-        Some((index, live))
+        Some((index, live, reserved))
     })
 }
 
-/// Brings the removed account `live` back to its place `index`: its removal could not be written.
-fn put_back(shared: &Shared, index: usize, mut live: Live) {
+/// Brings the removed account `live` back to its place `index`: its removal could not be written. Of the folders that are
+/// left only the one that was `reserved` for it is taken back: a setup can have reserved the same one, and goes on.
+fn put_back(shared: &Shared, index: usize, mut live: Live, reserved: Option<u64>) {
     // Its engine was told to stop, and may have ended while there was no account to note that for.
     live.synced.running = false;
     let account = live.record.id.clone();
@@ -141,7 +142,9 @@ fn put_back(shared: &Shared, index: usize, mut live: Live) {
             .pending_deletions
             .retain(|queued| queued.account != account);
         state.pending_databases.retain(|queued| *queued != account);
-        state.leaving.retain(|left| left.account != account);
+        state
+            .leaving
+            .retain(|left| Some(left.reservation) != reserved);
         state.accounts.insert(index.min(state.accounts.len()), live);
     });
 }
@@ -149,12 +152,30 @@ fn put_back(shared: &Shared, index: usize, mut live: Live) {
 /// Closes the state database of the removed account `live` once its engine ended, then lets the
 /// worker delete it, and other accounts have its folder. Called once nothing can bring the account
 /// back.
+///
+/// With files on demand the folder's files are moved back first, without those that are online only (DESIGN §20):
+/// they are on the drive, and nobody could download them any more.
 fn delete_database(shared: &Arc<Shared>, live: &Live) {
     let (tree, shared_after) = (Arc::clone(&live.tree), Arc::clone(shared));
     let (sync, id) = (Arc::clone(&live.sync), live.record.id.clone());
+    let folder = live.record.folder.clone();
+    // Only a folder with files on demand has anything to ask the database.
+    let is_stored = (live.record.folder.as_ref()).is_some_and(|folder| folder.storage.is_some());
+    let drive = live.record.identity.drive_id().filter(|_| is_stored);
+    let drive = drive.and_then(|drive| DriveId::new(drive).ok());
     shared.spawn(async move {
         let _still = sync.hold().await;
-        shared_after.with(|state| state.leaving.retain(|left| left.account != id));
+        if let Some(folder) = folder {
+            let known = match drive {
+                Some(drive) => shelf::known_in(&shared_after, &tree, drive, &folder).await,
+                None => None,
+            };
+            let sync = Some((&*sync, true));
+            if !shelf::end_of_folder(&shared_after, &folder.marker, sync, known).await {
+                // Asya Drive ends. It is in the account file, and the next start goes on with both.
+                return;
+            }
+        }
         tree.close(crate::tree::Closed::Removed).await;
         shared_after.with(|state| state.deletable_databases.push(id));
         shared_after.databases.notify_one();
@@ -188,11 +209,11 @@ async fn sign_out(
                  sign-ins",
             );
         }
-        let Some((index, live)) = remove(shared, account, true) else {
+        let Some((index, live, reserved)) = remove(shared, account, true) else {
             return Outcome::of(SignOutResult::Ok);
         };
         if let Err(error) = shared.persist().await {
-            put_back(shared, index, live);
+            put_back(shared, index, live, reserved);
             // Whatever the file holds after the failure, it gets the account back.
             shared.persist_until_written();
             return not_written(&error);
@@ -281,7 +302,7 @@ async fn delete<F: Future<Output = ()>>(
                 // the next start finishes it.
                 shared.persist_or_log().await;
                 shared.release_secret_lock(account);
-                if let Some((_, live)) = removed {
+                if let Some((_, live, _)) = removed {
                     delete_database(shared, &live);
                 }
                 if queue {
@@ -392,7 +413,7 @@ mod tests {
         assert_eq!(taken(), 1);
         let sync = shared.with(|state| Arc::clone(&state.live(&one).unwrap().sync));
         let step = sync.take_seat().await;
-        let (_, live) = remove(&shared, &one, false).unwrap();
+        let (_, live, _) = remove(&shared, &one, false).unwrap();
         assert_eq!(taken(), 1);
         delete_database(&shared, &live);
         // The runtime of this test has one thread: whatever the other task can do, it has done.
@@ -441,6 +462,71 @@ mod tests {
             assert_eq!(state.pending_databases.len(), 0);
             assert_eq!(state.pending_deletions.len(), 0);
         });
+        shared.stop.cancel();
+    }
+
+    /// A sign-out does not wait for a setup, so both can have reserved the folder. In every order it stays reserved as
+    /// long as one of them needs it, or nobody would move its files back.
+    #[tokio::test]
+    async fn a_setup_and_a_sign_out_take_back_only_their_own_reservation() {
+        let session = Session::start();
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared(&session, dir.path()).await;
+        let (one, _) = add_accounts(&shared);
+        let marker = shared.with(|state| {
+            let folder = state.live(&one).unwrap().record.folder.clone();
+            folder.unwrap().marker
+        });
+        let running = crate::Running {
+            shared: Arc::clone(&shared),
+        };
+        let sync = shared.with(|state| Arc::clone(&state.live(&one).unwrap().sync));
+        let of_setup = || {
+            Some(crate::syncing::setup::Left {
+                marker: marker.clone(),
+                sync: Arc::clone(&sync),
+                known: None,
+            })
+        };
+        let left = || {
+            shared.with(|state| {
+                let left = state.leaving.iter();
+                left.map(|left| left.reservation).collect::<Vec<_>>()
+            })
+        };
+
+        // The account goes before the setup has given it another folder: the setup fails, the sign-out goes on.
+        let setup = running.reserve_left(&one, Some(&marker));
+        let (index, live, own) = remove(&shared, &one, false).unwrap();
+        assert_eq!(left().len(), 2);
+        running.unreserve(&one, setup, of_setup());
+        assert_eq!(left(), [own.unwrap()]);
+        // It could not be written: the account has its folder again, and nobody else needs it.
+        put_back(&shared, index, live, own);
+        assert_eq!(left(), Vec::<u64>::new());
+
+        // The account is back before the setup goes on, which leaves the folder after that.
+        let setup = running.reserve_left(&one, Some(&marker));
+        let (index, live, own) = remove(&shared, &one, false).unwrap();
+        put_back(&shared, index, live, own);
+        assert_eq!(left(), [setup.unwrap()]);
+        running.unreserve(&one, setup, of_setup());
+        assert_eq!(left(), Vec::<u64>::new());
+
+        // Nobody else has it: it is not let go with the account gone, and the setup has its files moved back.
+        let setup = running.reserve_left(&one, Some(&marker));
+        let (_, _, own) = remove(&shared, &one, false).unwrap();
+        shared.with(|state| state.leaving.retain(|left| Some(left.reservation) != own));
+        running.unreserve(&one, setup, of_setup());
+        assert_eq!(left(), [setup.unwrap()]);
+        let moved = async {
+            while !left().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), moved)
+            .await
+            .unwrap();
         shared.stop.cancel();
     }
 

@@ -7,12 +7,19 @@ use std::{collections::BTreeMap, time::Duration};
 
 use asya_drive_desktop::{Sentence, notifications::Notification};
 use asya_drive_ipc::types::{
-    AccountState, AccountStatus, ActivityEntry, Expiry, FolderProblem, IssueGroup, Page,
-    StatusReason, StopReason, StopSide, TreeProblem, codes,
+    AccountState, AccountStatus, ActivityEntry, Expiry, FilesUnavailable, FilesWait, FolderProblem,
+    IssueGroup, NotOpenedReason, Page, StatusReason, StopReason, StopSide, TreeProblem, codes,
 };
 
 use super::settings::Told;
-use crate::provider::Service;
+use crate::{
+    file::{LostFolder, LostKind},
+    provider::Service,
+    syncing::{
+        files::{News, Told as NotAllDone},
+        opening::{LongDownload, Telling},
+    },
+};
 
 /// A day, in seconds.
 const DAY: i64 = 24 * 60 * 60;
@@ -39,6 +46,12 @@ pub(super) struct Subject {
     pub(super) path: String,
     pub(super) status: AccountStatus,
     pub(super) stop: Option<Stopped>,
+    /// How the last call from a file manager ended that could not be done whole.
+    pub(super) news: Option<News>,
+    /// Online-only files that programs could not open.
+    pub(super) not_opened: Option<Telling>,
+    /// A download that a program has waited for long enough to say so.
+    pub(super) long: Option<LongDownload>,
     /// The trash takes nothing.
     pub(super) no_trash: bool,
     /// Files that wait for space on the drive.
@@ -68,6 +81,10 @@ pub(super) struct Target {
     pub(super) page: Page,
     /// Its button signs in.
     pub(super) signs_in: bool,
+    /// Its button stops the download with this number, and opens nothing.
+    pub(super) stops: Option<u64>,
+    /// The window does not say it anywhere: who looks at that page has not read it.
+    pub(super) only_here: bool,
 }
 
 /// What a notification is about, for what has to be remembered of it.
@@ -84,6 +101,14 @@ pub(super) enum About {
     Files(u64),
     /// Up to this entry of the activity.
     Conflicts(u64),
+    /// Something a file manager was asked for.
+    Asked,
+    /// Files that programs could not open.
+    NotOpened,
+    /// A download that takes long.
+    Download,
+    /// Files that could not be moved back.
+    Lost,
     /// Files of this group, up to those since then.
     Group(IssueGroup, i64),
 }
@@ -102,6 +127,85 @@ pub(super) struct Wanted {
     pub(super) may_tell: bool,
     /// How long it has to stand unchanged first.
     pub(super) after: Duration,
+}
+
+/// What the keys of notifications begin with that tell of a [`LostFolder`].
+pub(super) fn key_of(kind: LostKind) -> &'static str {
+    match kind {
+        LostKind::Gone => "lost",
+        LostKind::Kept => "kept",
+        LostKind::Waits => "waits",
+    }
+}
+
+/// The files of a folder with files on demand were to be moved back to it, and are not where they were kept. It is the
+/// only place that anybody knows, so it is said in full. The same for files that the system kept, and for those that
+/// cannot be moved yet.
+pub(super) fn of_the_lost(lost: &LostFolder, home: &str) -> Wanted {
+    let place = short(&lost.storage, home);
+    let kind = lost.kind();
+    let (title, body) = match kind {
+        LostKind::Kept if lost.unsure => {
+            let body = Sentence::new()
+                .words("Files of ")
+                .name(&lost.name)
+                .words(" that were changed and never synced may still be on this Mac. Look in ")
+                .name(&place)
+                .words(" and beside it, and copy what you need from there.");
+            ("macOS may have kept files that didn't sync", body)
+        }
+        LostKind::Kept => {
+            let body = Sentence::new()
+                .words("Files of ")
+                .name(&lost.name)
+                .words(" were changed and never synced. They are in ")
+                .name(&place)
+                .words(". Copy what you need from there.");
+            ("macOS kept files that didn't sync", body)
+        }
+        LostKind::Waits => {
+            let body = Sentence::new()
+                .words("The files of ")
+                .name(&lost.name)
+                .words(" are in ")
+                .name(&place)
+                .words(". Asya Drive tries again by itself. What stands in the way: ")
+                .name(lost.waits.as_deref().unwrap_or_default());
+            ("A folder's files can't go back to their place yet", body)
+        }
+        LostKind::Gone => {
+            let body = Sentence::new()
+                .words("They were kept for ")
+                .name(&lost.name)
+                .words(" in ")
+                .name(&place)
+                .words(
+                    ". Asya Drive deleted nothing. If you moved that folder, your files are in it.",
+                );
+            ("Asya Drive can't find the files of a folder", body)
+        }
+    };
+    Wanted {
+        // It ends with the folder's marker.
+        key: format!("{}.{}", key_of(kind), lost.marker),
+        about: About::Lost,
+        notification: Notification {
+            title: Sentence::from(title),
+            body,
+            button: Some(OPEN.to_owned()),
+            quiet: false,
+        },
+        target: Target {
+            account: lost.account.clone(),
+            page: Page::Account,
+            signs_in: false,
+            stops: None,
+            only_here: true,
+        },
+        news: lost.storage.clone(),
+        may_tell: true,
+        after: Duration::ZERO,
+    }
 }
 
 /// "1 file", "3 files".
@@ -126,6 +230,12 @@ pub(super) fn short(path: &str, home: &str) -> String {
 
 const REVIEW: &str = "Review";
 const OPEN: &str = "Open Asya Drive";
+const WHY: &str = "Why?";
+const SIGN_IN: &str = "Sign in";
+const FREE_UP: &str = "Free up space";
+
+/// How long what a file manager was asked for is worth a notification, in seconds.
+const NEWS_FOR: i64 = 60 * 60;
 
 struct Text {
     title: Sentence,
@@ -279,7 +389,7 @@ fn signed_out(subject: &Subject) -> Text {
     let company = subject.provider.company();
     let sign_in = |body| Text {
         signs_in: true,
-        ..on_the_account("Sign in to keep syncing", body, "Sign in")
+        ..on_the_account("Sign in to keep syncing", body, SIGN_IN)
     };
     let safe = || stopped_for(name, "Your files are safe.");
     let titled = |title: &str| on_the_account(title, safe(), OPEN);
@@ -358,6 +468,248 @@ fn of_the_folder(subject: &Subject) -> Option<Text> {
     Some(on_the_account(&title, body, OPEN))
 }
 
+/// The files cannot be shown (DESIGN §20.7).
+fn of_the_place(subject: &Subject) -> Text {
+    let title = match subject.status.files_unavailable {
+        Some(FilesUnavailable::PlaceTaken) => "Something is in the place of your folder",
+        Some(FilesUnavailable::TurnedOff) => "Asya Drive is turned off in Finder",
+        _ => "Your files can't be shown",
+    };
+    on_the_account(
+        title,
+        stopped_for(&subject.name, "Nothing was deleted."),
+        OPEN,
+    )
+}
+
+/// Bytes as the window writes them (DESIGN §14), to the nearest: "512 bytes", "1.2 MB", "312 GB".
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
+    if bytes < 1024 {
+        return format!("{bytes} bytes");
+    }
+    let bytes = u128::from(bytes);
+    let mut unit = 0;
+    while unit + 1 < UNITS.len() && bytes >> (10 * (unit + 2)) > 0 {
+        unit += 1;
+    }
+    let one = 1_u128 << (10 * (unit + 1));
+    let tenths = (bytes * 10 + one / 2) / one;
+    if tenths < 100 {
+        let (whole, tenth) = (tenths / 10, tenths % 10);
+        return if tenth == 0 {
+            format!("{whole} {}", UNITS[unit])
+        } else {
+            format!("{whole}.{tenth} {}", UNITS[unit])
+        };
+    }
+    let whole = (bytes + one / 2) / one;
+    if whole >= 1024 && unit + 1 < UNITS.len() {
+        return format!("1 {}", UNITS[unit + 1]);
+    }
+    format!("{whole} {}", UNITS[unit])
+}
+
+/// On the page of the files on this computer (DESIGN §20.5).
+fn on_the_files(title: Sentence, body: Sentence, button: &'static str) -> Text {
+    Text {
+        title,
+        body,
+        button,
+        page: Page::FilesHere,
+        signs_in: false,
+    }
+}
+
+/// When to try again, `seconds` from when it is said. In words, as this program does not know the user's time zone, and
+/// what is on the screen does not count down.
+fn again_in(seconds: Option<i64>) -> String {
+    let minutes = seconds.map_or(5, |seconds| seconds.max(0).saturating_add(59) / 60);
+    match minutes {
+        0..=1 => "in a minute".to_owned(),
+        2..=10 => "in a few minutes".to_owned(),
+        11..=50 => format!("in {minutes} minutes"),
+        51..=90 => "in an hour".to_owned(),
+        _ => format!("in {} hours", minutes.saturating_add(30) / 60),
+    }
+}
+
+/// Files that programs could not open (DESIGN §20.7): the last one's reason, and its name while it is the only one.
+#[allow(
+    clippy::too_many_lines,
+    reason = "it is a table with an entry for each reason"
+)]
+fn of_the_not_opened(subject: &Subject, telling: &Telling) -> Option<Text> {
+    use NotOpenedReason as Reason;
+
+    let files = &telling.files;
+    let (service, company) = (subject.provider.name(), subject.provider.company());
+    let name = files.name.as_deref().unwrap_or("A file");
+    let named = |before: &str, after: &str| Sentence::new().words(before).name(name).words(after);
+    let nothing_to_do = "";
+    let (title, body, button) = match files.reason? {
+        Reason::Offline => (
+            named("", " needs the internet"),
+            "It isn't on this computer yet. It opens when you're back online.".to_owned(),
+            nothing_to_do,
+        ),
+        Reason::NoSpace => (
+            named("Not enough space to open ", ""),
+            match (files.size_bytes, files.free_bytes) {
+                (Some(needed), Some(free)) => format!(
+                    "It needs {}, and {} is free on this disk.",
+                    size(needed),
+                    size(free)
+                ),
+                _ => "It needs more space than is free on this disk.".to_owned(),
+            },
+            FREE_UP,
+        ),
+        Reason::SignedOut => {
+            let body = Sentence::new()
+                .words("It isn't on this computer yet, and Asya Drive isn't signed in to ")
+                .name(&subject.name)
+                .words(".");
+            let text = Text {
+                signs_in: true,
+                ..on_the_files(named("Sign in to open ", ""), body, SIGN_IN)
+            };
+            return Some(of_all_of_them(files.count, text));
+        }
+        Reason::PasswordStore => (
+            named("", " couldn't be opened"),
+            "Asya Drive can't reach your password store, which it needs to download it.".to_owned(),
+            OPEN,
+        ),
+        Reason::Throttled => (
+            named("", " couldn't be downloaded yet"),
+            format!(
+                "{company} asked Asya Drive to wait. Try again {}.",
+                again_in(telling.retry_in)
+            ),
+            nothing_to_do,
+        ),
+        Reason::Failed => (
+            named("", " couldn't be downloaded"),
+            format!("{service} didn't answer. The file is still there; try to open it again."),
+            OPEN,
+        ),
+        Reason::Gone => (
+            named("", &format!(" is no longer on {service}")),
+            "It was deleted or moved there. It leaves this folder in a moment.".to_owned(),
+            nothing_to_do,
+        ),
+        Reason::Changed => (
+            named("", &format!(" was just changed on {service}")),
+            "Open it again to get the new version.".to_owned(),
+            nothing_to_do,
+        ),
+        Reason::NoPermission => (
+            named("You can't download ", ""),
+            format!("Its owner doesn't allow it. You can open it on {service}'s website."),
+            nothing_to_do,
+        ),
+        Reason::Malware => (
+            named("", " wasn't downloaded"),
+            format!("{company} says it holds malware."),
+            nothing_to_do,
+        ),
+        Reason::Incomplete => (
+            named("", " couldn't be downloaded"),
+            format!(
+                "What {service} sent isn't the whole file, so Asya Drive didn't keep it. Try again later."
+            ),
+            OPEN,
+        ),
+        Reason::Disk => (
+            named("", " couldn't be opened"),
+            format!("Asya Drive couldn't write to this disk. The file is still on {service}."),
+            OPEN,
+        ),
+    };
+    let text = on_the_files(title, Sentence::from(body.as_str()), button);
+    Some(of_all_of_them(files.count, text))
+}
+
+/// `text` of the last of `count` files that could not be opened, under the title that counts them.
+fn of_all_of_them(count: u64, text: Text) -> Text {
+    // The banner that says the same is on the account's page.
+    let page = if text.button == FREE_UP {
+        text.page
+    } else {
+        Page::Account
+    };
+    let title = if count > 1 {
+        Sentence::from(format!("{} couldn't be opened", files(count)).as_str())
+    } else {
+        text.title
+    };
+    Text {
+        title,
+        page,
+        ..text
+    }
+}
+
+/// What of a file manager's call was not done (DESIGN §20.12), and the button.
+fn of_the_news(subject: &Subject, what: &NotAllDone) -> Text {
+    let service = subject.provider.name();
+    let none = |title: &str, body: &str| on_the_account(title, Sentence::from(body), "");
+    let stayed = |files: u64| format!("{} stayed on this computer.", self::files(files));
+    match what {
+        NotAllDone::Stayed { bytes: 0, files } => on_the_files(
+            Sentence::from("Nothing was freed"),
+            Sentence::from(stayed(*files).as_str()),
+            WHY,
+        ),
+        NotAllDone::Stayed { bytes, files } => on_the_files(
+            Sentence::from(format!("Freed up {}", size(*bytes)).as_str()),
+            Sentence::from(stayed(*files).as_str()),
+            WHY,
+        ),
+        NotAllDone::Unreachable(waits) => {
+            let why = match waits {
+                Some(FilesWait::Paused) => "syncing is paused now",
+                Some(FilesWait::SignedOut) => "the account is signed out",
+                _ => "can't reach it now",
+            };
+            none(
+                "Nothing was freed",
+                &format!("Asya Drive first checks that {service} has each file, and {why}."),
+            )
+        }
+        NotAllDone::NoRoom { needed, free } => {
+            let body = match (needed, free) {
+                (Some(needed), Some(free)) => format!(
+                    "{} to download, {} free. Nothing was changed.",
+                    size(*needed),
+                    size(*free)
+                ),
+                _ => "Nothing was changed.".to_owned(),
+            };
+            on_the_files(
+                Sentence::from("Not enough space on this disk"),
+                Sentence::from(body.as_str()),
+                FREE_UP,
+            )
+        }
+        NotAllDone::Later(waits) => none(
+            "It downloads later",
+            match waits {
+                Some(FilesWait::Paused) => "It starts when you resume syncing.",
+                Some(FilesWait::SignedOut) => "It starts when you sign in again.",
+                Some(FilesWait::Space) => "It starts when there is space on this disk.",
+                _ => "It starts when you're back online.",
+            },
+        ),
+        NotAllDone::Failed(why) => on_the_account(
+            "Asya Drive couldn't do that",
+            Sentence::from(why.as_str()),
+            OPEN,
+        ),
+    }
+}
+
 /// What the account's state says, when it needs the user.
 fn of_the_state(subject: &Subject) -> Option<Text> {
     let name = &subject.name;
@@ -383,6 +735,7 @@ fn of_the_state(subject: &Subject) -> Option<Text> {
             REVIEW,
         ),
         AccountState::FolderProblem => of_the_folder(subject)?,
+        AccountState::FilesUnavailable => of_the_place(subject),
         AccountState::DiskFull => on_the_account(
             "Not enough disk space",
             Sentence::new()
@@ -421,8 +774,12 @@ fn name_of_the_state(subject: &Subject) -> String {
     let stop = subject.stop.as_ref().filter(|_| is_stopped);
     let stop = stop.map(|stop| (stop.id, stop.lost_answers));
     format!(
-        "{:?} {:?} {:?} {:?} {stop:?}",
-        status.state, status.reason, status.folder_problem, status.problem
+        "{:?} {:?} {:?} {:?} {:?} {stop:?}",
+        status.state,
+        status.reason,
+        status.folder_problem,
+        status.problem,
+        status.files_unavailable
     )
 }
 
@@ -441,12 +798,17 @@ impl Subject {
             notification: Notification {
                 title: text.title,
                 body: text.body,
-                button: Some(text.button.to_owned()),
+                button: Some(text.button)
+                    .filter(|button| !button.is_empty())
+                    .map(str::to_owned),
+                quiet: false,
             },
             target: Target {
                 account: self.id.clone(),
                 page: text.page,
                 signs_in: text.signs_in,
+                stops: None,
+                only_here: false,
             },
             news,
             may_tell: true,
@@ -463,6 +825,44 @@ impl Subject {
         let before = told.and_then(|told| told.stop);
         wanted.may_tell = stop.is_none_or(|stop| before != Some(stop.id));
         wanted
+    }
+
+    /// What a file manager was asked for and could not be done whole, for an hour. The user just asked: it is told
+    /// at once.
+    fn news(&self, now: i64) -> Option<Wanted> {
+        let news = self.news.as_ref()?;
+        if now.saturating_sub(news.at) >= NEWS_FOR {
+            return None;
+        }
+        let text = of_the_news(self, &news.what);
+        let number = news.number.to_string();
+        Some(self.wanted("asked", About::Asked, text, number, Duration::ZERO))
+    }
+
+    /// Files that programs could not open. The user waits for them: it is told at once.
+    fn not_opened(&self) -> Option<Wanted> {
+        let telling = self.not_opened.as_ref()?;
+        let text = of_the_not_opened(self, telling)?;
+        let number = telling.number.to_string();
+        Some(self.wanted("opened", About::NotOpened, text, number, Duration::ZERO))
+    }
+
+    /// A program waits for a file that takes long. It has waited long enough already.
+    fn long(&self) -> Option<Wanted> {
+        let long = self.long.as_ref()?;
+        let text = Text {
+            title: Sentence::new().words("Downloading ").name(&long.name),
+            body: (Sentence::new().name(&long.program))
+                .words(&format!(" opened it. {} left.", size(long.left))),
+            button: "Stop",
+            page: Page::Account,
+            signs_in: false,
+        };
+        let number = long.number.to_string();
+        let mut wanted = self.wanted("download", About::Download, text, number, Duration::ZERO);
+        wanted.notification.quiet = true;
+        wanted.target.stops = Some(long.number);
+        Some(wanted)
     }
 
     fn conflicts(&self, after: Duration) -> Option<Wanted> {
@@ -624,6 +1024,9 @@ pub(super) fn all(
             all.push(subject.state(told, text, after.state));
         }
         all.extend(subject.stuck(told, online, now));
+        all.extend(subject.news(now));
+        all.extend(subject.not_opened());
+        all.extend(subject.long());
         if subject.no_trash {
             let text = on_the_account(
                 "Asya Drive can't use the trash",
@@ -656,6 +1059,8 @@ pub(super) mod tests {
     use asya_drive_desktop::notifications::NotificationKey;
     use asya_drive_ipc::types::ActivityKind;
 
+    use asya_drive_ipc::types::FilesNotOpened;
+
     use super::*;
     use crate::syncing::issues::APART;
 
@@ -673,6 +1078,9 @@ pub(super) mod tests {
             path: "~/OneDrive".to_owned(),
             status: AccountStatus::new(state, "ada@example.org".to_owned()),
             stop: None,
+            news: None,
+            not_opened: None,
+            long: None,
             no_trash: false,
             no_space: 0,
             conflicts: None,
@@ -689,6 +1097,13 @@ pub(super) mod tests {
     }
 
     /// What is said of one account, without the isolates around names.
+    /// Without the signs that keep names in other scripts apart.
+    fn plain(sentence: &Sentence) -> String {
+        let mut text = sentence.to_text(200);
+        text.retain(|c| !matches!(c, '\u{2068}' | '\u{2069}'));
+        text
+    }
+
     fn said(subject: &Subject) -> Vec<(String, String, String)> {
         all(
             std::slice::from_ref(subject),
@@ -700,17 +1115,14 @@ pub(super) mod tests {
         .into_iter()
         .map(|wanted| {
             assert!(NotificationKey::new(&wanted.key).is_some(), "{wanted:?}");
-            let plain = |sentence: &Sentence| {
-                let mut text = sentence.to_text(200);
-                text.retain(|c| !matches!(c, '\u{2068}' | '\u{2069}'));
-                text
-            };
             let Notification {
                 title,
                 body,
                 button,
+                ..
             } = &wanted.notification;
-            (plain(title), plain(body), button.clone().unwrap())
+            let button = button.clone().unwrap_or_default();
+            (plain(title), plain(body), button)
         })
         .collect()
     }
@@ -942,6 +1354,7 @@ pub(super) mod tests {
             at: 0,
             moved_from: None,
             other_name: None,
+            opened_by: None,
         };
         kept.conflicts = Some((1, entry.clone()));
         assert_eq!(
@@ -1150,6 +1563,263 @@ pub(super) mod tests {
         // One that never synced has another problem.
         waits.status.last_sync = None;
         assert_eq!(may(&waits, None, None, next_day), None);
+    }
+
+    #[test]
+    fn files_that_cannot_be_shown_need_the_user() {
+        let mut away = subject(AccountState::FilesUnavailable);
+        for (why, title) in [
+            (FilesUnavailable::NoFuse, "Your files can't be shown"),
+            (
+                FilesUnavailable::PlaceTaken,
+                "Something is in the place of your folder",
+            ),
+            (
+                FilesUnavailable::TurnedOff,
+                "Asya Drive is turned off in Finder",
+            ),
+        ] {
+            away.status.files_unavailable = Some(why);
+            let said = said(&away);
+            assert_eq!(said.len(), 1);
+            assert!(said[0].0.contains(title), "{said:?}");
+            assert!(said[0].1.contains("Nothing was deleted."), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn files_that_the_system_kept_are_told_with_their_place() {
+        let kept = LostFolder {
+            account: "a".to_owned(),
+            name: "Work".to_owned(),
+            marker: "0".repeat(32),
+            storage: "/Users/ada/Asya Drive (kept)".to_owned(),
+            at: 0,
+            kept: true,
+            unsure: false,
+            waits: None,
+        };
+        let wanted = of_the_lost(&kept, "/Users/ada");
+        assert_eq!(wanted.key, format!("kept.{}", kept.marker));
+        assert_eq!(
+            wanted.notification.title,
+            Sentence::from("macOS kept files that didn't sync")
+        );
+        assert!(format!("{:?}", wanted.notification.body).contains("Asya Drive (kept)"));
+        let maybe = LostFolder {
+            unsure: true,
+            ..kept.clone()
+        };
+        let maybe = of_the_lost(&maybe, "/Users/ada");
+        assert_eq!(maybe.key, wanted.key);
+        assert!(format!("{:?}", maybe.notification.title).contains("may have kept"));
+        // More than one can be true of a folder, and each is told.
+        let gone = LostFolder {
+            kept: false,
+            ..kept.clone()
+        };
+        assert_ne!(of_the_lost(&gone, "/Users/ada").key, wanted.key);
+        let waits = LostFolder {
+            waits: Some("a program holds it".to_owned()),
+            ..gone
+        };
+        let waits = of_the_lost(&waits, "/Users/ada");
+        assert_eq!(waits.key, format!("waits.{}", kept.marker));
+        let body = format!("{:?}", waits.notification.body);
+        assert!(body.contains("a program holds it") && body.contains("Asya Drive (kept)"));
+    }
+
+    #[test]
+    fn what_a_file_manager_asked_for_is_told_for_an_hour() {
+        let mut asked = subject(AccountState::UpToDate);
+        let mut say = |what: NotAllDone, now| {
+            asked.news = Some(News {
+                number: 1,
+                at: 1000,
+                what,
+            });
+            let wanted = asked.news(now)?;
+            assert_eq!(wanted.after, Duration::ZERO);
+            Some((
+                wanted.notification.title,
+                wanted.notification.button.is_some(),
+            ))
+        };
+        let stayed = NotAllDone::Stayed {
+            bytes: 3 << 30,
+            files: 2,
+        };
+        let title = |title: &str, has_button| Some((Sentence::from(title), has_button));
+        assert_eq!(say(stayed.clone(), 1000), title("Freed up 3 GB", true));
+        assert_eq!(say(stayed, 1000 + NEWS_FOR), None);
+        let nothing = title("Nothing was freed", false);
+        assert_eq!(say(NotAllDone::Unreachable(None), 1000), nothing);
+        let later = title("It downloads later", false);
+        assert_eq!(say(NotAllDone::Later(Some(FilesWait::Paused)), 1000), later);
+    }
+
+    fn telling(reason: NotOpenedReason, count: u64) -> Telling {
+        Telling {
+            files: FilesNotOpened {
+                count,
+                name: Some("Plan.odt".to_owned()),
+                reason: Some(reason),
+                size_bytes: Some(4 << 30),
+                free_bytes: Some(1 << 30),
+                retry_at: None,
+            },
+            number: 7,
+            retry_in: Some(61),
+        }
+    }
+
+    #[test]
+    fn why_a_program_did_not_get_a_file_is_told_for_each_reason() {
+        use NotOpenedReason as Reason;
+
+        for (reason, title, body, button) in [
+            (
+                Reason::Offline,
+                "Plan.odt needs the internet",
+                "back online",
+                "",
+            ),
+            (
+                Reason::NoSpace,
+                "Not enough space to open Plan.odt",
+                "It needs 4 GB, and 1 GB is free on this disk.",
+                FREE_UP,
+            ),
+            (
+                Reason::SignedOut,
+                "Sign in to open Plan.odt",
+                "signed in to Home.",
+                SIGN_IN,
+            ),
+            (
+                Reason::PasswordStore,
+                "Plan.odt couldn't be opened",
+                "password store",
+                OPEN,
+            ),
+            (
+                Reason::Throttled,
+                "Plan.odt couldn't be downloaded yet",
+                "Microsoft asked Asya Drive to wait. Try again in a few minutes.",
+                "",
+            ),
+            (
+                Reason::Failed,
+                "Plan.odt couldn't be downloaded",
+                "OneDrive didn't answer",
+                OPEN,
+            ),
+            (
+                Reason::Gone,
+                "Plan.odt is no longer on OneDrive",
+                "deleted or moved",
+                "",
+            ),
+            (
+                Reason::Changed,
+                "Plan.odt was just changed on OneDrive",
+                "Open it again",
+                "",
+            ),
+            (
+                Reason::NoPermission,
+                "You can't download Plan.odt",
+                "OneDrive's website",
+                "",
+            ),
+            (
+                Reason::Malware,
+                "Plan.odt wasn't downloaded",
+                "Microsoft says it holds malware.",
+                "",
+            ),
+            (
+                Reason::Incomplete,
+                "Plan.odt couldn't be downloaded",
+                "isn't the whole file",
+                OPEN,
+            ),
+            (
+                Reason::Disk,
+                "Plan.odt couldn't be opened",
+                "still on OneDrive",
+                OPEN,
+            ),
+        ] {
+            let mut account = subject(AccountState::UpToDate);
+            account.not_opened = Some(telling(reason, 1));
+            let one = said(&account).remove(0);
+            assert_eq!((one.0.as_str(), one.2.as_str()), (title, button));
+            assert!(one.1.contains(body), "{reason:?}: {}", one.1);
+            // Together they have one title, and the last one's reason.
+            account.not_opened = Some(telling(reason, 3));
+            let wanted = account.not_opened().unwrap();
+            let title = plain(&wanted.notification.title);
+            assert_eq!(title, "3 files couldn't be opened");
+            assert_eq!(plain(&wanted.notification.body), one.1);
+            assert!(!wanted.notification.quiet);
+            assert_eq!(wanted.target.signs_in, reason == Reason::SignedOut);
+            let page = if reason == Reason::NoSpace {
+                Page::FilesHere
+            } else {
+                Page::Account
+            };
+            assert_eq!((wanted.target.page, wanted.news.as_str()), (page, "7"));
+        }
+    }
+
+    #[test]
+    fn a_wait_is_told_in_words() {
+        for (seconds, text) in [
+            (None, "in a few minutes"),
+            (Some(-5), "in a minute"),
+            (Some(60), "in a minute"),
+            (Some(61), "in a few minutes"),
+            (Some(15 * 60), "in 15 minutes"),
+            (Some(60 * 60), "in an hour"),
+            (Some(3 * 60 * 60), "in 3 hours"),
+            (Some(i64::MAX), "in 2562047788015216 hours"),
+        ] {
+            assert_eq!(again_in(seconds), text, "{seconds:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_download_can_be_stopped_and_makes_no_noise() {
+        let mut account = subject(AccountState::Paused);
+        account.long = Some(LongDownload {
+            number: 5,
+            name: "film.mp4".to_owned(),
+            program: "player".to_owned(),
+            left: 3 << 30,
+        });
+        let wanted = account.long().unwrap();
+        let notification = &wanted.notification;
+        assert_eq!(plain(&notification.title), "Downloading film.mp4");
+        let body = plain(&notification.body);
+        assert_eq!(body, "player opened it. 3 GB left.");
+        assert_eq!(notification.button.as_deref(), Some("Stop"));
+        assert!(notification.quiet);
+        assert_eq!((wanted.target.stops, wanted.news.as_str()), (Some(5), "5"));
+    }
+
+    #[test]
+    fn sizes_read_as_in_the_window() {
+        for (bytes, text) in [
+            (0, "0 bytes"),
+            (1024, "1 KB"),
+            (1_258_291, "1.2 MB"),
+            (312 << 30, "312 GB"),
+            (10 * (1 << 20) - 1, "10 MB"),
+            ((1 << 40) - 1, "1 TB"),
+        ] {
+            assert_eq!(size(bytes), text, "{bytes}");
+        }
     }
 
     #[test]

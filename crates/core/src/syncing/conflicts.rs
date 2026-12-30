@@ -549,7 +549,7 @@ impl Running {
         })??;
         let database = self.conflict_database(account).await?;
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let folder = binding.folder.folder().to_owned();
+        let folder = binding.folder.files().to_owned();
         let look = move || -> Result<(Vec<Conflict>, Option<u64>, u64), ConflictError> {
             let reader = database.store().reader()?;
             // The disk may take long: whoever closes the database does not wait for that.
@@ -758,7 +758,7 @@ impl Running {
             }
         };
         let looked = if touches_folder {
-            let folder = binding.folder.folder().to_owned();
+            let folder = binding.folder.files().to_owned();
             self.in_folder(folder, look).await?
         } else {
             blocking(look).await?
@@ -823,7 +823,7 @@ impl Running {
         binding: Binding,
         (conflict, generation, keep): (ConflictKey, String, Keep),
     ) -> Result<(), NotDone> {
-        let folder = binding.folder.folder().to_owned();
+        let folder = binding.folder.files().to_owned();
         let limit = tokio::time::sleep(self.shared.env.timing.engine_end);
         let looked = unless_late(&self.shared.looks, folder, limit, move |may_write| {
             let wanted = (conflict, generation.as_str(), keep);

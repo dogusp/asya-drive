@@ -92,6 +92,14 @@
 //!   `used_in_trash`. Never the client's secret, which is in the password store beside the refresh
 //!   token. Reading formats 1 to 4: every account is a OneDrive's, and has none of these. A record whose
 //!   provider, identity and client do not belong together is dropped as one that cannot be read.
+//! - 6 (2026-12-30): files on demand. A folder's `when_opened`, `storage` and `free_up`
+//!   (`syncing/record.rs`), and `leaving_folders`: folders of accounts that are gone whose files are still in
+//!   a storage folder and have to be moved back. Reading formats 1 to 5: every folder keeps everything on
+//!   this computer, and none is to be moved back. An entry of `leaving_folders` that cannot be read is dropped
+//!   and the file set aside: the user's files are then still in the storage folder, whose path is in it.
+//!   `lost_folders`: storage folders that somebody took away before their files were moved back. Nothing but this list
+//!   says where they had been, so an entry stays until the user has pressed its notification, 30 days at most. The same
+//!   for files the system kept (`kept`), perhaps (`unsure`), and for a folder whose files cannot be moved back yet (`waits`).
 
 use std::{
     collections::HashSet,
@@ -119,7 +127,7 @@ use crate::{
 pub(crate) const FILE: &str = "accounts.json";
 
 /// The format this version writes and the newest it reads.
-pub(crate) const VERSION: u32 = 5;
+pub(crate) const VERSION: u32 = 6;
 
 /// The largest file read, in bytes: far beyond any real number of accounts, so a file grown by
 /// mistake cannot exhaust memory.
@@ -160,6 +168,89 @@ pub(crate) struct Stored {
     pub(crate) pending_key_deletions: Vec<QueuedDeletion>,
     /// The removed accounts whose state databases are still to delete, the oldest first.
     pub(crate) pending_database_deletions: Vec<String>,
+    /// The folders of removed accounts whose files are still to be moved back.
+    pub(crate) leaving_folders: Vec<LeavingFolder>,
+    /// The folders whose files were not where they were kept, or of which the system kept some, until the user knows.
+    pub(crate) lost_folders: Vec<LostFolder>,
+}
+
+/// The most entries of [`Stored::lost_folders`]; the oldest goes first.
+pub(crate) const MAX_LOST: usize = 20;
+
+/// How long an entry of [`Stored::lost_folders`] is kept, in seconds.
+const LOST_FOR: i64 = 30 * 24 * 60 * 60;
+
+/// A folder with files on demand whose files were not where they were kept, so nobody could move them back; or of which
+/// the system kept files that had not been synced; or whose files cannot be moved back yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LostFolder {
+    /// The id the account has or had.
+    pub(crate) account: String,
+    /// Its name.
+    pub(crate) name: String,
+    /// The folder's marker.
+    pub(crate) marker: String,
+    /// Where the files had been.
+    pub(crate) storage: String,
+    /// When that was found, in seconds since 1970.
+    pub(crate) at: i64,
+    /// The files are there: the system kept them in `storage`, which is a folder of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) kept: bool,
+    /// With `kept`: it may have, there or near it. Nobody can tell any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unsure: bool,
+    /// The files are in `storage`, and this is why they cannot be moved back to the folder yet. It is tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) waits: Option<String>,
+}
+
+/// What is told of a [`LostFolder`]. All of it can be true of one folder, and each is told once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LostKind {
+    /// Nobody knows where the files are.
+    Gone,
+    /// The system kept some.
+    Kept,
+    /// They cannot be moved back yet.
+    Waits,
+}
+
+impl LostFolder {
+    pub(crate) fn kind(&self) -> LostKind {
+        if self.waits.is_some() {
+            LostKind::Waits
+        } else if self.kept {
+            LostKind::Kept
+        } else {
+            LostKind::Gone
+        }
+    }
+}
+
+/// A folder that no account has any more, whose files are still in its storage folder (files on demand): its account
+/// is gone, or took another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LeavingFolder {
+    /// The id the account had.
+    pub(crate) account: String,
+    /// The name it had: until the folder is free, another account is told whose it is.
+    pub(crate) name: String,
+    /// The folder.
+    pub(crate) folder: FolderRecord,
+}
+
+impl LeavingFolder {
+    /// The folder of `account`, when its files have to be moved back once that is gone.
+    pub(crate) fn of(account: &str, name: &str, folder: &FolderRecord) -> Option<Self> {
+        folder.storage.is_some().then(|| Self {
+            account: account.to_owned(),
+            name: name.to_owned(),
+            folder: folder.clone(),
+        })
+    }
 }
 
 /// A sign-in to delete from the password store.
@@ -570,6 +661,10 @@ struct OnDisk {
     pending_key_deletions: Vec<serde_json::Value>,
     #[serde(default)]
     pending_database_deletions: Vec<serde_json::Value>,
+    #[serde(default)]
+    leaving_folders: Vec<serde_json::Value>,
+    #[serde(default)]
+    lost_folders: Vec<serde_json::Value>,
 }
 
 /// Why the account file cannot be used.
@@ -986,6 +1081,10 @@ struct Rendered<'a> {
     accounts: &'a [AccountRecord],
     pending_key_deletions: &'a [QueuedDeletion],
     pending_database_deletions: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    leaving_folders: &'a [LeavingFolder],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    lost_folders: &'a [LostFolder],
 }
 
 /// The file's text for `stored`.
@@ -995,6 +1094,8 @@ fn render(stored: &Stored) -> io::Result<String> {
         accounts: &stored.accounts,
         pending_key_deletions: &stored.pending_key_deletions,
         pending_database_deletions: &stored.pending_database_deletions,
+        leaving_folders: &stored.leaving_folders,
+        lost_folders: &stored.lost_folders,
     })
     .map_err(io::Error::other)?;
     text.push('\n');
@@ -1182,11 +1283,86 @@ fn database_queue(values: Vec<serde_json::Value>, cleaned: &mut Cleaned) -> Vec<
     databases
 }
 
+/// The folders of removed accounts whose files are still to be moved back, without what breaks the rules.
+fn leaving_queue(values: Vec<serde_json::Value>, cleaned: &mut Cleaned) -> Vec<LeavingFolder> {
+    let mut folders: Vec<LeavingFolder> = Vec::new();
+    for value in values {
+        match LeavingFolder::deserialize(value) {
+            Ok(mut left)
+                if is_id(&left.account)
+                    && left.folder.storage.is_some()
+                    && left.folder.is_valid()
+                    && folders
+                        .iter()
+                        .all(|known| known.folder.marker != left.folder.marker) =>
+            {
+                if left.folder.tidy() {
+                    dropped(cleaned);
+                }
+                folders.push(left);
+            }
+            _ => {
+                warn!(
+                    "dropped the folder of a removed account that cannot be read; its files stay in its storage folder"
+                );
+                dropped(cleaned);
+            }
+        }
+    }
+    folders
+}
+
+/// The entries of `lost_folders` that can be read and are to be told of at `now`.
+fn lost_queue(values: Vec<serde_json::Value>, now: i64, cleaned: &mut Cleaned) -> Vec<LostFolder> {
+    let mut folders: Vec<LostFolder> = Vec::new();
+    for value in values {
+        match LostFolder::deserialize(value) {
+            Ok(lost)
+                if is_id(&lost.account)
+                    && is_id(&lost.marker)
+                    && std::path::Path::new(&lost.storage).is_absolute()
+                    && (folders.iter()).all(|known| {
+                        (&known.marker, known.kind()) != (&lost.marker, lost.kind())
+                    }) =>
+            {
+                // One from the future stays: at the start of a computer its clock may be behind.
+                if now.saturating_sub(lost.at) <= LOST_FOR {
+                    folders.push(lost);
+                } else {
+                    cleaned.changed = true;
+                }
+            }
+            _ => {
+                warn!("dropped a note of a folder that is gone, which cannot be read");
+                dropped(cleaned);
+            }
+        }
+    }
+    let too_many = folders.len().saturating_sub(MAX_LOST);
+    folders.drain(..too_many);
+    folders
+}
+
+/// An account that took another folder may still have an old one to be moved back, but never the one it has.
+fn only_left(leaving: &mut Vec<LeavingFolder>, accounts: &[AccountRecord], cleaned: &mut Cleaned) {
+    let before = leaving.len();
+    leaving.retain(|left| {
+        let mut folders = accounts.iter().filter_map(|record| record.folder.as_ref());
+        folders.all(|folder| folder.marker != left.folder.marker)
+    });
+    if leaving.len() != before {
+        warn!("dropped folders to be moved back that accounts still have");
+        dropped(cleaned);
+    }
+}
+
 /// Applies the rules of the module documentation to a parsed file.
 fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
     let mut cleaned = Cleaned::default();
     let mut queue = key_queue(parsed.pending_key_deletions, &mut cleaned);
     let mut databases = database_queue(parsed.pending_database_deletions, &mut cleaned);
+    let mut leaving = leaving_queue(parsed.leaving_folders, &mut cleaned);
+    let lost = lost_queue(parsed.lost_folders, crate::unix_now(), &mut cleaned);
     let mut accounts: Vec<AccountRecord> = Vec::new();
     let mut seen = HashSet::new();
     for value in parsed.accounts {
@@ -1223,6 +1399,13 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
         if let Some(pending) = record.pending {
             debug!(account = %record.id, ?pending, "finishing a change cut short: the account is removed and its sign-in queued for deletion");
             queue_database(&mut databases, &record.id);
+            if let Some(folder) = &record.folder
+                && leaving
+                    .iter()
+                    .all(|left| left.folder.marker != folder.marker)
+            {
+                leaving.extend(LeavingFolder::of(&record.id, &record.name, folder));
+            }
             queue.push(QueuedDeletion {
                 prompts: pending.left_prompts(record.prompts),
                 account: record.id,
@@ -1255,6 +1438,7 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
         warn!("dropped deletions queued for accounts that still exist");
         dropped(&mut cleaned);
     }
+    only_left(&mut leaving, &accounts, &mut cleaned);
     let before = databases.len();
     databases.retain(|id| !live.contains(id.as_str()));
     if databases.len() != before {
@@ -1273,6 +1457,8 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
             accounts,
             pending_key_deletions: queue.entries,
             pending_database_deletions: databases,
+            leaving_folders: leaving,
+            lost_folders: lost,
         },
         cleaned,
     )
@@ -1561,6 +1747,8 @@ pub(crate) mod tests {
                 },
             ],
             pending_database_deletions: vec![format!("{:032x}", 9)],
+            leaving_folders: Vec::new(),
+            lost_folders: Vec::new(),
         };
         file.save(&stored).unwrap();
         assert_eq!(file.load().unwrap(), clean_load(stored));
@@ -1580,6 +1768,8 @@ pub(crate) mod tests {
             accounts: vec![adding, leaving, record(3)],
             pending_key_deletions: vec![],
             pending_database_deletions: vec![],
+            leaving_folders: Vec::new(),
+            lost_folders: Vec::new(),
         })
         .unwrap();
         let (stored, cleaned) = file.load().unwrap();
@@ -1620,10 +1810,151 @@ pub(crate) mod tests {
         assert_eq!(stored.pending_database_deletions, [gone]);
     }
 
+    /// It names the only place anybody knows: the user reads it after a restart too.
+    #[test]
+    fn a_folder_that_is_gone_is_told_of_after_a_restart_too() {
+        let (_dir, file) = folder();
+        let now = crate::unix_now();
+        let lost = |n: u8, at: i64| LostFolder {
+            account: record(1).id,
+            name: "Home".to_owned(),
+            marker: format!("{n:032x}"),
+            storage: if cfg!(windows) {
+                r"C:\Users\ada\.OneDrive (Asya Drive)".to_owned()
+            } else {
+                "/home/ada/.OneDrive (Asya Drive)".to_owned()
+            },
+            at,
+            kept: false,
+            unsure: false,
+            waits: None,
+        };
+        file.save(&Stored {
+            lost_folders: vec![
+                lost(1, now),
+                lost(2, now - LOST_FOR - 60),
+                lost(3, now + LOST_FOR),
+            ],
+            ..Stored::default()
+        })
+        .unwrap();
+        let (stored, cleaned) = file.load().unwrap();
+        assert_eq!(stored.lost_folders, [lost(1, now), lost(3, now + LOST_FOR)]);
+        assert!(cleaned.changed && !cleaned.set_aside);
+        // One that breaks a rule is dropped, and the rest stays.
+        let mut bad = lost(3, now);
+        bad.storage = "somewhere".to_owned();
+        file.save(&Stored {
+            lost_folders: vec![bad, lost(4, now), lost(4, now)],
+            ..Stored::default()
+        })
+        .unwrap();
+        let (stored, cleaned) = file.load().unwrap();
+        assert_eq!(stored.lost_folders, [lost(4, now)]);
+        assert!(cleaned.changed);
+        // Of one folder some files can be gone, others kept by the system and the rest wait: all of it is told.
+        let mut kept = lost(4, now);
+        (kept.kept, kept.unsure) = (true, true);
+        let mut waits = lost(4, now);
+        waits.waits = Some("the disk is full".to_owned());
+        let both = vec![lost(4, now), kept, waits];
+        file.save(&Stored {
+            lost_folders: both.clone(),
+            ..Stored::default()
+        })
+        .unwrap();
+        assert_eq!(file.load().unwrap().0.lost_folders, both);
+        // Without any the file does not mention them.
+        file.save(&Stored::default()).unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(!text.contains("lost_folders"), "{text}");
+    }
+
+    /// What a removed account left in a storage folder is moved back at the next start, however the removal
+    /// ended: nothing else remembers where the user's files are.
+    #[test]
+    fn a_folder_to_be_moved_back_is_never_forgotten() {
+        use crate::syncing::record::{Step, tests as folders};
+
+        let (_dir, file) = folder();
+        let plain = folders::folder("/home/ada/OneDrive");
+        let there = |n: u8| FolderRecord {
+            marker: format!("{n:032x}"),
+            ..folders::stored(plain.clone(), Step::There)
+        };
+        let left = |n: u8, folder: &FolderRecord| LeavingFolder {
+            account: record(n).id,
+            name: record(n).name,
+            folder: folder.clone(),
+        };
+        let with = |n: u8, folder: &FolderRecord, pending| AccountRecord {
+            folder: Some(folder.clone()),
+            pending,
+            ..record(n)
+        };
+        file.save(&Stored {
+            accounts: vec![
+                with(1, &there(1), Some(Pending::SigningOut)),
+                with(2, &plain, Some(Pending::SigningOut)),
+                with(3, &there(3), None),
+            ],
+            // The last one is of an account that has another folder by now.
+            leaving_folders: vec![left(9, &there(9)), left(3, &there(8))],
+            ..Stored::default()
+        })
+        .unwrap();
+        let (stored, cleaned) = file.load().unwrap();
+        assert!(cleaned.changed && !cleaned.set_aside);
+        let kept = [left(9, &there(9)), left(3, &there(8)), left(1, &there(1))];
+        assert_eq!(stored.leaving_folders, kept);
+        assert_eq!(stored.accounts, [with(3, &there(3), None)]);
+        // It stays so when the file is written again.
+        file.save(&stored).unwrap();
+        assert_eq!(file.load().unwrap().0, stored);
+    }
+
+    /// One that cannot be read is in the file set aside, and what an account still has is not to
+    /// be taken from it.
+    #[test]
+    fn an_entry_to_be_moved_back_that_breaks_the_rules_is_set_aside() {
+        use crate::syncing::record::{Step, tests as folders};
+
+        let (_dir, file) = folder();
+        file.save(&Stored::default()).unwrap();
+        let there = folders::stored(folders::folder("/home/ada/OneDrive"), Step::There);
+        let left = |id: &str, folder: &FolderRecord| serde_json::json!({"account": id, "name": "x", "folder": folder});
+        let mut plain = there.clone();
+        (plain.storage, plain.marker) = (None, "4".repeat(32));
+        let mut has = there.clone();
+        has.marker = "5".repeat(32);
+        let owner = AccountRecord {
+            folder: Some(has.clone()),
+            ..record(1)
+        };
+        let gone = format!("{:032x}", 9);
+        let text = serde_json::json!({
+            "version": VERSION,
+            "accounts": [owner],
+            "leaving_folders": [
+                left(&gone, &there), left(&gone, &there), left("../x", &there),
+                left(&record(1).id, &has), left(&record(4).id, &plain), 5,
+            ],
+        });
+        std::fs::write(file.path(), text.to_string()).unwrap();
+        let (stored, cleaned) = file.load().unwrap();
+        assert!(cleaned.set_aside);
+        let kept: Vec<_> = stored
+            .leaving_folders
+            .iter()
+            .map(|left| &left.account)
+            .collect();
+        assert_eq!(kept, [&gone]);
+    }
+
     /// Formats 2 and 3 only lack what the later ones added.
     #[test]
-    fn a_file_of_format_2_to_4_is_read_as_it_is() {
-        for version in [2, 3, 4] {
+    fn a_file_of_format_2_to_5_is_read_as_it_is() {
+        for version in [2, 3, 4, 5] {
             let (_dir, file) = folder();
             file.save(&Stored::default()).unwrap();
             let text = serde_json::json!({
@@ -2067,6 +2398,8 @@ pub(crate) mod tests {
             accounts: vec![one],
             pending_key_deletions: vec![entry],
             pending_database_deletions: vec![],
+            leaving_folders: Vec::new(),
+            lost_folders: Vec::new(),
         })
         .unwrap();
         let Parsed::Read(stored, cleaned) = parse(text.as_bytes()) else {
@@ -2091,6 +2424,8 @@ pub(crate) mod tests {
             accounts: vec![leaving, adding],
             pending_key_deletions: Vec::new(),
             pending_database_deletions: Vec::new(),
+            leaving_folders: Vec::new(),
+            lost_folders: Vec::new(),
         })
         .unwrap();
         let Parsed::Read(stored, cleaned) = parse(text.as_bytes()) else {
@@ -2397,6 +2732,8 @@ pub(crate) mod tests {
                         prompts: Vec::new(),
                     }],
                     pending_database_deletions: Vec::new(),
+                    leaving_folders: Vec::new(),
+                    lost_folders: Vec::new(),
                 })
                 .unwrap();
             }
@@ -2528,6 +2865,8 @@ pub(crate) mod tests {
                 accounts,
                 pending_key_deletions,
                 pending_database_deletions,
+                leaving_folders: Vec::new(),
+                lost_folders: Vec::new(),
             };
             let (_dir, file) = folder();
             file.save(&stored).unwrap();

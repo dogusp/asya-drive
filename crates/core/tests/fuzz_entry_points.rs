@@ -1,7 +1,8 @@
-//! The fuzz target's entry point (`fuzz/`) under `proptest`, so `cargo test` exercises it too:
-//! the account file's parser never panics, and what it reads reads back as itself.
+//! The fuzz targets' entry points (`fuzz/`) under `proptest`, so `cargo test` exercises them too: the
+//! account file's parser never panics, and what it reads reads back as itself; and of GitHub's answer about
+//! the newest release only a version and a date get through.
 
-use asya_drive_core::fuzzing::account_file;
+use asya_drive_core::fuzzing::{account_file, newest_release};
 use proptest::prelude::*;
 
 /// A file as the daemon writes it, with one account.
@@ -125,7 +126,27 @@ fn a_written_file_and_broken_ones_are_read_without_panicking() {
     );
 }
 
+/// GitHub's answer about the newest release, shortened.
+const RELEASE: &str = r#"{"html_url": "https://github.com/dogusp/asya-drive/releases/tag/v1.2.3",
+    "tag_name": "v1.2.3-rc.2+build", "draft": false, "published_at": "2027-02-14T09:30:00Z", "assets": []}"#;
+
+#[test]
+fn an_answer_about_the_newest_release_is_read() {
+    assert!(newest_release(RELEASE.as_bytes()));
+    for text in ["", "{", "{}", r#"{"tag_name": "nightly"}"#] {
+        assert!(!newest_release(text.as_bytes()), "{text}");
+    }
+}
+
 proptest! {
+    #[test]
+    fn an_answer_cut_or_changed_anywhere_lets_nothing_odd_through(at in 0..RELEASE.len(), byte in any::<u8>()) {
+        let mut bytes = RELEASE.as_bytes().to_vec();
+        let _ = newest_release(&bytes[..at]);
+        bytes[at] = byte;
+        let _ = newest_release(&bytes);
+    }
+
     #[test]
     fn any_bytes_are_read_without_panicking(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
         let _ = account_file(&bytes);

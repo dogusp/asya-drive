@@ -3,6 +3,10 @@
 //! It is not registered through `SMAppService`: that starts a second daemon at once, and ends the one that runs when
 //! it is turned off. The file says what happens at the next login and touches nothing that runs. `SMAppService` is
 //! asked whether the user switched it off in the System Settings, which leaves the file where it is.
+//!
+//! A program on the disk image that Asya Drive comes in, or in the place where macOS runs an app that was only
+//! downloaded, is not there at the next login. It counts as not installed: its path is written nowhere, and the agent of
+//! an installed one stays as it is.
 #![allow(
     unsafe_code,
     reason = "Apple's own call; the standard library has none for it"
@@ -21,7 +25,7 @@ use tokio::sync::watch;
 
 use crate::{
     APPLICATION_ID,
-    autostart::{AutostartError, StartAtLogin, elsewhere},
+    autostart::{AutostartError, StartAtLogin, elsewhere, stays_there},
 };
 
 /// The agent's name, and its file's.
@@ -37,7 +41,7 @@ pub struct Autostart {
 
 impl Autostart {
     /// For the daemon's `program`, an absolute path, and the user's folder `agents` (`~/Library/LaunchAgents`). `None`
-    /// when Asya Drive is not installed.
+    /// when Asya Drive is not installed, which a `program` that is not where it stays is taken for too.
     #[must_use]
     pub fn new(program: Option<PathBuf>, agents: PathBuf) -> Self {
         Self {
@@ -118,6 +122,12 @@ impl Autostart {
     fn program_and_file(&self) -> Result<(&Path, PathBuf), AutostartError> {
         let program = self.program.as_deref();
         let program = program.ok_or(AutostartError::NotInstalled)?;
+        // The start disk has a name under `/Volumes` too, which is a link to `/`. One that is gone already is judged by
+        // its name.
+        let place = program.canonicalize();
+        if !stays_there(place.as_deref().unwrap_or(program)) {
+            return Err(AutostartError::NotInstalled);
+        }
         Ok((program, self.agents.join(format!("{LABEL}.plist"))))
     }
 }
@@ -266,6 +276,37 @@ mod tests {
         let file = home.path().join(format!("LaunchAgents/{LABEL}.plist"));
         let text = fs::read_to_string(file).unwrap();
         assert!(text.contains("<string>/new/asya-drived</string>"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn one_on_the_disk_image_changes_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let on_the_image = installed(
+            home.path(),
+            "/Volumes/Asya Drive/Asya Drive.app/Contents/MacOS/asya-drived",
+        );
+        let refused = on_the_image.set(true).await;
+        assert!(matches!(refused, Err(AutostartError::NotInstalled)));
+        assert!(!home.path().join("LaunchAgents").exists());
+
+        // Nor does it take the place of one that is installed, or turn that off.
+        installed(home.path(), "/Applications/asya-drived")
+            .set(true)
+            .await
+            .unwrap();
+        let file = home.path().join(format!("LaunchAgents/{LABEL}.plist"));
+        let before = fs::read(&file).unwrap();
+        for refused in [
+            on_the_image.state().await.map(drop),
+            on_the_image.set(true).await,
+            on_the_image.set(false).await,
+        ] {
+            assert!(
+                matches!(refused, Err(AutostartError::NotInstalled)),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(fs::read(&file).unwrap(), before);
     }
 
     #[tokio::test]

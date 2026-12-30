@@ -80,6 +80,7 @@ impl Log {
             at: done.at,
             moved_from: None,
             other_name: None,
+            opened_by: None,
         };
         entry.kind = match &done.what {
             Done::Downloaded => ActivityKind::Downloaded,
@@ -94,6 +95,8 @@ impl Log {
                 ActivityKind::Moved
             }
             Done::Trashed => ActivityKind::Trashed,
+            Done::OnlineOnlyRemoved => ActivityKind::OnlineOnlyRemoved,
+            Done::AlwaysKept => ActivityKind::AlwaysKept,
             Done::Uploaded => ActivityKind::Uploaded,
             Done::UpdatedThere => ActivityKind::UpdatedThere,
             Done::FolderMadeThere => ActivityKind::FolderAddedThere,
@@ -129,6 +132,37 @@ impl Log {
             return;
         }
         self.push(kept);
+    }
+
+    /// Adds what was done at the user's word with the files at `paths`, and not in a sync: many of them are one entry.
+    pub(crate) fn note(&mut self, kind: ActivityKind, paths: &[&str], at: i64) {
+        let entry = |path: Option<&str>, count| {
+            let (folder, name) = path.map(|path| parts(Path::new(path))).unzip();
+            ActivityEntry {
+                id: 0,
+                kind,
+                name,
+                folder: folder.unwrap_or_default(),
+                count,
+                at,
+                moved_from: None,
+                other_name: None,
+                opened_by: None,
+            }
+        };
+        let entries = if paths.len() < TOGETHER {
+            paths.iter().map(|path| entry(Some(path), 1)).collect()
+        } else {
+            vec![entry(None, u64::try_from(paths.len()).unwrap_or(u64::MAX))]
+        };
+        for entry in entries {
+            // Of no sync: nothing is ever joined with it.
+            self.push(Kept {
+                entry,
+                run: u64::MAX,
+                cycle: 0,
+            });
+        }
     }
 
     fn push(&mut self, mut kept: Kept) {
@@ -336,6 +370,28 @@ mod tests {
     }
 
     #[test]
+    fn online_only_files_of_a_folder_that_went_are_one_entry_and_never_the_trash() {
+        let mut log = Log::default();
+        log.begin();
+        let mut given: Vec<_> = (0..TOGETHER)
+            .map(|n| done(Done::OnlineOnlyRemoved, &format!("Work/{n}"), 1))
+            .collect();
+        given.push(done(Done::Trashed, "Work/here", 1));
+        log.take(&given);
+        let entries = all(&log);
+        let shown: Vec<_> = (entries.iter())
+            .map(|entry| (entry.kind, entry.count, entry.name.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (ActivityKind::Trashed, 1, Some("here")),
+                (ActivityKind::OnlineOnlyRemoved, TOGETHER as u64, None),
+            ]
+        );
+    }
+
+    #[test]
     fn conflicts_are_counted_from_an_entry_on() {
         let mut log = Log::default();
         log.begin();
@@ -366,6 +422,8 @@ mod tests {
             done(Done::MovedThere("b/3".into()), "a/3", 1),
             done(Done::Recycled, "a/4", 1),
             done(Done::Kept, "a/5", 1),
+            done(Done::OnlineOnlyRemoved, "a/6", 1),
+            done(Done::AlwaysKept, "a/7", 1),
         ]);
         let kinds: Vec<_> = all(&log)
             .into_iter()
@@ -374,6 +432,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
+                (ActivityKind::AlwaysKept, None),
+                (ActivityKind::OnlineOnlyRemoved, None),
                 (ActivityKind::Kept, None),
                 (ActivityKind::Recycled, None),
                 (ActivityKind::MovedThere, Some("b/3".to_owned())),

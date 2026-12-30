@@ -69,8 +69,10 @@ impl Window {
             .stderr(Stdio::null())
             .process_group(0)
             .spawn();
-        let child = started.map_err(|error| NoWindow::NotStarted(NotStarted::Refused(error)))?;
-        watch(child, self.grace).await.map_err(NoWindow::NotStarted)
+        let mut child =
+            started.map_err(|error| NoWindow::NotStarted(NotStarted::Refused(error)))?;
+        let ended = async move { child.wait().await };
+        watch(ended, self.grace).await.map_err(NoWindow::NotStarted)
     }
 }
 

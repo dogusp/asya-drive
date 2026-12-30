@@ -249,6 +249,7 @@ pub(crate) mod tests {
             modified_ms: None,
             local: local(2),
             local_hash: None,
+            online: None,
             altered: false,
             interim: None,
             removing: None,

@@ -45,6 +45,7 @@ pub(super) fn listed(files: &[EngineFile], sizes: &[Option<u64>]) -> Vec<StopFil
                 name,
                 folder,
                 size: sizes.get(at).copied().flatten(),
+                online_only: file.online,
             }
         })
         .collect()
@@ -84,6 +85,7 @@ mod tests {
         let file = |path: &str| EngineFile {
             id: ItemId::new(path).unwrap(),
             path: path.into(),
+            online: Some(false),
         };
         let files = [file("b/1"), file("a/2"), file("a/3")];
         listed(&files, &[Some(5), None, Some(9)])

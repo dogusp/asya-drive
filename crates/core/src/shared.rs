@@ -34,8 +34,8 @@ use crate::{
     env::{Environment, Google},
     errors,
     file::{
-        self, AccountFile, AccountRecord, FileError, LeftPrompts, Pending, QueuedDeletion, Stored,
-        TreeNoticeRecord,
+        self, AccountFile, AccountRecord, FileError, LeavingFolder, LeftPrompts, LostFolder,
+        LostKind, MAX_LOST, Pending, QueuedDeletion, Stored, TreeNoticeRecord,
     },
     life::Life,
     pending::Changes,
@@ -386,14 +386,33 @@ pub(crate) struct View {
     pub(crate) focused: bool,
 }
 
-/// The sync folder of a removed account whose engine may still be in it.
+/// The sync folder of a removed account whose engine may still be in it, or whose files are still to be moved
+/// back out of their storage folder. The second is in the account file until it is done.
 #[derive(Debug)]
 pub(crate) struct Leaving {
+    /// The number of whoever reserved it. A setup and a sign-out can do that for one folder at a time, and each may take
+    /// back only its own.
+    pub(crate) reservation: u64,
     /// The account's id.
     pub(crate) account: String,
     /// Its name.
     pub(crate) name: String,
     pub(crate) folder: FolderRecord,
+}
+
+impl State {
+    /// Keeps `folder`, which `account` had, from everybody until its files are back at its own place; the number of the
+    /// entry.
+    pub(crate) fn reserve(&mut self, account: String, name: String, folder: FolderRecord) -> u64 {
+        self.last_reservation += 1;
+        self.leaving.push(Leaving {
+            reservation: self.last_reservation,
+            account,
+            name,
+            folder,
+        });
+        self.last_reservation
+    }
 }
 
 /// Everything behind the lock.
@@ -403,6 +422,10 @@ pub(crate) struct State {
     /// The folders no account may take yet: a removed account's engine can be in the middle of a
     /// step in one, and nothing else keeps two engines out of one folder.
     pub(crate) leaving: Vec<Leaving>,
+    /// The last [`Leaving::reservation`]; 0: of an entry that was there at the start.
+    last_reservation: u64,
+    /// What the user is still to be told of.
+    pub(crate) lost: Vec<LostFolder>,
     pub(crate) pending_deletions: Vec<QueuedDeletion>,
     /// The removed accounts whose state databases are still to delete.
     pub(crate) pending_databases: Vec<String>,
@@ -493,6 +516,11 @@ pub(crate) struct Shared {
     pub(crate) setups: tokio::sync::Mutex<()>,
     /// The looks at sync folders that have not ended.
     pub(crate) looks: Looks,
+    /// The programs are about to be removed: no account's task starts anything any more.
+    pub(crate) is_removed: std::sync::atomic::AtomicBool,
+    /// The sync folders with files on demand that this daemon has for itself, by their markers. Only
+    /// [`shelf`](crate::syncing::shelf) uses it, on threads that may wait.
+    pub(crate) folders: Mutex<HashMap<String, asya_drive_state::FolderLock>>,
     /// The settings, and what is known of the desktop.
     pub(crate) life: Life,
     /// Counts the user's own dealings with the password store (an unlock they asked for, a
@@ -562,6 +590,15 @@ impl Shared {
                 pending_deletions: stored.pending_key_deletions,
                 deletable_databases: stored.pending_database_deletions.clone(),
                 pending_databases: stored.pending_database_deletions,
+                leaving: (stored.leaving_folders.into_iter())
+                    .map(|left| Leaving {
+                        reservation: 0,
+                        account: left.account,
+                        name: left.name,
+                        folder: left.folder,
+                    })
+                    .collect(),
+                lost: stored.lost_folders,
                 ..State::default()
             }),
             file_turn: Arc::default(),
@@ -574,6 +611,8 @@ impl Shared {
             renames: tokio::sync::Mutex::new(()),
             setups: tokio::sync::Mutex::new(()),
             looks: Looks::default(),
+            is_removed: std::sync::atomic::AtomicBool::new(false),
+            folders: Mutex::default(),
             user_acted: watch::Sender::new(0),
             user_works: watch::Sender::new(0),
             tasks: Mutex::new(JoinSet::new()),
@@ -659,6 +698,88 @@ impl Shared {
         if after.is_some() {
             self.emit(Event::AccountChanged(id.to_owned()));
         }
+    }
+
+    /// The files of `folder`, which was to be an ordinary one again, are not where they were kept: the user is told
+    /// where that was. The caller writes the account file, which then says so too.
+    pub(crate) fn files_are_lost(&self, folder: &FolderRecord) {
+        if let Some(storage) = &folder.storage {
+            self.tell_of_files(folder, &storage.path, |_| {});
+        }
+    }
+
+    /// The system kept files of `folder` in `place` that were changed there and never came to us: they are the user's,
+    /// and nobody else knows of them. The caller writes the account file.
+    pub(crate) fn files_were_kept(&self, folder: &FolderRecord, kept: &crate::on_demand::Kept) {
+        self.tell_of_files(folder, &kept.place.to_string_lossy(), |lost| {
+            lost.kept = true;
+            lost.unsure = !kept.is_certain;
+        });
+    }
+
+    /// The files of `folder`, which no account has any more, cannot be moved back yet, for the reason `why`: nothing in
+    /// the window would say so. The caller writes the account file.
+    pub(crate) fn files_wait(&self, folder: &FolderRecord, why: String) {
+        if let Some(storage) = &folder.storage {
+            self.tell_of_files(folder, &storage.path, |lost| lost.waits = Some(why));
+        }
+    }
+
+    /// Those of the folder with the marker `marker` were moved, so nothing waits. The caller writes the account file.
+    pub(crate) fn files_wait_no_more(&self, marker: &str) {
+        self.with(|state| {
+            state
+                .lost
+                .retain(|lost| lost.marker != marker || lost.kind() != LostKind::Waits);
+        });
+        self.life.changed();
+    }
+
+    fn tell_of_files(
+        &self,
+        folder: &FolderRecord,
+        place: &str,
+        what: impl FnOnce(&mut LostFolder),
+    ) {
+        self.with(|state| {
+            let marker = &folder.marker;
+            let of_account = state.accounts.iter().find_map(|live| {
+                let own = live.record.folder.as_ref()?;
+                (own.marker == *marker).then(|| (live.record.id.clone(), live.record.name.clone()))
+            });
+            let of_left = || {
+                let left = state
+                    .leaving
+                    .iter()
+                    .find(|left| left.folder.marker == *marker)?;
+                Some((left.account.clone(), left.name.clone()))
+            };
+            let Some((account, name)) = of_account.or_else(of_left) else {
+                return;
+            };
+            let mut lost = LostFolder {
+                account,
+                name,
+                marker: marker.clone(),
+                storage: place.to_owned(),
+                at: crate::unix_now(),
+                kept: false,
+                unsure: false,
+                waits: None,
+            };
+            what(&mut lost);
+            let is_it =
+                |known: &LostFolder| known.marker == lost.marker && known.kind() == lost.kind();
+            // What is certain is not made less so.
+            if lost.unsure && state.lost.iter().any(|known| is_it(known) && !known.unsure) {
+                return;
+            }
+            state.lost.retain(|known| !is_it(known));
+            state.lost.push(lost);
+            let too_many = state.lost.len().saturating_sub(MAX_LOST);
+            state.lost.drain(..too_many);
+        });
+        self.life.changed();
     }
 
     /// Sends the events for an account that was added, shown or removed.
@@ -749,6 +870,10 @@ impl Shared {
                 .collect(),
             pending_key_deletions: state.pending_deletions.clone(),
             pending_database_deletions: state.pending_databases.clone(),
+            lost_folders: state.lost.clone(),
+            leaving_folders: (state.leaving.iter())
+                .filter_map(|left| LeavingFolder::of(&left.account, &left.name, &left.folder))
+                .collect(),
         });
         let file = self.file.clone();
         // The turn goes with the write: should the caller be cancelled, a later write, which holds

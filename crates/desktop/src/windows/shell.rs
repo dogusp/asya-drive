@@ -7,7 +7,7 @@
 
 use std::{ffi::OsStr, io, path::Path, ptr, time::Duration};
 
-use asya_drive_portable::windows::wide;
+use asya_drive_portable::windows::{system_folder, wide};
 use tokio::sync::oneshot;
 use windows_sys::Win32::{
     System::Com::{
@@ -107,6 +107,9 @@ fn execute(what: &mut SHELLEXECUTEINFOW) -> io::Result<()> {
     // This thread ends right after, so it has to be done by then; and the daemon shows no message of Windows'.
     what.fMask |= SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     what.nShow = SW_SHOWNORMAL;
+    // What it starts would otherwise be in this program's folder, and keep it from being updated.
+    let folder = wide(system_folder()?.as_os_str())?;
+    what.lpDirectory = folder.as_ptr();
     // SAFETY: the size is that of the structure, and what its fields point to outlives the call.
     if unsafe { ShellExecuteExW(what) } == 0 {
         Err(io::Error::last_os_error())

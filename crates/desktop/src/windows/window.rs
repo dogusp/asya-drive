@@ -4,10 +4,9 @@
     reason = "Windows' own call; the standard library has none for this"
 )]
 
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use asya_drive_portable::windows::start_on_its_own;
-use tokio::process::Command;
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 pub use crate::child::NotStarted as NoWindow;
@@ -15,6 +14,9 @@ use crate::{
     ActivationToken,
     child::{GRACE, watch},
 };
+
+/// How often it is looked whether the program has ended.
+const POLL: Duration = Duration::from_millis(50);
 
 /// Opens the window.
 #[derive(Debug)]
@@ -39,26 +41,22 @@ impl Window {
     ///
     /// [`NoWindow`].
     pub async fn raise(&self, _: Option<&ActivationToken>) -> Result<(), NoWindow> {
-        let mut command = Command::new(&self.program);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(folder) = self.program.parent() {
-            // It must not keep the folder the daemon happens to be in.
-            command.current_dir(folder);
+        let mut program = start_on_its_own(&self.program).map_err(NoWindow::Refused)?;
+        // The click was in the daemon, which may take the focus for it; so it hands that on, and the program
+        // does the same to a window that is open. Without it the window comes up behind the others.
+        // SAFETY: no pointers.
+        if unsafe { AllowSetForegroundWindow(program.id()) } == 0 {
+            tracing::debug!("the window may not come to the front");
         }
-        let child = start_on_its_own(|how| command.creation_flags(how).spawn())
-            .map_err(NoWindow::Refused)?;
-        if let Some(number) = child.id() {
-            // The click was in the daemon, which may take the focus for it; so it hands that on, and the program
-            // does the same to a window that is open. Without it the window comes up behind the others.
-            // SAFETY: no pointers.
-            if unsafe { AllowSetForegroundWindow(number) } == 0 {
-                tracing::debug!("the window may not come to the front");
+        let ended = async move {
+            loop {
+                if let Some(ended) = program.try_wait().transpose() {
+                    return ended;
+                }
+                tokio::time::sleep(POLL).await;
             }
-        }
-        watch(child, self.grace).await
+        };
+        watch(ended, self.grace).await
     }
 }
 

@@ -19,6 +19,8 @@
 //!   account's state database (`tree`), once the task's identity check passed.
 //! - One host per account (`syncing::host`), beside the two: finishes setting up the account's sync
 //!   folder and runs its sync engine, which has a thread of its own.
+//! - One task for the question whether there is a newer version (`new_version`), only after a
+//!   user asked. It goes on when the one who asked leaves, 15 seconds at the most, and ends with the core.
 //! - One worker for the sign-ins to delete (`deletions`) and one for the state databases of
 //!   removed accounts (`databases`).
 
@@ -36,9 +38,17 @@ mod file;
 mod folders;
 mod ids;
 mod life;
+#[cfg(target_os = "linux")]
+mod mounted;
 mod names;
+mod new_version;
+mod on_demand;
 mod own_folder;
 mod pending;
+#[cfg(windows)]
+mod placeholders;
+#[cfg(target_os = "macos")]
+mod provided;
 mod provider;
 mod remote;
 mod saving;
@@ -55,17 +65,19 @@ mod waiting;
 use std::{sync::Arc, time::Duration};
 
 use asya_drive_ipc::{
-    Backend, BoxFuture, DaemonError, Event, OwnedFile,
+    Backend, BoxFuture, DaemonError, Event, NamedFiles, OwnedFile,
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
-        ActivityPage, AdoptResult, Appearance, ChangeStep, ClientCheck, ClientDraft,
-        ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption, FolderCheck,
-        FolderTreeStatus, FolderTreeSummary, FoundFolder, GooglePage, IssueGroup, IssuePage,
-        IssueSection, KeptVersion, LinkAnswer, Page, PastedAddress, PendingSelection,
-        RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
+        ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, ChangeFilesAnswer, ChangeStep,
+        ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption,
+        FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FolderCheck, FolderTreeStatus,
+        FolderTreeSummary, FoundFolder, FreedUp, GooglePage, InstallKind, IssueGroup, IssuePage,
+        IssueSection, KeptVersion, LinkAnswer, NewVersion, Page, PastedAddress, PendingSelection,
+        RemoteFolderPage, RemoteOtherPage, Removal, RenameResult, RequestedPage, SafetyStop,
         SecretStoreAvailability, SecretStoreState, Selection, SelectionAnswer, SelectionPreview,
         Settings, SetupAnswer, ShowResult, StartAtLogin, StopAnswer, StopChoice, StopFilePage,
-        StopSort, SyncIssues, SyncProgress, SyncRootStatus, UnusableItemPage, WhenStoreUnreachable,
+        StopSort, SyncIssues, SyncProgress, SyncRootStatus, TellBy, UnusableItemPage,
+        WhenStoreUnreachable,
     },
 };
 use asya_drive_secrets::Availability;
@@ -79,6 +91,18 @@ use zbus::names::OwnedUniqueName;
 #[doc(hidden)]
 pub mod fuzzing {
     use crate::file::{Parsed, parse, render_for_fuzzing};
+
+    /// Reads `body` as GitHub's answer about the newest release; whether it named a version. Never panics on
+    /// any input, except to report a broken promise: only what has the shape of a version or a date gets
+    /// through.
+    ///
+    /// # Panics
+    ///
+    /// When something else did: that is the bug the fuzzer looks for.
+    #[must_use]
+    pub fn newest_release(body: &[u8]) -> bool {
+        crate::new_version::read_for_fuzzing(body)
+    }
 
     /// Parses `bytes` as the account file and returns how many accounts it read. Never panics
     /// on any input, except to report a broken promise: what it reads, written again and read
@@ -116,12 +140,14 @@ pub use life::Desktop;
 pub use life::Session;
 #[cfg(target_os = "linux")]
 pub use life::SessionBus;
+pub use on_demand::OnDemand;
 
 use crate::{
     cancel::Cancel,
     clients::{GoogleKey, KeySecret},
     errors::missing_reason,
     file::AccountFile,
+    new_version::NewVersions,
     provider::{ClientId, Service},
     shared::{Shared, SignInOp, SignOutOp, View},
 };
@@ -131,6 +157,10 @@ pub const MAX_SIGN_INS: usize = 4;
 
 /// How long [`Core::shutdown`] waits for the core's work to stop.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long the folders with files on demand have to go out of view after that.
+/// Mostly that is a moment; what programs changed in memory maps has ten seconds to reach the disk.
+const PUT_AWAY: Duration = Duration::from_secs(15);
 
 /// The seconds since 1970 now (0 before 1970, which no clock this runs on shows).
 pub(crate) fn unix_now() -> i64 {
@@ -188,6 +218,8 @@ pub struct Core {
     /// The providers accounts can be added for.
     services: &'static [Service],
     pending: Arc<std::sync::Mutex<Option<Pending>>>,
+    /// Asked for by the user alone. It needs no account and no file, so it does not wait for the core's start.
+    new_versions: NewVersions,
 }
 
 impl Core {
@@ -224,6 +256,7 @@ impl Core {
                 google,
                 events,
             }))),
+            new_versions: NewVersions::at_github(),
         };
         (core, receiver)
     }
@@ -297,6 +330,7 @@ impl Core {
         for id in &ids {
             account::start(&shared, id, None);
         }
+        syncing::shelf::resume(&shared);
         life::start(&shared);
         Ok(shared)
     }
@@ -346,9 +380,11 @@ impl Core {
     }
 
     /// Stops everything: running sign-ins and sign-outs are cancelled, the accounts' tasks
-    /// stop, and the call waits up to five seconds for all of it to end. A core that has not
-    /// started will not.
+    /// stop, and the call waits up to five seconds for all of it to end. Folders with files on
+    /// demand go out of view after that, which can take longer when a disk is slow. A core that has
+    /// not started will not. The process has to end after this.
     pub async fn shutdown(&self) {
+        self.new_versions.stop();
         let Some(running) = self.running() else {
             self.pending
                 .lock()
@@ -359,7 +395,7 @@ impl Core {
         };
         let shared = running.shared;
         shared.stop.cancel();
-        let trees: Vec<_> = shared.with(|state| {
+        let accounts: Vec<_> = shared.with(|state| {
             for op in state.sign_ins.values() {
                 op.cancel();
             }
@@ -371,20 +407,42 @@ impl Core {
                     runtime.stop.cancel();
                 }
             }
-            let trees = state.accounts.iter();
-            trees.map(|live| Arc::clone(&live.tree)).collect()
+            let accounts = state.accounts.iter();
+            accounts
+                .map(|live| (Arc::clone(&live.tree), Arc::clone(&live.sync)))
+                .collect()
         });
         let started = std::time::Instant::now();
         shared.join(SHUTDOWN_LIMIT).await;
+        // The engines ended, so the folders with files on demand can go out of view. One that stays is taken away
+        // at the next start.
+        let put_away = futures_util::future::join_all(
+            (accounts.iter()).map(|(_, sync)| sync.shelf.put_away(true)),
+        );
+        if let Ok(done) = tokio::time::timeout(PUT_AWAY, put_away).await {
+            let failed: Vec<String> = done.into_iter().filter_map(Result::err).collect();
+            if failed.is_empty() {
+                syncing::shelf::let_all_go(&shared);
+            }
+            for error in failed {
+                warn!(%error, "a folder with files on demand is still shown");
+            }
+        } else {
+            warn!("not every folder with files on demand was put away in time");
+        }
         // What is committed is safe without it: closing only tidies SQLite's log away.
         let close = async {
-            for tree in trees {
+            for (tree, _) in accounts {
                 tree.close(tree::Closed::Stopping).await;
             }
         };
-        let left = SHUTDOWN_LIMIT.saturating_sub(started.elapsed());
+        let left = (SHUTDOWN_LIMIT + PUT_AWAY).saturating_sub(started.elapsed());
         if tokio::time::timeout(left, close).await.is_err() {
             warn!("the state databases were not closed in time; nothing of them is lost");
+        }
+        // The process ends now, and with it what programs still have open of these folders.
+        if let Some(means) = shared.env.machine.on_demand.means() {
+            means.finish().await;
         }
     }
 }
@@ -1462,9 +1520,166 @@ impl Backend for Core {
         Box::pin(async move {
             let running = self.ready().await?;
             running
-                .finish_setup(&caller, &account, &check_token, excluded)
+                .finish_setup(&caller, &account, &check_token, excluded, None)
                 .await
         })
+    }
+
+    fn finish_setup_as(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        check_token: Option<String>,
+        excluded: Vec<String>,
+        files: FilesMode,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            let when_opened = match files {
+                FilesMode::WhenOpened => true,
+                FilesMode::Everything => false,
+                FilesMode::Unknown => {
+                    return Err(DaemonError::InvalidArgument(
+                        "not known how the files are to be kept".to_owned(),
+                    ));
+                }
+            };
+            // Only macOS chooses the folder, and only for files that download when they are opened: then there is none
+            // to check.
+            #[cfg(target_os = "macos")]
+            if check_token.is_none() && when_opened {
+                return running.finish_setup_by_system(&account, excluded).await;
+            }
+            let token = check_token.ok_or_else(|| {
+                DaemonError::InvalidArgument(
+                    "choose a folder and check it first: this system doesn't choose one".to_owned(),
+                )
+            })?;
+            running
+                .finish_setup(&caller, &account, &token, excluded, Some(when_opened))
+                .await
+        })
+    }
+
+    fn before_removal(&self) -> BoxFuture<'_, Result<Removal, DaemonError>> {
+        Box::pin(async move { self.ready().await?.before_removal().await })
+    }
+
+    fn make_ready_for_removal(&self, told: u64) -> BoxFuture<'_, Result<Removal, DaemonError>> {
+        Box::pin(async move { self.ready().await?.make_ready_for_removal(told).await })
+    }
+
+    fn files_not_opened(
+        &self,
+        account: String,
+    ) -> BoxFuture<'_, Result<FilesNotOpened, DaemonError>> {
+        Box::pin(async move { self.ready().await?.files_not_opened(&account) })
+    }
+
+    fn dismiss_files_not_opened(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { self.ready().await?.dismiss_files_not_opened(&account) })
+    }
+
+    fn files_here(&self, account: String) -> BoxFuture<'_, Result<FilesHere, DaemonError>> {
+        Box::pin(async move { self.ready().await?.files_here(&account).await })
+    }
+
+    fn change_files(
+        &self,
+        account: String,
+        files: FilesMode,
+        free_up: bool,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        Box::pin(async move {
+            self.ready()
+                .await?
+                .change_files(&account, files, free_up)
+                .await
+        })
+    }
+
+    fn place_for_files(
+        &self,
+        account: String,
+        folder: Option<String>,
+    ) -> BoxFuture<'_, Result<FolderCheck, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.place_for_files(&account, folder.as_deref()).await
+        })
+    }
+
+    fn keep_everything_in(
+        &self,
+        account: String,
+        path: String,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        Box::pin(async move { self.ready().await?.keep_everything_in(&account, path).await })
+    }
+
+    fn list_always_kept(
+        &self,
+        account: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<AlwaysKeptPage, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .list_always_kept(&account, after.as_deref(), limit)
+                .await
+        })
+    }
+
+    fn set_always_kept(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        kept: bool,
+        grace: u32,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running
+                .set_always_kept(caller, files, kept, grace, tell)
+                .await
+        })
+    }
+
+    fn free_up_space(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        grace: u32,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        Box::pin(async move {
+            let running = self.ready().await?;
+            running.free_up_space(caller, files, grace, tell).await
+        })
+    }
+
+    fn download_now(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        Box::pin(async move { self.ready().await?.download_now(caller, files, tell).await })
+    }
+
+    fn freed_up(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        change: String,
+    ) -> BoxFuture<'_, Result<FreedUp, DaemonError>> {
+        Box::pin(async move { self.ready().await?.freed_up(&caller, &account, &change) })
+    }
+
+    fn stop_fetch(&self, account: String, fetch: u64) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { self.ready().await?.stop_fetch(&account, fetch) })
     }
 
     fn locate_sync_root(
@@ -1802,6 +2017,27 @@ impl Backend for Core {
             self.ready().await?.quit();
             Ok(())
         })
+    }
+
+    fn install_kind(&self) -> InstallKind {
+        new_version::install_kind()
+    }
+
+    fn released_at(&self) -> Option<i64> {
+        new_version::released_at()
+    }
+
+    fn check_new_version(&self) -> BoxFuture<'_, Result<NewVersion, DaemonError>> {
+        Box::pin(async move {
+            let online = self
+                .running()
+                .and_then(|running| running.shared.life.online());
+            Ok(self.new_versions.check(online).await)
+        })
+    }
+
+    fn cancel_new_version(&self) {
+        self.new_versions.cancel();
     }
 
     fn safety_stops(&self, account: String) -> BoxFuture<'_, Result<Vec<SafetyStop>, DaemonError>> {

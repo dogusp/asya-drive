@@ -243,10 +243,15 @@ fn contents(folder: &Path) -> BTreeMap<String, String> {
         return BTreeMap::new();
     };
     entries
-        .map(|entry| {
+        .filter_map(|entry| {
             let entry = entry.unwrap();
             let name = entry.file_name().into_string().unwrap();
-            (name, fs::read_to_string(entry.path()).unwrap())
+            match fs::read_to_string(entry.path()) {
+                Ok(text) => Some((name, text)),
+                // The daemon works meanwhile, and has a name of its own there for a moment.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => panic!("{name}: {error}"),
+            }
         })
         .collect()
 }

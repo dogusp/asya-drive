@@ -5,6 +5,10 @@
 //! - `setup`: the calls that check a folder, bind it, find it again, or take another drive.
 //! - `absent`: which folders of the drive are not in a folder that is set up again.
 //! - `host`: one task per account, which binds the folder in the state database and runs the engine.
+//! - `files`: the calls about files on demand: how files are kept, what is always kept, freeing space.
+//! - `shelf`: where the files are with files on demand, moving them there and back, and showing them.
+//! - `opening`: what the user is told of the online-only files that programs open.
+//! - `removal`: ordinary folders again, before the programs are removed.
 //! - `shown`: the account's state, its progress and its safety stop, from what the engine says.
 //! - `issues`, `activity`, `disk`: what does not sync, what was done, and the folder's disk.
 //! - `stops`: what is worked out of a safety stop, kept while it waits.
@@ -27,14 +31,18 @@ pub(crate) mod activity;
 mod calls;
 mod conflicts;
 pub(crate) mod disk;
+pub(crate) mod files;
 pub(crate) mod host;
 pub(crate) mod issues;
 mod leaving;
+pub(crate) mod opening;
 pub(crate) mod reach;
 pub(crate) mod record;
+mod removal;
 pub(crate) mod selection;
 pub(crate) mod setup;
-mod shown;
+pub(crate) mod shelf;
+pub(crate) mod shown;
 mod stops;
 
 use std::{
@@ -87,6 +95,10 @@ pub(crate) struct AccountSync {
     conflicts: tokio::sync::Mutex<()>,
     /// The folders left out by the last choice since the daemon started, and who made it.
     chosen: Mutex<Option<(OwnedUniqueName, HashSet<ItemId>)>>,
+    /// The freeings of space there were lately.
+    freeings: files::Freeings,
+    /// What shows the folder, with files on demand.
+    pub(crate) shelf: shelf::Shelf,
 }
 
 impl Default for AccountSync {
@@ -105,6 +117,8 @@ impl Default for AccountSync {
             making: Arc::default(),
             conflicts: tokio::sync::Mutex::default(),
             chosen: Mutex::new(None),
+            freeings: files::Freeings::default(),
+            shelf: shelf::Shelf::default(),
         }
     }
 }

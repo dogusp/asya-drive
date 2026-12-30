@@ -1,6 +1,6 @@
 //! Live tests against Microsoft with the project's **test accounts** only (the `testing` skill).
 //! Never run them with an account that holds real files. What you do by hand for each test account, once,
-//! is in `docs/ROADMAP.md`, "Things the owner has to do by hand".
+//! is in `docs/DEVELOPMENT.md`, "The test accounts of the live tests".
 //!
 //! They are `#[ignore]`d, so `cargo test` and public CI skip them, and they do nothing unless
 //! `ASYA_DRIVE_LIVE=1`. With it, `ASYA_DRIVE_LIVE_ACCOUNT` must name the test account, or every test

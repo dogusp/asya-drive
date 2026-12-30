@@ -90,6 +90,8 @@ fn group(group: Group) -> IssueGroup {
         Group::LinkCopy => IssueGroup::LinkCopy,
         Group::Documents => IssueGroup::Documents,
         Group::Encrypted => IssueGroup::Encrypted,
+        Group::OnlineUnknown => IssueGroup::OnlineUnknown,
+        Group::OnlineGone => IssueGroup::OnlineGone,
         _ => IssueGroup::Unknown,
     }
 }
@@ -188,6 +190,8 @@ pub(crate) fn key(group: IssueGroup) -> Option<&'static str> {
         IssueGroup::LinkCopy => "link_copy",
         IssueGroup::Documents => "documents",
         IssueGroup::Encrypted => "encrypted",
+        IssueGroup::OnlineUnknown => "online_unknown",
+        IssueGroup::OnlineGone => "online_gone",
         IssueGroup::Unknown => return None,
     })
 }
@@ -223,7 +227,8 @@ impl Filed {
             | IssueGroup::TookAlong
             | IssueGroup::LinkDeleted
             | IssueGroup::LinkInTrash
-            | IssueGroup::LeftDrive => IssueSection::Fix,
+            | IssueGroup::LeftDrive
+            | IssueGroup::OnlineUnknown => IssueSection::Fix,
             // A full drive is told louder than here, and from the start.
             IssueGroup::Quota => IssueSection::Waiting,
             IssueGroup::InUse | IssueGroup::Locked | IssueGroup::TryLater => {

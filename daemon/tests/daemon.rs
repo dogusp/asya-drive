@@ -137,6 +137,11 @@ async fn run_by_hand_it_owns_the_name_reports_its_version_and_stops_on_sigterm()
     )]
     let proxy = DaemonProxy::new(&client, BUS_NAME).await.unwrap();
     assert_eq!(proxy.version().await.unwrap(), env!("CARGO_PKG_VERSION"));
+    // A build of the tests is no package's, unless whoever builds says so (packaging/build-programs.sh).
+    let kind = option_env!("ASYA_DRIVE_INSTALL_KIND").unwrap_or("source");
+    assert_eq!(proxy.install_kind().await.unwrap(), kind);
+    let is_released = option_env!("ASYA_DRIVE_RELEASED").is_some_and(|day| !day.is_empty());
+    assert_eq!(proxy.released_at().await.unwrap() > 0, is_released);
     assert_eq!(proxy.version().await.unwrap(), asya_drived::VERSION);
 
     daemon.signal(Signal::TERM);

@@ -98,6 +98,15 @@ impl Running {
         .ok_or_else(no_folder)
     }
 
+    /// Where the account's files are on the disk: with files on demand not where the user sees them.
+    fn files_path(&self, account: &str) -> Result<PathBuf, DaemonError> {
+        self.visible(account, |live| {
+            let folder = live.record.folder.as_ref();
+            folder.map(|folder| folder.files().to_owned())
+        })?
+        .ok_or_else(no_folder)
+    }
+
     /// Runs `work`, which touches the account's folder `root`; `Busy` when its disk does not answer in
     /// time. However often it is called, such a disk keeps one thread.
     pub(super) async fn in_folder<T: Send + 'static>(
@@ -135,7 +144,7 @@ impl Running {
         &self,
         account: &str,
     ) -> Result<SyncRootStatus, DaemonError> {
-        let path = self.folder_path(account)?;
+        let path = self.files_path(account)?;
         let (known, waiting, last_trashed, journal, two_way) = self.syncing(account, |live| {
             let view = live.synced.view.as_ref().filter(|_| live.synced.running);
             let trouble = view.and_then(|view| view.trash.as_ref());
@@ -251,7 +260,7 @@ impl Running {
         after: Option<String>,
         limit: u32,
     ) -> Result<IssuePage, DaemonError> {
-        let root = self.folder_path(account)?;
+        let root = self.files_path(account)?;
         let filed = self.syncing(account, |live| Arc::clone(&live.synced.filed))?;
         self.in_folder(root.clone(), move || {
             issues::page(

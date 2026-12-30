@@ -9,7 +9,8 @@ use std::{
 };
 
 use asya_drive_core::{
-    Core, Desktop, DesktopBrowser, Environment, GoogleOnline, MicrosoftOnline, SessionBus, Timing,
+    Core, Desktop, DesktopBrowser, Environment, GoogleOnline, MicrosoftOnline, OnDemand,
+    SessionBus, Timing,
 };
 use asya_drive_desktop::{Browser, Surroundings, tray::TrayBus};
 use asya_drive_ipc::{BUS_NAME, CallerPolicy, Error as IpcError, Event, Registration, emit, serve};
@@ -164,6 +165,11 @@ async fn start(bus: zbus::connection::Builder<'_>, setup: Setup) -> Result<Start
         .map_err(IpcError::SessionBus)?;
     let mut machine = setup.here.machine(&connection).await;
     if let Some(desktop) = setup.desktop {
+        // Nothing is mounted before the core starts, which is after the name below is the daemon's.
+        machine.on_demand = match desktop.surroundings {
+            Surroundings::Native => OnDemand::mounted(&connection, &machine.system),
+            Surroundings::Flatpak => OnDemand::in_flatpak(),
+        };
         machine.desktop = desktop.connect(connection.clone()).await;
     }
     let (core, events) = Core::with_google(

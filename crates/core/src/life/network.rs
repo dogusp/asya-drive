@@ -90,11 +90,20 @@ pub(crate) fn apply(shared: &Shared) {
 /// Has every account ask its drive.
 pub(super) fn go_on(shared: &Shared) {
     let now = Instant::now();
-    shared.with(|state| {
+    let told: Vec<String> = shared.with(|state| {
+        let mut told = Vec::new();
         for live in state.accounts.iter_mut().filter(|live| live.visible()) {
             live.go_on(now);
+            // "It opens when you're back online": from now on that is no news.
+            if live.synced.opening.is_reached() {
+                told.push(live.record.id.clone());
+            }
         }
+        told
     });
+    for account in told {
+        shared.emit(Event::FilesHereChanged(account));
+    }
 }
 
 /// Follows the network until the daemon stops.

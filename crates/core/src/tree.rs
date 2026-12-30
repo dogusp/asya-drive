@@ -33,6 +33,7 @@
 //! stop before that write, the next opening finds the exchange and says so then.
 
 pub(crate) mod choice;
+pub(crate) mod stored;
 
 use std::{
     collections::HashSet,

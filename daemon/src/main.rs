@@ -54,6 +54,11 @@ fn main() -> ExitCode {
         // its own, and says so where it still can.
         let _ = writeln!(io::stderr().lock(), "asya-drived: {problem}");
     }
+    // Before anything is started from here.
+    #[cfg(windows)]
+    if let Err(problem) = asya_drive_portable::windows::leave_this_folder() {
+        tracing::warn!(error = %problem, "cannot leave the folder this was started in; an update may find it in use");
+    }
     if let Err(problem) = hardened {
         error!(
             error = %problem,

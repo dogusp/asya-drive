@@ -1,6 +1,6 @@
 //! Live tests against Google with the project's **test account** only (the `testing` skill). Never
 //! run them with an account that holds real files. What you do by hand for the account, once, is in
-//! `docs/ROADMAP.md`, "Things the owner has to do by hand".
+//! `docs/DEVELOPMENT.md`, "The test accounts of the live tests".
 //!
 //! They are `#[ignore]`d, so `cargo test` and public CI skip them, and they do nothing unless
 //! `ASYA_DRIVE_LIVE=1`. With it, `ASYA_DRIVE_LIVE_ACCOUNT` must be `google`, or every test fails

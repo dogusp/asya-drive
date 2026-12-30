@@ -20,7 +20,7 @@ use asya_drive_onedrive::{ClientId, Error as ProviderError, OAuthClient};
 use asya_drive_secrets::SecretStore;
 use tracing::{debug, info};
 
-use crate::life::Desktop;
+use crate::{life::Desktop, on_demand::OnDemand};
 
 /// Opens a sign-in address in the user's browser.
 pub trait OpenBrowser: Send + Sync + 'static {
@@ -176,6 +176,8 @@ pub struct Machine {
     pub desktop: Desktop,
     /// What a problem report says of it.
     pub system: System,
+    /// Whether, and how, files are shown that are not downloaded.
+    pub on_demand: OnDemand,
 }
 
 impl Machine {
@@ -197,6 +199,7 @@ impl Machine {
             disks: Disks::default(),
             desktop: Desktop::default(),
             system: System::default(),
+            on_demand: OnDemand::none(),
         }
     }
 }

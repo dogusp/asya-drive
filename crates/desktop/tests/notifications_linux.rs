@@ -86,6 +86,7 @@ fn conflict() -> Notification {
             .name("<b>&")
             .words("."),
         button: Some("Review".to_owned()),
+        quiet: false,
     }
 }
 
@@ -154,6 +155,17 @@ async fn a_plain_server_gets_plain_text_and_nothing_to_press() {
     let call = notify(&server.calls("Notify")[0]);
     assert_eq!(call.4, "Both copies were kept in \u{2068}<b>&\u{2069}.");
     assert_eq!(call.5, Vec::<String>::new());
+    let quiet = Notification {
+        quiet: true,
+        ..conflict()
+    };
+    notifications.show(key("b"), quiet).await.unwrap();
+    let urgency = |call: &Message| {
+        let hint = notify(call).6.remove("urgency").unwrap();
+        u8::try_from(hint).unwrap()
+    };
+    let urgencies: Vec<u8> = server.calls("Notify").iter().map(urgency).collect();
+    assert_eq!(urgencies, [1, 0]);
 }
 
 #[tokio::test]
@@ -420,6 +432,16 @@ async fn the_portal_shows_answers_and_withdraws() {
     let buttons: Vec<Options> = shown["buttons"].try_clone().unwrap().try_into().unwrap();
     assert_eq!(text(&buttons[0], "label"), "Review");
     assert_eq!(text(&buttons[0], "action"), "button");
+    assert_eq!(text(&shown, "priority"), "normal");
+    let quiet = Notification {
+        quiet: true,
+        ..conflict()
+    };
+    notifications.show(key("a.2"), quiet).await.unwrap();
+    let calls = first.calls("AddNotification");
+    let (_, shown): (String, Options) = calls[1].body().deserialize().unwrap();
+    assert_eq!(text(&shown, "priority"), "low");
+    notifications.withdraw(key("a.2")).await.unwrap();
 
     // A portal that starts again still knows our keys.
     first.stop().await;

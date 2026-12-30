@@ -301,6 +301,13 @@ async fn the_core_answers_over_the_bus_and_stops_with_the_daemon() {
         asya_drive_ipc::types::SecretStoreAvailability::Available
     );
     assert_eq!(daemon.redirect_uri().await.unwrap(), "http://localhost");
+    // The calls about files on demand reach the core too, which knows no such account.
+    let nobody = "0".repeat(32);
+    let unknown = daemon.inner().call_method("FilesHere", &(nobody,)).await;
+    assert!(
+        matches!(&unknown, Err(zbus::Error::MethodError(name, ..)) if name.ends_with(".UnknownAccount")),
+        "{unknown:?}"
+    );
     // The account file's folder was made, private.
     assert!(folder.is_dir());
     let mode = std::fs::metadata(&folder).unwrap().permissions();

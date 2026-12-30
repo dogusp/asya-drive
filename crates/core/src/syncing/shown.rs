@@ -1,25 +1,30 @@
 //! What the interface shows of an account that syncs, from what its engine, its change feed and its
 //! own task say. Of several states that hold, the first in the order of DESIGN §5.6 is shown.
 
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 use asya_drive_engine::{
     FolderProblem as Problem, Phase as EnginePhase, State, Stop, StopReason as Reason, View,
     Waiting, Whose,
 };
 use asya_drive_ipc::types::{
-    AccountKind, AccountState, AccountStatus, Direction, FolderProblem, LeavingWait, Phase,
-    SafetyStop, StatusReason, StopChoice, StopReason, StopSide, StorageError, SyncProgress,
-    TRANSFERS_MAX, Transfer, TrashProblem, TreeNotice, TreeProblem,
+    AccountKind, AccountState, AccountStatus, Direction, FilesUnavailable, FolderProblem,
+    LeavingWait, Phase, SafetyStop, StatusReason, StopChoice, StopReason, StopSide, StorageError,
+    SyncProgress, TRANSFERS_MAX, Transfer, TrashProblem, TreeNotice, TreeProblem,
 };
 use asya_drive_state::ConflictCount;
 
 use super::{
     activity::{Log, parts},
+    files::News,
     issues::{self, Filed, Held},
-    record::FolderState,
+    opening::Opening,
+    record::{FolderState, Step},
+    setup::turns_text,
+    shelf::Away,
 };
 use crate::{
+    on_demand::Fetch,
     provider::{Identity, Service},
     shared::Live,
     status,
@@ -47,11 +52,15 @@ pub(crate) fn retention_days(identity: &Identity) -> Option<u32> {
 pub(crate) struct Wish {
     /// The folder: its path, its marker and that one's round when it was bound.
     pub(crate) folder: Option<(String, String, u64, FolderState)>,
+    /// The user wants files to download when they are opened, and where they are.
+    pub(crate) on_demand: (bool, Option<(String, Step)>),
     /// What is changed in it reaches the drive.
     pub(crate) two_way: bool,
     pub(crate) drive: String,
     /// Nothing of the account's own keeps it from syncing.
     pub(crate) may_run: bool,
+    /// Nothing does but the user's pause, in which programs still get what they open.
+    pub(crate) only_paused: bool,
 }
 
 /// What the engine last said, and what was found out about it.
@@ -118,6 +127,12 @@ pub(crate) struct Synced {
     /// The revision of the drive's tree a round of the engine has to have seen for the folder to be in step: the
     /// one with the last choice by which folders came back. An older round knows nothing of these.
     pub(crate) in_step_from: u64,
+    /// How the last call from a file manager ended that could not be done whole.
+    pub(crate) news: Option<News>,
+    /// Why the files are not where their user looks for them, with files on demand.
+    pub(crate) away: Option<Away>,
+    /// What became of the online-only files that programs opened.
+    pub(crate) opening: Opening,
 }
 
 fn problem(problem: &Problem) -> FolderProblem {
@@ -127,7 +142,8 @@ fn problem(problem: &Problem) -> FolderProblem {
         Problem::Older | Problem::Newer => FolderProblem::OtherTime,
         Problem::OthersWrite => FolderProblem::OthersCanWrite,
         Problem::ReadOnly => FolderProblem::ReadOnly,
-        Problem::Unreadable(_) => FolderProblem::Unreadable,
+        // What is online only there cannot be told from an empty file.
+        Problem::Unreadable(_) | Problem::OnDemand(_) => FolderProblem::Unreadable,
         // Another folder, a file, another root's folder, a file system that cannot be used.
         _ => FolderProblem::Replaced,
     }
@@ -223,6 +239,12 @@ impl Synced {
 }
 
 impl Live {
+    /// The files are on their way into the storage folder or back.
+    pub(crate) fn is_moving(&self) -> bool {
+        let folder = self.record.folder.as_ref();
+        folder.is_some_and(super::record::FolderRecord::is_moving)
+    }
+
     /// The user agreed that what they change in the folder reaches the drive.
     pub(crate) fn is_two_way(&self) -> bool {
         let folder = self.record.folder.as_ref();
@@ -244,6 +266,10 @@ impl Live {
 
     pub(crate) fn wish(&self) -> Wish {
         let record = &self.record;
+        let could_run = self.startable()
+            && record.identity.drive_id().is_some()
+            && record.replaced_by.is_none()
+            && record.signed_out.is_none();
         Wish {
             folder: record.folder.as_ref().map(|folder| {
                 (
@@ -253,13 +279,15 @@ impl Live {
                     folder.state,
                 )
             }),
+            on_demand: record.folder.as_ref().map_or((false, None), |folder| {
+                let storage = folder.storage.as_ref();
+                let at = storage.map(|storage| (storage.path.clone(), storage.step));
+                (folder.when_opened, at)
+            }),
             two_way: self.is_two_way(),
             drive: record.identity.drive_id().unwrap_or_default().to_owned(),
-            may_run: self.startable()
-                && record.identity.drive_id().is_some()
-                && !record.paused
-                && record.replaced_by.is_none()
-                && record.signed_out.is_none(),
+            may_run: could_run && !record.paused,
+            only_paused: could_run && record.paused,
         }
     }
 
@@ -403,10 +431,28 @@ impl Live {
             status.state = AccountState::DatabaseNewer;
         } else if lasting == Some(TreeProblem::Database) || synced.database().is_some() {
             status.state = AccountState::Database;
+        } else if let Some(away) = &synced.away {
+            match away {
+                Away::Unavailable(not_shown) => {
+                    status.state = AccountState::FilesUnavailable;
+                    status.files_unavailable = Some(not_shown.why);
+                    status.files_command.clone_from(&not_shown.command);
+                }
+                Away::Folder(problem) => {
+                    status.state = AccountState::FolderProblem;
+                    status.folder_problem = Some(*problem);
+                }
+            }
+        } else if self.is_moving() {
+            status.state = AccountState::MovingFiles;
         } else if folder == FolderState::Again {
             status.state = AccountState::SetupAgain;
             let notice = self.record.tree_notice;
             status.notice = Some(notice.map_or(TreeNotice::Lost, |notice| notice.what.notice()));
+        } else if let Some(State::Folder(Problem::OnDemand(_))) = state {
+            // The database has files that are online only, and nothing here shows them.
+            status.state = AccountState::FilesUnavailable;
+            status.files_unavailable = Some(FilesUnavailable::System);
         } else if let Some(State::Folder(told)) = state {
             status.state = AccountState::FolderProblem;
             status.folder_problem = Some(synced.folder.unwrap_or_else(|| problem(told)));
@@ -468,6 +514,9 @@ impl Live {
         if let Some(said) = synced.database() {
             return Some(said.to_owned());
         }
+        if let Some(Away::Unavailable(not_shown)) = &synced.away {
+            return Some(not_shown.details.clone());
+        }
         let view = synced.view.as_ref().filter(|_| synced.running)?;
         match &view.state {
             State::Folder(Problem::Unreadable(said))
@@ -476,6 +525,7 @@ impl Live {
                 ..
             } => Some(said.clone()),
             State::Folder(Problem::FileSystem(name)) => Some((*name).to_owned()),
+            State::Folder(Problem::OnDemand(error)) => Some(error.to_string()),
             _ => view.trash.as_ref().map(|trash| trash.reason.clone()),
         }
     }
@@ -487,25 +537,44 @@ impl Live {
             total_files: synced.total_files,
             ..SyncProgress::default()
         };
-        let Some(view) = synced.view.as_ref().filter(|_| synced.running) else {
+        let folder = self.record.folder.as_ref();
+        let fetches = folder.map_or_else(Vec::new, |folder| self.sync.shelf.fetches(folder));
+        let view = synced.view.as_ref().filter(|_| synced.running);
+        let known = view.map_or(&[][..], |view| &view.transfers);
+        // What a program opened. What the engine wants itself is among its own transfers too.
+        let opened: Vec<_> = (fetches.iter())
+            .filter(|(_, fetch)| known.iter().all(|transfer| !is_of(transfer, fetch)))
+            .map(|(number, fetch)| opened_file(*number, fetch))
+            .collect();
+        let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let Some(view) = view else {
+            progress.downloading = count(opened.len());
+            progress.transfers = opened;
+            progress.transfers.truncate(TRANSFERS_MAX);
+            progress.more_transfers =
+                (progress.downloading).saturating_sub(count(progress.transfers.len()));
             return progress;
         };
-        let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
         let up = view.transfers.iter().filter(|one| one.is_upload).count();
         progress.downloading =
             count(view.transfers.len() - up + view.queued.saturating_sub(view.queued_up));
         progress.uploading = count(up + view.queued_up);
         progress.applying = count(view.changes);
-        progress.bytes_left = view.bytes_left;
+        progress.bytes_left = (opened.iter())
+            .map(|one| one.size.unwrap_or(one.done).saturating_sub(one.done))
+            .fold(view.bytes_left, u64::saturating_add);
         progress.confirming = count(view.confirming);
         progress.metered_files = count(view.large_files);
         progress.metered_bytes = view.large_bytes;
-        progress.transfers = view
-            .transfers
-            .iter()
-            .take(TRANSFERS_MAX)
-            .map(|transfer| {
+        let beside = count(opened.len());
+        // What a program waits for comes first.
+        let others = view.transfers.iter();
+        progress.transfers = opened
+            .into_iter()
+            .chain(others.map(|transfer| {
                 let (folder, name) = parts(&transfer.path);
+                let mut waited_for = fetches.iter().filter(|(_, fetch)| fetch.program.is_some());
+                let waited_for = waited_for.find(|(_, fetch)| is_of(transfer, fetch));
                 Transfer {
                     name,
                     folder,
@@ -517,10 +586,15 @@ impl Live {
                     done: transfer.received,
                     size: transfer.total,
                     queued: false,
+                    fetch: waited_for.map(|(number, _)| *number),
+                    opened_by: waited_for
+                        .and_then(|(_, fetch)| fetch.program.as_deref())
+                        .map(plain),
                 }
-            })
+            }))
+            .take(TRANSFERS_MAX)
             .collect();
-        progress.more_transfers = (progress.downloading + progress.uploading)
+        progress.more_transfers = (progress.downloading + progress.uploading + beside)
             .saturating_sub(count(progress.transfers.len()));
         // Only when every file was looked at is one that is not on its way known to be here.
         if matches!(view.state, State::Syncing | State::UpToDate) {
@@ -535,8 +609,38 @@ impl Live {
                     )
             });
         }
+        // Those are synced all the same: only their content comes.
+        progress.downloading += beside;
         progress
     }
+}
+
+/// Whether the engine's `transfer` is what brings `fetch`.
+fn is_of(transfer: &asya_drive_engine::Transfer, fetch: &Fetch) -> bool {
+    !transfer.is_upload && fetch.path.as_deref() == Some(&transfer.path)
+}
+
+/// A file that is being downloaded because a program opened it.
+fn opened_file(number: u64, fetch: &Fetch) -> Transfer {
+    let (folder, name) = parts(fetch.path.as_deref().unwrap_or(Path::new("")));
+    Transfer {
+        name,
+        folder,
+        direction: Direction::Download,
+        done: fetch.written,
+        size: Some(fetch.size),
+        queued: false,
+        fetch: Some(number),
+        opened_by: fetch.program.as_deref().map(plain),
+    }
+}
+
+/// A program's name as text that shows nothing else: a program calls itself as it likes.
+pub(crate) fn plain(name: &str) -> String {
+    let letters = name
+        .chars()
+        .filter(|letter| !letter.is_control() && !turns_text(*letter));
+    letters.take(64).collect()
 }
 
 /// The name a stop has on the interface.
@@ -613,12 +717,14 @@ pub(crate) fn safety_stop(stop: &Stop, two_way: TwoWay, kept_days: Option<u32>) 
     let synced = u64::try_from(stop.synced).unwrap_or(u64::MAX).max(1);
     let percent = u128::from(count) * 100 / u128::from(synced);
     let side = side(stop);
+    let online = stop.files.iter().map(|file| file.online.map(u64::from));
     SafetyStop {
         id: stop_id(stop),
         side,
         reason: reason(stop),
         count,
         percent: u32::try_from(percent.min(100)).unwrap_or(100),
+        online_only: online.sum(),
         main_folder: main_folder(stop),
         limit_percent: LIMIT_PERCENT.into(),
         limit_files: LIMIT_FILES.into(),
@@ -684,6 +790,7 @@ pub(crate) mod tests {
         let files = paths.iter().enumerate().map(|(n, path)| StopFile {
             id: ItemId::new(&format!("F{n}")).unwrap(),
             path: path.into(),
+            online: Some(n % 2 == 1),
         });
         Stop {
             id: 7,
@@ -726,6 +833,15 @@ pub(crate) mod tests {
         live.synced.view = Some(Arc::new(view(State::Folder(Problem::Newer))));
         assert_eq!(shown(&live), AccountState::FolderProblem);
         assert_eq!(live.status().folder_problem, Some(FolderProblem::OtherTime));
+        let error = asya_drive_engine::OnDemandError::NotAvailable;
+        let state = State::Folder(Problem::OnDemand(error));
+        let before = live.synced.view.replace(Arc::new(view(state)));
+        assert_eq!(shown(&live), AccountState::FilesUnavailable);
+        assert_eq!(
+            live.status().files_unavailable,
+            Some(FilesUnavailable::System)
+        );
+        live.synced.view = before;
         live.synced.folder = Some(FolderProblem::DiskNotConnected);
         assert_eq!(
             live.status().folder_problem,
@@ -995,6 +1111,12 @@ pub(crate) mod tests {
         );
         let shown = safety_stop(&stop(&["a", "b"], 7), ONLY_DOWN, Some(30));
         assert_eq!((shown.count, shown.percent), (2, 28));
+        assert_eq!(shown.online_only, Some(1));
+        // After a start nobody knows yet.
+        let mut before = stop(&["a", "b"], 7);
+        Arc::make_mut(&mut before.files)[0].online = None;
+        let shown_then = safety_stop(&before, ONLY_DOWN, None);
+        assert_eq!(shown_then.online_only, None);
         assert_eq!(shown.id, format!("{:032x}", 7));
     }
 

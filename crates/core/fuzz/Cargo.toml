@@ -1,4 +1,4 @@
-# The fuzz target of asya-drive-core (`cargo fuzz`, nightly). Its own workspace, outside the
+# The fuzz targets of asya-drive-core (`cargo fuzz`, nightly). Its own workspace, outside the
 # project's: `cargo test --workspace` never builds it, and libfuzzer-sys never enters the
 # dependency graph that cargo-deny and THIRD-PARTY-LICENSES cover. How to run it: README.md.
 [package]
@@ -21,6 +21,13 @@ asya-drive-core = { path = "..", features = ["fuzzing"] }
 [[bin]]
 name = "account_file"
 path = "fuzz_targets/account_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "newest_release"
+path = "fuzz_targets/newest_release.rs"
 test = false
 doc = false
 bench = false

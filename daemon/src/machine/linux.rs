@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use asya_drive_core::{Desktop, DesktopFiles, Machine};
+use asya_drive_core::{Desktop, DesktopFiles, Machine, OnDemand};
 use asya_drive_desktop::{FileManager, Surroundings, system::System};
 use asya_drive_local::{Disks, Places, Sandbox};
 use asya_drive_log::chain;
@@ -46,8 +46,8 @@ impl Here {
         })
     }
 
-    /// The machine the core works with, reached over `session`, the session bus. Its desktop is absent:
-    /// whoever runs the daemon says what of it may be used.
+    /// The machine the core works with, reached over `session`, the session bus. Its desktop is absent, and files
+    /// on demand are too: whoever runs the daemon says what of it may be used.
     pub async fn machine(self, session: &Connection) -> Machine {
         let paths = login_path(
             self.variables.get("PATH").map(OsString::as_os_str),
@@ -74,6 +74,7 @@ impl Here {
             disks: self.disks,
             desktop: Desktop::default(),
             system: self.system,
+            on_demand: OnDemand::none(),
         }
     }
 

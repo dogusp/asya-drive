@@ -297,6 +297,7 @@ mod tests {
             title: Sentence::from("title"),
             body: Sentence::from("body"),
             button: Some("Review".to_owned()),
+            quiet: false,
         };
         let refused = notifications.show(key.clone(), notification).await;
         assert_eq!(refused, Err(Unavailable::Missing { service: SERVICE }));

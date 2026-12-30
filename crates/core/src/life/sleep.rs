@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info};
 
 use super::network;
-use crate::shared::Shared;
+use crate::{shared::Shared, syncing::AccountSync};
 
 /// How long the engines have to end before the computer may sleep anyway: three quarters of the delay that
 /// this system gives, so that we let go before it stops waiting.
@@ -28,9 +28,31 @@ fn has_transfers(shared: &Shared) -> bool {
         let mut accounts = state.accounts.iter();
         accounts.any(|live| {
             let view = live.synced.view.as_ref();
-            live.synced.running && view.is_some_and(|view| !view.transfers.is_empty())
+            let syncs = view.is_some_and(|view| !view.transfers.is_empty());
+            (live.synced.running && syncs) || live.sync.shelf.is_fetching()
         })
     })
+}
+
+/// Lets no file be downloaded for a program until this is dropped. A program that waits for one cannot be stopped, and the
+/// computer would not sleep. It gets an error; what had come of the file is not lost.
+struct Refused<'a>(&'a [Arc<AccountSync>]);
+
+impl<'a> Refused<'a> {
+    fn by(syncs: &'a [Arc<AccountSync>]) -> Self {
+        for sync in syncs {
+            sync.shelf.refuse_fetches(true);
+        }
+        Self(syncs)
+    }
+}
+
+impl Drop for Refused<'_> {
+    fn drop(&mut self) {
+        for sync in self.0 {
+            sync.shelf.refuse_fetches(false);
+        }
+    }
 }
 
 /// Follows the computer's sleep until the daemon stops.
@@ -73,6 +95,8 @@ async fn sleep<D>(shared: &Shared, departure: D, events: &mut mpsc::Receiver<Sle
         let accounts = state.accounts.iter();
         accounts.map(|live| Arc::clone(&live.sync)).collect()
     });
+    // Programs still run until the computer sleeps. Whichever way this ends, they get their files again.
+    let _refused = Refused::by(&syncs);
     // Held from the first look at this on, and until it is dropped at the end.
     let mut all = pin!(join_all(syncs.iter().map(|sync| sync.hold())));
     let mut held = None;
@@ -131,8 +155,40 @@ mod tests {
         drop(seat);
         assert!(departed.await.is_err(), "it may sleep now");
         assert!(sync.is_held());
+        assert!(sync.shelf.refuses_fetches(), "no program begins to wait");
         send.send(SleepEvent::Woke).await.unwrap();
         task.await.unwrap();
         assert!(!sync.is_held());
+    }
+
+    /// A program that waits for a file cannot be stopped, and would keep the computer awake.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn downloads_for_programs_end_before_the_computer_sleeps() {
+        use crate::on_demand::{Fetch, tests::World};
+
+        let world = World::stored(&[("a.txt", b"alpha")]).await;
+        assert!(!has_transfers(&world.shared));
+        world.fake.asked().fetches.push(Fetch {
+            item: "A".to_owned(),
+            path: Some("a.txt".into()),
+            program: Some("writer".to_owned()),
+            size: 10,
+            written: 3,
+            since: std::time::Instant::now(),
+        });
+        // Also of an account that is paused, as this one is.
+        assert!(has_transfers(&world.shared), "the sleep is to be delayed");
+        let (departure, departed) = oneshot::channel::<()>();
+        let (send, mut events) = mpsc::channel(4);
+        let sleeping = Arc::clone(&world.shared);
+        let task = tokio::spawn(async move { sleep(&sleeping, departure, &mut events).await });
+        assert!(departed.await.is_err(), "it may sleep now");
+        assert!(!has_transfers(&world.shared));
+        assert!(world.sync.shelf.refuses_fetches());
+        send.send(SleepEvent::Woke).await.unwrap();
+        task.await.unwrap();
+        assert!(!world.sync.shelf.refuses_fetches(), "they open again");
+        world.end().await;
     }
 }

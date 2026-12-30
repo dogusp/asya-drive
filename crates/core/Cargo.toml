@@ -15,6 +15,8 @@ publish.workspace = true
 fuzzing = []
 
 [dependencies]
+# The HTTPS client and its bounds, for the one question whether there is a newer version (src/new_version.rs).
+asya-drive-auth.workspace = true
 asya-drive-desktop.workspace = true
 # The sync engine of each account's folder, and the checks a folder goes through before it is one.
 asya-drive-engine = { path = "../engine" }
@@ -51,7 +53,22 @@ zeroize = "1.9.2"
 # `event`: a client's secret is waited for on its pipe with a limit (src/clients.rs).
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Files on demand: the mount over a storage folder (src/mounted.rs).
+asya-drive-vfs.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Files on demand: the File Provider's folder beside a storage folder (src/provided.rs), which is watched for it.
+asya-drive-file-provider.workspace = true
+asya-drive-watch = { path = "../watch" }
+
+[target.'cfg(windows)'.dependencies]
+# Files on demand: placeholders in the folder itself (src/placeholders.rs).
+asya-drive-cloud-files.workspace = true
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# The mounting program of a test is in no unit of systemd (src/on_demand/mount.rs). As in `crates/vfs`, only for tests.
+asya-drive-ipc = { workspace = true, features = ["dev-unchecked-daemon"] }
 asya-drive-test-bus.workspace = true
 
 [dev-dependencies]
@@ -59,6 +76,8 @@ asya-drive-test-bus.workspace = true
 asya-drive-local = { path = "../local", features = ["testing"] }
 # The crate itself with its fuzz entry point, for `tests/fuzz_entry_points.rs`.
 asya-drive-core = { path = ".", features = ["fuzzing"] }
+# `Reach::TestServer`: a fake GitHub on this computer (src/new_version/tests.rs).
+asya-drive-auth = { workspace = true, features = ["test-endpoints"] }
 # The fake Google server: `GoogleClient::for_tests` and `GoogleDrive::for_tests`, likewise.
 asya-drive-gdrive = { workspace = true, features = ["test-endpoints"] }
 asya-drive-ipc = { workspace = true, features = ["test-support"] }

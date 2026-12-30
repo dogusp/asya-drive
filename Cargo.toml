@@ -2,9 +2,11 @@
 resolver = "3"
 members = [
     "crates/auth",
+    "crates/cloud-files",
     "crates/core",
     "crates/desktop",
     "crates/engine",
+    "crates/file-provider",
     "crates/gdrive",
     "crates/ipc",
     "crates/local",
@@ -15,6 +17,7 @@ members = [
     "crates/state",
     "crates/sync",
     "crates/test-bus",
+    "crates/vfs",
     "crates/watch",
     "cli",
     "daemon",
@@ -36,8 +39,10 @@ publish = false
 
 [workspace.dependencies]
 asya-drive-auth = { path = "crates/auth" }
+asya-drive-cloud-files = { path = "crates/cloud-files" }
 asya-drive-core = { path = "crates/core" }
 asya-drive-desktop = { path = "crates/desktop" }
+asya-drive-file-provider = { path = "crates/file-provider" }
 asya-drive-gdrive = { path = "crates/gdrive" }
 asya-drive-ipc = { path = "crates/ipc" }
 asya-drive-log = { path = "crates/log" }
@@ -46,6 +51,7 @@ asya-drive-portable = { path = "crates/portable" }
 asya-drive-secrets = { path = "crates/secrets" }
 asya-drive-state = { path = "crates/state" }
 asya-drive-test-bus = { path = "crates/test-bus" }
+asya-drive-vfs = { path = "crates/vfs" }
 asya-drive = { path = "app" }
 asya-drived = { path = "daemon" }
 

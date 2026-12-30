@@ -1174,6 +1174,8 @@ mod tests {
                 accounts: vec![record],
                 pending_key_deletions: Vec::new(),
                 pending_database_deletions: Vec::new(),
+                leaving_folders: Vec::new(),
+                lost_folders: Vec::new(),
             },
             None,
             events,

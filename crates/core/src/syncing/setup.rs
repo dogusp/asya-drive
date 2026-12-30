@@ -41,7 +41,7 @@ use asya_drive_ipc::{
     DaemonError,
     types::{
         AccountState, AdoptResult, DriveAdoption, FolderCheck, FolderCheckResult, FolderProblem,
-        FolderRefusal, SetupAnswer, SetupResult,
+        FolderRefusal, SetupAnswer, SetupResult, WhenOpened, WhenOpenedResult,
     },
 };
 use asya_drive_local::{
@@ -55,13 +55,15 @@ use zbus::names::OwnedUniqueName;
 
 use super::{
     AccountSync, Hold, disk, handles, host, journal_key,
-    record::{FolderRecord, FolderState, local_record},
+    record::{FolderRecord, FolderState, Step, Storage, local_record},
+    shelf,
 };
 use crate::{
     Running, ids,
+    on_demand::moves,
     provider::Identity,
-    shared::{Live, Shared, State},
-    tree::{AccountTree, Figures},
+    shared::{Leaving, Live, Shared, State},
+    tree::{AccountTree, Figures, TreeError},
     unknown_account,
 };
 
@@ -166,7 +168,7 @@ pub(super) fn unknown_check() -> DaemonError {
     DaemonError::UnknownCheck("this check is not known, or was used; check again".to_owned())
 }
 
-fn still_at_work() -> DaemonError {
+pub(super) fn still_at_work() -> DaemonError {
     DaemonError::Busy(
         "the account's files are still being worked on; try again in a moment".to_owned(),
     )
@@ -195,8 +197,9 @@ pub(super) fn failed(error: &(dyn std::error::Error + 'static)) -> DaemonError {
 
 /// On whose word a folder is written down.
 enum Word {
-    /// The user confirmed the folder with these folders of the drive left out.
-    Confirmed(Vec<String>),
+    /// The user confirmed the folder with these folders of the drive left out; and, when they were asked, whether
+    /// files download when they are opened.
+    Confirmed(Vec<String>, Option<bool>),
     /// Another folder is used, or an empty one downloaded to again, and these stay left out. Not when
     /// the setup has to be confirmed again meanwhile: the record of what was left out is lost then, and
     /// this list may be empty for no other reason.
@@ -261,11 +264,11 @@ fn holds_nothing(check: &FolderCheck) -> bool {
     check.files.unwrap_or(0) == 0 && check.more != Some(true)
 }
 
-/// Whether the folder at the path of `folder` is the one that was bound as `record`; else what is
+/// Whether the folder with the files of `folder` is the one that was bound as `record`; else what is
 /// wrong with it. For a merge from an empty beginning, so it may have lost its marker or be of
 /// another time: nothing in it counts as deleted. **This blocks.**
 fn is_same_folder(folder: &FolderRecord, record: RootRecord) -> Result<(), String> {
-    match SyncRoot::open(folder.folder(), record) {
+    match SyncRoot::open(folder.files(), record) {
         Ok(_) | Err(RootProblem::Unmarked | RootProblem::Older | RootProblem::Newer) => Ok(()),
         Err(problem) => Err(chain(&problem)),
     }
@@ -300,10 +303,161 @@ pub(crate) fn others(
                 account: name.clone(),
                 path: folder.folder().to_owned(),
             });
+            // Its files are somewhere else with files on demand, and nobody may sync that either.
+            others.extend(folder.storage.as_ref().map(|storage| OtherRoot {
+                account: name.clone(),
+                path: storage.folder().to_owned(),
+            }));
+            // Nor where they are to go. The account itself may still choose another place, or this one again.
+            let goes_to = folder.goes_to.as_ref().filter(|_| id != account);
+            others.extend(goes_to.map(|path| OtherRoot {
+                account: name.clone(),
+                path: PathBuf::from(path),
+            }));
         }
         marks.extend(folder.root());
     }
     Some((others, marks))
+}
+
+/// Gives `folder`, which is about to be bound, what the user said about the `old` one and what is known of it, and
+/// whether files download when they are opened, unless that was `chosen` now.
+fn carry_over(folder: &mut FolderRecord, old: &FolderRecord, chosen: Option<bool>) {
+    // Only the very folder, found at another place, has what the drive had then.
+    folder.in_step = old.in_step.filter(|_| !folder.merge);
+    // Promised before, and not done yet.
+    folder.merge |= old.merge;
+    folder.two_way |= old.two_way;
+    folder.last_sync = old.last_sync;
+    folder.seen.clone_from(&old.seen);
+    folder.held_since = old.held_since;
+    folder.when_opened = chosen.unwrap_or(old.when_opened);
+    folder.free_up = old.free_up && folder.when_opened;
+}
+
+/// Whether files can download when they are opened. That a program has one of them open is a matter of a moment.
+fn can_be(possible: &WhenOpened) -> bool {
+    matches!(
+        possible.result,
+        WhenOpenedResult::Possible | WhenOpenedResult::FolderInUse
+    )
+}
+
+/// The folder an account had, with its files in a storage folder.
+pub(crate) struct Left {
+    pub(crate) marker: String,
+    /// What shows it.
+    pub(crate) sync: Arc<AccountSync>,
+    /// Which of its files are online only, when that is known.
+    pub(crate) known: Option<moves::Known>,
+}
+
+/// The record of `folder`, whose files are in a storage folder or on their way, for where it is now; `typed` names it
+/// there, or the storage folder itself. `None` when neither is there. **This blocks.**
+#[cfg(not(target_os = "macos"))]
+fn found_again(folder: &FolderRecord, record: RootRecord, typed: &Path) -> Option<FolderRecord> {
+    let storage = folder.storage.as_ref()?;
+    let real = local::real_path(typed).ok()?;
+    let is_it = |path: &Path| SyncRoot::open(path, record).is_ok();
+    let text = |path: &Path| path.to_str().map(str::to_owned);
+    let mut now = folder.clone();
+    let hidden = storage.folder().file_name()?;
+    let beside = real.with_file_name(hidden);
+    if beside != real && is_it(&beside) {
+        now.path = text(&real)?;
+        now.storage.as_mut()?.path = text(&beside)?;
+        return now.is_valid().then_some(now);
+    }
+    if !is_it(&real) {
+        return None;
+    }
+    // On Windows the files are at the folder's own place.
+    let place = if cfg!(windows) {
+        real.clone()
+    } else {
+        real.with_file_name(folder.folder().file_name()?)
+    };
+    // While nothing was moved yet, only the name tells the storage folder from the folder.
+    let is_storage = storage.step != Step::Into || real.file_name() == Some(hidden);
+    if is_storage && (place != real || cfg!(windows)) {
+        now.path = text(&place)?;
+        now.storage.as_mut()?.path = text(&real)?;
+        return now.is_valid().then_some(now);
+    }
+    // The files are at the folder's own place, as somebody put them there or nothing was moved: they go into a new
+    // storage folder, or are an ordinary folder once that is written down. What is online only in them stays so.
+    now.path = text(&real)?;
+    now.own_marks = !folder.has_no_marks();
+    now.storage = None;
+    let mut chosen = moves::choose(&now).ok()?;
+    chosen.mode = storage.mode;
+    chosen.step = match storage.step {
+        // On the way back it is not known whether all of them are here.
+        Step::There | Step::Back => Step::Into,
+        step => step,
+    };
+    now.storage = Some(chosen);
+    now.is_valid().then_some(now)
+}
+
+/// The same on macOS, where nothing is beside the folder the user sees: `typed` names the storage folder where somebody put
+/// it. It goes back to its own path, as macOS knows the folder in Finder by that. An error when that is taken.
+#[cfg(target_os = "macos")]
+fn found_again(
+    folder: &FolderRecord,
+    record: RootRecord,
+    typed: &Path,
+) -> Result<Option<FolderRecord>, String> {
+    let Some(storage) = &folder.storage else {
+        return Ok(None);
+    };
+    let Ok(real) = local::real_path(typed) else {
+        return Ok(None);
+    };
+    if SyncRoot::open(&real, record).is_err() {
+        return Ok(None);
+    }
+    let mut now = folder.clone();
+    if real == storage.folder() {
+        // It is where it was all the time.
+        return Ok(Some(now));
+    }
+    let Some(path) = real.to_str() else {
+        return Ok(None);
+    };
+    path.clone_into(&mut now.path);
+    now.own_marks = !folder.has_no_marks();
+    if let Some(storage) = &mut now.storage
+        && matches!(storage.step, Step::There | Step::Back)
+    {
+        // On the way back it is not known whether all of them are here.
+        storage.step = Step::Into;
+    }
+    if !now.is_valid() {
+        return Ok(None);
+    }
+    moves::make_way_back(storage.folder()).map_err(|error| {
+        format!(
+            "the files can't go back to where Asya Drive keeps them: {}",
+            chain(&error)
+        )
+    })?;
+    Ok(Some(now))
+}
+
+/// Whether `one` and `other` are on the same disk, so that a folder can be moved from one to the other.
+#[cfg(unix)]
+fn is_same_disk(one: &Path, other: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    Ok(std::fs::metadata(one)?.dev() == std::fs::metadata(other)?.dev())
+}
+
+/// No folder is moved on Windows.
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "elsewhere the disk is asked")]
+fn is_same_disk(_: &Path, _: &Path) -> std::io::Result<bool> {
+    Ok(true)
 }
 
 /// How a refusal reads on the interface.
@@ -375,6 +529,9 @@ fn no_trash(why: disk::NoTrash) -> FolderCheck {
         disk::NoTrash::OutOfReach => FolderCheck::refused(FolderRefusal::TrashOutOfReach),
     }
 }
+
+/// How many names are tried for a place the files of an account can go to.
+const PLACES: u32 = 99;
 
 /// What a look at a folder needs besides its path.
 struct Around {
@@ -452,7 +609,69 @@ impl Around {
             check.disk_bytes = Some(room.size);
             check.space = self.needed.map(|needed| room.fits(needed));
         }
+        check.when_opened = Some(self.shared.env.machine.on_demand.possible(path));
         (check, Some((checked.token, checked.found)))
+    }
+
+    /// The first free place for a folder called `name` in the folder `within`, to which the files in `files` can be moved.
+    /// Nothing is made. **This blocks.**
+    fn place_in(&self, within: &str, name: &str, files: &Path) -> FolderCheck {
+        let machine = &self.shared.env.machine;
+        let at = |path: &Path, check: FolderCheck| FolderCheck {
+            path: path.to_str().map(str::to_owned),
+            ..check
+        };
+        let failed = |path: &Path, error: &std::io::Error| {
+            let check = FolderCheck::new(FolderCheckResult::Failed);
+            FolderCheck {
+                details: Some(chain(error)),
+                ..at(path, check)
+            }
+        };
+        let typed = match local::full_path(OsStr::new(within), &machine.places.home) {
+            Ok(typed) => typed,
+            Err(refusal) => return refused(refusal),
+        };
+        let within = match local::real_path(&typed) {
+            Ok(within) if within.is_dir() => within,
+            Ok(file) => return at(&file, FolderCheck::refused(FolderRefusal::AFile)),
+            Err(error) => return failed(&typed, &error),
+        };
+        match is_same_disk(&within, files) {
+            Ok(true) => {}
+            Ok(false) => return at(&within, FolderCheck::refused(FolderRefusal::AnotherDisk)),
+            Err(error) => return failed(&within, &error),
+        }
+        for number in 1..=PLACES {
+            let place = if number == 1 {
+                within.join(name)
+            } else {
+                within.join(format!("{name} ({number})"))
+            };
+            match std::fs::symlink_metadata(&place) {
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return failed(&place, &error),
+            }
+            match local::check(&place, &machine.places, &self.others) {
+                Ok(checked) if matches!(checked.found, Found::New) => {
+                    return at(&place, FolderCheck::new(FolderCheckResult::New));
+                }
+                // Somebody just made it.
+                Ok(_) => {}
+                Err(error) => return at(&place, not_usable(error)),
+            }
+        }
+        failed(&within, &std::io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Whether neither `folder` nor its storage folder has a file in common with a sync folder of somebody else.
+    fn is_apart_from_others(&self, folder: &FolderRecord) -> bool {
+        let overlaps = |one: &Path, other: &Path| one.starts_with(other) || other.starts_with(one);
+        let mut others = self.others.iter();
+        !others.any(|other| {
+            overlaps(folder.folder(), &other.path) || overlaps(folder.files(), &other.path)
+        })
     }
 
     /// Makes the folder `token` names a sync folder. **This blocks.**
@@ -494,6 +713,14 @@ impl Around {
     }
 }
 
+/// Takes a storage folder away that was just made for an account that does not get it.
+#[cfg(target_os = "macos")]
+fn take_away(root: &SyncRoot) {
+    if let Err(error) = moves::unmake_root(root) {
+        warn!(error = %chain(&error), "a storage folder nobody needs stays");
+    }
+}
+
 /// Runs work that looks at the disk.
 pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
@@ -504,7 +731,7 @@ pub(super) async fn blocking<T: Send + 'static>(
 }
 
 /// The bidirectional controls, which make a name read as another.
-fn turns_text(letter: char) -> bool {
+pub(super) fn turns_text(letter: char) -> bool {
     matches!(letter,
         '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
@@ -650,6 +877,86 @@ impl Running {
         .ok_or_else(|| DaemonError::Failed("the home folder's path is not text".to_owned()))
     }
 
+    /// Whether a check may be about the account's own folder. With files on demand it is one only once its files
+    /// are at its own place; until then it is refused like the folder of any other account. A look at it with
+    /// another drive in the place of the account's leaves it as it is, as nothing was decided yet: the user takes
+    /// that drive for it with `AdoptReplacedDrive`.
+    async fn has_own_to_check(&self, account: &str) -> Result<bool, DaemonError> {
+        let (again, replaced, is_stored) = self.visible(account, |live| {
+            let folder = live.record.folder.as_ref();
+            (
+                live.asks_again(),
+                live.record.replaced_by.is_some(),
+                folder.is_some_and(|folder| folder.storage.is_some()),
+            )
+        })?;
+        if !is_stored {
+            return Ok(again || replaced);
+        }
+        if !again {
+            return Ok(false);
+        }
+        let _turn = self.shared.setups.lock().await;
+        let sync = self.handles(account)?;
+        let _still = self.hold(&sync).await?;
+        // The host says why, and tries again.
+        Ok(shelf::make_ordinary(&self.shared, account, &sync, None)
+            .await
+            .is_ok())
+    }
+
+    /// Whether [`left_out`](Self::left_out), which opened the state database, was told by somebody who knows this folder.
+    async fn knows_choice(&self, account: &str) -> Result<bool, DaemonError> {
+        let folder = self
+            .visible(account, |live| live.record.folder.clone())?
+            .ok_or_else(no_folder)?;
+        if folder.excluded.is_some() {
+            return Ok(true);
+        }
+        let Some((tree, drive)) = self.drive_now(account) else {
+            return Ok(false);
+        };
+        let limit = self.shared.env.timing.engine_end;
+        let kept = tokio::time::timeout(limit, tree.sync_root(drive)).await;
+        match kept.map_err(|_| still_at_work())? {
+            Ok(Some((_, kept))) => {
+                Ok(format!("{:032x}", u128::from_be_bytes(kept.mark.id)) == folder.marker)
+            }
+            Ok(None) | Err(TreeError::NotReady) => Ok(false),
+            Err(error) => Err(error.reply()),
+        }
+    }
+
+    /// [`shelf::make_ordinary`] for a step that has the turn and holds the engine.
+    pub(super) async fn make_ordinary(
+        &self,
+        account: &str,
+        sync: &Arc<AccountSync>,
+    ) -> Result<(), DaemonError> {
+        let is_stored = self.visible(account, |live| {
+            let folder = live.record.folder.as_ref();
+            folder.is_some_and(|folder| folder.storage.is_some())
+        })?;
+        if !is_stored {
+            return Ok(());
+        }
+        let known = (
+            self.known_root(account).await?.1.round,
+            self.left_out(account).await?,
+        );
+        // A state database that does not know the folder says of no folder that it is left out. It would all be downloaded:
+        // the user confirms the folders first.
+        let known = self.knows_choice(account).await?.then_some(known);
+        shelf::make_ordinary(&self.shared, account, sync, known)
+            .await
+            .map_err(|error| {
+                DaemonError::Failed(format!(
+                    "the files cannot be moved back to the folder's own place yet: {}",
+                    chain(&error)
+                ))
+            })
+    }
+
     pub(crate) async fn check_sync_root(
         &self,
         caller: &OwnedUniqueName,
@@ -657,9 +964,7 @@ impl Running {
         path: String,
     ) -> Result<FolderCheck, DaemonError> {
         // With another drive in the place of the account's, its own folder may be meant too.
-        let own = self.visible(account, |live| {
-            live.asks_again() || live.record.replaced_by.is_some()
-        })?;
+        let own = self.has_own_to_check(account).await?;
         let home = &self.shared.env.machine.places.home;
         let typed = local::full_path(OsStr::new(&path), home).ok();
         let silent = self.reach(account, typed, own).await?;
@@ -792,7 +1097,7 @@ impl Running {
     }
 
     /// The folders of the drive the user left out, as they are to be kept with a folder bound anew.
-    async fn left_out(&self, account: &str) -> Result<Vec<String>, DaemonError> {
+    pub(super) async fn left_out(&self, account: &str) -> Result<Vec<String>, DaemonError> {
         let waiting = self.visible(account, |live| {
             live.record
                 .folder
@@ -808,6 +1113,108 @@ impl Running {
         Ok(known.map_err(|_| still_at_work())??.excluded)
     }
 
+    /// The folder `account` has, when its files are in a storage folder. It is shown no longer, as the account takes
+    /// another one. When its disk does not answer it is not waited for: whoever moves the files back ends that too, and
+    /// no other account waits meanwhile.
+    async fn stored_before(&self, account: &str) -> Result<Option<Left>, NotKept> {
+        let stored = self.shared.with(|state| {
+            let live = state.live(account)?;
+            let old = live.record.folder.clone();
+            let old = old.filter(|old| old.storage.is_some())?;
+            Some((old, Arc::clone(&live.sync)))
+        });
+        let Some((old, sync)) = stored else {
+            return Ok(None);
+        };
+        let limit = self.shared.env.timing.engine_end;
+        match tokio::time::timeout(limit, sync.shelf.put_away(false)).await {
+            Ok(away) => away.map_err(|details| {
+                NotKept::Failed(format!("the old folder is still shown: {details}"))
+            })?,
+            Err(_) => {
+                info!(account = %account, "the old folder does not go out of view; it is left, and tried again");
+            }
+        }
+        // The state database is about to forget it.
+        let known = shelf::known_online(&self.shared, account, &old).await;
+        Ok(Some(Left {
+            marker: old.marker,
+            sync,
+            known,
+        }))
+    }
+
+    /// Nobody may take the folder `marker` of `account` before its files are back at its own place. It is reserved
+    /// before the account has another one: in no moment is it nobody's. The number of the reservation.
+    pub(crate) fn reserve_left(&self, account: &str, marker: Option<&str>) -> Option<u64> {
+        self.shared.with(|state| {
+            let live = state.live(account)?;
+            let folder = live.record.folder.clone();
+            let folder = folder.filter(|folder| Some(folder.marker.as_str()) == marker)?;
+            let name = live.record.name.clone();
+            Some(state.reserve(account.to_owned(), name, folder))
+        })
+    }
+
+    /// The setup that `reserved` the folder `left` failed. Its reservation is taken back when the account still has that very
+    /// folder, or somebody else has reserved it too, as a sign-out does. Else nobody has it, and its files are moved back.
+    pub(crate) fn unreserve(&self, account: &str, reserved: Option<u64>, left: Option<Left>) {
+        let (Some(number), Some(left)) = (reserved, left) else {
+            return;
+        };
+        let is_needed = self.shared.with(|state| {
+            let is_own = |other: &Leaving| other.reservation == number;
+            let mut others = state.leaving.iter().filter(|other| !is_own(other));
+            let is_of_others = others.any(|other| other.folder.marker == left.marker);
+            let has = state.live(account);
+            let has = has.and_then(|live| live.record.folder.as_ref());
+            if is_of_others || has.is_some_and(|folder| folder.marker == left.marker) {
+                state.leaving.retain(|other| !is_own(other));
+                return false;
+            }
+            true
+        });
+        if is_needed {
+            shelf::leave_behind(&self.shared, left.marker, Some(left.sync), left.known);
+        }
+    }
+
+    /// Whether the folder with this marker has its files in a storage folder. That one is never a folder to sync: as an
+    /// ordinary one, every file that is online only in it would be an empty file of the user's.
+    fn is_kept_elsewhere(&self, marker: &str) -> bool {
+        self.shared.with(|state| {
+            let own = state.accounts.iter();
+            let own = own.filter_map(|live| live.record.folder.as_ref());
+            let left = state.leaving.iter().map(|left| &left.folder);
+            own.chain(left)
+                .any(|folder| folder.marker == marker && folder.storage.is_some())
+        })
+    }
+
+    /// `Some(false)` when `account` takes over from its folder before that files download when they are opened, unless
+    /// the user has `chosen` now, and that is not possible in `root`: then every file is kept there.
+    async fn wants_what_cannot_be(
+        &self,
+        account: &str,
+        chosen: Option<bool>,
+        root: &SyncRoot,
+    ) -> Option<bool> {
+        let is_wanted = self.shared.with(|state| {
+            let folder = state.live(account)?.record.folder.as_ref()?;
+            Some(folder.when_opened)
+        });
+        if chosen.is_some() || is_wanted != Some(true) {
+            return None;
+        }
+        let (shared, path) = (Arc::clone(&self.shared), root.path().to_owned());
+        let possible = blocking(move || shared.env.machine.on_demand.possible(&path)).await;
+        let can = possible.is_ok_and(|possible| can_be(&possible));
+        if !can {
+            info!(account = %account, "files cannot download when they are opened in the new folder of an account, so all are kept there");
+        }
+        (!can).then_some(false)
+    }
+
     /// Writes down that `account` syncs with `root`, as `word` says. When the account file cannot be
     /// written, everything is as before. The caller holds the engine.
     async fn commit(&self, account: &str, root: &SyncRoot, word: Word) -> Result<(), NotKept> {
@@ -815,9 +1222,13 @@ impl Running {
         let merge = !matches!(word, Word::Found(_));
         // Setting an account up is what says that changes go both ways; every other step leaves it as
         // the user had it.
-        let agreed = matches!(word, Word::Confirmed(_));
+        let agreed = matches!(word, Word::Confirmed(..));
+        let chosen = match &word {
+            Word::Confirmed(_, chosen) => *chosen,
+            _ => None,
+        };
         let (excluded, drive) = match word {
-            Word::Confirmed(excluded) | Word::GoesOn(excluded) | Word::Found(excluded) => {
+            Word::Confirmed(excluded, _) | Word::GoesOn(excluded) | Word::Found(excluded) => {
                 (excluded, None)
             }
             Word::Drive(drive) => (Vec::new(), Some(*drive)),
@@ -826,7 +1237,16 @@ impl Running {
         else {
             return Err(NotKept::Failed("the folder's path is not text".to_owned()));
         };
-        let before = self
+        if self.is_kept_elsewhere(&folder.marker) {
+            return Err(NotKept::Failed(
+                "the files of this folder are still being moved; try again in a moment".to_owned(),
+            ));
+        }
+        let left = self.stored_before(account).await?;
+        let reserved = self.reserve_left(account, left.as_ref().map(|left| left.marker.as_str()));
+        let chosen = chosen.or(self.wants_what_cannot_be(account, chosen, root).await);
+        folder.when_opened = chosen.unwrap_or_default();
+        let written = self
             .shared
             .update(account, |live| {
                 if !live.startable() {
@@ -842,15 +1262,11 @@ impl Running {
                 folder.two_way = agreed;
                 folder.merge = merge;
                 if let Some(old) = &live.record.folder {
-                    // Promised before, and not done yet.
-                    folder.merge |= old.merge;
-                    folder.two_way |= old.two_way;
-                    folder.last_sync = old.last_sync;
-                    // Only the very folder, found at another place, has what the drive had then.
-                    folder.in_step = old.in_step.filter(|_| !merge);
-                    folder.seen.clone_from(&old.seen);
-                    // Of another drive's files none was held back yet.
-                    folder.held_since = old.held_since.filter(|_| drive.is_none());
+                    carry_over(&mut folder, old, chosen);
+                    if drive.is_some() {
+                        // Of another drive's files none was held back yet.
+                        folder.held_since = None;
+                    }
                 }
                 live.record.folder = Some(folder.clone());
                 live.record.tree_notice = None;
@@ -861,7 +1277,14 @@ impl Running {
                 }
                 Ok(before)
             })
-            .unwrap_or_else(|| Err(NotKept::Failed("the account was removed".to_owned())))?;
+            .unwrap_or_else(|| Err(NotKept::Failed("the account was removed".to_owned())));
+        let before = match written {
+            Ok(before) => before,
+            Err(error) => {
+                self.unreserve(account, reserved, left);
+                return Err(error);
+            }
+        };
         if let Err(error) = self.shared.persist().await {
             self.shared.update(account, |live| {
                 live.record.folder.clone_from(&before.folder);
@@ -876,11 +1299,20 @@ impl Running {
                     live.tree.drive_changed();
                 }
             });
+            self.unreserve(account, reserved, left);
             // Whatever the file holds after the failure, it gets what is true.
             self.shared.persist_until_written();
             return Err(NotKept::Failed(chain(&error)));
         }
         info!(account = %account, "an account has a sync folder to set up");
+        if let Some(Left {
+            marker,
+            sync,
+            known,
+        }) = left
+        {
+            shelf::leave_behind(&self.shared, marker, Some(sync), known);
+        }
         self.shared.poke(account);
         Ok(())
     }
@@ -930,6 +1362,7 @@ impl Running {
         account: &str,
         token: &str,
         excluded: Vec<String>,
+        when_opened: Option<bool>,
     ) -> Result<SetupAnswer, DaemonError> {
         let path = self.checked_path(caller, account, token);
         let silent = self.reach(account, path.clone(), true).await?;
@@ -952,19 +1385,253 @@ impl Running {
         if replaced {
             return Ok(answer(SetupResult::NotOffered));
         }
-        if path.is_none() {
+        let Some(path) = path else {
             return Err(unknown_check());
+        };
+        if when_opened == Some(true)
+            && let Some(check) = self
+                .not_when_opened(caller, account, &path, &silent)
+                .await?
+        {
+            return Ok(SetupAnswer {
+                check: Some(check),
+                ..answer(SetupResult::Changed)
+            });
         }
         let sync = self.handles(account)?;
         let _still = self.hold_or_leave(account, &sync, &silent).await?;
         // Only now: after `Busy` the same check is good for another try.
         let what = self.take_folder(caller, account, token)?;
-        self.bind(caller, account, what, Word::Confirmed(excluded), &silent)
-            .await
+        self.bind(
+            caller,
+            account,
+            what,
+            Word::Confirmed(excluded, when_opened),
+            &silent,
+        )
+        .await
+    }
+
+    /// The place the files of `account` would go to, as an ordinary folder, in `within` or else in the home folder: where the
+    /// system chose the folder they are shown in, only the user can say it. Nothing is made or changed.
+    pub(crate) async fn place_for_files(
+        &self,
+        account: &str,
+        within: Option<&str>,
+    ) -> Result<FolderCheck, DaemonError> {
+        let within = within.unwrap_or("~");
+        let silent = self.reach_place(account, within).await?;
+        self.place_beside(account, within, &silent).await
+    }
+
+    /// Touches the folder `within`, before anybody has the setups' turn: see [`reach`](Self::reach).
+    pub(super) async fn reach_place(
+        &self,
+        account: &str,
+        within: &str,
+    ) -> Result<Vec<PathBuf>, DaemonError> {
+        let home = &self.shared.env.machine.places.home;
+        let typed = local::full_path(OsStr::new(within), home).ok();
+        self.reach(account, typed, false).await
+    }
+
+    /// [`place_for_files`](Self::place_for_files), once [`reach_place`](Self::reach_place) said which folders are `silent`.
+    pub(super) async fn place_beside(
+        &self,
+        account: &str,
+        within: &str,
+        silent: &[PathBuf],
+    ) -> Result<FolderCheck, DaemonError> {
+        let (folder, identity) = self.visible(account, |live| {
+            (live.record.folder.clone(), live.record.identity.clone())
+        })?;
+        let folder = folder.ok_or_else(no_folder)?;
+        if !self.needs_a_place(&folder) {
+            return Err(DaemonError::InvalidArgument(
+                "the account's files go to the folder they are shown in".to_owned(),
+            ));
+        }
+        // What is shown to the user is no place to move anything to, so its own folder counts too.
+        let around = self.around(account, false, silent).await?;
+        let within = within.to_owned();
+        let name = proposed_name(&identity);
+        blocking(move || around.place_in(&within, &name, folder.files())).await
+    }
+
+    /// Whether an ordinary folder for the files of `folder` needs a place the user has to be shown: the system chose the one
+    /// they see, and the files are in a storage folder or on their way out of it. On the way in they are not, unless their
+    /// folder was made among the storage folders: one that had a place of its own goes back there.
+    pub(super) fn needs_a_place(&self, folder: &FolderRecord) -> bool {
+        let on_demand = &self.shared.env.machine.on_demand;
+        let is_in = |storage: &Storage| storage.step != Step::Into;
+        on_demand.chooses_folder()
+            && (folder.storage.as_ref().is_some_and(is_in)
+                || on_demand.lies_in_storage(folder.folder()))
+    }
+
+    /// As [`finish_setup`](Self::finish_setup) with the folder that `account` had, whose setup has to be confirmed again,
+    /// where the system chooses the folder: with files in it that no drive has, maybe. They come into the storage folder
+    /// with it. `None` when that folder is certainly gone, so that a new one is to be made. The caller has the setups' turn.
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    pub(crate) async fn confirm_own_folder(
+        &self,
+        account: &str,
+        excluded: Vec<String>,
+    ) -> Result<Option<SetupAnswer>, DaemonError> {
+        let sync = self.handles(account)?;
+        let _still = self.hold(&sync).await?;
+        let (folder, record) = self.known_root(account).await?;
+        if folder.storage.is_some() {
+            // The host is moving them back.
+            return Err(still_at_work());
+        }
+        let around = self.around(account, true, &[]).await?;
+        let of = folder.path.clone();
+        let bound = blocking(move || {
+            if let Err(details) = is_same_folder(&folder, record) {
+                if record.is_gone_from(folder.folder()) {
+                    return Ok(None);
+                }
+                return Err(format!(
+                    "The folder this account had can't be reached, and files in it may not be in the drive yet. Connect \
+                     its disk and try again. ({of}: {details})"
+                ));
+            }
+            match moves::choose(&folder) {
+                Ok(_) => {}
+                Err(crate::on_demand::Trouble::NotMovable) => {
+                    return Err(format!(
+                        "The folder this account had is on another disk than Asya Drive's own folder, so its files can't \
+                         download when they are opened. Choose to keep every file on this computer, and take that folder. \
+                         ({of})"
+                    ));
+                }
+                Err(error) => return Err(chain(&error)),
+            }
+            let (check, usable) = around.look(&folder.path);
+            let bound = match usable {
+                Some((token, found)) => around.bind(&token, &found).map_err(|looked| looked.0),
+                None => Err(check),
+            };
+            bound.map(Some).map_err(|check| {
+                let why = check.details.or(check.reason.map(|why| format!("{why:?}")));
+                format!(
+                    "The folder this account had can't be synced as it is. ({of}: {})",
+                    why.unwrap_or_default()
+                )
+            })
+        })
+        .await?;
+        let root = match bound {
+            Ok(Some(root)) => root,
+            Ok(None) => return Ok(None),
+            Err(details) => return Ok(Some(not_done(details))),
+        };
+        let word = Word::Confirmed(excluded, Some(true));
+        Ok(Some(kept(self.commit(account, &root, word).await)))
+    }
+
+    /// As [`finish_setup`](Self::finish_setup) where the system chooses the folder, for files that download when they are
+    /// opened. Their storage folder is made here, new and empty, unless the account has a folder to be confirmed again; the
+    /// folder the user sees comes when it is shown.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn finish_setup_by_system(
+        &self,
+        account: &str,
+        excluded: Vec<String>,
+    ) -> Result<SetupAnswer, DaemonError> {
+        let _turn = self.shared.setups.lock().await;
+        let (has_folder, again, replaced, identity) = self.visible(account, |live| {
+            (
+                live.record.folder.is_some(),
+                live.asks_again(),
+                live.record.replaced_by.is_some(),
+                live.record.identity.clone(),
+            )
+        })?;
+        if has_folder && !again {
+            return Err(DaemonError::HasSyncRoot(
+                "the account has a sync folder already".to_owned(),
+            ));
+        }
+        for id in &excluded {
+            crate::folders::item_id(id)?;
+        }
+        if replaced {
+            return Ok(answer(SetupResult::NotOffered));
+        }
+        let shared = Arc::clone(&self.shared);
+        let possible = blocking(move || {
+            let machine = &shared.env.machine;
+            machine.on_demand.possible(&machine.places.home)
+        })
+        .await?;
+        if !can_be(&possible) || possible.folder_by_system != Some(true) {
+            let details = possible.details.unwrap_or_else(|| {
+                "This copy of Asya Drive can't show files that aren't downloaded.".to_owned()
+            });
+            return Ok(not_done(details));
+        }
+        if again && let Some(answer) = self.confirm_own_folder(account, excluded.clone()).await? {
+            return Ok(answer);
+        }
+        let sync = self.handles(account)?;
+        let _still = self.hold_or_leave(account, &sync, &[]).await?;
+        let shared = Arc::clone(&self.shared);
+        let made = blocking(move || {
+            let machine = &shared.env.machine;
+            let root = moves::make_root(&proposed_name(&identity), &machine.places)
+                .map_err(|error| chain(&error))?;
+            match root.trash_usable(&machine.trash()) {
+                Ok(()) => Ok(root),
+                Err(error) => {
+                    take_away(&root);
+                    Err(chain(&error))
+                }
+            }
+        })
+        .await?;
+        let root = match made {
+            Ok(root) => root,
+            Err(details) => return Ok(not_done(details)),
+        };
+        let word = Word::Confirmed(excluded, Some(true));
+        let written = self.commit(account, &root, word).await;
+        if written.is_err() {
+            blocking(move || take_away(&root)).await?;
+        }
+        Ok(kept(written))
+    }
+
+    /// The folder at `path` checked once more, when files in it cannot download when they are opened: the user is
+    /// told why before anything is set up. A program that has something in it open is no reason: what it has open
+    /// stays the same file.
+    async fn not_when_opened(
+        &self,
+        caller: &OwnedUniqueName,
+        account: &str,
+        path: &Path,
+        silent: &[PathBuf],
+    ) -> Result<Option<FolderCheck>, DaemonError> {
+        let (shared, at) = (Arc::clone(&self.shared), path.to_owned());
+        let possible = blocking(move || shared.env.machine.on_demand.possible(&at)).await?;
+        if can_be(&possible) {
+            return Ok(None);
+        }
+        let around = self.around(account, true, silent).await?;
+        let path = path.to_string_lossy().into_owned();
+        let looked = blocking(move || around.look(&path)).await?;
+        Ok(Some(FolderCheck {
+            when_opened: Some(possible),
+            ..self.remember(caller, account, looked)?
+        }))
     }
 
     /// The folder's record as the state database has it, or as the account file does.
-    async fn known_root(&self, account: &str) -> Result<(FolderRecord, RootRecord), DaemonError> {
+    pub(super) async fn known_root(
+        &self,
+        account: &str,
+    ) -> Result<(FolderRecord, RootRecord), DaemonError> {
         let (folder, tree, drive) = self.visible(account, |live| {
             (
                 live.record.folder.clone(),
@@ -993,7 +1660,7 @@ impl Running {
     ) -> Result<FolderCheck, DaemonError> {
         let home = &self.shared.env.machine.places.home;
         let typed = local::full_path(OsStr::new(&path), home).ok();
-        let silent = self.reach(account, typed, true).await?;
+        let silent = self.reach(account, typed.clone(), true).await?;
         let _turn = self.shared.setups.lock().await;
         let (has_folder, may_go_on) = self.visible(account, |live| {
             let bound = live
@@ -1009,20 +1676,48 @@ impl Running {
         if !has_folder {
             return Err(no_folder());
         }
-        let around = self.around(account, true, &silent).await?;
         let sync = self.handles(account)?;
         let _still = self.hold_or_leave(account, &sync, &silent).await?;
-        let (_, record) = self.known_root(account).await?;
-        let (looked, same) = blocking(move || {
+        let (folder, record) = self.known_root(account).await?;
+        let is_stored = folder.storage.is_some();
+        // When nothing can be found again, neither the folder nor its storage folder is one to take.
+        let around = (self.around(account, may_go_on || !is_stored, &silent)).await?;
+        if is_stored && may_go_on {
+            // What was moved is the folder both are in: the files are beside the place the user names.
+            let limit = self.shared.env.timing.engine_end;
+            let away = tokio::time::timeout(limit, sync.shelf.put_away(false)).await;
+            away.map_err(|_| no_answer())?.map_err(|details| {
+                DaemonError::Busy(format!("the folder is still shown: {details}"))
+            })?;
+        }
+        let stored = folder.clone();
+        let (looked, same, found) = blocking(move || {
+            // The place of a folder that is not shown is closed, and its storage folder hidden: a check would refuse
+            // both. Who it is has been proved, so only the other sync folders matter.
+            let found = typed.filter(|_| is_stored && may_go_on);
+            #[cfg(not(target_os = "macos"))]
+            let found = Ok(found.and_then(|typed| found_again(&stored, record, &typed)));
+            #[cfg(target_os = "macos")]
+            let found = found.map_or(Ok(None), |typed| found_again(&stored, record, &typed));
+            let found: Result<Option<FolderRecord>, String> = found;
+            let found = found.map(|found| found.filter(|it| around.is_apart_from_others(it)));
             let looked = around.look(&path);
             let same = looked
                 .1
                 .as_ref()
-                .filter(|_| may_go_on)
+                .filter(|_| may_go_on && !is_stored)
                 .and_then(|(token, _)| SyncRoot::open(token.path(), record).ok());
-            (looked, same)
+            (looked, same, found)
         })
         .await?;
+        if let Some(now) = found.map_err(DaemonError::Failed)? {
+            let path = now.path.clone();
+            self.found_storage(account, &folder, now).await?;
+            return Ok(FolderCheck {
+                path: Some(path),
+                ..FolderCheck::new(FolderCheckResult::Same)
+            });
+        }
         let Some(root) = same else {
             return self.remember(caller, account, looked);
         };
@@ -1036,6 +1731,43 @@ impl Running {
         let mut check = looked.0;
         check.result = FolderCheckResult::Same;
         Ok(check)
+    }
+
+    /// The folder `folder` of an account with files on demand is where `now` says. While its files are only shown, the
+    /// state database is told first: the account file still names the old place then, where nothing is, so the user is
+    /// only asked once more should that be the last thing that is done. Files that are still to be moved are told of
+    /// once they are.
+    async fn found_storage(
+        &self,
+        account: &str,
+        folder: &FolderRecord,
+        now: FolderRecord,
+    ) -> Result<(), DaemonError> {
+        if now.is_stored() {
+            let (tree, drive) = self.drive_now(account).ok_or_else(no_folder)?;
+            let (files, marker) = (now.files().to_owned(), now.marker.clone());
+            let told = tree.files_are_at(drive, files, marker, now.when_opened);
+            told.await.map_err(|error| failed(&error))?;
+        }
+        let set = |to: &FolderRecord| {
+            self.shared.update(account, |live| {
+                let own = live.record.folder.as_mut();
+                if let Some(own) = own.filter(|own| own.marker == to.marker) {
+                    own.path.clone_from(&to.path);
+                    own.storage.clone_from(&to.storage);
+                    own.own_marks = to.own_marks;
+                }
+            });
+        };
+        set(&now);
+        if let Err(error) = self.shared.persist().await {
+            set(folder);
+            self.shared.persist_until_written();
+            return Err(failed(&error));
+        }
+        info!(account = %account, "the folder of an account with files on demand was found at another place");
+        self.shared.poke(account);
+        Ok(())
     }
 
     pub(crate) async fn use_sync_root(
@@ -1118,6 +1850,7 @@ impl Running {
         let around = self.around(account, true, &silent).await?;
         let sync = self.handles(account)?;
         let _still = self.hold(&sync).await?;
+        self.make_ordinary(account, &sync).await?;
         let folder = self
             .visible(account, |live| live.record.folder.clone())?
             .ok_or_else(no_folder)?;
@@ -1163,7 +1896,25 @@ impl Running {
         }
         let sync = self.handles(account)?;
         let _still = self.hold(&sync).await?;
-        let (folder, record) = self.known_root(account).await?;
+        let (mut folder, record) = self.known_root(account).await?;
+        if folder.storage.is_some() {
+            if let Some(changed) = self.not_as_told(&folder, files, more).await? {
+                return Ok(changed);
+            }
+            self.make_ordinary(account, &sync).await?;
+            // Both sides are merged now: those that were online only are gone from it.
+            folder = self
+                .visible(account, |live| live.record.folder.clone())?
+                .ok_or_else(no_folder)?;
+            let marked = blocking(move || SyncRoot::mark_again(folder.folder(), record)).await?;
+            return Ok(match marked {
+                Ok(_) => {
+                    self.shared.poke(account);
+                    answer(SetupResult::Ok)
+                }
+                Err(error) => not_done(chain(&error)),
+            });
+        }
         let shared = Arc::clone(&self.shared);
         let marked = blocking(move || {
             // What is shown can be a minute old. Emptied since then, everything in the folder would
@@ -1198,6 +1949,33 @@ impl Running {
         Ok(marked)
     }
 
+    /// What to answer when the storage folder `folder` does not hold the `files` files the user was told of.
+    async fn not_as_told(
+        &self,
+        folder: &FolderRecord,
+        files: u64,
+        more: bool,
+    ) -> Result<Option<SetupAnswer>, DaemonError> {
+        let counted = folder.clone();
+        let count = blocking(move || moves::count(&counted)).await?;
+        let count = match count {
+            Ok(0) => return Ok(Some(answer(SetupResult::NotOffered))),
+            Ok(count) => count,
+            Err(error) => return Ok(Some(not_done(chain(&error)))),
+        };
+        if count == files && !more {
+            return Ok(None);
+        }
+        Ok(Some(SetupAnswer {
+            check: Some(FolderCheck {
+                path: Some(folder.path.clone()),
+                files: Some(count),
+                ..FolderCheck::new(FolderCheckResult::Holds)
+            }),
+            ..answer(SetupResult::Changed)
+        }))
+    }
+
     pub(crate) async fn prepare_adopt_drive(
         &self,
         caller: &OwnedUniqueName,
@@ -1211,6 +1989,9 @@ impl Running {
         let files = blocking(move || {
             // What the user is asked about is their folder, not what has its path now.
             is_same_folder(&folder, record)?;
+            if folder.storage.is_some() {
+                return moves::count(&folder).map_err(|error| chain(&error));
+            }
             let places = &shared.env.machine.places;
             Ok::<_, String>(
                 match local::check(folder.folder(), places, &[]).map(|checked| checked.found) {
@@ -1272,7 +2053,16 @@ impl Running {
         let _still = self.hold(&sync).await?;
         self.shared
             .with(|state| state.checks.take(caller, account, token));
-        let (folder, record) = self.known_root(account).await?;
+        let (mut folder, record) = self.known_root(account).await?;
+        if folder.storage.is_some() {
+            let same = folder.clone();
+            let is_same = blocking(move || is_same_folder(&same, record)).await?;
+            is_same.map_err(|said| folder_not_usable(&said))?;
+            self.make_ordinary(account, &sync).await?;
+            folder = self
+                .visible(account, |live| live.record.folder.clone())?
+                .ok_or_else(no_folder)?;
+        }
         let root = blocking(move || {
             // While the drive is another one no engine runs, so nobody noticed what became of the
             // folder. The user meant the one they had: not another in its place, nor the empty one a
@@ -1546,7 +2336,11 @@ mod tests {
         let seats = [&one, &two].map(|id| running.handles(id).unwrap());
         let held = [seats[0].take_seat().await, seats[1].take_seat().await];
 
-        assert_busy(&running.finish_setup(&me, &two, &first, Vec::new()).await);
+        assert_busy(
+            &running
+                .finish_setup(&me, &two, &first, Vec::new(), None)
+                .await,
+        );
         assert_busy(&running.locate_sync_root(&me, &one, text(&path)).await);
         assert_busy(&running.use_sync_root(&me, &one, &other).await);
         assert_busy(&running.sync_both_ways(&one).await);
@@ -1581,7 +2375,11 @@ mod tests {
             assert!(known);
         }
         drop(held);
-        let done = patient(async || running.finish_setup(&me, &two, &first, Vec::new()).await);
+        let done = patient(async || {
+            running
+                .finish_setup(&me, &two, &first, Vec::new(), None)
+                .await
+        });
         assert_eq!(done.await.result, SetupResult::Ok);
         assert!(home.join("First").exists());
 
@@ -1628,7 +2426,11 @@ mod tests {
         let token = checked(&beside).await.check_token.unwrap();
 
         let disk = running.shared.looks.hang(path);
-        assert_busy(&running.finish_setup(&me, &two, &token, Vec::new()).await);
+        assert_busy(
+            &running
+                .finish_setup(&me, &two, &token, Vec::new(), None)
+                .await,
+        );
         assert_busy(&running.check_sync_root(&me, &two, beside).await);
         assert_busy(&running.continue_with_folder(&one, 0, false).await);
         assert_busy(&running.download_again(&one).await);
@@ -1639,9 +2441,17 @@ mod tests {
         let disks = &running.shared.env.machine.disks;
         let mut tops = None;
         disks.pretend(|says| tops = says.tops.take());
-        assert_busy(&running.finish_setup(&me, &two, &other, Vec::new()).await);
+        assert_busy(
+            &running
+                .finish_setup(&me, &two, &other, Vec::new(), None)
+                .await,
+        );
         disks.pretend(|says| says.tops = tops);
-        let done = patient(async || running.finish_setup(&me, &two, &other, Vec::new()).await);
+        let done = patient(async || {
+            running
+                .finish_setup(&me, &two, &other, Vec::new(), None)
+                .await
+        });
         assert_eq!(done.await.result, SetupResult::Ok);
         assert_eq!(folder_of(&running, &two).unwrap().path, elsewhere);
         drop(disk);
@@ -1756,7 +2566,7 @@ mod tests {
         for (word, in_step) in [
             (Word::Found(Vec::new()), Some(5)),
             (Word::GoesOn(Vec::new()), None),
-            (Word::Confirmed(Vec::new()), None),
+            (Word::Confirmed(Vec::new(), None), None),
         ] {
             give(&running, &id, &root, FolderState::Bound);
             running.shared.update(&id, |live| {
@@ -1785,7 +2595,7 @@ mod tests {
         let refused = running.commit(&id, &root, word).await;
         assert_eq!(refused, Err(NotKept::AskedAgain));
         assert_eq!(folder_of(&running, &id), before);
-        let word = Word::Confirmed(vec!["PIC".to_owned()]);
+        let word = Word::Confirmed(vec!["PIC".to_owned()], None);
         assert_eq!(running.commit(&id, &root, word).await, Ok(()));
         let folder = folder_of(&running, &id).unwrap();
         assert_eq!(folder.state, FolderState::Binding);
