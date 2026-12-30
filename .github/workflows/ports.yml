@@ -46,7 +46,7 @@ env:
 
 jobs:
   crates:
-    name: ${{ matrix.part == 'ENGINE' && 'Engine' || 'Crates' }} (${{ matrix.system }})
+    name: ${{ matrix.part == 'ENGINE' && 'Engine' || 'Crates' }} (${{ matrix.system }}${{ matrix.share && format(', {0} of 3', matrix.share) }})
     runs-on: ${{ matrix.system }}
     # The engine's simulations write very many small files, which is slow on these machines. The other crates took 40
     # minutes on the Intel Mac when all went well, half an hour of them to build.
@@ -58,8 +58,18 @@ jobs:
         # Both kinds of Mac, on two versions of macOS.
         system: [windows-2025, macos-26, macos-15-intel]
         part: [ENGINE, PORTED]
+        share: ['']
+        # The disks of the Windows machines are so slow that the engine's tests take more than two hours on one: there each
+        # of three takes every third test.
+        exclude:
+          - {system: windows-2025, part: ENGINE}
+        include:
+          - {system: windows-2025, part: ENGINE, share: '1'}
+          - {system: windows-2025, part: ENGINE, share: '2'}
+          - {system: windows-2025, part: ENGINE, share: '3'}
     env:
       PART: ${{ matrix.part }}
+      SHARE: ${{ matrix.share }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,7 +92,23 @@ jobs:
           export ASYA_DRIVE_LOCAL_TEST_DIR="$HOME/asya-drive-tests"
           mkdir -p "$ASYA_DRIVE_LOCAL_TEST_DIR"
           # What failed is said at once: a job that is cut off would otherwise not say why.
-          cargo test "${crates[@]}" --locked --no-fail-fast -- --nocapture
+          if [[ -z $SHARE ]]; then
+            cargo test "${crates[@]}" --locked --no-fail-fast -- --nocapture
+            exit
+          fi
+          listed=$(cargo test "${crates[@]}" --lib --locked -- --list --format terse)
+          mapfile -t mine < <(tr -d '\r' <<< "$listed" | sed -n 's/: test$//p' | sort | awk -v share="$SHARE" 'NR % 3 == share % 3')
+          echo "share $SHARE: ${#mine[@]} tests"
+          # Without a name every test would run.
+          (( ${#mine[@]} > 0 ))
+          failed=0
+          cargo test "${crates[@]}" --lib --locked -- --nocapture --exact "${mine[@]}" || failed=1
+          if [[ $SHARE == 1 ]]; then
+            # What is not in the library itself.
+            cargo test "${crates[@]}" --test '*' --locked --no-fail-fast -- --nocapture || failed=1
+            cargo test "${crates[@]}" --doc --locked || failed=1
+          fi
+          exit "$failed"
 
   window:
     name: Window (${{ matrix.system }})
