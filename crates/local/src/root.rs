@@ -1,26 +1,18 @@
 //! The sync root: opening it, knowing it again, and noticing that it is not there.
 
 use std::{
+    ffi::OsStr,
     fs::File,
     io::{Read as _, Write as _},
-    os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
 };
 
-use rustix::{
-    fs::{AtFlags, Mode, OFlags, RenameFlags},
-    io::Errno,
-};
-
 use crate::{
-    beneath::Beneath,
     error::{During as _, Error, Unexpected},
-    filesystem::{FileSystem, Kind},
-    item::{Identity, Item, Stat, proc_path},
+    item::{Identity, Item},
     name::{MARKER, MARKER_NEW, MARKER_TRY, Name, NameProblem, PATH_MAX, RelPath, random_hex},
-    people::Groups,
     steps::step,
-    sys::disk_uuid,
+    sys::{self, AsOpen, Beneath, Errno, FileSystem, Kind, Open, Stat, exchange, rename_new},
 };
 
 const MARKER_HEAD: &str = "asya-drive sync root 1\n";
@@ -75,9 +67,7 @@ impl DiskId {
     /// the kernel does not say.
     #[must_use]
     pub fn at(path: &Path) -> Option<Self> {
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let folder = (path.ancestors())
-            .find_map(|folder| rustix::fs::open(folder, flags, Mode::empty()).ok())?;
+        let folder = (path.ancestors()).find_map(|folder| sys::open_through_links(folder).ok())?;
         let file_system = FileSystem::of(&folder).ok()?;
         disk_of(&folder, &file_system)
     }
@@ -183,7 +173,7 @@ impl SyncRoot {
     /// a new one.
     pub(crate) fn bind(
         path: PathBuf,
-        folder: OwnedFd,
+        folder: Open,
         original: Option<&RootRecord>,
     ) -> Result<Self, RootProblem> {
         let file_system = usable(&folder)?;
@@ -221,18 +211,16 @@ impl SyncRoot {
 
     fn over(
         path: PathBuf,
-        folder: OwnedFd,
+        folder: Open,
         record: RootRecord,
         is_unfinished: bool,
     ) -> Result<Self, RootProblem> {
-        let name_max = rustix::fs::fstatvfs(&folder)
-            .during("read the file system")?
-            .f_namemax;
+        let name_max = sys::name_max(&folder).during("read the file system")?;
         Ok(Self {
             tree: Beneath::new(folder).during("open the sync folder")?,
             path,
             record,
-            name_max: usize::try_from(name_max).unwrap_or(usize::MAX),
+            name_max,
             is_unfinished,
         })
     }
@@ -276,7 +264,7 @@ impl SyncRoot {
         Self::found(path, folder, record)
     }
 
-    fn found(path: PathBuf, folder: OwnedFd, record: RootRecord) -> Result<Self, RootProblem> {
+    fn found(path: PathBuf, folder: Open, record: RootRecord) -> Result<Self, RootProblem> {
         Self::over(path, folder, record, !record.round.is_multiple_of(2))
     }
 
@@ -417,12 +405,12 @@ impl SyncRoot {
     }
 
     /// The folder `path`, as a place to work from.
-    pub(crate) fn folder(&self, path: &RelPath) -> Result<OwnedFd, Error> {
+    pub(crate) fn folder(&self, path: &RelPath) -> Result<Open, Error> {
         self.tree.folder(path).during("open a folder")
     }
 
     /// The item called `name` in the opened `folder`.
-    pub(crate) fn item_at(&self, folder: impl AsFd, name: &Name) -> Result<Option<Item>, Error> {
+    pub(crate) fn item_at(&self, folder: impl AsOpen, name: &Name) -> Result<Option<Item>, Error> {
         match self.tree.stat_at(folder, name.as_os_str()) {
             Ok(None) => Err(Error::OtherFileSystem),
             Ok(Some(stat)) => Ok(Some(stat.item(self.fs_id()))),
@@ -434,7 +422,7 @@ impl SyncRoot {
     /// The item called `name` in the opened `folder`, when it is the file `expected`, untouched.
     pub(crate) fn expect_file(
         &self,
-        folder: impl AsFd,
+        folder: impl AsOpen,
         name: &Name,
         expected: &crate::FileState,
     ) -> Result<(), Error> {
@@ -451,15 +439,11 @@ impl SyncRoot {
     /// Writes a folder's names to the disk. A folder that may be changed but not read cannot be
     /// opened for that, so then the whole file system is written. Asked after a rename or a
     /// creation, so it fails with [`Error::Io`] only.
-    pub(crate) fn sync_folder(&self, folder: impl AsFd) -> Result<(), Error> {
+    pub(crate) fn sync_folder(&self, folder: impl AsOpen) -> Result<(), Error> {
         step("sync a folder").map_err(Error::late)?;
-        match crate::beneath::readable(folder) {
-            Ok(folder) => rustix::fs::fsync(folder),
-            Err(Errno::ACCESS) => rustix::fs::syncfs(self.tree.fd()),
-            Err(errno) => Err(errno),
-        }
-        .during("write a folder to the disk")
-        .map_err(Error::late)
+        sys::sync_names(folder, self.tree.fd())
+            .during("write a folder to the disk")
+            .map_err(Error::late)
     }
 
     /// The same root, never using `openat2`: as under our systemd unit's filter.
@@ -474,25 +458,6 @@ impl SyncRoot {
 /// The length of a [`TempName`].
 const TEMP_NAME_LEN: usize = crate::name::TEMP_PREFIX.len() + 32;
 
-/// Renames `from` to `to`, replacing nothing.
-pub(crate) fn rename_new(
-    from: impl AsFd,
-    old: &Name,
-    to: impl AsFd,
-    new: &std::ffi::OsStr,
-) -> Result<(), Errno> {
-    rustix::fs::renameat_with(from, old.as_os_str(), to, new, RenameFlags::NOREPLACE)
-}
-
-/// Opens a folder that must be there, following no link at its end.
-pub(crate) fn open_folder(path: &Path) -> Result<OwnedFd, Errno> {
-    rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-}
-
 /// `record` with the marker's round, when the two belong together.
 fn in_round(record: RootRecord, round: u64) -> Result<RootRecord, RootProblem> {
     if round < record.round {
@@ -505,7 +470,7 @@ fn in_round(record: RootRecord, round: u64) -> Result<RootRecord, RootProblem> {
 }
 
 /// A marker of its own for `folder`, in the place of `old`.
-fn new_marker(folder: &OwnedFd, old: Option<RootId>) -> Result<(RootId, u64), Error> {
+fn new_marker(folder: &Open, old: Option<RootId>) -> Result<(RootId, u64), Error> {
     let id = RootId::new()?;
     write_marker(folder, id, 0, old)?;
     Ok((id, 0))
@@ -526,11 +491,11 @@ fn is_original(original: &RootRecord, here: &RootRecord, stable_id: bool) -> boo
         && here.round >= original.round
 }
 
-fn disk_of(folder: &OwnedFd, file_system: &FileSystem) -> Option<DiskId> {
-    disk_uuid(folder, file_system.name == "XFS").map(DiskId)
+fn disk_of(folder: &Open, file_system: &FileSystem) -> Option<DiskId> {
+    sys::disk_uuid(folder, file_system).map(DiskId)
 }
 
-fn usable(folder: &OwnedFd) -> Result<FileSystem, RootProblem> {
+fn usable(folder: &Open) -> Result<FileSystem, RootProblem> {
     let file_system = FileSystem::of(folder).during("read the file system")?;
     match file_system.kind {
         Kind::Good { .. } | Kind::Volatile => Ok(file_system),
@@ -539,14 +504,14 @@ fn usable(folder: &OwnedFd) -> Result<FileSystem, RootProblem> {
 }
 
 /// The folder at `path`, when it is the one of `record`.
-fn open_as(path: &Path, record: &RootRecord) -> Result<(PathBuf, OwnedFd), RootProblem> {
+fn open_as(path: &Path, record: &RootRecord) -> Result<(PathBuf, Open), RootProblem> {
     // The way to the root may hold links (`/home` can be one); the root itself may not.
     let problem = |errno: Errno| match errno {
         Errno::NOENT => RootProblem::Missing,
         Errno::NOTDIR | Errno::LOOP => RootProblem::NotAFolder,
         errno => Error::os("open the sync folder", errno).into(),
     };
-    let folder = open_folder(path).map_err(problem)?;
+    let folder = sys::open_folder(path).map_err(problem)?;
     let resolved = std::fs::canonicalize(path)
         .map_err(|error| problem(Errno::from_io_error(&error).unwrap_or(Errno::IO)))?;
     let stat = Stat::of(&folder).during("read the sync folder")?;
@@ -564,14 +529,11 @@ fn open_as(path: &Path, record: &RootRecord) -> Result<(PathBuf, OwnedFd), RootP
     {
         return Err(RootProblem::Replaced);
     }
-    if Groups::read()
-        .others_can_write(&stat, &proc_path(&folder))
-        .during("read the sync folder's permissions")?
-    {
+    if sys::others_can_write(&folder, &stat).during("read the sync folder's permissions")? {
         return Err(RootProblem::OthersWrite);
     }
     // The resolved path has to lead to the folder that was opened.
-    let again = open_folder(&resolved).map_err(problem)?;
+    let again = sys::open_folder(&resolved).map_err(problem)?;
     let again = Stat::of(&again).during("read the sync folder")?;
     if (again.volume, again.inode) != (stat.volume, stat.inode) {
         return Err(RootProblem::Replaced);
@@ -579,11 +541,7 @@ fn open_as(path: &Path, record: &RootRecord) -> Result<(PathBuf, OwnedFd), RootP
     Ok((resolved, folder))
 }
 
-fn marker_flags(access: OFlags) -> OFlags {
-    access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC
-}
-
-fn read_marker(folder: impl AsFd) -> Result<Marker, Error> {
+fn read_marker(folder: impl AsOpen) -> Result<Marker, Error> {
     Ok(match read_ours(folder, MARKER)? {
         None => Marker::Absent,
         Some((_, text)) => {
@@ -594,17 +552,16 @@ fn read_marker(folder: impl AsFd) -> Result<Marker, Error> {
 
 /// What is under one of our names in the root: its state and the beginning of its content, enough
 /// to know a marker. What is no regular file has no content that could be one.
-fn read_ours(folder: impl AsFd, name: &str) -> Result<Option<(Stat, Vec<u8>)>, Error> {
+fn read_ours(folder: impl AsOpen, name: &str) -> Result<Option<(Stat, Vec<u8>)>, Error> {
     let no_marker = b"no file".to_vec();
-    let folder = folder.as_fd();
-    let found = match Stat::at(folder, name) {
+    let folder = sys::borrow(&folder);
+    let found = match Stat::at(folder, OsStr::new(name)) {
         Ok(found) if found.is_file() => found,
         Ok(found) => return Ok(Some((found, no_marker))),
         Err(Errno::NOENT) => return Ok(None),
         Err(errno) => return Err(Error::os("look at the marker", errno)),
     };
-    let flags = marker_flags(OFlags::RDONLY);
-    let file = match rustix::fs::openat(folder, name, flags, Mode::empty()) {
+    let file = match sys::open_regular(folder, OsStr::new(name)) {
         Ok(file) => file,
         Err(Errno::NOENT) => return Ok(None),
         Err(Errno::LOOP | Errno::NXIO) => return Ok(Some((found, no_marker))),
@@ -661,13 +618,13 @@ fn our_name(name: &str) -> Result<Name, Error> {
     Name::from_disk(name).map_err(|_| Error::Name)
 }
 
-fn remove_ours(folder: impl AsFd, name: &str) -> Result<(), Error> {
-    rustix::fs::unlinkat(folder, name, AtFlags::empty()).during("remove a file of ours")
+fn remove_ours(folder: impl AsOpen, name: &str) -> Result<(), Error> {
+    sys::remove(folder, &our_name(name)?).during("remove a file of ours")
 }
 
 /// Removes what a crash left under `name`; [`Error::Occupied`] when it is something else.
-fn clear(folder: impl AsFd, name: &str) -> Result<(), Error> {
-    let folder = folder.as_fd();
+fn clear(folder: impl AsOpen, name: &str) -> Result<(), Error> {
+    let folder = sys::borrow(&folder);
     match read_ours(folder, name)? {
         None => Ok(()),
         Some((stat, text)) if is_left_over(&stat, &text) => remove_ours(folder, name),
@@ -676,30 +633,27 @@ fn clear(folder: impl AsFd, name: &str) -> Result<(), Error> {
 }
 
 /// Creates the empty file `name`, which nothing has.
-fn create_ours(folder: impl AsFd, name: &str) -> Result<File, Error> {
-    let flags = marker_flags(OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL);
-    rustix::fs::openat(folder, name, flags, Mode::RUSR | Mode::WUSR)
-        .map(File::from)
-        .during("create a file in the sync folder")
+fn create_ours(folder: impl AsOpen, name: &str) -> Result<File, Error> {
+    sys::create_new(folder, &our_name(name)?).during("create a file in the sync folder")
 }
 
 /// Writes the marker: whole and on the disk under another name first, then renamed. With
 /// `replacing` it takes the place of the marker with that number; anything else that has the
 /// name stays.
 fn write_marker(
-    folder: impl AsFd,
+    folder: impl AsOpen,
     id: RootId,
     round: u64,
     replacing: Option<RootId>,
 ) -> Result<(), Error> {
-    let folder = folder.as_fd();
+    let folder = sys::borrow(&folder);
     let (new, marker) = (our_name(MARKER_NEW)?, our_name(MARKER)?);
     clear(folder, MARKER_NEW)?;
     step("create the marker")?;
     let mut file = create_ours(folder, MARKER_NEW)?;
     step("write the marker")?;
     file.write_all(id.marker(round).as_bytes())
-        .and_then(|()| file.sync_all())
+        .and_then(|()| sys::sync_file(&file).map_err(Into::into))
         .during("write the marker")?;
     step("place the marker")?;
     if let Some(replaced) = replacing {
@@ -726,11 +680,11 @@ fn write_marker(
         })?;
     }
     step("write the marker's name to the disk")?;
-    rustix::fs::fsync(folder).during("write a folder to the disk")
+    sys::sync_names(folder, folder).during("write a folder to the disk")
 }
 
 /// Tries, on two empty files of our own, the renames every later operation relies on.
-fn try_renames(folder: &OwnedFd) -> Result<(), Error> {
+fn try_renames(folder: &Open) -> Result<(), Error> {
     clear(folder, MARKER_NEW)?;
     clear(folder, MARKER_TRY)?;
     step("create a file to try")?;
@@ -744,7 +698,7 @@ fn try_renames(folder: &OwnedFd) -> Result<(), Error> {
     remove_ours(folder, MARKER_NEW).and(tried)
 }
 
-fn renames_work(folder: &OwnedFd, one: &Name, two: &Name) -> Result<(), Error> {
+fn renames_work(folder: &Open, one: &Name, two: &Name) -> Result<(), Error> {
     let unsupported = |errno| match errno {
         Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP => Error::Unsupported,
         errno => Error::os("rename a file", errno),
@@ -756,18 +710,6 @@ fn renames_work(folder: &OwnedFd, one: &Name, two: &Name) -> Result<(), Error> {
         Ok(()) => Err(Error::Unsupported),
         Err(errno) => Err(unsupported(errno)),
     }
-}
-
-/// Exchanges two names of one folder.
-pub(crate) fn exchange(folder: impl AsFd, one: &Name, two: &Name) -> Result<(), Errno> {
-    let folder = folder.as_fd();
-    rustix::fs::renameat_with(
-        folder,
-        one.as_os_str(),
-        folder,
-        two.as_os_str(),
-        RenameFlags::EXCHANGE,
-    )
 }
 
 #[cfg(test)]

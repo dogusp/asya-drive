@@ -13,6 +13,8 @@ use rustix::{
     ioctl::{Getter, Opcode, ioctl, opcode},
 };
 
+use super::filesystem::FileSystem;
+
 /// `F_SETSIG` (`asm-generic/fcntl.h`); libc has it for some systems only.
 const F_SETSIG: libc::c_int = 10;
 
@@ -94,13 +96,13 @@ const XFS_GEOMETRY: Opcode = opcode::read::<XfsGeometry>(b'X', 100);
 
 /// The UUID of the file system `folder` (open for reading) is on. `None` where the kernel does not
 /// say: before 6.9, but for XFS.
-pub(crate) fn disk_uuid(folder: impl AsFd, is_xfs: bool) -> Option<[u8; 16]> {
+pub(crate) fn disk_uuid(folder: impl AsFd, file_system: &FileSystem) -> Option<[u8; 16]> {
     // SAFETY: `linux/fs.h` defines the opcode by `_IOR(0x15, 0, struct fsuuid2)`, whose layout
     // `FsUuid` has: the kernel writes that many bytes and nothing else, and any bytes are valid.
     let general = unsafe { ioctl(&folder, Getter::<GET_UUID, FsUuid>::new()) };
     let uuid = match general {
         Ok(answer) if answer.len == 16 => Some(answer.uuid),
-        _ if is_xfs => {
+        _ if file_system.name == "XFS" => {
             // SAFETY: as above, by `_IOR('X', 100, struct xfs_fsop_geom_v1)`, asked of XFS only.
             unsafe { ioctl(&folder, Getter::<XFS_GEOMETRY, XfsGeometry>::new()) }
                 .ok()

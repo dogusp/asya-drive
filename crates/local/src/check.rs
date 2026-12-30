@@ -6,27 +6,17 @@
 use std::{
     ffi::{OsStr, OsString},
     ops::ControlFlow,
-    os::{
-        fd::OwnedFd,
-        unix::ffi::{OsStrExt as _, OsStringExt as _},
-    },
+    os::unix::ffi::{OsStrExt as _, OsStringExt as _},
     path::{Component, Path, PathBuf},
 };
 
-use rustix::{
-    fs::{Access, AtFlags, Mode, OFlags},
-    io::Errno,
-};
-
 use crate::{
-    beneath::Beneath,
     error::{During as _, Error, Unexpected},
-    filesystem::{FileSystem, Kind},
-    item::{Identity, Stat},
+    item::Identity,
     name::{NAME_MAX, Name, PATH_MAX, RelPath},
-    people::Groups,
-    root::{RootProblem, RootRecord, SyncRoot, open_folder},
+    root::{RootProblem, RootRecord, SyncRoot},
     scan::{Place, ScanEvent, ScanOptions, scan},
+    sys::{self, Beneath, Errno, FileSystem, Kind, Open, Stat, open_folder},
 };
 
 /// How many items of a chosen folder are counted before the count ends with "more".
@@ -413,7 +403,7 @@ impl Lineage {
         let spots = resolved
             .iter()
             .flat_map(|path| path.ancestors())
-            .filter_map(|folder| Stat::at(rustix::fs::CWD, folder).ok())
+            .filter_map(|folder| Stat::at_path(folder).ok())
             .map(|stat| spot(&stat))
             .collect();
         Self { exists, spots }
@@ -421,7 +411,7 @@ impl Lineage {
 
     /// Whether `path` is one of these folders.
     fn holds(&self, path: &Path) -> bool {
-        Stat::at(rustix::fs::CWD, path).is_ok_and(|stat| self.spots.contains(&spot(&stat)))
+        Stat::at_path(path).is_ok_and(|stat| self.spots.contains(&spot(&stat)))
     }
 
     fn itself(&self) -> Option<Spot> {
@@ -528,20 +518,13 @@ pub fn check(path: &Path, places: &Places, others: &[OtherRoot]) -> Result<Check
     let folder = match open_folder(&existing) {
         Ok(folder) => folder,
         Err(Errno::NOTDIR) => return Err(Refusal::AFile.into()),
-        Err(Errno::ACCESS) => return Err(unreadable_folder(&existing).into()),
+        Err(Errno::ACCESS) => return Err(sys::unreadable_folder(&existing).into()),
         Err(errno) => return Err(Error::os("open the folder", errno).into()),
     };
     let stat = Stat::of(&folder).during("read the folder")?;
     let file_system = refuse_file_system(&folder, places)?;
-    refuse_people(&existing, &stat, !missing.is_empty())?;
-    if rustix::fs::accessat(
-        &folder,
-        c".",
-        Access::WRITE_OK | Access::EXEC_OK,
-        AtFlags::EACCESS,
-    )
-    .is_err()
-    {
+    sys::refuse_people(&existing, &stat, !missing.is_empty())?;
+    if !sys::can_change(&folder) {
         return Err(Refusal::NotWritable.into());
     }
     let found = if missing.is_empty() {
@@ -619,15 +602,11 @@ fn bind_with(
         return Err(changed().into());
     }
     for name in &token.missing {
-        rustix::fs::mkdirat(&folder, name.as_os_str(), Mode::RWXU).during("create the folder")?;
-        rustix::fs::fsync(&folder).during("write a folder to the disk")?;
-        folder = rustix::fs::openat(
-            &folder,
-            name.as_os_str(),
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .during("open the folder")?;
+        sys::create_folder(&folder, name, sys::For::TheUserAlone).during("create the folder")?;
+        sys::sync_names(&folder, &folder).during("write a folder to the disk")?;
+        folder = sys::folder_at(&folder, name)
+            .and_then(sys::readable)
+            .during("open the folder")?;
     }
     // The path has to lead to the folder that was opened, not only to have led to it.
     let there = open_folder(&token.path)
@@ -661,7 +640,7 @@ fn resolve(path: &Path) -> Result<(PathBuf, Vec<Name>, Option<PathBuf>), CheckEr
             Ok(resolved) => break resolved,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 // A link to nothing is there, though what it leads to is not.
-                if Stat::at(rustix::fs::CWD, &existing).is_ok() {
+                if Stat::at_path(&existing).is_ok() {
                     return Err(Error::NotFound.into());
                 }
                 let Some(Component::Normal(name)) = existing.components().next_back() else {
@@ -826,7 +805,7 @@ fn refuse_overlap(candidate: &Candidate, others: &[OtherRoot]) -> Result<(), Ref
     Ok(())
 }
 
-fn refuse_file_system(folder: &OwnedFd, places: &Places) -> Result<FileSystem, CheckError> {
+fn refuse_file_system(folder: &Open, places: &Places) -> Result<FileSystem, CheckError> {
     let file_system = FileSystem::of(folder).during("read the file system")?;
     match file_system.kind {
         Kind::Volatile if places.refuse_memory => Err(Refusal::Temporary.into()),
@@ -836,47 +815,7 @@ fn refuse_file_system(folder: &OwnedFd, places: &Places) -> Result<FileSystem, C
     }
 }
 
-fn unreadable_folder(path: &Path) -> Refusal {
-    let mine = rustix::process::getuid().as_raw();
-    match Stat::at(rustix::fs::CWD, path) {
-        Ok(stat) if stat.uid != mine => Refusal::NotYours,
-        _ => Refusal::NotWritable,
-    }
-}
-
-fn others_can_write(stat: &Stat, path: &Path, groups: &Groups) -> Result<bool, Error> {
-    path.to_str()
-        .map_or(Err(Errno::INVAL), |path| {
-            groups.others_can_write(stat, path)
-        })
-        .during("read a folder's permissions")
-}
-
-/// Who owns the folder, and who can change it or one above it. `stat` is the folder's own, or, when
-/// the folder is `new`, that of the one it will be created in.
-fn refuse_people(path: &Path, stat: &Stat, new: bool) -> Result<(), CheckError> {
-    let mine = rustix::process::getuid().as_raw();
-    if !new && stat.uid != mine {
-        return Err(Refusal::NotYours.into());
-    }
-    let groups = Groups::read();
-    if !new && others_can_write(stat, path, &groups)? {
-        return Err(Refusal::OthersWrite.into());
-    }
-    for folder in path.ancestors().skip(usize::from(!new)) {
-        let stat = Stat::at(rustix::fs::CWD, folder).during("read a folder")?;
-        if stat.uid != mine && !groups.is_root(stat.uid) {
-            return Err(Refusal::OthersAbove.into());
-        }
-        let sticky = stat.mode & 0o1000 != 0 && groups.is_root(stat.uid);
-        if !sticky && others_can_write(&stat, folder, &groups)? {
-            return Err(Refusal::OthersAbove.into());
-        }
-    }
-    Ok(())
-}
-
-fn contents(folder: OwnedFd, fs_id: u64, path: &Path) -> Result<Found, CheckError> {
+fn contents(folder: Open, fs_id: u64, path: &Path) -> Result<Found, CheckError> {
     let tree = Beneath::new(folder).during("open the folder")?;
     let mut contents = Contents::default();
     let result = scan(

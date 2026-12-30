@@ -7,11 +7,12 @@ use std::{
 
 use crate::{
     error::Error,
-    item::{Brief, Identity, Item},
+    item::{Identity, Item},
     name::{RelPath, TempName},
     root::{RootId, RootProblem, SyncRoot},
     scan::ScanSummary,
     steps::step,
+    sys::Brief,
     write::TempRecord,
 };
 

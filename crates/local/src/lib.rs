@@ -26,21 +26,20 @@
 //! [`Error::Changed`].
 
 mod absent;
-mod beneath;
 mod change;
 mod check;
 mod error;
-mod filesystem;
 mod item;
+#[cfg(target_os = "linux")]
+mod linux;
 mod name;
-mod people;
 mod read;
 mod root;
 mod scan;
 mod steps;
-mod sys;
-mod trash;
 mod write;
+
+use linux as sys;
 
 pub use absent::{Absent, Missing, NoAbsence, Scanned};
 pub use change::Moved;
@@ -56,7 +55,7 @@ pub use root::{DiskId, RootId, RootProblem, RootRecord, SyncRoot};
 pub use scan::{Reading, ScanEvent, ScanOptions, ScanSummary, SkipReason, Unreadable};
 #[cfg(any(test, feature = "testing"))]
 pub use steps::{no_hook, on_step};
-pub use trash::{Trash, Trashed};
+pub use sys::trash::{Trash, Trashed};
 pub use write::{
     AsExpected, ContentCheck, Displaced, Placed, ReadyFile, Recovered, Replaced, Sealed, SizeOnly,
     TempFile, TempRecord,

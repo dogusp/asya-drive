@@ -5,7 +5,7 @@
 
 use std::io;
 
-use rustix::io::Errno;
+use crate::sys::Errno;
 
 /// How something is not what the caller expected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,7 +159,7 @@ pub(crate) trait During<T> {
     fn during(self, what: &'static str) -> Result<T, Error>;
 }
 
-impl<T> During<T> for rustix::io::Result<T> {
+impl<T> During<T> for Result<T, Errno> {
     fn during(self, what: &'static str) -> Result<T, Error> {
         self.map_err(|errno| Error::os(what, errno))
     }

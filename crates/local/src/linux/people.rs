@@ -4,7 +4,7 @@ use std::path::Path;
 
 use rustix::io::Errno;
 
-use crate::{item::Stat, write::access_list};
+use super::{access::access_list, stat::Stat};
 
 /// What is known of users and groups.
 #[derive(Debug)]

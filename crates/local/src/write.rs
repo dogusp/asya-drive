@@ -22,26 +22,17 @@
 use std::{
     fs::File,
     io::{self, Write},
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::fs::FileExt as _,
-    },
-};
-
-use rustix::{
-    fs::{AtFlags, Gid, Mode, OFlags, Timespec, Timestamps, XattrFlags},
-    io::Errno,
 };
 
 use crate::{
     change::Moved,
     error::{During as _, Error, Unexpected},
-    item::{Expected, FileState, Identity, Item, Stat, Synced, Timestamp, proc_path},
+    item::{Expected, FileState, Identity, Item, Synced, Timestamp},
     name::{Name, RelPath, TempName},
     read::copy,
-    root::{SyncRoot, exchange, rename_new},
+    root::SyncRoot,
     steps::step,
-    sys::Asked,
+    sys::{self, AsOpen, Asked, Errno, Open, Stat},
 };
 
 /// Free space left to other programs: a hundredth of the disk, at most this much.
@@ -258,16 +249,10 @@ impl SyncRoot {
         expect_room(&dir, size.unwrap_or(0))?;
         let folder_identity = self.identity_of(&dir)?;
         step("create a temporary file")?;
-        let file = rustix::fs::openat(
-            &dir,
-            name.as_name().as_os_str(),
-            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .during("create a temporary file")?;
+        let file = sys::create_new(&dir, name.as_name()).during("create a temporary file")?;
         let identity = self.identity_of(&file)?;
         Ok(TempFile {
-            file: file.into(),
+            file,
             record: TempRecord {
                 folder: folder.clone(),
                 folder_identity,
@@ -278,7 +263,7 @@ impl SyncRoot {
         })
     }
 
-    fn identity_of(&self, fd: impl AsFd) -> Result<Identity, Error> {
+    fn identity_of(&self, fd: impl AsOpen) -> Result<Identity, Error> {
         Ok(Stat::of(fd)
             .during("read an open item")?
             .identity(self.fs_id()))
@@ -286,11 +271,7 @@ impl SyncRoot {
 
     /// The folder `path`, when it is still the folder `identity`. A folder the user has moved is
     /// [`Unexpected::Gone`] from there.
-    pub(crate) fn same_folder(
-        &self,
-        path: &RelPath,
-        identity: &Identity,
-    ) -> Result<OwnedFd, Error> {
+    pub(crate) fn same_folder(&self, path: &RelPath, identity: &Identity) -> Result<Open, Error> {
         let dir = match self.folder(path) {
             Err(Error::NotFound) => return Err(Error::Changed(Unexpected::Gone)),
             dir => dir?,
@@ -302,7 +283,7 @@ impl SyncRoot {
         }
     }
 
-    fn folder_of(&self, record: &TempRecord) -> Result<OwnedFd, Error> {
+    fn folder_of(&self, record: &TempRecord) -> Result<Open, Error> {
         self.same_folder(&record.folder, &record.folder_identity)
     }
 
@@ -337,18 +318,13 @@ impl SyncRoot {
             dir => dir?,
         };
         self.expect_temp(&dir, record)?;
-        let file = rustix::fs::openat(
-            &dir,
-            record.name.as_name().as_os_str(),
-            OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .during("open a temporary file")?;
+        let file =
+            sys::open_to_write(&dir, record.name.as_name()).during("open a temporary file")?;
         if self.identity_of(&file)? != record.identity {
             return Err(Error::Changed(Unexpected::Other));
         }
         Ok(TempFile {
-            file: file.into(),
+            file,
             record: TempRecord {
                 sealed: None,
                 ..record.clone()
@@ -357,7 +333,7 @@ impl SyncRoot {
     }
 
     /// The temporary file, when it is as `record` says: once sealed, nobody has written to it.
-    fn expect_temp(&self, dir: impl AsFd, record: &TempRecord) -> Result<FileState, Error> {
+    fn expect_temp(&self, dir: impl AsOpen, record: &TempRecord) -> Result<FileState, Error> {
         match self.item_at(dir, record.name.as_name())? {
             None => Err(Error::Changed(Unexpected::Gone)),
             Some(Item::File(state)) if state.identity == record.identity => {
@@ -429,10 +405,10 @@ impl SyncRoot {
             return Err(Error::Occupied);
         }
         step("give a new file its permissions")?;
-        access_of_a_new_file(&dir, &ready.file)?;
+        sys::access_of_a_new_file(&dir, &ready.file)?;
         self.prepare(&dir, ready)?;
         step("place a new file")?;
-        rename_new(&dir, ready.record.name.as_name(), &dir, name.as_os_str())
+        sys::rename_new(&dir, ready.record.name.as_name(), &dir, name.as_os_str())
             .map_err(|errno| rename_error("place a new file", errno))?;
         let placed = self.look_at_placed(&dir, name, ready)?;
         self.sync_folder(&dir)?;
@@ -441,12 +417,7 @@ impl SyncRoot {
 
     /// The new file right after it got its name. Its content is what was sealed before: what is
     /// there now may be the user's edit of it, or another file.
-    fn look_at_placed(
-        &self,
-        dir: &OwnedFd,
-        name: &Name,
-        ready: &ReadyFile,
-    ) -> Result<Placed, Error> {
+    fn look_at_placed(&self, dir: &Open, name: &Name, ready: &ReadyFile) -> Result<Placed, Error> {
         let now = step("look at the placed file")
             .and_then(|()| self.item_at(dir, name))
             .map_err(Error::late)?;
@@ -482,7 +453,7 @@ impl SyncRoot {
         let dir = self.folder_of(&ready.record)?;
         self.expect_file(&dir, name, expected)?;
         step("copy the permissions")?;
-        let attributes_lost = access_of(&dir, name, &ready.file)?;
+        let attributes_lost = sys::access_of(&dir, name, &ready.file)?;
         self.prepare(&dir, ready)?;
         step("keep writers out")?;
         let lease = match self.lease(&dir, name, &expected.identity)? {
@@ -493,7 +464,7 @@ impl SyncRoot {
         step("check the file to replace")?;
         self.expect_file(&dir, name, expected)?;
         step("exchange the files")?;
-        exchange(&dir, ready.record.name.as_name(), name).map_err(|errno| match errno {
+        sys::exchange(&dir, ready.record.name.as_name(), name).map_err(|errno| match errno {
             Errno::NOENT => Error::Changed(Unexpected::Gone),
             errno => rename_error("exchange the files", errno),
         })?;
@@ -503,7 +474,7 @@ impl SyncRoot {
             .map_err(Error::late)?;
         // A program that began to open the old file meanwhile waits for the lease, and writes to it
         // as soon as it is let go.
-        let nobody_waits = lease.as_ref().is_none_or(crate::sys::Lease::is_whole);
+        let nobody_waits = lease.as_ref().is_none_or(sys::Lease::is_whole);
         let as_expected = if nobody_waits && Expected::File(*expected).after(&item) {
             AsExpected::Yes
         } else {
@@ -523,9 +494,9 @@ impl SyncRoot {
 
     /// The last things before a checked file gets its name: it is as it was sealed, and on the disk
     /// with the permissions it was just given.
-    fn prepare(&self, dir: &OwnedFd, ready: &ReadyFile) -> Result<(), Error> {
+    fn prepare(&self, dir: &Open, ready: &ReadyFile) -> Result<(), Error> {
         step("write a file to the disk")?;
-        rustix::fs::fsync(&ready.file).during("write a file to the disk")?;
+        sys::sync_file(&ready.file).during("write a file to the disk")?;
         self.expect_temp(dir, &ready.record).map(drop)
     }
 
@@ -599,7 +570,7 @@ impl SyncRoot {
             Some(_) => return Err(Error::Changed(Unexpected::Other)),
         }
         step("keep a replaced file")?;
-        rename_new(&dir, displaced.name.as_name(), &dir, name.as_os_str())
+        sys::rename_new(&dir, displaced.name.as_name(), &dir, name.as_os_str())
             .map_err(|errno| rename_error("keep a replaced file", errno))?;
         let item = step("look at the kept file")
             .and_then(|()| self.item_at(&dir, name))
@@ -614,18 +585,16 @@ impl SyncRoot {
     }
 }
 
-fn remove(dir: &OwnedFd, name: &TempName) -> Result<(), Error> {
+fn remove(dir: &Open, name: &TempName) -> Result<(), Error> {
     step("remove a temporary file")?;
-    rustix::fs::unlinkat(dir, name.as_name().as_os_str(), AtFlags::empty())
-        .during("remove a temporary file")
+    sys::remove(dir, name.as_name()).during("remove a temporary file")
 }
 
 /// Whether the disk of `at` takes `size` more bytes and keeps its reserve.
-fn expect_room(at: impl AsFd, size: u64) -> Result<(), Error> {
-    let room = rustix::fs::fstatvfs(at).during("read the free space")?;
-    let bytes = |blocks: u64| blocks.saturating_mul(room.f_frsize);
-    let reserve = (bytes(room.f_blocks) / 100).min(RESERVE);
-    if bytes(room.f_bavail) < size.saturating_add(reserve) {
+fn expect_room(at: impl AsOpen, size: u64) -> Result<(), Error> {
+    let room = sys::room(at).during("read the free space")?;
+    let reserve = (room.all / 100).min(RESERVE);
+    if room.free < size.saturating_add(reserve) {
         Err(Error::NoSpace)
     } else {
         Ok(())
@@ -656,9 +625,7 @@ impl TempFile {
     pub fn write_at(&self, piece: &[u8], offset: u64) -> Result<(), Error> {
         step("write a temporary file")?;
         expect_room(&self.file, piece.len() as u64)?;
-        self.file
-            .write_all_at(piece, offset)
-            .during("write a temporary file")
+        sys::write_all_at(&self.file, piece, offset).during("write a temporary file")
     }
 
     /// Cuts it to `size`: before a download starts again from there.
@@ -667,7 +634,7 @@ impl TempFile {
     ///
     /// [`Error::Io`].
     pub fn cut(&self, size: u64) -> Result<(), Error> {
-        rustix::fs::ftruncate(&self.file, size).during("cut a temporary file")
+        self.file.set_len(size).during("cut a temporary file")
     }
 
     /// Writes what it holds to the disk, so that a download interrupted by a power cut can go on
@@ -677,7 +644,7 @@ impl TempFile {
     ///
     /// [`Error::NoSpace`], [`Error::Io`].
     pub fn sync(&self) -> Result<(), Error> {
-        rustix::fs::fdatasync(&self.file).during("write a file to the disk")
+        sys::sync_content(&self.file).during("write a file to the disk")
     }
 
     /// Reads the whole file back and compares it with what was announced: `size` bytes that
@@ -716,24 +683,19 @@ impl TempFile {
         }
         if let Some(modified) = modified {
             step("set the time")?;
-            set_modified(&self.file, modified)?;
+            sys::set_modified(&self.file, modified).during("set a file's time")?;
         }
         step("write a finished file to the disk")?;
-        rustix::fs::fsync(&self.file).during("write a file to the disk")?;
+        sys::sync_file(&self.file).during("write a file to the disk")?;
         // Read back: some file systems keep less than nanoseconds.
         let sealed = Sealed {
             size,
             mtime: look()?.mtime,
         };
         step("open a finished file for reading")?;
-        let file = rustix::fs::open(
-            proc_path(&self.file),
-            OFlags::RDONLY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .during("open a temporary file")?;
+        let file = sys::only_for_reading(&self.file).during("open a temporary file")?;
         Ok(ReadyFile {
-            file: file.into(),
+            file,
             record: TempRecord {
                 sealed: Some(sealed),
                 ..self.record
@@ -785,155 +747,5 @@ pub(crate) fn rename_error(what: &'static str, errno: Errno) -> Error {
     match errno {
         Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP => Error::Unsupported,
         errno => Error::os(what, errno),
-    }
-}
-
-fn set_modified(file: &File, modified: Timestamp) -> Result<(), Error> {
-    let times = Timestamps {
-        last_access: Timespec {
-            tv_sec: 0,
-            tv_nsec: rustix::fs::UTIME_OMIT,
-        },
-        last_modification: Timespec {
-            tv_sec: modified.sec(),
-            tv_nsec: modified.nsec().into(),
-        },
-    };
-    rustix::fs::futimens(file, &times).during("set a file's time")
-}
-
-const ACCESS_LIST: &str = "system.posix_acl_access";
-/// The longest extended attribute Linux keeps.
-const ATTRIBUTE_MAX: usize = 64 * 1024;
-
-/// The access list of an open file, `None` when it has none; an error when that is not known.
-pub(crate) fn access_list(path: &str) -> Result<Option<Vec<u8>>, Errno> {
-    match attribute(path, ACCESS_LIST) {
-        Ok(list) => Ok(Some(list)),
-        Err(Errno::NODATA | Errno::OPNOTSUPP) => Ok(None),
-        Err(errno) => Err(errno),
-    }
-}
-
-fn attribute(path: &str, name: impl rustix::path::Arg) -> Result<Vec<u8>, Errno> {
-    let mut value = Vec::with_capacity(ATTRIBUTE_MAX);
-    rustix::fs::getxattr(path, name, rustix::buffer::spare_capacity(&mut value))?;
-    Ok(value)
-}
-
-/// Gives `file` the permissions a file the user creates in `dir` gets: from the umask, or from the
-/// folder's default access list. A nameless file is created there to ask the system itself.
-fn access_of_a_new_file(dir: &OwnedFd, file: &File) -> Result<(), Error> {
-    let everybody = Mode::from_raw_mode(0o666);
-    let sample = rustix::fs::openat(
-        dir,
-        c".",
-        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
-        everybody,
-    );
-    match sample {
-        Ok(sample) => {
-            let from = Stat::of(&sample).during("read a new file's permissions")?;
-            copy_access(&from, &proc_path(&sample), file).map(drop)
-        }
-        // Without nameless files (or a way to make one) the file stays readable only by the user.
-        Err(Errno::OPNOTSUPP | Errno::ISDIR | Errno::INVAL) => Ok(()),
-        Err(errno) => Err(Error::os("create a file", errno)),
-    }
-}
-
-/// Gives `file` the permissions, the group, the access list and the user's own attributes of the
-/// file `name` in `dir`; whether some of it could not be copied.
-fn access_of(dir: &OwnedFd, name: &Name, file: &File) -> Result<bool, Error> {
-    let old = rustix::fs::openat(
-        dir,
-        name.as_os_str(),
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|errno| match errno {
-        Errno::NOENT => Error::Changed(Unexpected::Gone),
-        errno => Error::os("open the file to replace", errno),
-    })?;
-    let from = Stat::of(&old).during("read the file to replace")?;
-    let path = proc_path(&old);
-    let whole_access = copy_access(&from, &path, file)?;
-    Ok(!whole_access | !copy_attributes(&path, file))
-}
-
-/// Whether the group and the access list were copied. When one cannot be, only the user keeps
-/// permissions: whom the group or the list kept out would otherwise count as "others", who may be
-/// allowed more.
-fn copy_access(from: &Stat, path: &str, file: &File) -> Result<bool, Error> {
-    let set = |mode| {
-        rustix::fs::fchmod(file, Mode::from_raw_mode(mode)).during("set a file's permissions")
-    };
-    // Nobody else gets in while they are changed.
-    set(0o600)?;
-    let to = Stat::of(file).during("read a temporary file")?;
-    let group =
-        from.gid == to.gid || rustix::fs::fchown(file, None, Some(Gid::from_raw(from.gid))).is_ok();
-    let list = access_list(path);
-    let mut mode = from.mode & 0o777;
-    let known = matches!(list, Ok(None)) || (group && matches!(list, Ok(Some(_))));
-    if !group || !known {
-        mode &= 0o700;
-    }
-    // A list the folder gave it goes first: with one, the group's permissions mean something else.
-    match rustix::fs::fremovexattr(file, ACCESS_LIST) {
-        Ok(()) | Err(Errno::NODATA | Errno::OPNOTSUPP) => {}
-        Err(errno) => return Err(Error::os("set a file's permissions", errno)),
-    }
-    let mut whole = group && known;
-    match list {
-        Ok(Some(list)) if whole => {
-            // The list holds the permissions too.
-            if rustix::fs::fsetxattr(file, ACCESS_LIST, &list, XattrFlags::empty()).is_err() {
-                whole = false;
-            }
-        }
-        _ => set(mode)?,
-    }
-    Ok(whole)
-}
-
-/// Copies the `user.` attributes (tags, comments, where a file came from); whether all of them.
-fn copy_attributes(path: &str, file: &File) -> bool {
-    let mut names = Vec::with_capacity(ATTRIBUTE_MAX);
-    match rustix::fs::listxattr(path, rustix::buffer::spare_capacity(&mut names)) {
-        Ok(_) => {}
-        Err(Errno::OPNOTSUPP) => return true,
-        Err(_) => return false,
-    }
-    names
-        .split(|byte| *byte == 0)
-        .filter(|name| name.starts_with(b"user."))
-        .fold(true, |all, name| {
-            let copied = attribute(path, name)
-                .and_then(|value| rustix::fs::fsetxattr(file, name, &value, XattrFlags::empty()));
-            all & copied.is_ok()
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_group_that_cannot_be_kept_leaves_the_file_to_its_user() {
-        let old = tempfile::NamedTempFile::new().unwrap();
-        let path = proc_path(old.as_file());
-        let mut from = Stat::of(old.as_file()).unwrap();
-        // Everybody may read it, but not the group.
-        from.mode = 0o4704;
-        let copy = |from: &Stat| {
-            let new = tempfile::tempfile().unwrap();
-            let whole = copy_access(from, &path, &new).unwrap();
-            (whole, Stat::of(&new).unwrap().mode)
-        };
-        assert_eq!(copy(&from), (true, 0o704));
-        // A group the user is not in (the tests do not run as root).
-        from.gid = 65_533;
-        assert_eq!(copy(&from), (false, 0o700));
     }
 }

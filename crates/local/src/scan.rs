@@ -17,27 +17,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, BinaryHeap},
-    mem::MaybeUninit,
     ops::ControlFlow,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::ffi::OsStrExt as _,
-    },
-};
-
-use rustix::{
-    fs::{FileType, RawDir},
-    io::Errno,
 };
 
 use crate::{
     absent::{Folder, Scanned, Told, key},
-    beneath::{Beneath, readable},
     error::{Error, Unexpected},
-    item::{FileState, FolderState, Item, Stat, wait_past},
+    item::{FileState, FolderState, Item, wait_past},
     name::{MARKER, Name, PATH_MAX, RelPath, TempName},
     root::SyncRoot,
     steps::step,
+    sys::{self, Beneath, Borrowed, Errno, Names, Open, Stat, What, readable},
 };
 
 /// Why an item is not synced. It is there, so it is never absent.
@@ -315,7 +305,7 @@ struct Scanner<'a> {
     held: usize,
     #[cfg(any(test, feature = "testing"))]
     most_held: usize,
-    buffer: Vec<MaybeUninit<u8>>,
+    buffer: sys::NamesBuffer,
 }
 
 pub(crate) fn scan(
@@ -381,7 +371,7 @@ impl<'a> Scanner<'a> {
             held: 0,
             #[cfg(any(test, feature = "testing"))]
             most_held: scanned.most_held,
-            buffer: vec![MaybeUninit::uninit(); 64 * 1024],
+            buffer: sys::NamesBuffer::new(),
         }
     }
 
@@ -524,7 +514,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// Tells of the opened `folder` and reads its names.
-    fn enter(&mut self, path: RelPath, folder: &OwnedFd, is_again: bool) -> Result<Frame, Error> {
+    fn enter(&mut self, path: RelPath, folder: &Open, is_again: bool) -> Result<Frame, Error> {
         let before = Stat::of(folder).map_err(|errno| Error::os("read a folder", errno))?;
         let mut frame = Frame {
             path,
@@ -669,7 +659,7 @@ impl<'a> Scanner<'a> {
     fn pass(
         &mut self,
         frame: &mut Frame,
-        folder: &OwnedFd,
+        folder: &Open,
         after: Option<&Name>,
     ) -> Result<(), Error> {
         let limit = self.options.pending_folders;
@@ -720,8 +710,8 @@ impl<'a> Scanner<'a> {
     fn names(
         &mut self,
         frame: &mut Frame,
-        folder: &OwnedFd,
-        buffer: &mut [MaybeUninit<u8>],
+        folder: &Open,
+        buffer: &mut sys::NamesBuffer,
         first: bool,
         mut subfolder: impl FnMut(Name),
     ) -> Result<(), Error> {
@@ -732,7 +722,7 @@ impl<'a> Scanner<'a> {
                 return Ok(());
             }
         };
-        let mut entries = RawDir::new(&open, buffer);
+        let mut entries = Names::new(&open, buffer);
         while let Some(entry) = entries.next() {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -747,11 +737,11 @@ impl<'a> Scanner<'a> {
                     return Ok(());
                 }
             };
-            let bytes = entry.file_name().to_bytes();
-            if bytes == b"." || bytes == b".." {
+            let name = entry.name();
+            if name == "." || name == ".." {
                 continue;
             }
-            let Ok(name) = Name::from_disk(std::ffi::OsStr::from_bytes(bytes)) else {
+            let Ok(name) = Name::from_disk(name) else {
                 // No Linux file system gives such a name; whatever it is, the folder is not whole.
                 frame.failed = Some(Unreadable::Failed(Errno::NAMETOOLONG.raw_os_error()));
                 continue;
@@ -790,21 +780,21 @@ impl<'a> Scanner<'a> {
                 }
                 continue;
             }
-            match entry.file_type() {
-                FileType::Directory => subfolder(name),
-                FileType::Unknown => {
-                    if let Some(name) = self.other(frame, folder.as_fd(), name, first)? {
+            match entry.what() {
+                What::Folder => subfolder(name),
+                What::Unknown => {
+                    if let Some(name) = self.other(frame, sys::borrow(folder), name, first)? {
                         subfolder(name);
                     }
                 }
-                _ if first => {
-                    if let Some(name) = self.other(frame, folder.as_fd(), name, first)? {
+                What::Other if first => {
+                    if let Some(name) = self.other(frame, sys::borrow(folder), name, first)? {
                         // It was no folder a moment ago.
                         frame.changed = true;
                         subfolder(name);
                     }
                 }
-                _ => {}
+                What::Other => {}
             }
         }
         Ok(())
@@ -815,7 +805,7 @@ impl<'a> Scanner<'a> {
     fn other(
         &mut self,
         frame: &mut Frame,
-        fd: std::os::fd::BorrowedFd<'_>,
+        fd: Borrowed<'_>,
         name: Name,
         first: bool,
     ) -> Result<Option<Name>, Error> {

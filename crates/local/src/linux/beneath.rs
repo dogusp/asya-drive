@@ -16,10 +16,8 @@ use rustix::{
     io::Errno,
 };
 
-use crate::{
-    item::{Stat, Volume},
-    name::{PATH_MAX, RelPath},
-};
+use super::stat::{Stat, Volume};
+use crate::name::{PATH_MAX, RelPath};
 
 /// How often `openat2` is asked again when it says something moved while it looked.
 const ATTEMPTS: usize = 8;

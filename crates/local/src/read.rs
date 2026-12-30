@@ -11,25 +11,16 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::Write,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::fs::FileExt as _,
-    },
     sync::{Mutex, PoisonError},
-};
-
-use rustix::{
-    fs::{Mode, OFlags},
-    io::Errno,
 };
 
 use crate::{
     error::{During as _, Error, Unexpected},
-    item::{FileState, Identity, Stat, Synced, wait_past},
+    item::{FileState, Identity, Synced, wait_past},
     name::{Name, RelPath},
     root::SyncRoot,
     steps::step,
-    sys::{Asked, Lease},
+    sys::{self, AsOpen, Asked, Errno, Lease, Open, Stat},
 };
 
 /// How often a file is looked at again when it changes while it is written to the disk.
@@ -89,7 +80,7 @@ impl SyncRoot {
             // From here on every change gets a time later than the state's.
             wait_past(state.ctime);
             step("write a file's changes to the disk")?;
-            rustix::fs::fsync(&file).during("write a file to the disk")?;
+            sys::sync_file(&file).during("write a file to the disk")?;
             step("look at a file again")?;
             stat = Stat::of(&file).during("read a file")?;
             // The same before and after: no page got its first write in between, so none can now be
@@ -182,7 +173,7 @@ impl SyncRoot {
     /// Keeps writers out of the file `name` in `dir`, which must be `identity`.
     pub(crate) fn lease(
         &self,
-        dir: impl AsFd,
+        dir: impl AsOpen,
         name: &Name,
         identity: &Identity,
     ) -> Result<Asked, Error> {
@@ -278,14 +269,8 @@ impl LocalFile {
 
 /// Opens the regular file `name`: never through a link, never waiting on a FIFO that took its
 /// place.
-pub(crate) fn open_regular(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Error> {
-    rustix::fs::openat(
-        dir,
-        name.as_os_str(),
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|errno| match errno {
+pub(crate) fn open_regular(dir: impl AsOpen, name: &Name) -> Result<Open, Error> {
+    sys::open_regular(dir, name.as_os_str()).map_err(|errno| match errno {
         // Another program holds a lease against readers.
         Errno::AGAIN => Error::InUse,
         errno => Error::os("open a file", errno),
@@ -295,7 +280,7 @@ pub(crate) fn open_regular(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Error
 fn read_full(file: &File, buffer: &mut [u8], offset: u64) -> Result<usize, Error> {
     let mut filled = 0;
     while filled < buffer.len() {
-        match file.read_at(&mut buffer[filled..], offset + filled as u64) {
+        match sys::read_at(file, &mut buffer[filled..], offset + filled as u64) {
             Ok(0) => break,
             Ok(read) => filled += read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}

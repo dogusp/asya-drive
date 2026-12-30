@@ -22,17 +22,21 @@ use rustix::{
     io::Errno,
 };
 
-use crate::{
+use super::{
     beneath::{Beneath, readable},
-    error::{During as _, Error, TrashProblem, Unexpected},
-    item::{Expected, FileState, Identity, Item, Stat, proc_path},
-    name::{NAME_MAX, Name, RelPath, random_hex},
+    calls::rename_new,
+    lease::{Asked, Lease},
     people::Groups,
+    stat::{Stat, proc_path},
+};
+use crate::{
+    error::{During as _, Error, TrashProblem, Unexpected},
+    item::{Expected, FileState, Identity, Item},
+    name::{NAME_MAX, Name, RelPath, random_hex},
     read::open_regular,
-    root::{SyncRoot, rename_new},
+    root::SyncRoot,
     scan::{Place, Reading, ScanEvent, ScanOptions, scan},
     steps::step,
-    sys::{Asked, Lease},
     write::{AsExpected, Displaced},
 };
 
