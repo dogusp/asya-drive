@@ -155,6 +155,8 @@ pub(crate) fn access_of(dir: &OwnedHandle, name: &Name, file: &File) -> Result<b
     let old = match calls::open_regular(dir, name.as_os_str()) {
         Ok(old) => old,
         Err(Errno::NOENT) => return Err(Error::Changed(Unexpected::Gone)),
+        // A link has the name now.
+        Err(Errno::LOOP) => return Err(Error::Changed(Unexpected::Other)),
         // The user may not read it: then only they keep the new one.
         Err(Errno::ACCESS | Errno::PERM) => {
             mark(name, file).during("mark a downloaded file")?;

@@ -80,10 +80,16 @@ pub(crate) fn only_for_reading(file: &File) -> Result<File, Errno> {
         .map_err(|error| Errno::from_io_error(&error).unwrap_or(Errno::IO))
 }
 
-/// Writes to the disk what programs changed through memory maps: from then on the next write to any page
-/// moves the file's times.
+/// Writes to the disk what programs changed through memory maps. Only that moves the file's times here, not the
+/// change itself, so it is done before a file is read and once more after it ([`nobody_writes`]).
 pub(crate) fn write_back(file: impl AsFd) -> Result<(), Errno> {
     rustix::fs::fsync(file)
+}
+
+/// Whether what was changed in `file` until now shows in its times: what came through a memory map does once it is
+/// on the disk.
+pub(crate) fn nobody_writes(file: &File) -> Result<bool, Errno> {
+    write_back(file).map(|()| true)
 }
 
 /// Writes a file to the disk. `fsync` alone leaves it in the disk's own memory, which a power cut empties.

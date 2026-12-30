@@ -663,7 +663,12 @@ fn without_a_lease_what_is_saved_late_is_in_the_trash() {
         .trash_displaced(&world.trash, &done.previous, &name("x"))
         .unwrap();
     writer.write_all(b" and more").unwrap();
-    mode(&trashed.trash.join("files/x"), 0o600);
+    let now = if LINUX {
+        trashed.trash.join("files")
+    } else {
+        trashed.trash
+    };
+    mode(&now.join(&trashed.name), 0o600);
     assert_eq!(world.trashed(), ["old and more"]);
 }
 

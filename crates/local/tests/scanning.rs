@@ -110,8 +110,13 @@ fn what_cannot_be_read_is_told_as_unreadable() {
     let denied = Reading::Unreadable(Unreadable::Denied);
     assert!(seen.folders.contains_key("no names"));
     assert_eq!(seen.ends["no names"], denied);
-    assert!(seen.folders.contains_key("no entry"));
-    assert_eq!(seen.ends["no entry"], denied);
+    // Only Linux opens a folder that may not be entered.
+    if cfg!(target_os = "linux") {
+        assert!(seen.folders.contains_key("no entry"));
+        assert_eq!(seen.ends["no entry"], denied);
+    } else {
+        assert_eq!(seen.unreadable["no entry"], Unreadable::Denied);
+    }
     assert_eq!(seen.ends["open"], Reading::Complete);
     assert_eq!(seen.ends[""], Reading::Complete);
     assert_eq!(seen.files.keys().collect::<Vec<_>>(), ["open/x"]);

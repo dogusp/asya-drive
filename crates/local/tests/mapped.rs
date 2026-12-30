@@ -118,6 +118,9 @@ fn a_write_through_a_memory_map_is_seen_after_the_file_was_read() {
         let before = hash(&world, &mut content).unwrap();
         tick();
         map.write(at, byte);
+        // A Mac tells it when the page is written to the disk, which it does by itself sooner or later.
+        #[cfg(target_os = "macos")]
+        File::open(world.path("x")).unwrap().sync_all().unwrap();
         assert!(
             !world.state("x").same_content(before.state()),
             "a write at {at} shows"

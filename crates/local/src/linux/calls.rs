@@ -41,6 +41,12 @@ pub(crate) fn sync_file(file: impl AsFd) -> Result<(), Errno> {
     rustix::fs::fsync(file)
 }
 
+/// Whether nobody can be changing `file` without its times showing it: a write moves them at once here.
+#[allow(clippy::unnecessary_wraps, reason = "the other systems are asked")]
+pub(crate) fn nobody_writes(_file: &File) -> Result<bool, Errno> {
+    Ok(true)
+}
+
 /// Writes to the disk what programs changed through memory maps: from then on the next write to any page
 /// moves the file's times.
 pub(crate) fn write_back(file: impl AsFd) -> Result<(), Errno> {

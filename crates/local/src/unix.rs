@@ -114,12 +114,6 @@ pub(crate) fn without_aside(name: &OsStr) -> &OsStr {
     name
 }
 
-/// Whether nobody can be changing `file` without its times showing it: a write moves them at once here.
-#[allow(clippy::unnecessary_wraps, reason = "Windows is asked")]
-pub(crate) fn nobody_writes(_file: &File) -> Result<bool, Errno> {
-    Ok(true)
-}
-
 /// Whether the user may add, remove and rename what is in the open `folder`.
 pub(crate) fn can_change(folder: impl AsFd) -> bool {
     let access = Access::WRITE_OK | Access::EXEC_OK;

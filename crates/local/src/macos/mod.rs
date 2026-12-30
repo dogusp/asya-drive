@@ -29,8 +29,8 @@ pub(crate) use trash::{
 };
 
 pub(crate) use crate::unix::{
-    aside, can_change, create_folder, nobody_writes, open_folder, open_regular, open_through_links,
-    open_to_write, read_at, remove, resolved, room, without_aside, write_all_at,
+    aside, can_change, create_folder, open_folder, open_regular, open_through_links, open_to_write,
+    read_at, remove, resolved, room, without_aside, write_all_at,
 };
 
 /// What `item` has open, to be handed on more than once.

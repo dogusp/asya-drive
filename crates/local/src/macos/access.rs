@@ -74,6 +74,8 @@ pub(crate) fn access_of(dir: &OwnedFd, name: &Name, file: &File) -> Result<bool,
     let old = match super::open_regular(dir, name.as_os_str()) {
         Ok(old) => old,
         Err(Errno::NOENT) => return Err(Error::Changed(Unexpected::Gone)),
+        // A link has the name now.
+        Err(Errno::LOOP) => return Err(Error::Changed(Unexpected::Other)),
         // The user may not read it: then only they keep the new one.
         Err(Errno::ACCESS | Errno::PERM) => {
             let from = Stat::at(dir, name.as_os_str()).during("read the file to replace")?;
