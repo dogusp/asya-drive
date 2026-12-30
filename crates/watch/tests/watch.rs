@@ -233,3 +233,38 @@ fn a_file_being_written_is_open_or_may_be() {
     drop(file);
     watcher.stop();
 }
+
+/// A junction is a link: what happens behind it is elsewhere. The folder beside it is watched as before.
+#[test]
+#[cfg(windows)]
+fn what_is_behind_a_junction_is_not_in_the_folder() {
+    let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::create_dir(dir.path().join("beside")).unwrap();
+    let junction = dir.path().join("junction");
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&junction, &outside.path().to_owned()])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let (watcher, mut updates) = start(dir.path());
+    fs::write(outside.path().join("a"), "x").unwrap();
+    fs::write(junction.join("b"), "x").unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    fs::write(dir.path().join("beside").join("c"), "x").unwrap();
+    let mut told = Vec::new();
+    while !told.iter().any(|(path, _)| path == Path::new("beside/c")) {
+        told.extend(next_places(&mut updates));
+    }
+    let is_inside = |path: &Path| path.starts_with("junction") && path != Path::new("junction");
+    assert!(!told.iter().any(|(path, _)| is_inside(path)), "{told:?}");
+    // Nor is all of it looked through when the junction itself is told of.
+    let deep = told
+        .iter()
+        .any(|(path, depth)| path == Path::new("junction") && *depth != Depth::Entry);
+    assert!(!deep, "{told:?}");
+    watcher.stop();
+    // Only the link goes, and what is behind it stays.
+    fs::remove_dir(&junction).unwrap();
+    assert!(outside.path().join("a").exists());
+}

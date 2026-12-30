@@ -626,6 +626,42 @@ fn after_a_cycle_that_did_not_finish_nothing_is_absent() {
     }
 }
 
+/// Windows takes every online-only file away when the folder is registered anew: that is no deletion of the user's.
+#[test]
+fn what_is_about_to_go_is_made_known_first() {
+    let mut world = World::new();
+    let path = world.root.path().to_owned();
+    let bound = world.root.record();
+    SyncRoot::leave_unfinished(&path).unwrap();
+    let mut root = SyncRoot::open(&path, bound).unwrap();
+    assert!(root.is_unfinished());
+    let (_, scanned) = world_scan(&root);
+    let absent = root.absent(&scanned, [missing("online only", NOBODY)]);
+    assert!(matches!(absent, Err(NoAbsence::Unfinished)));
+    let ended = root.end_cycle().unwrap();
+    assert!(!SyncRoot::open(&path, ended).unwrap().is_unfinished());
+
+    // Once more changes nothing, nor does it for a cycle a crash ended.
+    let begun = root.begin_cycle().unwrap();
+    SyncRoot::leave_unfinished(&path).unwrap();
+    SyncRoot::leave_unfinished(&path).unwrap();
+    assert_eq!(SyncRoot::open(&path, begun).unwrap().record(), begun);
+
+    // With an end that was not stored the root stops instead.
+    world.root = root;
+    world.root.end_cycle().unwrap();
+    SyncRoot::leave_unfinished(&path).unwrap();
+    let open = SyncRoot::open(&path, begun);
+    assert!(matches!(open, Err(RootProblem::Newer)));
+
+    let other = path.join("not a root");
+    let missing = SyncRoot::leave_unfinished(&other);
+    assert!(matches!(missing, Err(RootProblem::Missing)));
+    fs::create_dir(&other).unwrap();
+    SyncRoot::leave_unfinished(&other).unwrap();
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+}
+
 fn world_scan(root: &SyncRoot) -> (Seen, Scanned) {
     let mut seen = Seen::default();
     let scanned = root.scan(&rel(""), ScanOptions::default(), &mut |event| {
@@ -905,4 +941,26 @@ fn the_names_a_disk_takes_for_one_are_known() {
         let is_found = world.root.path().join(other).exists();
         assert_eq!(key(other) == key(written), is_found, "{other:?}");
     }
+}
+
+/// Only a folder that is certainly gone is given up. One that is only out of reach comes back.
+#[test]
+fn a_root_is_gone_only_where_its_place_can_be_seen() {
+    // Windows moves no folder that is open.
+    let World {
+        dir: _dir, root, ..
+    } = World::new();
+    let (path, bound) = (root.path().to_owned(), root.record());
+    drop(root);
+    assert!(!bound.is_gone_from(&path));
+    // The folder above is not there: a disk that is not connected looks the same.
+    assert!(!bound.is_gone_from(&path.join("no/such/folder")));
+    assert!(bound.is_gone_from(&path.with_file_name("another name")));
+    let away = path.with_file_name("moved away");
+    fs::rename(&path, &away).unwrap();
+    assert!(bound.is_gone_from(&path));
+    assert!(!bound.is_gone_from(&away));
+    // Another folder in its place is not it.
+    fs::create_dir(&path).unwrap();
+    assert!(bound.is_gone_from(&path));
 }

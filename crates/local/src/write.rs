@@ -653,11 +653,15 @@ fn remove(dir: &Open, name: &TempName) -> Result<(), Error> {
     sys::remove(dir, name.as_name()).during("remove a temporary file")
 }
 
+/// What of a disk with `all` bytes is left to other programs.
+pub(crate) fn reserve(all: u64) -> u64 {
+    (all / 100).min(RESERVE)
+}
+
 /// Whether the disk of `at` takes `size` more bytes and keeps its reserve.
 fn expect_room(at: impl AsOpen, size: u64) -> Result<(), Error> {
     let room = sys::room(at).during("read the free space")?;
-    let reserve = (room.all / 100).min(RESERVE);
-    if room.free < size.saturating_add(reserve) {
+    if room.free < size.saturating_add(reserve(room.all)) {
         Err(Error::NoSpace)
     } else {
         Ok(())
@@ -708,6 +712,23 @@ impl TempFile {
     /// [`Error::NoSpace`], [`Error::Io`].
     pub fn sync(&self) -> Result<(), Error> {
         sys::sync_content(&self.file).during("write a file to the disk")
+    }
+
+    /// Lets `mark` write into the open file what the system is to know of it besides its content, such as an
+    /// attribute, before it gets its name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoSpace`], [`Error::Io`]: what `mark` met.
+    pub fn mark(&self, mark: impl FnOnce(&File) -> io::Result<()>) -> Result<(), Error> {
+        step("mark a temporary file").map_err(Error::late)?;
+        mark(&self.file).map_err(|source| match source.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Error::NoSpace,
+            _ => Error::Io {
+                what: "mark a temporary file",
+                source,
+            },
+        })
     }
 
     /// Reads the whole file back and compares it with what was announced: `size` bytes that

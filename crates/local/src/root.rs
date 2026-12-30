@@ -96,6 +96,35 @@ pub struct RootRecord {
     pub round: u64,
 }
 
+impl RootRecord {
+    /// Whether the root is certainly not at `path` any more: the folder above is there, on the disk the root was on,
+    /// and has something else under that name, or nothing. A disk that is not connected, or a path that leads
+    /// nowhere, proves nothing: the root can be back in a moment. **This blocks.**
+    #[must_use]
+    pub fn is_gone_from(&self, path: &Path) -> bool {
+        let above = path.parent().map(sys::open_through_links);
+        let Some(Ok(above)) = above else {
+            return false;
+        };
+        let Ok(file_system) = FileSystem::of(&above) else {
+            return false;
+        };
+        let is_its_disk = match (disk_of(&above, &file_system), self.disk) {
+            (Some(now), Some(bound)) => now == bound,
+            // The same number is the same file system, unless it is one that can get another's after a restart.
+            _ => {
+                file_system.kind != (Kind::Good { stable_id: false })
+                    && file_system.id == self.identity.fs_id
+            }
+        };
+        is_its_disk
+            && matches!(
+                open_as(path, self),
+                Err(RootProblem::Missing | RootProblem::Replaced | RootProblem::NotAFolder)
+            )
+    }
+}
+
 /// Why the folder at a sync root's path is not the sync root. In each case nothing in it may be
 /// taken for deleted.
 #[derive(Debug, thiserror::Error)]
@@ -324,6 +353,33 @@ impl SyncRoot {
         Ok(self.record)
     }
 
+    /// Says of the root at `path`, which nobody has open, that its last cycle did not finish: so in the next one
+    /// [nothing there counts as absent](Self::is_unfinished). For whoever is about to do, or finds, something that
+    /// takes files away which the user did not delete. It is on the disk when this returns. A folder without a marker
+    /// is left alone: nothing is known of it, so nothing in it can look deleted.
+    ///
+    /// When a crash had kept the end of the last cycle from being stored as well, the root is
+    /// [`Newer`](RootProblem::Newer) after this: it stops and gets a fresh base, and nothing is deleted then either.
+    ///
+    /// # Errors
+    ///
+    /// A [`RootProblem`]. What was to be done may not be done then.
+    pub fn leave_unfinished(path: &Path) -> Result<(), RootProblem> {
+        let folder = match sys::open_folder(path) {
+            Ok(folder) => folder,
+            Err(Errno::NOENT) => return Err(RootProblem::Missing),
+            Err(Errno::NOTDIR | Errno::LOOP) => return Err(RootProblem::NotAFolder),
+            Err(errno) => return Err(Error::os("open the sync folder", errno).into()),
+        };
+        match read_marker(&folder)? {
+            Marker::Of(id, round) if round.is_multiple_of(2) && round < IMPLAUSIBLE => {
+                Ok(write_marker(&folder, id, round + 1, Some(id))?)
+            }
+            Marker::Of(..) | Marker::Absent => Ok(()),
+            Marker::Foreign => Err(RootProblem::OtherMarker),
+        }
+    }
+
     fn count(&mut self) -> Result<(), Error> {
         let round = self.record.round.checked_add(1).ok_or(Error::Io {
             what: "count a round",
@@ -465,6 +521,21 @@ impl SyncRoot {
         sys::sync_names(folder, self.tree.fd())
             .during("write a folder to the disk")
             .map_err(Error::late)
+    }
+
+    /// The same root, one that has files on demand: a file whose content is not on this computer is told as the
+    /// file it is, with the size and time it shows, and [`rename`](Self::rename) moves it. Without this it is
+    /// [`Item::Special`], like another cloud's.
+    ///
+    /// Whoever asks for this has to ask the system of each file whether its content is here before anything else is
+    /// done with it. It is never read or hashed here: [`open_file`](Self::open_file) says that it is no file. Only
+    /// Windows says such a thing at all; elsewhere this changes nothing.
+    #[must_use]
+    #[cfg_attr(not(windows), allow(unused_mut, reason = "Windows' own changes it"))]
+    pub fn with_online_only(mut self) -> Self {
+        #[cfg(windows)]
+        self.tree.take_elsewhere_for_files();
+        self
     }
 
     /// The same root, never using `openat2`: as under our systemd unit's filter.

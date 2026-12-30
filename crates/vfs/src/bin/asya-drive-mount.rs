@@ -1,0 +1,54 @@
+//! `asya-drive-mount`: mounts the folders of files on demand for the daemon, because the daemon itself gives up what
+//! mounting needs (`packaging/systemd/asya-drive-mount.service`). The bus starts it when the daemon asks, and it ends by
+//! itself when nothing is mounted, or the daemon is gone. All it does is in the library's `bus` and `mounting`.
+
+use std::process::ExitCode;
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    // Only possible if something set a logger before; it works without one too.
+    let _ = asya_drive_log::init(asya_drive_log::Options::default());
+    match serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            tracing::error!(
+                error = asya_drive_log::chain(&*problem),
+                "can't mount for the daemon"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    /// How long it stays when it has nothing to do.
+    const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        // The system says goodbye: at a logout, when the package is removed, and to `systemctl stop`.
+        let mut end = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let stop = async move {
+            end.recv().await;
+        };
+        let connection = zbus::Connection::session().await?;
+        let check = asya_drive_ipc::OwnerCheck::for_this_program();
+        asya_drive_vfs::serve_mounts(&connection, check, IDLE, stop).await?;
+        connection.graceful_shutdown().await;
+        Ok(())
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    use std::io::Write as _;
+
+    let _ = writeln!(
+        std::io::stderr(),
+        "asya-drive-mount: only Linux needs this program"
+    );
+    ExitCode::FAILURE
+}

@@ -20,6 +20,11 @@ pub(crate) enum Shape {
     File,
     Folder,
     Link,
+    /// A file whose content is not on this computer: opening it for reading would fetch it. It is
+    /// something special, unless the sync root has such files itself
+    /// ([`SyncRoot::with_online_only`](crate::SyncRoot::with_online_only)).
+    #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows says so"))]
+    Elsewhere,
     /// Nothing that is ever opened.
     Special,
 }
@@ -75,7 +80,7 @@ impl Stat {
             Shape::File => Item::File(self.file(fs_id)),
             Shape::Folder => Item::Folder(self.folder(fs_id)),
             Shape::Link => Item::Link(self.identity(fs_id)),
-            Shape::Special => Item::Special(self.identity(fs_id)),
+            Shape::Elsewhere | Shape::Special => Item::Special(self.identity(fs_id)),
         }
     }
 

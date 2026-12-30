@@ -69,7 +69,9 @@ pub(super) fn about(path: &Path) -> io::Result<About> {
 
 pub(super) fn about_file(file: &File) -> io::Result<About> {
     let (which, about) = (file_id(file)?, file.metadata()?);
-    let is_folder = about.is_dir() && !asya_drive_portable::windows::leads_elsewhere(&about);
+    // Of a link or a junction this is not said. A folder that a cloud's program keeps, as Asya Drive does with files on
+    // demand, is an ordinary one, though it is a point of the same kind.
+    let is_folder = about.is_dir();
     Ok(About {
         disk: which.volume,
         is_folder,

@@ -239,6 +239,7 @@ const SHOWN: &[(&str, &str, &str)] = &[
     ("crates/core/src/feed.rs", "problem", "?problem"),
     ("crates/core/src/lib.rs", "how", "?how"),
     ("crates/core/src/life/network.rs", "metered", "?now.metered"),
+    ("crates/core/src/new_version.rs", "result", "?ended.result"),
     ("crates/core/src/provider/drive.rs", "reason", "%reason"),
     ("crates/core/src/signin.rs", "code", "%error.code"),
     ("crates/core/src/signout.rs", "result", "?outcome.result"),

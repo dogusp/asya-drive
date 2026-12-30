@@ -13,9 +13,11 @@ use std::{
     os::windows::{
         ffi::{OsStrExt as _, OsStringExt as _},
         fs::{MetadataExt as _, OpenOptionsExt as _},
-        io::{AsHandle as _, AsRawHandle as _, BorrowedHandle},
+        io::{AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle},
+        process::ExitStatusExt as _,
     },
     path::{Component, Path, PathBuf, Prefix},
+    process::ExitStatus,
     ptr,
     time::{Duration, Instant},
 };
@@ -25,7 +27,10 @@ use windows_sys::Wdk::{
     System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE},
 };
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GENERIC_READ, HANDLE, LocalFree},
+    Foundation::{
+        CloseHandle, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
         Authorization::{
@@ -53,9 +58,13 @@ use windows_sys::Win32::{
         ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags},
         IO::IO_STATUS_BLOCK,
         Pipes::PeekNamedPipe,
+        SystemInformation::GetSystemDirectoryW,
         Threading::{
-            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
-            GetCurrentProcess, OpenProcessToken,
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW,
+            DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+            GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcessToken,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -159,6 +168,38 @@ pub fn show_typing(terminal: BorrowedHandle<'_>, before: u32) {
 pub fn use_the_callers_terminal() {
     // SAFETY: it takes a number; without a terminal it fails, and nothing changes.
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+/// Windows' own folder of programs, which no program can rename or remove.
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn system_folder() -> io::Result<PathBuf> {
+    let mut path = vec![0_u16; 1024];
+    let room = u32::try_from(path.len()).map_err(io::Error::other)?;
+    // SAFETY: the room is that of `path`.
+    let length = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), room) };
+    match length {
+        0 => Err(io::Error::last_os_error()),
+        // It says how much it needs.
+        length if length >= room => Err(io::ErrorKind::InvalidFilename.into()),
+        length => {
+            path.truncate(length as usize);
+            Ok(OsString::from_wide(&path).into())
+        }
+    }
+}
+
+/// Moves this program out of the folder it was started in. A folder that a program is in can't be renamed or removed, and
+/// whatever this one starts would be in it too: a browser would keep the installer from updating Asya Drive. Call it at
+/// the start, before a path without a beginning is used.
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn leave_this_folder() -> io::Result<()> {
+    std::env::set_current_dir(system_folder()?)
 }
 
 /// Whether this is on a disk, and no pipe, console or device.
@@ -585,14 +626,160 @@ fn descriptor(text: &str) -> io::Result<Given> {
     Ok(Given(whole))
 }
 
-/// Starts a program that goes on when this one ends, without a console window. `start` starts it with the flags
-/// it is given, and may be called twice.
+/// A program that [`start_on_its_own`] started. It goes on when this is dropped.
+#[derive(Debug)]
+pub struct Program {
+    process: OwnedHandle,
+    number: u32,
+}
+
+impl Program {
+    /// Its number, which no other process has while this is held.
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        self.number
+    }
+
+    /// With what status it ended, once it has. It does not wait.
+    ///
+    /// # Errors
+    ///
+    /// What Windows says.
+    // `&mut` as the standard library has it, for what is done with either.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        // SAFETY: the process is held open.
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Ok(None),
+            _ => return Err(io::Error::last_os_error()),
+        }
+        let mut code = 0;
+        // SAFETY: the process is held open, and `code` takes the answer.
+        check(unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &raw mut code) })?;
+        Ok(Some(ExitStatus::from_raw(code)))
+    }
+}
+
+/// What a program that is started may get of this one: these handles and nothing else.
+struct OnlyThese<'a> {
+    /// Windows' own list, as large as it said. It points to the handles.
+    list: Vec<usize>,
+    _handles: &'a [HANDLE],
+}
+
+impl<'a> OnlyThese<'a> {
+    fn new(handles: &'a [HANDLE]) -> io::Result<Self> {
+        let mut room = 0;
+        // SAFETY: without a list the call only says how large one is, and calls that an error.
+        let _ = unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &raw mut room) };
+        let mut list = vec![0_usize; room.div_ceil(size_of::<usize>())];
+        // SAFETY: the list has the room that was asked for.
+        check(unsafe {
+            InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), 1, 0, &raw mut room)
+        })?;
+        let mut only = Self {
+            list,
+            _handles: handles,
+        };
+        // SAFETY: the list was made for one entry; the handles are borrowed for as long as it is there.
+        check(unsafe {
+            UpdateProcThreadAttribute(
+                only.pointer(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                handles.as_ptr().cast(),
+                size_of_val(handles),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        })?;
+        Ok(only)
+    }
+
+    fn pointer(&mut self) -> *mut core::ffi::c_void {
+        self.list.as_mut_ptr().cast()
+    }
+}
+
+impl Drop for OnlyThese<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the list was made, and nobody has it any more.
+        unsafe { DeleteProcThreadAttributeList(self.pointer()) };
+    }
+}
+
+/// Starts `program` (an absolute path), which goes on when this one ends: without a console window, in Windows'
+/// own folder, and with nothing of this program's.
+///
+/// The standard library's `Command` hands over every handle that can be inherited, whatever the three standard ones are
+/// set to, and those this program got from its own caller can. So a script that reads this program's output would wait
+/// for the end of the program that is started here, as that holds the pipe open too.
 ///
 /// # Errors
 ///
-/// What `start` says.
-pub fn start_on_its_own<T>(mut start: impl FnMut(u32) -> io::Result<T>) -> io::Result<T> {
-    let alone = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+/// What Windows says.
+pub fn start_on_its_own(program: &Path) -> io::Result<Program> {
+    let name = wide(program.as_os_str())?;
+    if name.contains(&u16::from(b'"')) {
+        // No file has one in its name, and it would end the name in the command line.
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut command = OsString::from("\"");
+    command.push(program);
+    command.push("\"");
+    let mut command = wide(&command)?;
+    // It must keep neither the folder this program happens to be in nor its own from being renamed.
+    let folder = wide(system_folder()?.as_os_str())?;
+
+    let nowhere = OpenOptions::new().read(true).write(true).open(r"\\.\NUL")?;
+    let nothing: HANDLE = nowhere.as_raw_handle();
+    // SAFETY: the handle is open. What is in the list has to be one that can be inherited.
+    check(unsafe { SetHandleInformation(nothing, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
+    let handles = [nothing];
+    let mut only = OnlyThese::new(&handles)?;
+    let about = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size::<STARTUPINFOEXW>(),
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdInput: nothing,
+            hStdOutput: nothing,
+            hStdError: nothing,
+            ..STARTUPINFOW::default()
+        },
+        lpAttributeList: only.pointer(),
+    };
+
+    let mut start = |how| -> io::Result<Program> {
+        let mut started = PROCESS_INFORMATION::default();
+        // SAFETY: the texts end with a zero, the command line is ours to be written into, `about` has the size it says,
+        // and its list is there until the end of this function.
+        check(unsafe {
+            CreateProcessW(
+                name.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                how,
+                ptr::null(),
+                folder.as_ptr(),
+                (&raw const about).cast(),
+                &raw mut started,
+            )
+        })?;
+        // SAFETY: both are open, and nobody else has them.
+        let (process, _thread) = unsafe {
+            (
+                OwnedHandle::from_raw_handle(started.hProcess),
+                OwnedHandle::from_raw_handle(started.hThread),
+            )
+        };
+        Ok(Program {
+            process,
+            number: started.dwProcessId,
+        })
+    };
+    let alone = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT;
     // Out of the job this program may be in, which ends all that is in it together; some do not allow it.
     match start(alone | CREATE_BREAKAWAY_FROM_JOB) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => start(alone),
@@ -729,7 +916,6 @@ fn close(folder: &File, user: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use std::fs;
@@ -783,6 +969,35 @@ mod tests {
                 expected.map(PathBuf::from),
                 "{path}"
             );
+        }
+    }
+
+    /// That it gets nothing of this program's is tested where the daemon is started (`crates/ipc`, `direct_start`).
+    #[test]
+    fn a_program_is_started_and_its_end_is_told() {
+        let mut program = start_on_its_own(Path::new(r"C:\windows\system32\whoami.exe")).unwrap();
+        assert_ne!(program.id(), 0);
+        let until = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = program.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < until, "it does not end");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.success(), "{status}");
+
+        let dir = tempfile::tempdir().unwrap();
+        for missing in [
+            dir.path().join("a b.exe"),
+            dir.path().join("none").join("a.exe"),
+        ] {
+            let error = start_on_its_own(&missing).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+        }
+        for odd in ["C:\\a\".exe", "C:\\a\0.exe"] {
+            let error = start_on_its_own(Path::new(odd)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{odd:?}");
         }
     }
 

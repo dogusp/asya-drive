@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use crate::{DiskId, sys};
+use crate::{DiskId, sys, write::reserve};
 
 /// What is free for the user on a disk, and its size, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +31,12 @@ impl DiskSpace {
             free: room.free,
             size: room.all,
         })
+    }
+
+    /// How many bytes a download may take of it: something of every disk is left to other programs.
+    #[must_use]
+    pub fn usable(self) -> u64 {
+        self.free.saturating_sub(reserve(self.size))
     }
 }
 
@@ -145,6 +151,15 @@ mod tests {
         assert!(here.free <= here.size && here.size > 0);
         let new = DiskSpace::at(&dir.path().join("not/yet")).unwrap();
         assert_eq!(new.size, here.size);
+    }
+
+    #[test]
+    fn a_hundredth_of_a_disk_is_left_to_others() {
+        let usable = |free, size| DiskSpace { free, size }.usable();
+        assert_eq!(usable(500, 1000), 490);
+        assert_eq!(usable(9, 1000), 0);
+        // At most this much of a large one.
+        assert_eq!(usable(5 << 30, 1 << 50), 4 << 30);
     }
 
     #[test]

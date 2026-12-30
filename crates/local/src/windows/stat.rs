@@ -28,7 +28,9 @@ use windows_sys::{
         },
         System::{
             IO::IO_STATUS_BLOCK,
-            SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK},
+            SystemServices::{
+                IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+            },
         },
     },
 };
@@ -127,17 +129,31 @@ fn number(item: impl AsHandle) -> Result<(u64, [u8; 16]), Errno> {
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
+/// Whether the tag is one of the Cloud Files API's. They lead nowhere: Windows keeps in them what a program like
+/// `OneDrive`, or Asya Drive, said of the item. (`IO_REPARSE_TAG_CLOUD` to `IO_REPARSE_TAG_CLOUD_F`)
+fn is_of_a_cloud(tag: u32) -> bool {
+    tag & !0xF000 == IO_REPARSE_TAG_CLOUD
+}
+
 fn shape(attributes: u32, tag: u32) -> Shape {
-    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && !is_of_a_cloud(tag) {
         return match tag {
             IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT => Shape::Link,
             _ => Shape::Special,
         };
     }
-    if attributes & (ELSEWHERE | FILE_ATTRIBUTE_DEVICE) != 0 {
+    let is_elsewhere = attributes & ELSEWHERE != 0;
+    if attributes & FILE_ATTRIBUTE_DEVICE != 0 {
         Shape::Special
     } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        Shape::Folder
+        // Of one that is elsewhere not even the names are all here.
+        if is_elsewhere {
+            Shape::Special
+        } else {
+            Shape::Folder
+        }
+    } else if is_elsewhere {
+        Shape::Elsewhere
     } else {
         Shape::File
     }
@@ -153,7 +169,7 @@ pub(super) fn expect_folder(item: impl AsHandle) -> Result<(), Errno> {
     match shape_of(item)? {
         Shape::Folder => Ok(()),
         Shape::Link => Err(Errno::LOOP),
-        Shape::File | Shape::Special => Err(Errno::NOTDIR),
+        Shape::File | Shape::Elsewhere | Shape::Special => Err(Errno::NOTDIR),
     }
 }
 
@@ -256,7 +272,7 @@ mod tests {
         assert_eq!(shape(0x20, 0), Shape::File);
         assert_eq!(shape(FILE_ATTRIBUTE_DIRECTORY, 0), Shape::Folder);
         for attribute in [0x1000, 0x4_0000, 0x40_0000] {
-            assert_eq!(shape(attribute, 0), Shape::Special);
+            assert_eq!(shape(attribute, 0), Shape::Elsewhere);
             assert_eq!(
                 shape(attribute | FILE_ATTRIBUTE_DIRECTORY, 0),
                 Shape::Special
@@ -265,8 +281,44 @@ mod tests {
         let point = FILE_ATTRIBUTE_REPARSE_POINT;
         assert_eq!(shape(point, IO_REPARSE_TAG_SYMLINK), Shape::Link);
         assert_eq!(shape(point | 0x10, IO_REPARSE_TAG_MOUNT_POINT), Shape::Link);
-        // `OneDrive`'s.
-        assert_eq!(shape(point, 0x9000_001A), Shape::Special);
+        // Some other program's.
+        assert_eq!(shape(point, 0x8000_0013), Shape::Special);
+    }
+
+    #[test]
+    fn a_clouds_mark_leads_nowhere() {
+        let point = FILE_ATTRIBUTE_REPARSE_POINT;
+        for tag in [0x9000_001A, 0x9000_601A, 0x9000_F01A] {
+            assert_eq!(shape(point, tag), Shape::File);
+            assert_eq!(shape(point | FILE_ATTRIBUTE_DIRECTORY, tag), Shape::Folder);
+            assert_eq!(shape(point | 0x40_0000, tag), Shape::Elsewhere);
+            let not_listed = point | FILE_ATTRIBUTE_DIRECTORY | 0x4_0000;
+            assert_eq!(shape(not_listed, tag), Shape::Special);
+        }
+    }
+
+    /// Windows sets this attribute for whoever asks, so it stands for a file without its content here.
+    #[test]
+    fn a_file_whose_content_is_elsewhere_is_one_only_for_who_has_such_files() {
+        use crate::windows::{beneath::Beneath, open::open_folder};
+
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("a"), "one").unwrap();
+        let mut beneath = Beneath::new(open_folder(folder.path()).unwrap()).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(folder.path().join("a"))
+            .unwrap();
+        crate::windows::calls::set_attributes(&file, FILE_ATTRIBUTE_OFFLINE).unwrap();
+        let look = |beneath: &Beneath| {
+            let stat = beneath.stat_at(beneath.fd(), OsStr::new("a"));
+            stat.unwrap().unwrap().shape
+        };
+        assert_eq!(look(&beneath), Shape::Elsewhere);
+        beneath.take_elsewhere_for_files();
+        assert_eq!(look(&beneath), Shape::File);
+        // Who opened it is told the truth all the same, and reads nothing.
+        assert!(!Stat::of(&file).unwrap().is_file());
     }
 
     /// The planner takes nothing for a move whose number may be another file's by now.

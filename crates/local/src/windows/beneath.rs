@@ -12,20 +12,35 @@ use super::{
     open::{self, ALL, FOLDER, How, NAMES},
     stat::{Volume, expect_folder},
 };
-use crate::{name::RelPath, stat::Stat};
+use crate::{
+    name::RelPath,
+    stat::{Shape, Stat},
+};
 
 /// A folder, and the way to what is below it.
 #[derive(Debug)]
 pub(crate) struct Beneath {
     folder: OwnedHandle,
     volume: Volume,
+    /// A file without its content here is a file.
+    has_elsewhere: bool,
 }
 
 impl Beneath {
     /// Below `folder`, opened for reading.
     pub(crate) fn new(folder: OwnedHandle) -> Result<Self, Errno> {
         let volume = Stat::of(&folder)?.volume;
-        Ok(Self { folder, volume })
+        Ok(Self {
+            folder,
+            volume,
+            has_elsewhere: false,
+        })
+    }
+
+    /// From now on [`stat_at`](Self::stat_at) takes a file whose content is not here for a file. One that is open is
+    /// still told from it, so nothing reads it.
+    pub(crate) fn take_elsewhere_for_files(&mut self) {
+        self.has_elsewhere = true;
     }
 
     /// Linux' other way to do this; here there is only one.
@@ -62,7 +77,10 @@ impl Beneath {
         folder: impl AsHandle,
         name: &OsStr,
     ) -> Result<Option<Stat>, Errno> {
-        let stat = Stat::at(folder, name)?;
+        let mut stat = Stat::at(folder, name)?;
+        if self.has_elsewhere && stat.shape == Shape::Elsewhere {
+            stat.shape = Shape::File;
+        }
         Ok((stat.volume == self.volume).then_some(stat))
     }
 }

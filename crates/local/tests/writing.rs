@@ -8,7 +8,11 @@
 
 mod common;
 
-use std::{cell::Cell, fs, io::Error as IoError};
+use std::{
+    cell::Cell,
+    fs,
+    io::{Error as IoError, ErrorKind},
+};
 
 use asya_drive_local::*;
 use common::*;
@@ -260,6 +264,37 @@ fn content_that_is_not_what_was_announced_is_refused() {
         assert!(!world.root.discard_temp(&record).unwrap());
     }
     assert_eq!(world.names(), NOTHING);
+}
+
+#[test]
+fn a_new_file_can_be_marked_before_it_has_its_name() {
+    let world = World::new();
+    let make = || {
+        let name = TempName::new().unwrap();
+        world.root.create_temp(&rel(""), name, None).unwrap()
+    };
+    let temp = make();
+    let mut is_open = false;
+    temp.mark(|file| {
+        is_open = file.metadata()?.len() == 0;
+        Ok(())
+    })
+    .unwrap();
+    assert!(is_open);
+    let ready = temp.finish(0, SizeOnly, None).unwrap();
+    world.root.place(&ready, &name("a")).unwrap();
+    assert_eq!(world.names(), ["a"]);
+
+    let temp = make();
+    let full = temp.mark(|_| Err(ErrorKind::StorageFull.into()));
+    assert!(matches!(full, Err(Error::NoSpace)));
+    let failed = temp.mark(|_| Err(ErrorKind::InvalidInput.into()));
+    assert!(matches!(failed, Err(Error::Io { .. })));
+    // Nothing got a name.
+    let record = temp.record().clone();
+    drop(temp);
+    assert!(world.root.discard_temp(&record).unwrap());
+    assert_eq!(world.names(), ["a"]);
 }
 
 /// Goes on for so many pieces, and counts what it was given.
