@@ -89,13 +89,34 @@ pub(crate) fn write_all_at(file: &File, piece: &[u8], offset: u64) -> io::Result
     file.write_all_at(piece, offset)
 }
 
+fn room_of(disk: &rustix::fs::StatVfs) -> Room {
+    let bytes = |blocks: u64| blocks.saturating_mul(disk.f_frsize);
+    Room {
+        all: bytes(disk.f_blocks),
+        free: bytes(disk.f_bavail),
+    }
+}
+
 pub(crate) fn room(at: impl AsFd) -> Result<Room, Errno> {
-    let room = rustix::fs::fstatvfs(at)?;
-    let bytes = |blocks: u64| blocks.saturating_mul(room.f_frsize);
-    Ok(Room {
-        all: bytes(room.f_blocks),
-        free: bytes(room.f_bavail),
-    })
+    rustix::fs::fstatvfs(at).map(|room| room_of(&room))
+}
+
+/// The room of the disk that `path` is on, whether the user may read there or not.
+pub(crate) fn room_at(path: &Path) -> Result<Room, Errno> {
+    rustix::fs::statvfs(path).map(|room| room_of(&room))
+}
+
+/// The number of the file system a folder is on; `None` for a link and for anything else.
+pub(crate) fn device_at(path: &Path) -> Option<u64> {
+    let found = path.symlink_metadata().ok()?;
+    found
+        .is_dir()
+        .then(|| std::os::unix::fs::MetadataExt::dev(&found))
+}
+
+/// Whether nobody keeps the user from reading what is at `path`.
+pub(crate) fn may_read(path: &Path) -> bool {
+    rustix::fs::access(path, Access::READ_OK) != Err(Errno::ACCESS)
 }
 
 /// The path of what is there, free of links.

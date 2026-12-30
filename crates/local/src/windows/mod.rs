@@ -7,6 +7,7 @@ mod beneath;
 mod bin;
 mod calls;
 mod disk;
+mod disks;
 mod errno;
 mod names;
 mod open;
@@ -22,13 +23,14 @@ pub(crate) use access::{access_of, access_of_a_new_file};
 pub(crate) use beneath::{Beneath, readable};
 pub(crate) use bin::{hold, look_at_trashed, make_trash_folder, take_to_the_trash, trash_is_there};
 pub(crate) use calls::*;
-pub(crate) use disk::{disk_uuid, room};
+pub(crate) use disk::{disk_uuid, room, room_at};
+pub(crate) use disks::Disks;
 pub(crate) use errno::Errno;
 pub(crate) use names::*;
-pub(crate) use open::{open_folder, open_through_links};
+pub(crate) use open::{folder_to_show, item_to_show, may_read, open_folder, open_through_links};
 pub(crate) use people::{others_can_write, refuse_people, unreadable_folder};
 pub(crate) use places::{places, resolved};
-pub(crate) use stat::{DeviceId, Owner, Volume};
+pub(crate) use stat::{DeviceId, Owner, Volume, device_at};
 
 /// What `item` has open, to be handed on more than once.
 pub(crate) fn borrow(item: &impl AsOpen) -> Borrowed<'_> {

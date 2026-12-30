@@ -53,6 +53,20 @@ pub(crate) fn folder_at(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Errno> {
     rustix::fs::openat(dir, name.as_os_str(), FOLDER, Mode::empty())
 }
 
+/// The folder at `path`, only to say which one is meant.
+pub(crate) fn folder_to_show(path: &std::path::Path) -> Result<OwnedFd, Errno> {
+    rustix::fs::open(path, FOLDER, Mode::empty())
+}
+
+/// The item `name` in `dir`, a link itself, only to say which one is meant: that asks for no permission to
+/// read, fetches nothing, and does not keep a disk from being ejected.
+pub(crate) fn item_to_show(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::from_bits_retain((libc::O_EVTONLY | libc::O_SYMLINK).cast_unsigned())
+        | OFlags::NONBLOCK
+        | OFlags::CLOEXEC;
+    rustix::fs::openat(dir, name.as_os_str(), flags, Mode::empty())
+}
+
 /// Creates the empty file `name`, which nothing has, for the user alone: also what the folder's access list
 /// would hand down to it is taken away, before anything is in it.
 pub(crate) fn create_new(dir: impl AsFd, name: &Name) -> Result<File, Errno> {

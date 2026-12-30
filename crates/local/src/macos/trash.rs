@@ -17,10 +17,7 @@ use objc2_foundation::{
     NSCocoaErrorDomain, NSError, NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask,
     NSURL,
 };
-use rustix::{
-    fs::{Mode, OFlags, RenameFlags},
-    io::Errno,
-};
+use rustix::{fs::RenameFlags, io::Errno};
 
 use crate::{
     error::{During as _, Error, TrashProblem, Unexpected},
@@ -107,14 +104,10 @@ fn refusal(error: &NSError) -> Error {
     }
 }
 
-/// Opens the item only to follow it: that asks for no permission to read, fetches nothing, and does not keep a
-/// disk from being ejected. `None` for what cannot be opened, such as a socket.
+/// Opens the item only to follow it. `None` for what cannot be opened, such as a socket.
 #[allow(clippy::unnecessary_wraps, reason = "on Windows it can be refused")]
 pub(crate) fn hold(dir: &OwnedFd, name: &Name) -> Result<Option<OwnedFd>, Error> {
-    let flags = OFlags::from_bits_retain((libc::O_EVTONLY | libc::O_SYMLINK).cast_unsigned())
-        | OFlags::NONBLOCK
-        | OFlags::CLOEXEC;
-    Ok(rustix::fs::openat(dir, name.as_os_str(), flags, Mode::empty()).ok())
+    Ok(super::item_to_show(dir, name).ok())
 }
 
 /// What is at `now` in the trash, and whether the trash can be read.

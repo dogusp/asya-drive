@@ -5,6 +5,7 @@ mod access;
 mod beneath;
 mod calls;
 mod disk;
+mod disks;
 mod lists;
 mod names;
 mod pages;
@@ -19,6 +20,7 @@ pub(crate) use access::{access_of, access_of_a_new_file};
 pub(crate) use beneath::{Beneath, readable};
 pub(crate) use calls::*;
 pub(crate) use disk::disk_uuid;
+pub(crate) use disks::Disks;
 pub(crate) use names::*;
 pub(crate) use people::{others_can_write, refuse_people, unreadable_folder};
 pub(crate) use places::places;
@@ -30,8 +32,9 @@ pub(crate) use trash::{
 };
 
 pub(crate) use crate::unix::{
-    aside, can_change, create_folder, open_folder, open_regular, open_through_links, open_to_write,
-    read_at, remove, resolved, room, without_aside, write_all_at,
+    aside, can_change, create_folder, device_at, may_read, open_folder, open_regular,
+    open_through_links, open_to_write, read_at, remove, resolved, room, room_at, without_aside,
+    write_all_at,
 };
 
 /// What `item` has open, to be handed on more than once.

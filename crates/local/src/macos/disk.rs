@@ -17,8 +17,7 @@ impl FileSystem {
             .map(|unit| unit.cast_unsigned())
             .take_while(|byte| *byte != 0)
             .collect();
-        let local = disk.f_flags & libc::MNT_LOCAL.cast_unsigned() != 0;
-        let (kind, name) = classify(&name, local);
+        let (kind, name) = classify(&name, is_local(disk.f_flags));
         // The number macOS gives a mounted disk is another after a restart; the disk's own stays.
         let (id, kind) = match (kind, uuid(fd)?) {
             (Kind::Good { .. }, Some(uuid)) => (short(uuid), kind),
@@ -27,6 +26,11 @@ impl FileSystem {
         };
         Ok(Self { kind, name, id })
     }
+}
+
+/// Whether a disk with these flags is one of this Mac.
+pub(super) fn is_local(flags: u32) -> bool {
+    flags & libc::MNT_LOCAL.cast_unsigned() != 0
 }
 
 /// Eight bytes of a disk's UUID, all of which count.
@@ -80,7 +84,7 @@ struct Answer {
     unsafe_code,
     reason = "the call has no safe interface; the block says why it is sound"
 )]
-fn uuid(folder: impl AsFd) -> Result<Option<[u8; 16]>, Errno> {
+pub(super) fn uuid(folder: impl AsFd) -> Result<Option<[u8; 16]>, Errno> {
     let mut which = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,
         reserved: 0,

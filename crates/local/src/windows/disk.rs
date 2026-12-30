@@ -18,7 +18,7 @@ use windows_sys::{
 
 use super::{
     Errno,
-    open::{Plain, ask_disk},
+    open::{Plain, ask_disk, open_through_links},
 };
 use crate::{
     stat::Stat,
@@ -105,6 +105,11 @@ pub(crate) fn room(at: impl AsHandle) -> Result<Room, Errno> {
         all: bytes(room.TotalAllocationUnits),
         free: bytes(room.CallerAvailableAllocationUnits),
     })
+}
+
+/// The room of the disk that the folder `path` is on.
+pub(crate) fn room_at(path: &std::path::Path) -> Result<Room, Errno> {
+    open_through_links(path).and_then(room)
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 mod access;
 mod beneath;
 mod calls;
+mod disks;
 mod filesystem;
 mod lease;
 mod names;
@@ -18,6 +19,7 @@ pub(crate) use std::os::fd::{AsFd as AsOpen, BorrowedFd as Borrowed, OwnedFd as 
 pub(crate) use access::{access_of, access_of_a_new_file};
 pub(crate) use beneath::{Beneath, readable};
 pub(crate) use calls::*;
+pub(crate) use disks::Disks;
 pub(crate) use lease::{Lease, disk_uuid};
 pub(crate) use names::*;
 pub(crate) use owners::{refuse_people, unreadable_folder};

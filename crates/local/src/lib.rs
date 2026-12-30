@@ -30,6 +30,7 @@ mod absent;
 mod by_path;
 mod change;
 mod check;
+mod disks;
 mod error;
 mod item;
 #[cfg(target_os = "linux")]
@@ -40,6 +41,7 @@ mod name;
 mod read;
 mod root;
 mod scan;
+mod show;
 mod stat;
 mod steps;
 mod system;
@@ -61,14 +63,18 @@ pub use absent::{Absent, Missing, NoAbsence, Scanned};
 pub use change::Moved;
 pub use check::{
     CheckError, CheckToken, Checked, Contents, Found, OtherRoot, Places, Refusal, Sandbox, bind,
-    bind_copy, check, full_path,
+    bind_copy, check, full_path, real_path,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use disks::Pretended;
+pub use disks::{DiskSpace, Disks, file_system_at};
 pub use error::{Error, TrashProblem, Unexpected};
 pub use item::{Expected, FileState, FolderState, Identity, Item, Synced, Timestamp};
 pub use name::{NAME_MAX, Name, NameProblem, PATH_MAX, RelPath, TempName};
 pub use read::LocalFile;
 pub use root::{DiskId, RootId, RootProblem, RootRecord, SyncRoot};
 pub use scan::{Reading, ScanEvent, ScanOptions, ScanSummary, SkipReason, Unreadable};
+pub use show::{may_read, open_folder_to_show, open_item_to_show};
 #[cfg(any(test, feature = "testing"))]
 pub use steps::{no_hook, on_step};
 pub use trash::{Trash, Trashed};

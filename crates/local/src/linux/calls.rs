@@ -29,6 +29,18 @@ pub(crate) fn folder_at(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Errno> {
     rustix::fs::openat(dir, name.as_os_str(), flags, Mode::empty())
 }
 
+/// The folder at `path`, only to say which one is meant.
+pub(crate) fn folder_to_show(path: &std::path::Path) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::open(path, flags, Mode::empty())
+}
+
+/// The item `name` in `dir`, a link itself, only to say which one is meant.
+pub(crate) fn item_to_show(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::openat(dir, name.as_os_str(), flags, Mode::empty())
+}
+
 /// Creates the empty file `name`, which nothing has, for the user alone.
 pub(crate) fn create_new(dir: impl AsFd, name: &Name) -> Result<File, Errno> {
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;

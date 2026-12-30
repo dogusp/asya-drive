@@ -32,14 +32,15 @@ use windows_sys::{
         Storage::FileSystem::{
             FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL,
-            SYNCHRONIZE,
+            FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            READ_CONTROL, SYNCHRONIZE,
         },
         System::IO::IO_STATUS_BLOCK,
     },
 };
 
 use super::{Errno, stat::expect_folder};
+use crate::name::Name;
 
 /// What we open keeps nobody from anything.
 pub(super) const ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -227,6 +228,29 @@ pub(crate) fn open_through_links(path: &Path) -> Result<OwnedHandle, Errno> {
     let folder = by_path(path, NAMES, 0)?;
     expect_folder(&folder)?;
     Ok(folder)
+}
+
+/// The folder at `path`, only to say which one is meant.
+pub(crate) fn folder_to_show(path: &Path) -> Result<OwnedHandle, Errno> {
+    let folder = item(path, FOLDER)?;
+    expect_folder(&folder)?;
+    Ok(folder)
+}
+
+/// The item `name` in `dir`, a link itself, only to say which one is meant.
+pub(crate) fn item_to_show(dir: impl AsHandle, name: &Name) -> Result<OwnedHandle, Errno> {
+    let how = How {
+        access: FILE_READ_ATTRIBUTES,
+        share: ALL,
+        options: 0,
+    };
+    at(dir, name.as_os_str(), &how)
+}
+
+/// Whether nobody keeps the user from reading what is at `path`. A program that has it for itself at the moment
+/// does not count.
+pub(crate) fn may_read(path: &Path) -> bool {
+    item(path, FILE_READ_DATA).err() != Some(Errno::ACCESS)
 }
 
 /// What Windows can fill with bytes of its own: any bits are a value of it.

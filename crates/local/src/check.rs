@@ -312,6 +312,15 @@ pub struct Checked {
     pub token: CheckToken,
 }
 
+/// The path of what is at `path`, free of links, as [`check`] and [`SyncRoot`] write the path of a sync folder.
+///
+/// # Errors
+///
+/// Nothing is there, or it cannot be reached.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    sys::resolved(path)
+}
+
 /// Reads what a person typed: `~` and `~/…` stand for the home folder.
 ///
 /// # Errors

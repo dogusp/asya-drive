@@ -224,6 +224,12 @@ impl Stat {
     }
 }
 
+/// The number of the disk a folder is on; `None` for a link and for anything else.
+pub(crate) fn device_at(path: &std::path::Path) -> Option<u64> {
+    let found = Stat::at_path(path).ok()?;
+    found.is_dir().then_some(found.volume.device)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
