@@ -121,15 +121,69 @@ pub fn close(folder: &Path, how: Closed) {
 /// What forbids something comes first in a list, whatever else allows it.
 #[cfg(windows)]
 pub fn close(folder: &Path, how: Closed) {
-    let user = asya_drive_portable::windows::user().unwrap();
-    let rights = match how {
-        Closed::No => return icacls(folder, &["/remove:d", &format!("*{user}")]),
-        Closed::ToReading => "(RD)",
-        // Whoever may delete a file may move it, whatever its folder says.
-        Closed::ToWriting => "(OI)(CI)(WD,AD,DC,DE)",
-        Closed::ToEntering | Closed::ToAll => "(RD,X,WD,AD,DC)",
+    // To list, to add files and folders, to pass, to delete what is in it.
+    forbid(
+        folder,
+        match how {
+            Closed::No => 0,
+            Closed::ToReading => 0x1,
+            Closed::ToWriting => 0x2 | 0x4 | 0x40,
+            Closed::ToEntering | Closed::ToAll => 0x1 | 0x2 | 0x4 | 0x20 | 0x40,
+        },
+    );
+}
+
+/// Keeps a file where it is, in a folder that is closed to writing: on Windows whoever may delete a file may move
+/// it, whatever its folder says.
+pub fn keep_in_place(file: &Path) {
+    #[cfg(windows)]
+    forbid(file, 0x1_0000);
+    #[cfg(unix)]
+    let _ = file;
+}
+
+/// Lets the user do everything with the item but `rights`. Only its own list changes: `icacls` would write those of
+/// all that is in a folder again, and a file whose list was written is not as it was.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "Windows' own calls; nothing else changes one list alone"
+)]
+fn forbid(path: &Path, rights: u32) {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::{
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+            },
+            DACL_SECURITY_INFORMATION, SetFileSecurityW,
+        },
     };
-    icacls(folder, &["/deny", &format!("*{user}:{rights}")]);
+    let user = asya_drive_portable::windows::user().unwrap();
+    let refused = match rights {
+        0 => String::new(),
+        rights => format!("(D;;{rights:#x};;;{user})"),
+    };
+    let list = format!("D:P{refused}(A;OICI;FA;;;SY)(A;OICI;FA;;;{user})");
+    let list: Vec<u16> = list.encode_utf16().chain([0]).collect();
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: both texts end with a zero, and the descriptor is freed once, after its only use.
+    let done = unsafe {
+        let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            list.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut descriptor,
+            std::ptr::null_mut(),
+        );
+        assert!(made != 0, "{}", io::Error::last_os_error());
+        let done = SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, descriptor);
+        let error = io::Error::last_os_error();
+        LocalFree(descriptor);
+        if done == 0 { Err(error) } else { Ok(()) }
+    };
+    done.unwrap();
 }
 
 #[cfg(windows)]

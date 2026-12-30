@@ -20,9 +20,9 @@ use windows_sys::{
     Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
-            FILE_CREATE, FILE_INFORMATION_CLASS, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT,
-            FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
-            NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetInformationFile,
+            FILE_CREATE, FILE_INFORMATION_CLASS, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+            FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, NtQueryInformationFile,
+            NtQueryVolumeInformationFile, NtSetInformationFile,
         },
     },
     Win32::{
@@ -92,6 +92,8 @@ pub(super) struct New<'a> {
     pub(super) is_hidden: bool,
 }
 
+/// Never with `FILE_OPEN_FOR_BACKUP_INTENT`: an administrator's program may have the right to make backups turned
+/// on (Git's `bash` does, and what it starts inherits it), and would then get into what the user is kept out of.
 fn call(
     dir: BorrowedHandle<'_>,
     name: &OsStr,
@@ -142,10 +144,7 @@ fn call(
             } else {
                 FILE_OPEN
             },
-            how.options
-                | FILE_SYNCHRONOUS_IO_NONALERT
-                | FILE_OPEN_REPARSE_POINT
-                | FILE_OPEN_FOR_BACKUP_INTENT,
+            how.options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
             ptr::null(),
             0,
         )
@@ -190,14 +189,25 @@ pub(super) fn long(path: &Path) -> PathBuf {
     }
 }
 
+/// Opens what is at `path`. Folders open by their path only with the flag for backups; what that could let us do
+/// against the permissions ([`call`]) is not asked for with it, but afterwards and without it.
 fn by_path(path: &Path, access: u32, flags: u32) -> Result<OwnedHandle, Errno> {
-    OpenOptions::new()
-        .access_mode(access | SYNCHRONIZE)
+    let item = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | SYNCHRONIZE)
         .share_mode(ALL)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
         .open(long(path))
         .map(OwnedHandle::from)
-        .map_err(Errno::from)
+        .map_err(Errno::from)?;
+    if access == FILE_READ_ATTRIBUTES {
+        return Ok(item);
+    }
+    let how = How {
+        access,
+        share: ALL,
+        options: 0,
+    };
+    again(item, &how)
 }
 
 /// Opens the item at `path`; a link at its end is opened itself.

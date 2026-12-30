@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::{collections::BTreeSet, fs, ops::ControlFlow, path::Path};
+use std::{collections::BTreeSet, fs, io, ops::ControlFlow, path::Path};
 
 use asya_drive_local::*;
 use common::*;
@@ -621,32 +621,34 @@ fn going_on_with_a_scan_proves_no_more_than_the_scan() {
 #[test]
 fn a_change_at_any_moment_of_going_on_is_told_or_noticed() {
     type Change = fn(&Path);
+    // Each second one does what it can: Windows moves no folder while one in it is open, as the scan has them.
+    type Second = fn(&Path) -> io::Result<()>;
     let first: Change = |root| {
         fs::write(root.join("a/new"), "").unwrap();
         fs::rename(root.join("b/sub"), root.join("a/sub")).unwrap();
         fs::create_dir_all(root.join("c/d/e")).unwrap();
         fs::write(root.join("c/d/e/y"), "").unwrap();
     };
-    let second: [Change; 7] = [
-        |root| fs::rename(root.join("a/sub"), root.join("b/sub")).unwrap(),
-        |root| fs::rename(root.join("a"), root.join("z")).unwrap(),
-        |root| fs::remove_dir_all(root.join("c")).unwrap(),
+    let second: [Second; 7] = [
+        |root| fs::rename(root.join("a/sub"), root.join("b/sub")),
+        |root| fs::rename(root.join("a"), root.join("z")),
+        |root| fs::remove_dir_all(root.join("c")),
         |root| {
-            fs::remove_dir_all(root.join("a/sub")).unwrap();
-            fs::write(root.join("a/sub"), "a file now").unwrap();
+            fs::remove_dir_all(root.join("a/sub"))?;
+            fs::write(root.join("a/sub"), "a file now")
         },
         |root| {
-            fs::rename(root.join("c"), root.join("a/c")).unwrap();
-            fs::create_dir(root.join("c")).unwrap();
+            fs::rename(root.join("c"), root.join("a/c"))?;
+            fs::create_dir(root.join("c"))
         },
         |root| {
-            fs::rename(root.join("b"), root.join("a/b")).unwrap();
-            symlink("a", root.join("b")).unwrap();
+            fs::rename(root.join("b"), root.join("a/b"))?;
+            symlink("a", root.join("b"))
         },
-        |root| fs::rename(root.join("a-b/x"), root.join("a/x")).unwrap(),
+        |root| fs::rename(root.join("a-b/x"), root.join("a/x")),
     ];
     for (number, change) in second.into_iter().enumerate() {
-        let mut changed = 0;
+        let (mut changed, mut refused) = (0, 0);
         for at in 0.. {
             let world = World::new();
             for folder in ["a", "a-b", "b/sub/deep"] {
@@ -668,8 +670,14 @@ fn a_change_at_any_moment_of_going_on_is_told_or_noticed() {
             assert!(!scanned.is_settled());
             let root = world.root.path().to_owned();
             let (done, does) = flag();
+            let (stopped, stops) = flag();
             let hook = once_at(at, move || {
-                change(&root);
+                match change(&root) {
+                    Err(error) if cfg!(windows) && error.raw_os_error() == Some(5) => {
+                        stops.set(true);
+                    }
+                    result => result.unwrap(),
+                }
                 does.set(true);
                 Ok(())
             });
@@ -680,8 +688,10 @@ fn a_change_at_any_moment_of_going_on_is_told_or_noticed() {
                 break;
             }
             changed += 1;
+            refused += u32::from(stopped.get());
         }
         assert!(changed > 10, "{changed}");
+        assert!(refused < changed, "{number}: {refused}");
     }
 }
 

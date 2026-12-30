@@ -61,6 +61,7 @@ windows-sys = { version = "0.61.2", features = [
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
@@ -73,15 +74,19 @@ asya-drive-local = { path = ".", features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
 
-# A program that writes through a memory map (`tests/mapped.rs`).
+# A program that writes through a memory map (`tests/mapped.rs`), and folders that are closed to the user
+# (`tests/common`).
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["mm"] }
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_Memory"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Security_Authorization",
+    "Win32_System_Memory",
+] }
 
 # The workspace's lints, except `unsafe_code = "forbid"`: leases, a file system's UUID, what macOS has of its
 # own and Windows' calls have no safe interface anywhere. Only files in `src/linux`, `src/macos` and
-# `src/windows` allow it (and a test's memory map).
+# `src/windows` allow it (and the tests, for a memory map and a closed folder).
 # Keep every other entry identical to `[workspace.lints]` in the root `Cargo.toml`.
 [lints.rust]
 unsafe_code = "deny"

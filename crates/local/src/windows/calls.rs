@@ -29,6 +29,7 @@ use windows_sys::{
     },
     Win32::{
         Foundation::{STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE},
+        Globalization::{CSTR_EQUAL, CompareStringOrdinal},
         Storage::FileSystem::{
             DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_APPEND_DATA,
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
@@ -404,12 +405,50 @@ fn move_new(
     if old == new && is_same_folder(&from, &to)? {
         return Err(Errno::EXIST);
     }
+    if is_another_link(item, &from, old, &to, new)? {
+        return Err(Errno::EXIST);
+    }
     match rename(item, &to, new, FileRenameInformation, 0) {
         // It could be opened for this, and the folder takes new names: then a program has something open, in a
         // folder that is to be moved, or the item itself without letting others rename it.
         Err(Errno::ACCESS) if can_change(&to) && can_change(&from) => Err(Errno::AGAIN),
         result => result,
     }
+}
+
+/// Whether `new` in `to` is a second name of the open `item`, and not its name `old` in another case. Windows would
+/// call a rename to it done, too.
+fn is_another_link(
+    item: &OwnedHandle,
+    from: impl AsHandle,
+    old: &OsStr,
+    to: impl AsHandle,
+    new: &OsStr,
+) -> Result<bool, Errno> {
+    let item = Stat::of(item)?;
+    if item.links < 2 {
+        return Ok(false);
+    }
+    match Stat::at(&to, new) {
+        Ok(there) if (there.volume, there.inode) == (item.volume, item.inode) => {
+            Ok(!(is_same_but_for_case(old, new) && is_same_folder(from, to)?))
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether Windows takes both for the same name.
+fn is_same_but_for_case(one: &OsStr, two: &OsStr) -> bool {
+    let (one, two): (Vec<u16>, Vec<u16>) =
+        (one.encode_wide().collect(), two.encode_wide().collect());
+    let (Ok(one_length), Ok(two_length)) = (i32::try_from(one.len()), i32::try_from(two.len()))
+    else {
+        return false;
+    };
+    // SAFETY: both are as long as is said, and only read.
+    let order =
+        unsafe { CompareStringOrdinal(one.as_ptr(), one_length, two.as_ptr(), two_length, 1) };
+    order == CSTR_EQUAL
 }
 
 fn is_same_folder(one: impl AsHandle, two: impl AsHandle) -> Result<bool, Errno> {
@@ -644,6 +683,8 @@ mod tests {
         let result = rename_new(&at, &name("other"), &at, OsStr::new("third"));
         assert_eq!(result, Err(Errno::EXIST));
         assert_eq!(names(folder.path()), ["Report", "other", "third"]);
+        rename_new(&at, &name("other"), &at, OsStr::new("Other")).unwrap();
+        assert_eq!(names(folder.path()), ["Other", "Report", "third"]);
     }
 
     #[test]

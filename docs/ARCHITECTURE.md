@@ -3671,6 +3671,9 @@ while it was written:
   refuses it.
 - **The PowerShell profile's folder is not forbidden**: it lies in `Documents`, which people want to sync.
   `OneDrive`'s own folders are refused as already synced.
+- **Permissions count, whoever starts the program:** nothing is opened with the right to make backups, which an
+  administrator's program may have turned on and which passes over every list.
+- **A second name of the same file** is refused as taken; Windows would call the rename done.
 - **An old version on its way to the bin** (macOS too) gets a name with a note first, for the bin shows no other. After a
   crash there it is found by that name and its identity, and gets its temporary name again.
 - **The Recycle Bin:** `IFileOperation`, which says before each item whether the bin takes it; when it would delete it

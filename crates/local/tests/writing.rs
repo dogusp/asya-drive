@@ -999,6 +999,8 @@ fn a_displaced_file_is_found_when_the_user_moved_its_folder() {
     let ready = world.ready("a", "new");
     let record = ready.record().clone();
     let done = world.root.replace(&ready, &name("x"), &old).unwrap();
+    // Windows moves no folder with an open file in it.
+    drop(ready);
     fs::rename(world.path("a"), world.path("b")).unwrap();
     let recover = |record: &TempRecord| world.root.recover(record, &name("x"), Some(&old));
     let gone = |result: Result<(), Error>| {
@@ -1064,13 +1066,24 @@ fn a_folder_swapped_for_a_link_receives_nothing() {
         fs::create_dir(&outside).unwrap();
         fs::create_dir_all(world.path("a/b")).unwrap();
         let ready = world.ready("a/b", "new");
-        fs::rename(world.path("a"), world.path("moved")).unwrap();
+        let swap = || fs::rename(world.path("a"), world.path("moved"));
+        // Windows moves no folder with an open file in it, so there it cannot happen to a download.
+        let ready = if cfg!(windows) {
+            swap().unwrap_err();
+            drop(ready);
+            None
+        } else {
+            Some(ready)
+        };
+        swap().unwrap();
         fs::create_dir(outside.join("b")).unwrap();
         symlink(&outside, world.path("a")).unwrap();
-        assert!(matches!(
-            world.root.place(&ready, &name("x")),
-            Err(Error::NotAFolder)
-        ));
+        if let Some(ready) = ready {
+            assert!(matches!(
+                world.root.place(&ready, &name("x")),
+                Err(Error::NotAFolder)
+            ));
+        }
         assert!(matches!(
             world
                 .root
@@ -1098,6 +1111,8 @@ fn a_folder_that_cannot_be_written_to_is_reported() {
     denied(world.root.place(&ready, &name("y")).unwrap_err());
     denied(world.try_ready("a", "z").unwrap_err());
     denied(world.root.create_folder(&rel("a"), &name("f")).unwrap_err());
+    keep_in_place(&world.path("a/x"));
+    let old = world.state("a/x");
     denied(
         world
             .root

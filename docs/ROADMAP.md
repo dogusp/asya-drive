@@ -474,6 +474,9 @@ changed, once"). They are closed together before the first release.
   the next write leaves the account syncing both ways. The user had agreed.
 - **Notifications after a clock that was ahead** (2026-12-29, `crates/core`): while a notice with a time in
   the future stands, later ones of its group send no notification. The list of issues shows them all.
+- **Moving a folder while it is read, on Windows** (2026-12-30, `crates/local`): Windows moves no folder while one in
+  it is open, so Explorer says "in use" while a scan or a download is in it. How long that can last in a large
+  folder is still to be measured there; the scan could keep fewer folders open.
 - **The window's account screens** (2026-12-22, `app/`):
   - `app/tests/support/late_object_server.rs` repeats code of `crates/ipc/tests/start_race.rs`; move
     it to `crates/test-bus`.
