@@ -1,6 +1,7 @@
 //! The daemon's service in-process, on a private bus or a bus that never answers: how it
 //! starts, stops and gives up.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

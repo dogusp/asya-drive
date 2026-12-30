@@ -1,12 +1,17 @@
 //! `asya-drived`: the entry point. It takes the process protections first, reads the command
 //! line, starts logging and the Tokio runtime, and runs the service (see the library).
 
+// Windows would open a terminal for it at every login.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::{
     io::{self, Write as _},
     process::ExitCode,
+    sync::Arc,
     time::Duration,
 };
 
+use asya_drive_desktop::main_thread;
 use asya_drived::{
     VERSION,
     cli::{self, Command},
@@ -14,6 +19,7 @@ use asya_drived::{
     hardening,
     service::{self, Stop},
 };
+use tokio::sync::Notify;
 use tracing::{error, info};
 
 /// How long the process waits, once everything has stopped, for work that still blocks a thread. The
@@ -22,13 +28,14 @@ const LAST_WAIT: Duration = Duration::from_millis(500);
 
 fn main() -> ExitCode {
     // First, before any thread or secret exists (ARCHITECTURE §12).
-    let hardened = hardening::disable_core_dumps();
+    let hardened = hardening::keep_memory_private();
 
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run) => {}
         Ok(Command::Help) => return print(&cli::help()),
         Ok(Command::Version) => return print(&format!("asya-drived {VERSION}\n")),
         Err(problem) => {
+            to_the_terminal();
             // Nothing useful is left to do if standard error is closed.
             let _ = writeln!(
                 io::stderr().lock(),
@@ -50,12 +57,20 @@ fn main() -> ExitCode {
     if let Err(problem) = hardened {
         error!(
             error = %problem,
-            "cannot turn core dumps off (prctl PR_SET_DUMPABLE); not running, as a crash could \
-             leave secrets in a core dump"
+            "cannot keep our memory out of what the system writes after a crash; not running, as \
+             secrets could be in it"
         );
         return Status::Failure.into();
     }
 
+    // On Windows and a Mac the first thread is the one that hears of the end of the session.
+    let session_ends = Arc::new(Notify::new());
+    let ends = Arc::clone(&session_ends);
+    main_thread::on_a_thread_beside(move || serve(&ends), move || session_ends.notify_one()).into()
+}
+
+/// Runs the service until it stops.
+fn serve(session_ends: &Notify) -> Status {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("asya-drived")
@@ -64,20 +79,22 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(problem) => {
             error!(error = %problem, "cannot start the async runtime");
-            return Status::Failure.into();
+            return Status::Failure;
         }
     };
 
-    let ended = runtime.block_on(service::run());
+    let ended = runtime.block_on(service::run(session_ends.notified()));
     end(runtime);
     match ended {
-        Ok(Stop::Terminate | Stop::Interrupt | Stop::BusClosed | Stop::Quit) => {
+        Ok(
+            Stop::Terminate | Stop::Interrupt | Stop::BusClosed | Stop::SessionEnds | Stop::Quit,
+        ) => {
             info!("stopped");
-            Status::Success.into()
+            Status::Success
         }
         Err(problem) => {
             error!(error = %asya_drive_log::chain(&problem), "cannot run");
-            problem.exit_status().into()
+            problem.exit_status()
         }
     }
 }
@@ -88,8 +105,15 @@ fn end(runtime: tokio::runtime::Runtime) {
     runtime.shutdown_timeout(LAST_WAIT);
 }
 
+/// Has what is written next appear in the terminal the program was started in: Windows gives this program none.
+fn to_the_terminal() {
+    #[cfg(windows)]
+    asya_drive_portable::windows::use_the_callers_terminal();
+}
+
 /// Writes `text` to standard output; a closed or full output is a failure.
 fn print(text: &str) -> ExitCode {
+    to_the_terminal();
     match io::stdout().lock().write_all(text.as_bytes()) {
         Ok(()) => Status::Success.into(),
         Err(_) => Status::Failure.into(),

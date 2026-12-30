@@ -3784,6 +3784,19 @@ daemon when nobody answers. Built 2026-12-30 (`crates/ipc/src/direct`, `windows`
   events wait, or takes nothing for thirty seconds, is disconnected; it then connects again and reads everything anew.
   When the daemon stops, each has a second to hear the last event and get its answers.
 
+**The daemon's program** (`daemon/`, 2026-12-30). What it does and in which order is the same everywhere
+(`service.rs`): it takes its place, starts the core, and stops the core before it gives the place up. The bus is in
+`service/linux.rs`, the pipe and the socket in `service/direct.rs`; what it asks of the computer is in `machine/`.
+
+- **The end of the session** is told to windows on Windows and to the first thread on a Mac. The daemon therefore
+  works on a second thread everywhere but on Linux, and the first one waits (`asya_drive_desktop::main_thread`): on
+  Windows with a window that is never shown. Windows ends a program as soon as that window has answered, so it answers
+  only once the core has stopped. An installer that needs the program to end asks the same window.
+- **No terminal.** On Windows it is a program without one, or every login would open a black window. `--help` and
+  `--version` still write to the terminal they were typed in.
+- **Start at login** is offered only by a build for users: one from a developer's folder would leave an entry for a
+  program that is gone tomorrow.
+
 **Keys.** Credential Manager takes at most 2,560 bytes for one entry, which a refresh token with its
 client secret can pass; a longer one goes into several entries (`crates/secrets/src/vault/parts.rs`). New parts get
 new names, then the entry that leads to them is replaced in one step, then the old parts go: a crash in between leaves
@@ -3970,7 +3983,9 @@ A notification when something needs the user; silence otherwise.
   families and W^X memory; namespace-based options are left out because user units cannot rely on
   unprivileged user namespaces (`packaging/systemd/asya-drived.service` gives each reason). A crash
   leaves no core dump holding a token for systemd-coredump or
-  ABRT to keep or upload.
+  ABRT to keep or upload. On a Mac no core file is written (`RLIMIT_CORE` is 0). On Windows no report of a crash is
+  made, and should Windows make one all the same, it is told to leave out the heap; another program of the same user
+  can read the daemon's memory there as it can every program's. Where this fails the daemon does not run.
 - Tokens are held in zeroising, redacting types (`secrecy`), so `{:?}` cannot print them. The
   Secret Service client also wipes the session's private exponent, the shared value in each form
   it holds it, the HKDF input and state, the AES key and every plaintext buffer it fills; copies

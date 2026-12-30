@@ -43,6 +43,11 @@ use windows_sys::Win32::{
         MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
     },
     System::{
+        Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+        Diagnostics::Debug::{
+            GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+        },
+        ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags},
         IO::IO_STATUS_BLOCK,
         Pipes::PeekNamedPipe,
         Threading::{
@@ -91,6 +96,39 @@ pub fn file_id(file: &File) -> io::Result<FileId> {
         volume: info.VolumeSerialNumber,
         file: info.FileId.Identifier,
     })
+}
+
+/// Writes no report when this program crashes, neither Windows' own nor one for Microsoft: a part of its memory would
+/// be in it. Programs that this one starts write none either.
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn write_no_crash_reports() -> io::Result<()> {
+    // SAFETY: these take numbers alone, and count for this process.
+    let done = unsafe {
+        SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        // Should there be a report all the same, then without what the program had in memory.
+        WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP)
+    };
+    if done < 0 {
+        return Err(io::Error::from_raw_os_error(done));
+    }
+    Ok(())
+}
+
+/// Whether [`write_no_crash_reports`] was called.
+#[must_use]
+pub fn writes_no_crash_reports() -> bool {
+    // SAFETY: it takes nothing.
+    unsafe { GetErrorMode() & SEM_NOGPFAULTERRORBOX != 0 }
+}
+
+/// Has a program that Windows gives no terminal write to the one it was started in, if any. Where the output goes
+/// to a file or a pipe it still does.
+pub fn use_the_callers_terminal() {
+    // SAFETY: it takes a number; without a terminal it fails, and nothing changes.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
 /// Whether this is on a disk, and no pipe, console or device.

@@ -2,6 +2,7 @@
 //! already runs, started by D-Bus activation, stopped by signals (while starting up too) and by
 //! the end of the session, not dumpable, and logging no third-party detail.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -276,45 +277,6 @@ async fn without_a_session_bus_it_fails_with_a_clear_message() {
     );
 }
 
-#[test]
-fn version_prints_the_version() {
-    let output = std::process::Command::new(DAEMON)
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(code(Status::Success)));
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!("asya-drived {}\n", env!("CARGO_PKG_VERSION"))
-    );
-}
-
-#[test]
-fn help_prints_the_usage() {
-    let output = std::process::Command::new(DAEMON)
-        .arg("--help")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(code(Status::Success)));
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        text.contains("Usage: asya-drived [--help | --version]"),
-        "{text}"
-    );
-}
-
-#[test]
-fn an_unknown_argument_is_a_usage_error() {
-    let output = std::process::Command::new(DAEMON)
-        .arg("--frobnicate")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(code(Status::Usage)));
-    let text = String::from_utf8(output.stderr).unwrap();
-    assert!(text.contains("unknown argument `--frobnicate`"), "{text}");
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
-}
-
 /// Waits until a process that is not our child has exited (gone, or a zombie left for its
 /// parent, the bus, to reap).
 async fn wait_for_process_end(pid: u32) {
@@ -444,7 +406,7 @@ async fn at_trace_level_no_third_party_crate_logs_below_info() {
     }
     assert!(ours_below_info > 0, "no debug line at all: {log}");
     assert!(
-        log.contains("DEBUG asya_drived::service: connecting to the session bus"),
+        log.contains("DEBUG asya_drived::service::linux: connecting to the session bus"),
         "{log}"
     );
 }

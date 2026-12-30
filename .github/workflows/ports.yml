@@ -1,5 +1,5 @@
 # Windows and macOS: the crates that are ported so far, built, linted and tested on the systems themselves
-# (ARCHITECTURE §8, "Windows and macOS"; ROADMAP W1). `PORTED` names them; one that is ported joins it in
+# (ARCHITECTURE §8, "Windows and macOS"; ROADMAP W1). `ENGINE` and `PORTED` name them; one that is ported joins it in
 # the change that ports it, and at the end of W1 it is the whole workspace. Until then the others do not
 # build there, and nothing here says that they do.
 #
@@ -35,15 +35,17 @@ env:
   AWS_LC_SYS_PREBUILT_NASM: "1"
   # The oldest macOS that Qt 6.12 runs on.
   MACOSX_DEPLOYMENT_TARGET: "14.4"
+  # The engine has a job of its own: its simulations take longer than everything else together.
+  ENGINE: -p asya-drive-engine
   PORTED: >-
-    -p asya-drive-auth -p asya-drive-core -p asya-drive-desktop -p asya-drive-engine
-    -p asya-drive-gdrive -p asya-drive-ipc -p asya-drive-local -p asya-drive-log
-    -p asya-drive-onedrive -p asya-drive-portable -p asya-drive-secrets -p asya-drive-state
-    -p asya-drive-sync -p asya-drive-watch
+    -p asya-drive-auth -p asya-drive-core -p asya-drive-desktop -p asya-drive-gdrive
+    -p asya-drive-ipc -p asya-drive-local -p asya-drive-log -p asya-drive-onedrive
+    -p asya-drive-portable -p asya-drive-secrets -p asya-drive-state -p asya-drive-sync
+    -p asya-drive-watch -p asya-drived
 
 jobs:
   crates:
-    name: Crates (${{ matrix.system }})
+    name: ${{ matrix.part == 'ENGINE' && 'Engine' || 'Crates' }} (${{ matrix.system }})
     runs-on: ${{ matrix.system }}
     timeout-minutes: 45
     strategy:
@@ -52,6 +54,9 @@ jobs:
       matrix:
         # Both kinds of Mac, on two versions of macOS.
         system: [windows-2025, macos-26, macos-15-intel]
+        part: [ENGINE, PORTED]
+    env:
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,13 +68,13 @@ jobs:
           rustc --version
       - name: Clippy
         run: |
-          read -ra crates <<< "$PORTED"
+          read -ra crates <<< "${!PART}"
           cargo clippy "${crates[@]}" --all-targets --locked -- -D warnings
       - name: Test
         # Also when only the linter had something to say.
         if: ${{ !cancelled() }}
         run: |
-          read -ra crates <<< "$PORTED"
+          read -ra crates <<< "${!PART}"
           # A sync root is refused below a folder that others can write to: its tests get one in the home folder.
           export ASYA_DRIVE_LOCAL_TEST_DIR="$HOME/asya-drive-tests"
           mkdir -p "$ASYA_DRIVE_LOCAL_TEST_DIR"

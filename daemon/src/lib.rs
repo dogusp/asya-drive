@@ -1,5 +1,6 @@
 //! `asya-drived`, the Asya Drive daemon: it runs the core in the background and serves it to the
-//! window and the command-line tool over the D-Bus session bus (ARCHITECTURE §4).
+//! window and the command-line tool: over the D-Bus session bus on Linux, over a pipe or a socket on Windows
+//! and a Mac (ARCHITECTURE §4, §8).
 //!
 //! The binary (`src/main.rs`) only wires these modules together; they are a library so that
 //! their logic is tested on its own and the integration tests share the daemon's constants.

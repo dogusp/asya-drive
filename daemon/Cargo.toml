@@ -27,21 +27,33 @@ asya-drive-local = { path = "../crates/local" }
 asya-drive-log.workspace = true
 asya-drive-onedrive.workspace = true
 asya-drive-secrets.workspace = true
-# The stream of callers leaving the bus.
-futures-util.workspace = true
-rustix.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "macros", "fs"] }
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# What the process keeps out of core dumps (src/hardening.rs).
+rustix = { workspace = true, features = ["process", "system"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The stream of callers leaving the bus.
+futures-util.workspace = true
 # zbus's own log lines, capped at `info` by our filter (ARCHITECTURE §12).
 zbus = { workspace = true, features = ["tracing"] }
+
+[target.'cfg(windows)'.dependencies]
+# The terminal and the reports of crashes.
+asya-drive-portable.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+asya-drive-test-bus.workspace = true
 
 [dev-dependencies]
 # `CallerPolicy::trusting`: the in-process tests run as their own test binary.
 asya-drive-ipc = { workspace = true, features = ["test-support"] }
-asya-drive-test-bus.workspace = true
+# The password store in memory, where there is no bus to put one on.
+asya-drive-secrets = { workspace = true, features = ["testing"] }
 proptest.workspace = true
-rustix = { workspace = true, features = ["process"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 

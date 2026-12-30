@@ -1,5 +1,5 @@
-//! The daemon's command line. The daemon is started by D-Bus activation or its systemd unit
-//! with no arguments; the options exist for people at a terminal.
+//! The daemon's command line. The daemon is started with no arguments, on Linux by D-Bus activation or its
+//! systemd unit; the options exist for people at a terminal.
 
 use std::ffi::OsString;
 
@@ -52,14 +52,28 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, U
     Ok(command)
 }
 
+/// Who starts the daemon.
+const STARTED: &str = if cfg!(target_os = "linux") {
+    " over the D-Bus session bus. D-Bus activation or the systemd user unit
+asya-drived.service starts it; there is no need to start it by hand."
+} else {
+    ". Asya Drive starts it; there is no need to start it by hand."
+};
+
+/// What it stops for.
+const STOPS: &str = if cfg!(windows) {
+    "Ctrl+C or the end of the session"
+} else {
+    "SIGTERM, SIGINT or the end of the session"
+};
+
 /// The text `--help` prints.
 #[must_use]
 pub fn help() -> String {
     format!(
         "asya-drived {version}
 The Asya Drive daemon: it keeps your cloud drives in sync and serves the Asya Drive window and
-command-line tool over the D-Bus session bus. D-Bus activation or the systemd user unit
-asya-drived.service starts it; there is no need to start it by hand.
+command-line tool{started}
 
 Usage: asya-drived [--help | --version]
 
@@ -75,12 +89,14 @@ Environment:
                  is asked.
 
 Exit status:
-  {success}  stopped normally (SIGTERM, SIGINT or the end of the session)
+  {success}  stopped normally ({stops})
   {failure}  failed; the reason is logged
   {usage}  wrong command-line arguments
   {running}  another asya-drived already runs in this session
 ",
         version = crate::VERSION,
+        started = STARTED,
+        stops = STOPS,
         log_variable = asya_drive_log::ENV_VAR,
         success = crate::exit::Status::Success.code(),
         failure = crate::exit::Status::Failure.code(),
@@ -135,8 +151,11 @@ mod tests {
 
     #[test]
     fn arguments_that_are_not_utf8_are_reported() {
-        use std::os::unix::ffi::OsStringExt;
-        let error = parse([OsString::from_vec(vec![b'-', 0xff])]).unwrap_err();
+        #[cfg(unix)]
+        let odd: OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'-', 0xff]);
+        #[cfg(windows)]
+        let odd: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x2d, 0xd800]);
+        let error = parse([odd]).unwrap_err();
         assert_eq!(error, UsageError::Unknown("-\u{fffd}".to_owned()));
     }
 

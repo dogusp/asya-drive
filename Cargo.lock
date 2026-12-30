@@ -459,6 +459,7 @@ dependencies = [
  "asya-drive-local",
  "asya-drive-log",
  "asya-drive-onedrive",
+ "asya-drive-portable",
  "asya-drive-secrets",
  "asya-drive-test-bus",
  "futures-util",
