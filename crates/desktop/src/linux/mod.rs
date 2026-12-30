@@ -9,6 +9,7 @@ pub(crate) mod sleep;
 pub(crate) mod system;
 pub(crate) mod trash;
 pub(crate) mod tray;
+pub(crate) mod window;
 
 use std::fmt::Display;
 

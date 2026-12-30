@@ -26,7 +26,6 @@ use windows_sys::Win32::{
     System::{
         Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
         Threading::{
-            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
             GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_NAME_WIN32,
             PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
         },
@@ -143,19 +142,9 @@ pub(crate) fn this_program() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
 
-/// Starts a program that goes on when this one ends, without a console window.
+/// Starts a program that goes on when this one ends.
 pub(crate) fn start_on_its_own(command: &mut Command) -> io::Result<Child> {
-    let alone = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    // Out of the job this program may be in, which ends all that is in it together; some do not allow it.
-    match command
-        .creation_flags(alone | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn()
-    {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            command.creation_flags(alone).spawn()
-        }
-        started => started,
-    }
+    asya_drive_portable::windows::start_on_its_own(|how| command.creation_flags(how).spawn())
 }
 
 fn check(answer: i32) -> io::Result<()> {

@@ -3658,6 +3658,10 @@ program without a place in the Dock. When the user logs out macOS would end such
 wait, the daemon stops as it does for any other end, and then macOS gets its answer. The icon is given as a shape,
 which macOS colours to fit the menu bar.
 
+**The window** (`crates/desktop`, 2026-12-30): a click in the tray or on a notification starts the window's program,
+whether one is open or not; the second one hands over to the first and ends, and the click's right to the focus goes
+along (`AllowSetForegroundWindow`). On a Mac `open` with the app's own path does both.
+
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
 name's owner by the pipe or the socket, of which there is one; the sender of a call, which such a connection

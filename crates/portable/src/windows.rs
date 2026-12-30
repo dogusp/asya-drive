@@ -42,7 +42,10 @@ use windows_sys::Win32::{
     },
     System::{
         IO::IO_STATUS_BLOCK,
-        Threading::{GetCurrentProcess, OpenProcessToken},
+        Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+            GetCurrentProcess, OpenProcessToken,
+        },
     },
 };
 
@@ -413,6 +416,21 @@ fn descriptor(text: &str) -> io::Result<Given> {
         )
     })?;
     Ok(Given(whole))
+}
+
+/// Starts a program that goes on when this one ends, without a console window. `start` starts it with the flags
+/// it is given, and may be called twice.
+///
+/// # Errors
+///
+/// What `start` says.
+pub fn start_on_its_own<T>(mut start: impl FnMut(u32) -> io::Result<T>) -> io::Result<T> {
+    let alone = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    // Out of the job this program may be in, which ends all that is in it together; some do not allow it.
+    match start(alone | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => start(alone),
+        started => started,
+    }
 }
 
 /// Whose the folder is, and whether nobody but `user` can enter it.

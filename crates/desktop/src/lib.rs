@@ -27,6 +27,8 @@ mod board;
 pub mod browser;
 #[cfg(target_os = "linux")]
 mod bus;
+#[cfg(not(target_os = "linux"))]
+mod child;
 pub mod files;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -46,7 +48,6 @@ mod text;
 mod token;
 pub mod trash;
 pub mod tray;
-#[cfg(target_os = "linux")]
 pub mod window;
 #[cfg(windows)]
 mod windows;
