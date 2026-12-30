@@ -930,6 +930,114 @@ fn a_large_transfer_under_way_stops_where_it_can_go_on() {
     }
 }
 
+/// The first sync of a large drive takes hours: what the user does meanwhile does not wait for its end.
+#[test]
+fn a_change_here_does_not_wait_until_a_long_plan_is_through() {
+    a_change_during_a_long_plan(false);
+}
+
+/// The same in the first cycle after a crash, in which nothing that is missing counts as deleted.
+#[test]
+fn a_change_here_does_not_wait_after_a_crash_either() {
+    a_change_during_a_long_plan(true);
+}
+
+fn a_change_during_a_long_plan(is_after_a_crash: bool) {
+    let mut world = both_ways(108);
+    world.runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    world.put(ROOT, "keep");
+    let (_, unwanted) = world.put(ROOT, "gone");
+    let mut worker = world.sync();
+    if is_after_a_crash {
+        quiet_crashes();
+        world.put(ROOT, "before");
+        world.feed();
+        on_steps(|what| match what {
+            "record a round" => std::panic::panic_any(Crashed(what)),
+            _ => Ok(()),
+        });
+        catch_unwind(AssertUnwindSafe(|| worker.cycle())).unwrap_err();
+        unhook();
+        drop(worker);
+        world.restart();
+        worker = world.worker();
+    }
+    world.user.borrow_mut().contents = 13;
+    let (_, long) = world.put(ROOT, "long");
+    let size = content(long).len() as u64;
+    world.feed();
+    world.fake.cloud().moods = vec![Mood::Hangs];
+    worker.one_by_one = false;
+    worker.cut_after = Duration::ZERO;
+    let new = world.user.borrow_mut().new_content();
+    world.user.borrow_mut().own.insert(new);
+    world.user.borrow_mut().let_go.extend([unwanted]);
+    let (fake, sender) = (world.fake.clone(), worker.sender.clone());
+    let (path, gone) = (world.path("new"), world.path("gone"));
+    let user = std::thread::spawn(move || {
+        while fake.cloud().hanging == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fs::write(path, content(new)).unwrap();
+        fs::remove_file(gone).unwrap();
+        let report = Report {
+            scan: Scan::Everything,
+            open: Vec::new(),
+            more_open: false,
+        };
+        let _ = sender.send(Message::Watch(0, Update::Look(report)));
+    });
+    assert_eq!(worker.cycle(), Err(Halt::News));
+    user.join().unwrap();
+    // The window goes on saying what is on its way.
+    assert_eq!(worker.view.state, State::Syncing);
+    assert_ne!(worker.view.transfers, Vec::new());
+    assert!(worker.view.issues.is_empty());
+    assert_eq!(worker.cut_after, Duration::ZERO);
+
+    world.sync_with(&mut worker);
+    assert_eq!(read_there(&world, "new"), Some(new));
+    assert!(there(&world, "gone").is_none(), "it does not come back");
+    assert_eq!(world.read("long"), Some(long));
+    assert_eq!(world.fake.cloud().began_at.last(), Some(&(size / 2)));
+    assert_eq!(worker.cut_after, crate::worker::CUT_AFTER);
+    assert_eq!(worker.view.transfers, Vec::new());
+    world.agree().unwrap();
+    world.check().unwrap();
+}
+
+/// What the engine itself puts into the folder is no news.
+#[test]
+fn only_what_somebody_else_did_is_news() {
+    let mut world = both_ways(109);
+    let mut worker = world.sync();
+    for (own, is_news) in [(true, false), (false, true)] {
+        let place = asya_drive_watch::Place {
+            path: "a".into(),
+            depth: Depth::Entry,
+            own,
+        };
+        let report = Report {
+            scan: Scan::Places(vec![place]),
+            open: Vec::new(),
+            more_open: false,
+        };
+        worker.note(Message::Watch(0, Update::Look(report)));
+        assert_eq!(worker.news.here, is_news);
+    }
+    let (soon, later) = (Duration::from_secs(9), Duration::from_secs(10));
+    let after = crate::worker::CUT_AFTER;
+    assert!(!worker.news.cut(soon, after) && worker.news.cut(later, after));
+    worker.news = crate::worker::News::default();
+    worker.note(Message::TreeChanged);
+    assert!(!worker.news.cut(later, after));
+    assert!(worker.news.cut(Duration::from_secs(300), after));
+}
+
 #[test]
 fn a_file_that_changes_while_it_is_sent_is_not_taken_for_synced() {
     for at in ["the drive has a part", "the drive did it"] {

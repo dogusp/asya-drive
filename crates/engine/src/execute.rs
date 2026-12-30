@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    time::Instant,
 };
 
 use asya_drive_local::{
@@ -36,7 +37,7 @@ use crate::{
     there::There,
     trash::Went,
     view::{Done, Transfer, TrashTrouble},
-    worker::{Halt, SHOW_EVERY, Worker, is_gone, remote_path},
+    worker::{CUT_AFTER, Halt, LONGEST_CUT_AFTER, SHOW_EVERY, Worker, is_gone, remote_path},
 };
 
 /// How many steps wait for the drive at a time. A drive that takes less lets the others wait.
@@ -309,6 +310,70 @@ fn place_of(path: &LocalPath) -> Option<(RelPath, Name)> {
     ))
 }
 
+/// The steps that can be begun now. Transfers from the drive are apart from everything else, so that
+/// thousands of them do not keep a new file from going up, nor the other way round.
+struct Ready<'a> {
+    steps: &'a [Step],
+    fetches: BTreeSet<usize>,
+    others: BTreeSet<usize>,
+}
+
+impl<'a> Ready<'a> {
+    fn of(plan: &'a Plan, order: &Order) -> Self {
+        let mut ready = Self {
+            steps: &plan.steps,
+            fetches: BTreeSet::new(),
+            others: BTreeSet::new(),
+        };
+        for index in (0..plan.steps.len()).filter(|index| order.waits_for[*index] == 0) {
+            ready.insert(index);
+        }
+        ready
+    }
+
+    fn insert(&mut self, index: usize) {
+        if is_fetched(&self.steps[index].action) {
+            self.fetches.insert(index);
+        } else {
+            self.others.insert(index);
+        }
+    }
+
+    fn remove(&mut self, index: usize) {
+        self.fetches.remove(&index);
+        self.others.remove(&index);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> {
+        self.others.iter().chain(&self.fetches).copied()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.fetches.is_empty() && self.others.is_empty()
+    }
+
+    /// One that needs no request.
+    fn here(&self) -> Option<usize> {
+        let mut others = self.others.iter().copied();
+        others.find(|index| !goes_out(&self.steps[*index]))
+    }
+
+    /// The one to begin next, while `fetching` transfers from the drive and `asked` other requests are
+    /// under way.
+    fn next(&self, fetching: usize, asked: usize) -> Option<usize> {
+        if fetching + asked >= REQUESTS_AT_A_TIME {
+            return self.here();
+        }
+        let (fetch, other) = (self.fetches.first(), self.others.first());
+        let next = if asked > fetching {
+            fetch.or(other)
+        } else {
+            other.or(fetch)
+        };
+        next.copied()
+    }
+}
+
 /// What the steps after each step are, and for how many others each waits.
 struct Order {
     after: Vec<Vec<usize>>,
@@ -362,12 +427,7 @@ impl Order {
     }
 
     /// The step `index` was not done, for `end`: what needs it is not begun.
-    fn give_up(
-        &mut self,
-        run: &mut Run<'_>,
-        (index, end): (usize, End),
-        ready: &mut BTreeSet<usize>,
-    ) {
+    fn give_up(&mut self, run: &mut Run<'_>, (index, end): (usize, End), ready: &mut Ready<'_>) {
         let plan = run.plan;
         let steps = &plan.steps;
         let mut left = vec![index];
@@ -398,7 +458,7 @@ impl Order {
         &mut self,
         run: &mut Run<'_>,
         ended: Vec<(usize, End)>,
-        ready: &mut BTreeSet<usize>,
+        ready: &mut Ready<'_>,
         did: &mut Did,
     ) {
         for (index, end) in ended {
@@ -586,9 +646,8 @@ impl<D: Drive> Worker<D> {
         let trash_error = self.trash_trouble(root, plan);
         run.no_trash = trash_error.is_some();
         let mut order = Order::of(plan);
-        let mut ready: BTreeSet<usize> = (0..plan.steps.len())
-            .filter(|index| order.waits_for[*index] == 0)
-            .collect();
+        let mut ready = Ready::of(plan, &order);
+        let began = Instant::now();
         let mut did = Did::default();
         let mut halt: Option<Halt> = None;
         let mut asked: HashSet<usize> = HashSet::new();
@@ -607,12 +666,9 @@ impl<D: Drive> Worker<D> {
             }
             if halt.is_none() {
                 let busy = run.jobs.len() + asked.len();
-                let next = ready
-                    .iter()
-                    .copied()
-                    .find(|index| busy < REQUESTS_AT_A_TIME || !goes_out(&plan.steps[*index]));
+                let next = ready.next(run.jobs.len(), asked.len());
                 if let Some(index) = next {
-                    ready.remove(&index);
+                    ready.remove(index);
                     let end = self.start(root, found, &mut run, index, &mut brought);
                     went(&mut run, index, end, &mut asked, &mut ended, &mut halt);
                 }
@@ -630,7 +686,7 @@ impl<D: Drive> Worker<D> {
                     break;
                 }
             }
-            let ready_here = ready.iter().any(|index| !goes_out(&plan.steps[*index]));
+            let ready_here = ready.here().is_some();
             let is_waiting = has_to_wait(
                 run.jobs.len() + asked.len(),
                 halt.is_some(),
@@ -640,16 +696,24 @@ impl<D: Drive> Worker<D> {
             if brought.is_empty() {
                 self.listen(is_waiting, &mut brought, &mut halt);
             }
+            if halt.is_none() && self.news.cut(began.elapsed(), self.cut_after) {
+                tracing::debug!(news = ?self.news, "a plan is cut short for what is new");
+                self.queue(&run, &ready);
+                halt = Some(Halt::News);
+            }
             if self.shown.elapsed() >= SHOW_EVERY {
                 self.queue(&run, &ready);
                 self.show();
             }
         }
-        self.view.transfers.clear();
-        self.view.queued = 0;
-        self.view.queued_up = 0;
-        self.view.changes = 0;
-        self.view.bytes_left = 0;
+        self.was_cut = halt == Some(Halt::News);
+        if self.was_cut {
+            // What is shown stays until the next plan runs, which goes on with it.
+            self.cut_after = self.cut_after.saturating_mul(2).min(LONGEST_CUT_AFTER);
+        } else {
+            self.cut_after = CUT_AFTER;
+            self.view.nothing_on_its_way();
+        }
         self.view.trash = trash_error.map(|reason| TrashTrouble {
             reason,
             waiting: run.waiting_for_trash,
@@ -726,7 +790,7 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Counts what is on its way and what is still to come.
-    fn queue(&mut self, run: &Run<'_>, ready: &BTreeSet<usize>) {
+    fn queue(&mut self, run: &Run<'_>, ready: &Ready<'_>) {
         let mut left = 0_u64;
         let mut transfers = Vec::with_capacity(run.jobs.len());
         for index in run.jobs.keys().copied().collect::<BTreeSet<_>>() {
@@ -748,9 +812,9 @@ impl<D: Drive> Worker<D> {
             }
         }
         let (mut queued, mut queued_up) = (0, 0);
-        for index in ready {
+        for index in ready.iter() {
             if let Action::Upload { local, .. } | Action::Update { local, .. } =
-                &run.plan.steps[*index].action
+                &run.plan.steps[index].action
             {
                 queued += 1;
                 queued_up += 1;
@@ -758,7 +822,7 @@ impl<D: Drive> Worker<D> {
             }
             if let Action::Download { remote, .. }
             | Action::Replace { remote, .. }
-            | Action::KeepBoth { remote, .. } = &run.plan.steps[*index].action
+            | Action::KeepBoth { remote, .. } = &run.plan.steps[index].action
             {
                 queued += 1;
                 left = left.saturating_add(run.there.tree.get(*remote).size.unwrap_or(0));
@@ -1914,6 +1978,22 @@ mod tests {
                 "{out} under way, {is_halted}, {ready_here}, {ready_to_ask}"
             );
         }
+    }
+
+    #[test]
+    fn neither_direction_keeps_the_other_waiting() {
+        let mut ready = Ready {
+            steps: &[],
+            fetches: BTreeSet::from([1, 2]),
+            others: BTreeSet::from([5, 6]),
+        };
+        assert_eq!(ready.next(0, 0), Some(5));
+        assert_eq!(ready.next(0, 1), Some(1));
+        assert_eq!(ready.next(1, 1), Some(5));
+        assert_eq!(ready.next(3, 0), Some(5));
+        ready.others.clear();
+        assert_eq!(ready.next(3, 0), Some(1));
+        assert_eq!(ready.next(4, 0), None);
     }
 
     #[test]

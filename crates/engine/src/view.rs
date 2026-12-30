@@ -328,6 +328,15 @@ pub struct View {
 }
 
 impl View {
+    /// No plan runs.
+    pub(crate) fn nothing_on_its_way(&mut self) {
+        self.transfers.clear();
+        self.queued = 0;
+        self.queued_up = 0;
+        self.changes = 0;
+        self.bytes_left = 0;
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             state: State::GettingReady(Phase::Listing),

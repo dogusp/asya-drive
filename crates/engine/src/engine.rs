@@ -572,6 +572,7 @@ impl<D: Drive> Running<D> {
             let wait = match result {
                 Ok(next) => self.after(next),
                 Err(Halt::Stop) => break,
+                Err(Halt::News) => Duration::ZERO,
                 Err(halt) => self.halted(&halt),
             };
             self.worker.show();
@@ -630,6 +631,7 @@ impl<D: Drive> Running<D> {
             Halt::DiskFull | Halt::Database(_) => TROUBLE,
             // Only the change feed, or the user, ends these.
             Halt::Feed | Halt::Stop => REST,
+            Halt::News => Duration::ZERO,
         };
         tracing::info!(?halt, ?pause, "syncing waits");
         self.worker.halt(halt, pause);
@@ -720,12 +722,18 @@ impl<D: Drive> Worker<D> {
     /// Takes in what a message says, for the next cycle.
     pub(crate) fn note(&mut self, message: Message) {
         match message {
-            Message::TreeChanged | Message::Stop => self.again = true,
+            Message::TreeChanged => {
+                self.news.there = true;
+                self.again = true;
+            }
+            Message::Stop => self.again = true,
             Message::Look => {
+                self.news.here = true;
                 self.look_at_everything();
                 self.again = true;
             }
             Message::Retry => {
+                self.news.here = true;
                 self.look_at_everything();
                 self.issues.retry_now();
                 self.again = true;
@@ -748,6 +756,10 @@ impl<D: Drive> Worker<D> {
                 }
                 match update {
                     Update::Look(report) => {
+                        self.news.here |= match &report.scan {
+                            Scan::Everything => true,
+                            Scan::Places(places) => places.iter().any(|place| !place.own),
+                        };
                         self.look_at_more(report.scan);
                         self.open.paths = report
                             .open

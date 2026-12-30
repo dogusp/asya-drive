@@ -2294,6 +2294,13 @@ knows no Qt and no D-Bus; the daemon hosts it through `crates/core`.
   one plans nothing. One that only found checks failing waits 1 s, then twice as long, at most a
   minute. The next comes with new changes of the feed, a report of the watcher, a request, or an hour
   later.
+- **A long plan is cut short for news** (2026-12-30, from the first sync of a real drive: 98 GB, during which
+  nothing else would have been synced for hours). When somebody else than the engine changes something here,
+  a plan that has run for 10 s ends (twice as long after every cut, at most 2 min, until a plan comes to its
+  end); for a change on the drive after 5 min, since the feed also tells of the engine's own changes. What is
+  on its way stops where it can go on, and the next plan has both the news and the rest. In between the window
+  shows what it showed. It is no failed cycle: the round ends as after any other. Of the four requests at a
+  time, transfers from the drive and everything else take turns, so neither keeps the other waiting.
 - **What is scanned** (M4, 2026-12-29). A cycle looks only at the places the watcher reported, on top of what
   the last one found, when that is certain to be enough: every folder is watched, the last cycle found
   everything the base has and changed nothing here, and each place is a file changed in its place or something

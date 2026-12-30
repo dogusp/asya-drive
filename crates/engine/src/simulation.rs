@@ -2107,6 +2107,8 @@ struct World {
     chooses: bool,
     /// Stop the workers made so far, the last one last.
     stoppers: Rc<RefCell<Vec<watch::Sender<bool>>>>,
+    /// Tells the engine that was made last something.
+    teller: Rc<RefCell<Option<mpsc::Sender<Message>>>>,
 }
 
 /// A file a safety stop asked about, in a course.
@@ -2268,6 +2270,7 @@ impl World {
             was_listed_again: false,
             chooses: false,
             stoppers: Rc::default(),
+            teller: Rc::default(),
         }
     }
 
@@ -2290,6 +2293,7 @@ impl World {
         let (sender, receiver) = mpsc::channel();
         let (stopper, stopping) = watch::channel(false);
         self.stoppers.borrow_mut().push(stopper);
+        self.teller.replace(Some(sender.clone()));
         let mut worker = Worker::new(Parts {
             database: Arc::clone(&self.database),
             drive: Arc::new(self.fake.clone()),
@@ -2650,11 +2654,24 @@ impl World {
             let path = user.root.join(path);
             path.is_file() && read(&path).is_some_and(|bytes| !is_page(&bytes))
         };
+        // What the user made of a document's page is no version of the document, also when they have put
+        // a file of their own over the new page since.
+        let cloud = self.fake.cloud();
+        let is_of_a_document = |path: &Path| {
+            let mut nodes = cloud.nodes.iter().filter(|(_, node)| node.is_document);
+            nodes.any(|(id, _)| {
+                let document = cloud.path(id);
+                document == path || document == path.with_extension("")
+            })
+        };
         for done in worker.view.activity.iter() {
             let Done::KeptBoth(copy) = &done.what else {
                 continue;
             };
             if done.cycle != worker.cycle || !is_version(&done.path) || !is_version(copy) {
+                continue;
+            }
+            if is_of_a_document(&done.path) {
                 continue;
             }
             // The user may have decided about it since, and an order that has begun may wait for a file that a
@@ -2923,6 +2940,7 @@ impl World {
         let settles = kept.one_in(2);
         // The user takes their time with an answer, and the program ends before and after it.
         let mut asks = Script(self.script.0 ^ 0x6f7);
+        let mut cuts = Script(self.script.0 ^ 0x8a3);
         let is_slow = asks.one_in(2);
         if is_slow && asks.one_in(2) {
             self.limits = Limits::new(50, 2).unwrap();
@@ -3001,6 +3019,10 @@ impl World {
             if is_slow && asks.one_in(2) {
                 // Also while a plan is made that knows nothing of the answer.
                 events.push((1 + asks.below(30), Event::Answers));
+            }
+            if cuts.one_in(3) {
+                one.cut_after = Duration::ZERO;
+                events.push((1 + cuts.below(60), Event::News));
             }
             let stops = self.script.one_in(4);
             if stops {
@@ -3221,6 +3243,7 @@ impl World {
         *self.now.lock().unwrap() += 25 * 3600;
         worker.issues.retry_now();
         worker.settings.large_files_wait = None;
+        worker.cut_after = crate::worker::CUT_AFTER;
         self.feed();
         self.tell(worker);
         let is_quiet = match worker.cycle() {
@@ -3455,6 +3478,7 @@ impl World {
         let mut script = Script(self.script.0 ^ 0xaa);
         let (user, fake) = (Rc::clone(&self.user), self.fake.clone());
         let (stoppers, pages) = (Rc::clone(&self.stoppers), Rc::clone(&self.pages));
+        let teller = Rc::clone(&self.teller);
         let (database, drive, root) = (Arc::clone(&self.database), self.drive, self.root);
         let (shared, answers) = (Arc::clone(&self.shared), Rc::clone(&self.answers));
         let mut before = "";
@@ -3510,6 +3534,11 @@ impl World {
                             note_left_out(&database, drive, &fake.cloud(), &user);
                             let all = script.one_in(2);
                             pages.borrow_mut().feed(&database, drive, &fake, all);
+                        }
+                    }
+                    Event::News => {
+                        if let Some(teller) = &*teller.borrow() {
+                            let _ = teller.send(Message::Look);
                         }
                     }
                     Event::Stop => {
@@ -3852,6 +3881,8 @@ enum Event {
     Drive,
     /// The same, and the change feed tells of it at once, or begins to.
     Fed,
+    /// The engine hears that something changed here: a plan that runs is cut short.
+    News,
     /// The engine is told to stop.
     Stop,
     /// The user chooses other folders.

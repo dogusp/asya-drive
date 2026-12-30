@@ -43,6 +43,30 @@ const ACTIVITY: usize = 500;
 /// The view is sent at most this often while files are on their way.
 pub(crate) const SHOW_EVERY: Duration = Duration::from_millis(250);
 
+/// How long a plan runs before it is cut short for a change on this computer, at first and at the
+/// longest. What is on its way is given up then and goes on in the next plan, after its part was read
+/// back: that must not happen all the time.
+pub(crate) const CUT_AFTER: Duration = Duration::from_secs(10);
+pub(crate) const LONGEST_CUT_AFTER: Duration = Duration::from_secs(2 * 60);
+/// The same for a change on the drive. The feed also tells of what the engine itself does there.
+const CUT_FOR_THE_DRIVE_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// What changed while a plan ran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct News {
+    /// Somebody else than the engine changed something here, or the user asked for a look.
+    pub(crate) here: bool,
+    /// The drive's tree changed.
+    pub(crate) there: bool,
+}
+
+impl News {
+    /// Whether a plan that has run for `ran` ends for them.
+    pub(crate) fn cut(self, ran: Duration, cut_after: Duration) -> bool {
+        self.here && ran >= cut_after || self.there && ran >= CUT_FOR_THE_DRIVE_AFTER
+    }
+}
+
 /// Why a cycle ends before its plan does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Halt {
@@ -50,6 +74,8 @@ pub(crate) enum Halt {
     Stop,
     /// The change feed has to go on first.
     Feed,
+    /// Something changed while a long plan ran: it is planned anew, with what is left of the old one.
+    News,
     Drive(DriveError),
     DiskFull,
     Folder(FolderProblem),
@@ -209,6 +235,15 @@ pub(crate) struct Worker<D> {
     pub(crate) cycle: u64,
     /// Something came while a plan ran that the next cycle has to look at.
     pub(crate) again: bool,
+    /// The cycle after one that did not finish looked for everything the base has.
+    looked: bool,
+    /// What changed since the cycle began.
+    pub(crate) news: News,
+    /// How long a plan runs before news of this computer cut it short; longer after every cut, until a
+    /// plan comes to its end.
+    pub(crate) cut_after: Duration,
+    /// The last plan was cut short. Until the next one runs, the user is shown that syncing goes on.
+    pub(crate) was_cut: bool,
     /// A file counts as open only because it is recent.
     pub(crate) look_again: bool,
     /// The watcher whose messages count, and whether it ended.
@@ -288,6 +323,10 @@ impl<D: Drive> Worker<D> {
             began: false,
             cycle: 0,
             again: false,
+            looked: false,
+            news: News::default(),
+            cut_after: CUT_AFTER,
+            was_cut: false,
             look_again: false,
             watching: 0,
             watch_ended: false,
@@ -413,7 +452,17 @@ impl<D: Drive> Worker<D> {
         self.shared.show(&self.view);
     }
 
+    /// No plan goes on with the one that was cut short.
+    fn no_longer_cut(&mut self) {
+        if std::mem::take(&mut self.was_cut) {
+            self.view.nothing_on_its_way();
+        }
+    }
+
     pub(crate) fn show_state(&mut self, state: State) {
+        if self.was_cut && matches!(state, State::GettingReady(_)) {
+            return;
+        }
         if self.view.state != state {
             self.view.state = state;
             self.show();
@@ -436,6 +485,7 @@ impl<D: Drive> Worker<D> {
 
     /// Shows how a cycle left things that goes on with `next`.
     pub(crate) fn rest(&mut self, next: Next) {
+        self.no_longer_cut();
         match next {
             Next::Now | Next::Soon => {}
             Next::Waits => self.view.state = State::Syncing,
@@ -449,6 +499,7 @@ impl<D: Drive> Worker<D> {
 
     /// Shows that a cycle ended for `halt`, which lasts for `pause` by itself.
     pub(crate) fn halt(&mut self, halt: &Halt, pause: Duration) {
+        self.no_longer_cut();
         self.view.state = halted(halt, pause);
         // Large files wait for this now, and nobody knows what is left of them.
         (self.view.large_files, self.view.large_bytes) = (0, 0);
@@ -531,6 +582,8 @@ impl<D: Drive> Worker<D> {
     pub(crate) fn cycle(&mut self) -> Result<Next, Halt> {
         self.cycle += 1;
         self.again = false;
+        self.news = News::default();
+        self.looked = false;
         self.look_again = false;
         self.unreadable.clear();
         self.partials.clear();
@@ -665,8 +718,13 @@ impl<D: Drive> Worker<D> {
         root: &mut SyncRoot,
         result: Result<(Next, bool), Halt>,
     ) -> Result<(Next, bool), Halt> {
-        // After a cycle that did not finish, only one that looked at everything ends the round.
-        let may_end = !root.is_unfinished() || matches!(result, Ok((_, true)));
+        // After a cycle that did not finish, only one that looked at everything ends the round. Then a plan
+        // may also be cut short: what was missing here had left the base before it began.
+        let looked = match &result {
+            Ok((_, looked)) => *looked,
+            Err(halt) => *halt == Halt::News && self.looked,
+        };
+        let may_end = !root.is_unfinished() || looked;
         if self.began && may_end {
             match root.end_cycle() {
                 Ok(record) => self
@@ -745,6 +803,7 @@ impl<D: Drive> Worker<D> {
             // here by the user.
             self.begin(root)?;
             looked = true;
+            self.looked = true;
         }
         if self.settings.two_way && !bound.two_way && found.is_whole() {
             self.begin_both_ways(bound, root, &found)?;
@@ -2067,6 +2126,7 @@ pub(crate) fn halted(halt: &Halt, pause: Duration) -> State {
     match halt {
         Halt::Stop => State::Stopped,
         Halt::Feed => State::GettingReady(Phase::Listing),
+        Halt::News => State::Syncing,
         Halt::Drive(DriveError::Offline) => waiting(Waiting::Offline),
         Halt::Drive(DriveError::Throttled(_)) => waiting(Waiting::Throttled),
         Halt::Drive(DriveError::SignInAgain) => State::SignInAgain,
