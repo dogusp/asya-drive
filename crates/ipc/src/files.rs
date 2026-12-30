@@ -11,5 +11,5 @@ use unix as sys;
 #[cfg(windows)]
 use windows as sys;
 
-pub use sys::{BorrowedFile, OwnedFile};
+pub use sys::{BorrowedFile, OwnedFile, lend};
 pub(crate) use sys::{Handed, Sent, send};

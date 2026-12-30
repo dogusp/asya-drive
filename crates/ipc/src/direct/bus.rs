@@ -49,12 +49,27 @@ struct Inner {
     held: watch::Sender<Option<CheckedOwner>>,
 }
 
+/// The folder whose name gives the place where a developer's or a test's own daemon answers
+/// ([`Place::for_tests`]), instead of the user's. Only a debug build made with the `dev-unchecked-daemon` feature
+/// reads it.
+#[cfg(all(debug_assertions, feature = "dev-unchecked-daemon"))]
+pub const PLACE_VARIABLE: &str = "ASYA_DRIVE_DEV_PLACE";
+
 /// The way to this user's daemon.
 ///
 /// # Errors
 ///
 /// [`Error::SessionBus`] when the system does not say who the user is.
 pub async fn open_route() -> Result<Route, Error> {
+    #[cfg(all(debug_assertions, feature = "dev-unchecked-daemon"))]
+    if let Some(folder) = std::env::var_os(PLACE_VARIABLE) {
+        tracing::warn!(
+            variable = PLACE_VARIABLE,
+            "development build: not the user's own daemon"
+        );
+        // Nobody starts one there.
+        return Ok(Route::new(Place::for_tests(folder.as_ref()), None));
+    }
     let place = Place::of_this_user().map_err(|error| Error::SessionBus(error.into()))?;
     Ok(Route::new(place, beside_this(DAEMON_PROGRAM).ok()))
 }

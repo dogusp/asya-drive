@@ -20,8 +20,6 @@ asya-drive-ipc.workspace = true
 asya-drive-log.workspace = true
 # The steps of a sign-in arrive as a stream of signals.
 futures-util.workspace = true
-# Typing a secret without showing it.
-rustix = { workspace = true, features = ["termios"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -29,16 +27,27 @@ tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 # Wipes a typed client secret from memory; the RustCrypto crates' own, used by the core as well.
 zeroize = "1.9.2"
 
+# Typing a secret without showing it.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["termios"] }
+
+[target.'cfg(windows)'.dependencies]
+asya-drive-portable.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+asya-drive-test-bus.workspace = true
+
+# A terminal of the tests' own.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["fs", "process", "pty"] }
+
 [dev-dependencies]
 # A fake core behind the daemon's own interface, and the owner check's development bypass: the
-# tests run the program against a private bus.
+# tests run the program against a daemon of their own.
 asya-drive-ipc = { workspace = true, features = ["test-support", "dev-unchecked-daemon"] }
-asya-drive-test-bus.workspace = true
 proptest.workspace = true
-# A terminal of the tests' own.
-rustix = { workspace = true, features = ["fs", "pty"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "time", "io-util"] }
 zbus.workspace = true
 
 [lints]

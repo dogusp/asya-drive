@@ -27,6 +27,15 @@ pub(crate) const ONLY_DOWNLOADS: &str = "Asya Drive only downloads for this acco
 pub(crate) const MERGE_FIRST: &str = "Both sides are merged first: files that differ are both kept, \
      what is only in the folder is uploaded, and nothing is deleted.";
 
+/// Where a sync folder can be, for somebody whose disk is not of that kind.
+const GOOD_DISK: &str = if cfg!(windows) {
+    "a disk with NTFS"
+} else if cfg!(target_os = "macos") {
+    "a disk with APFS"
+} else {
+    "a Linux disk (ext4, Btrfs or XFS)"
+};
+
 /// `count` things, such as "1 file" and "3 files".
 pub(crate) fn counted(count: u64, thing: &str) -> String {
     if count == 1 {
@@ -85,8 +94,12 @@ fn folder_problem(problem: FolderProblem, service: Service) -> String {
             "Asya Drive can't open the folder. Syncing waits, and nothing was deleted."
         }
         FolderProblem::ReadOnly => {
-            "The disk with the folder is read-only at the moment; Linux does that after a disk \
-             error, for example. Syncing waits."
+            if cfg!(target_os = "linux") {
+                "The disk with the folder is read-only at the moment; Linux does that after a disk \
+                 error, for example. Syncing waits."
+            } else {
+                "The disk with the folder is read-only at the moment. Syncing waits."
+            }
         }
         FolderProblem::Unknown => {
             "The folder can't be used, for a reason this version doesn't know."
@@ -537,8 +550,8 @@ fn refusal(check: &FolderCheck) -> String {
         }
         FolderRefusal::UnsuitableFileSystem => {
             format!(
-                "This disk uses {system}, where Asya Drive can't sync safely. Choose a folder on a \
-                 Linux disk (ext4, Btrfs or XFS)."
+                "This disk uses {system}, where Asya Drive can't sync safely. Choose a folder on \
+                 {GOOD_DISK}."
             )
         }
         reason => unfit(reason).to_owned(),
@@ -597,9 +610,13 @@ fn unfit(reason: FolderRefusal) -> &'static str {
             "Asya Drive removes and replaces files only through the trash, and this disk has none \
              it can use."
         }
-        FolderRefusal::TrashOutOfReach => {
+        FolderRefusal::TrashOutOfReach if cfg!(target_os = "linux") => {
             "Asya Drive removes and replaces files only through the trash, and files in this place \
              (a Btrfs subvolume) can't be moved there."
+        }
+        FolderRefusal::TrashOutOfReach => {
+            "Asya Drive removes and replaces files only through the trash, and files in this place \
+             can't be moved there."
         }
         FolderRefusal::DeadLink => "This is a link to a place that isn't there.",
         FolderRefusal::ForeignMarker => {
@@ -771,6 +788,10 @@ pub(crate) fn reason(reason: IssueReason, same_name: Option<u64>, service: Servi
         return format!("{count} items in this folder have this name");
     }
     service.say(match reason {
+        IssueReason::Name if cfg!(windows) => {
+            "Windows doesn't take the name: it has one of \\ : * ? \" < > | in it or a dot or a space at its \
+             end, or Windows keeps it for a device"
+        }
         IssueReason::Name => "the name can't be used on this computer",
         IssueReason::SameName => "another item in this folder has the same name",
         IssueReason::PathTooLong => "the whole path is too long",
@@ -781,11 +802,17 @@ pub(crate) fn reason(reason: IssueReason, same_name: Option<u64>, service: Servi
         IssueReason::Loop => "the folders above it contain each other",
         IssueReason::TooDeep => "it is too many folders deep",
         IssueReason::OtherDrive => "<Drive> says it is in another drive",
-        IssueReason::Slash => "the name has a /, which separates folders on Linux",
+        IssueReason::Slash => if cfg!(windows) {
+            "the name has a /, which separates folders on Windows"
+        } else if cfg!(target_os = "macos") {
+            "the name has a /, which separates folders on a Mac"
+        } else {
+            "the name has a /, which separates folders on Linux"
+        },
         IssueReason::Empty => "the name is empty",
-        IssueReason::Dots => "Linux uses this name for folders",
+        IssueReason::Dots => "the system uses this name for folders",
         IssueReason::Nul => "the name has a character no file can have",
-        IssueReason::TooLong => "the name is too long for Linux",
+        IssueReason::TooLong => "the name is too long for this computer",
         IssueReason::SameNameAsLink => "the link to a document of the same name is called this too",
         IssueReason::Gone => "it was deleted there for good, or you no longer have access to it",
         IssueReason::NotRestored => {

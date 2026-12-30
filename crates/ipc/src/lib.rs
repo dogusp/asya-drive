@@ -205,10 +205,16 @@ pub use caller::{Admitted, OWN_PROGRAMS};
 pub use client::{
     Activation, CONNECT_TIMEOUT, DaemonClient, DaemonProxy, Signals, Started, connect, connect_on,
 };
+#[cfg(all(
+    not(target_os = "linux"),
+    debug_assertions,
+    feature = "dev-unchecked-daemon"
+))]
+pub use direct::bus::PLACE_VARIABLE;
 #[cfg(not(target_os = "linux"))]
 pub use direct::{DAEMON_PROGRAM, Place};
 pub use error::{DaemonError, Error};
-pub use files::{BorrowedFile, OwnedFile};
+pub use files::{BorrowedFile, OwnedFile, lend};
 pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, emit};
 #[cfg(target_os = "linux")]
 pub use sys::owner::{FileDistrust, SYSTEM_UNIT_FOLDERS, SystemBus, UNIT, UnitFiles};

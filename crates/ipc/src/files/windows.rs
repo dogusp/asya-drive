@@ -2,13 +2,18 @@
 //! alone. The daemon has Windows copy it from there ([`Process::file`](crate::windows::process::Process::file)), so
 //! a number that was made up gets at nothing but what the caller itself has.
 
-use std::os::windows::io::{AsRawHandle as _, BorrowedHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle as _, BorrowedHandle, OwnedHandle};
 
 /// A file that was handed over.
 pub type OwnedFile = OwnedHandle;
 
 /// A file to hand over.
 pub type BorrowedFile<'a> = BorrowedHandle<'a>;
+
+/// `file` to hand over; it stays the caller's.
+pub fn lend(file: &impl AsHandle) -> BorrowedFile<'_> {
+    file.as_handle()
+}
 
 /// How it is in a message.
 pub(crate) type Sent = u64;

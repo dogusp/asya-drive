@@ -71,6 +71,12 @@ pub(crate) async fn sync_anyway(daemon: &DaemonClient, asked: &Of) -> Result<(),
 fn login_words(answer: LoginAnswer) -> &'static str {
     match answer {
         LoginAnswer::Asking => "Your desktop may be asking you about it now.",
+        LoginAnswer::Denied if cfg!(windows) => {
+            "It is turned off in Windows' settings: Apps, Startup. Only there it can be turned on again."
+        }
+        LoginAnswer::Denied if cfg!(target_os = "macos") => {
+            "It is turned off in the Mac's settings: General, Login Items. Only there it can be turned on again."
+        }
         LoginAnswer::Denied => {
             "Your desktop doesn't allow it. Its settings for background apps can change that."
         }

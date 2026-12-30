@@ -51,7 +51,10 @@ impl Place {
     }
 
     /// One of a test's own, as unique as the name of `folder`.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(
+        feature = "test-support",
+        all(debug_assertions, feature = "dev-unchecked-daemon")
+    ))]
     #[must_use]
     pub fn for_tests(folder: &std::path::Path) -> Self {
         let name = folder.file_name().unwrap_or_default().to_string_lossy();

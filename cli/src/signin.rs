@@ -13,16 +13,15 @@
 use std::{
     fs::File,
     io::{self, Write as _},
-    os::fd::AsFd as _,
+    pin::pin,
 };
 
 use asya_drive_ipc::{
-    DaemonClient, DaemonError, Error as IpcError, Signals,
+    DaemonClient, DaemonError, Error as IpcError, Signals, lend,
     types::{
         AccountStatus, CLIENT_SECRET_MAX, GOOGLES_PAGE, GooglePage, PASTED_ADDRESS_MAX,
         PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, PastedAddress, SignInError, SignInStep, TreeProblem,
     },
-    watch_owner,
 };
 use asya_drive_log::escape;
 use futures_util::StreamExt as _;
@@ -310,7 +309,7 @@ impl Attempt<'_> {
                 return Ok(Err(format!("{} can't be opened: {why}", escape(path))));
             }
         };
-        let said = self.daemon.read_client_file(file.as_fd()).await?;
+        let said = self.daemon.read_client_file(lend(&file)).await?;
         Ok(match &said.draft {
             Some(draft) => Ok(draft.clone()),
             None => Err(reasons::file(&said)),
@@ -331,7 +330,7 @@ impl Attempt<'_> {
             .write_all(&secret.as_bytes()[..most])
             .map_err(failed)?;
         drop(writer);
-        let said = self.daemon.check_client(id, reader.as_fd()).await?;
+        let said = self.daemon.check_client(id, lend(&reader)).await?;
         if let Some(draft) = said.draft {
             return Ok(Ok(draft));
         }
@@ -368,8 +367,7 @@ impl Attempt<'_> {
                 let secret = input.secret("   Client secret (not shown): ").await;
                 self.typed(&id, &answered(secret)?).await?
             } else {
-                self.read_file(&place(&file, std::env::var("HOME").ok().as_deref()))
-                    .await?
+                self.read_file(&place(&file, home().as_deref())).await?
             };
             match given {
                 Ok(draft) => break draft,
@@ -400,7 +398,7 @@ impl Attempt<'_> {
         let gone = || refused("the Asya Drive service stopped, and the sign-in with it; try again");
         // Listening before it begins: no step is missed.
         let mut signals = self.daemon.signals().await?;
-        let mut owners = watch_owner(self.daemon.connection()).await?;
+        let mut end = pin!(self.daemon.watch_end().await?);
         let id = begin.await?;
         let mut listening = false;
         loop {
@@ -417,12 +415,7 @@ impl Attempt<'_> {
                         return Ok(ended);
                     }
                 }
-                owner = owners.next() => {
-                    let ours = self.daemon.owner().unique_name().as_str();
-                    if owner.flatten().is_none_or(|owner| owner.as_str() != ours) {
-                        return Err(gone());
-                    }
-                }
+                () = &mut end => return Err(gone()),
                 line = input.line(), if listening => match line {
                     Ok(Some(line)) => self.typed_meanwhile(&id, &line).await?,
                     // Nobody can paste an address then; the browser may still come back.
@@ -478,6 +471,10 @@ impl Attempt<'_> {
     /// Tells of a step; how the sign-in ended, when it did.
     async fn step(&self, step: SignInStep) -> Result<Option<Ended>, Failure> {
         match step {
+            SignInStep::WaitingForKeyring if cfg!(target_os = "macos") => note(
+                "Asya Drive keeps your sign-in in your Mac's keychain, and it is locked. Unlock it in the \
+                 window macOS opened.",
+            ),
             SignInStep::WaitingForKeyring => note(
                 "Asya Drive keeps your sign-in in your system's password store, and it is locked. \
                  Unlock it in the window your desktop opened.",
@@ -654,6 +651,11 @@ fn is_over(error: &IpcError) -> bool {
     matches!(error.daemon_error(), Some(DaemonError::UnknownSignIn(_)))
 }
 
+/// The user's home folder, when it has a name that is text.
+fn home() -> Option<String> {
+    std::env::home_dir()?.into_os_string().into_string().ok()
+}
+
 /// The path that was typed: with `~/` as a shell would read it, and without the quotation marks a file
 /// manager puts around one that is dropped on the terminal.
 fn place(typed: &str, home: Option<&str>) -> String {
@@ -661,7 +663,10 @@ fn place(typed: &str, home: Option<&str>) -> String {
         .into_iter()
         .find_map(|mark| typed.strip_prefix(mark)?.strip_suffix(mark))
         .unwrap_or(typed);
-    match (bare.strip_prefix("~/"), home) {
+    let below = bare
+        .strip_prefix("~/")
+        .or_else(|| bare.strip_prefix(r"~\").filter(|_| cfg!(windows)));
+    match (below, home) {
         (Some(rest), Some(home)) => format!("{home}/{rest}"),
         _ => bare.to_owned(),
     }

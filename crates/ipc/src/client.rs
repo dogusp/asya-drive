@@ -650,6 +650,44 @@ impl DaemonClient {
         &self.owner
     }
 
+    /// Listens from now on; what is returned completes when this client's daemon is no longer there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Watch`] when the system does not let us listen.
+    #[cfg(target_os = "linux")]
+    pub async fn watch_end(&self) -> Result<impl Future<Output = ()> + use<>, Error> {
+        use std::future::poll_fn;
+
+        let mut owners = crate::watch_owner(self.connection()).await?;
+        let ours = self.owner.unique_name().to_owned();
+        Ok(async move {
+            while let Some(Some(owner)) =
+                poll_fn(|context| Pin::new(&mut owners).poll_next(context)).await
+            {
+                if owner != ours {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Listens from now on; what is returned completes when this client's daemon is no longer there.
+    ///
+    /// # Errors
+    ///
+    /// None here; on Linux the bus may fail.
+    #[cfg(not(target_os = "linux"))]
+    #[allow(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "Linux' asks the bus"
+    )]
+    pub async fn watch_end(&self) -> Result<impl Future<Output = ()> + use<>, Error> {
+        let connection = self.connection().clone();
+        Ok(async move { connection.closed().await })
+    }
+
     /// A [`DaemonProxy`] addressed to the checked owner, with zbus's property cache and change
     /// streams.
     ///

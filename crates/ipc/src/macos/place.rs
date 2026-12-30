@@ -48,7 +48,10 @@ impl Place {
     }
 
     /// One of a test's own, in `folder`.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(
+        feature = "test-support",
+        all(debug_assertions, feature = "dev-unchecked-daemon")
+    ))]
     #[must_use]
     pub fn for_tests(folder: &std::path::Path) -> Self {
         Self {

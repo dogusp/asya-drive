@@ -293,7 +293,9 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     the variable logs that it ignores it and checks as always (CI runs the owner check's tests in
     release with the feature on, and fails when a shipped program's normal build enables it). The
     variable is read once from the process's own environment at start: only whoever starts the
-    program can set it, and nothing on the bus can change it later.
+    program can set it, and nothing on the bus can change it later. On Windows and a Mac such a build
+    also reads `ASYA_DRIVE_DEV_PLACE`, a folder whose name gives another place than the user's: the
+    CLI's tests run it against a daemon of their own there (2026-12-30).
   - **Tests** use a fake systemd on their private buses (`asya-drive-test-bus`'s `FakeSystemd`, with a
     unit folder the test owns) and a second private bus standing in for the system bus, whose fake
     system manager vouches for the first; never the bypass. The constructors that trust a test's
@@ -3794,6 +3796,9 @@ daemon when nobody answers. Built 2026-12-30 (`crates/ipc/src/direct`, `windows`
   only once the core has stopped. An installer that needs the program to end asks the same window.
 - **No terminal.** On Windows it is a program without one, or every login would open a black window. `--help` and
   `--version` still write to the terminal they were typed in.
+- **The command line** (`cli/`) is the same program with the same answers. Only what belongs to a system is said in its
+  words: where start at login was turned off, which keychain is locked, which disk is good for a sync folder, why
+  Windows takes no such name. A typed secret is hidden in Windows' terminal too.
 - **Start at login** is offered only by a build for users: one from a developer's folder would leave an entry for a
   program that is gone tomorrow.
 

@@ -13,10 +13,21 @@ use crate::{service::Service, show::wait};
 /// version does not know.
 pub(crate) fn meaning(code: &str, service: Service) -> Option<String> {
     let text = match code {
+        codes::NO_SECRET_STORE if cfg!(windows) => {
+            "Asya Drive keeps your sign-in in Windows' Credential Manager, and that doesn't answer. Restart \
+             the computer, then try again."
+        }
+        codes::NO_SECRET_STORE if cfg!(target_os = "macos") => {
+            "Asya Drive keeps your sign-in in your Mac's keychain, and that can't be used. Open Keychain \
+             Access and see whether your login keychain is there, then try again."
+        }
         codes::NO_SECRET_STORE => {
             "Asya Drive keeps your sign-in in your system's password store (the Secret Service), and \
              none is running. Install GNOME Keyring, KWallet, or KeePassXC with its Secret Service \
              integration turned on, log out and back in, then try again."
+        }
+        codes::KEYRING_STILL_LOCKED if cfg!(target_os = "macos") => {
+            "The keychain is still locked. Asya Drive can't save your sign-in until it is unlocked."
         }
         codes::KEYRING_STILL_LOCKED => {
             "The keyring is still locked. Asya Drive can't save your sign-in until it is unlocked."

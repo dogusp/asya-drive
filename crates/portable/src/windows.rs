@@ -43,7 +43,10 @@ use windows_sys::Win32::{
         MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
     },
     System::{
-        Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+        Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, ENABLE_ECHO_INPUT, FlushConsoleInputBuffer,
+            GetConsoleMode, SetConsoleMode,
+        },
         Diagnostics::Debug::{
             GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
         },
@@ -122,6 +125,33 @@ pub fn write_no_crash_reports() -> io::Result<()> {
 pub fn writes_no_crash_reports() -> bool {
     // SAFETY: it takes nothing.
     unsafe { GetErrorMode() & SEM_NOGPFAULTERRORBOX != 0 }
+}
+
+/// Has `terminal` show nothing of what is typed, and forgets what was typed before. Gives what
+/// [`show_typing`] takes to have it as before.
+///
+/// # Errors
+///
+/// When it is no terminal.
+pub fn hide_typing(terminal: BorrowedHandle<'_>) -> io::Result<u32> {
+    let terminal: HANDLE = terminal.as_raw_handle();
+    let mut before = 0;
+    // SAFETY: the handle is open, and `before` is a number to write to.
+    unsafe {
+        if GetConsoleMode(terminal, &raw mut before) == 0
+            || SetConsoleMode(terminal, before & !ENABLE_ECHO_INPUT) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        FlushConsoleInputBuffer(terminal);
+    }
+    Ok(before)
+}
+
+/// Has `terminal` be as it was `before` [`hide_typing`].
+pub fn show_typing(terminal: BorrowedHandle<'_>, before: u32) {
+    // SAFETY: the handle is open. Nothing can be done for a terminal that is gone.
+    unsafe { SetConsoleMode(terminal.as_raw_handle(), before) };
 }
 
 /// Has a program that Windows gives no terminal write to the one it was started in, if any. Where the output goes

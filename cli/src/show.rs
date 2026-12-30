@@ -111,6 +111,7 @@ pub(crate) fn state(state: AccountState, reason: Option<StatusReason>, service: 
             Some(StatusReason::Expired) => "signed out: the sign-in was for a limited time",
             _ => "signed out",
         },
+        AccountState::KeyringLocked if cfg!(target_os = "macos") => "waiting for the keychain",
         AccountState::KeyringLocked => "waiting for the keyring",
         AccountState::SecretStoreMissing => "no password store",
         AccountState::NoDefaultKeyring => "no default keyring",
@@ -173,6 +174,7 @@ pub(crate) fn problem(problem: TreeProblem, service: Service) -> String {
              as they are, for a version that does."
         }
         TreeProblem::NeedsSignIn => "The account is signed out.",
+        TreeProblem::KeyringLocked if cfg!(target_os = "macos") => "The keychain is locked.",
         TreeProblem::KeyringLocked => "The keyring is locked.",
         TreeProblem::NoSecretStore => "No password store can be used.",
         TreeProblem::NoDefaultKeyring => "The password store has no default keyring.",

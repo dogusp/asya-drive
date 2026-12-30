@@ -38,10 +38,10 @@ env:
   # The engine has a job of its own: its simulations take longer than everything else together.
   ENGINE: -p asya-drive-engine
   PORTED: >-
-    -p asya-drive-auth -p asya-drive-core -p asya-drive-desktop -p asya-drive-gdrive
-    -p asya-drive-ipc -p asya-drive-local -p asya-drive-log -p asya-drive-onedrive
-    -p asya-drive-portable -p asya-drive-secrets -p asya-drive-state -p asya-drive-sync
-    -p asya-drive-watch -p asya-drived
+    -p asya-drive-auth -p asya-drive-cli -p asya-drive-core -p asya-drive-desktop
+    -p asya-drive-gdrive -p asya-drive-ipc -p asya-drive-local -p asya-drive-log
+    -p asya-drive-onedrive -p asya-drive-portable -p asya-drive-secrets -p asya-drive-state
+    -p asya-drive-sync -p asya-drive-watch -p asya-drived
 
 jobs:
   crates:

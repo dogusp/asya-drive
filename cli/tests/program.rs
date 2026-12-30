@@ -1,5 +1,6 @@
 //! The program itself, run as a user runs it, against the daemon's own D-Bus interface with a
-//! fake core behind it, on a private bus. Nothing here reaches the user's session bus.
+//! fake core behind it: on a private bus on Linux, over a pipe or a socket of the test's own on Windows and a Mac.
+//! Nothing here reaches the user's own daemon (`common`).
 
 #![allow(
     clippy::unwrap_used,
@@ -8,14 +9,14 @@
 )]
 
 use std::{
-    path::PathBuf,
+    path::Path,
     process::{Output, Stdio},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use asya_drive_ipc::{
-    About, CallerPolicy, DEVELOPMENT_VARIABLE, DaemonInterface, Event, emit, serve,
+    About, CallerPolicy, DaemonInterface, Event,
     testing::{FakeAccount, FakeBackend, FakeState, FakeSyncing, FakeTree},
     types::{
         AbsentFolder, AccountDetails, AccountKind, AccountState, AccountStatus, AccountStorage,
@@ -28,13 +29,12 @@ use asya_drive_ipc::{
         SyncProgress, TreeProblem,
     },
 };
-use asya_drive_test_bus::TestBus;
-use rustix::{
-    fs::{Mode, OFlags, open},
-    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
-};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+mod common;
+
+use common::{Service, System};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_asya-drive-cli");
 
@@ -125,16 +125,15 @@ fn tree() -> FakeTree {
 }
 
 struct World {
-    bus: TestBus,
+    system: System,
     fake: Arc<FakeBackend>,
-    daemon: zbus::Connection,
+    daemon: Service,
 }
 
 impl World {
     /// A daemon with `accounts` and [`tree`], which takes `own` for its own programs.
-    async fn trusting(accounts: Vec<FakeAccount>, own: &str) -> Self {
-        let bus = TestBus::builder().start_or_fail();
-        let daemon = bus.connect().await.unwrap();
+    async fn trusting(accounts: Vec<FakeAccount>, own: &Path) -> Self {
+        let system = System::new();
         let fake = Arc::new(FakeBackend::new(FakeState {
             accounts,
             tree: tree(),
@@ -146,16 +145,20 @@ impl World {
         };
         let own = std::fs::canonicalize(own).unwrap();
         let interface = DaemonInterface::new(about, fake.clone(), CallerPolicy::trusting([own]));
-        std::mem::forget(serve(&daemon, interface).await.unwrap());
-        Self { bus, fake, daemon }
+        let daemon = system.serve(interface).await;
+        Self {
+            system,
+            fake,
+            daemon,
+        }
     }
 
     async fn new(accounts: Vec<FakeAccount>) -> Self {
-        Self::trusting(accounts, PROGRAM).await
+        Self::trusting(accounts, Path::new(PROGRAM)).await
     }
 
     async fn run(&self, arguments: &[&str]) -> Ran {
-        run(&self.bus, arguments, true).await
+        run(&self.system, arguments, true).await
     }
 }
 
@@ -165,32 +168,27 @@ struct Ran {
     err: String,
 }
 
-/// The program on `bus`, which is also its system bus: never the real one.
-fn program(bus: &TestBus, arguments: &[&str], unchecked: bool) -> tokio::process::Command {
-    let mut command = bus.command(PathBuf::from(PROGRAM));
+/// The program in `system`, which has nothing of the user's.
+fn program(system: &System, arguments: &[&str], unchecked: bool) -> tokio::process::Command {
+    let mut command = system.command(PROGRAM, unchecked);
     command
         .args(arguments)
-        .env("DBUS_SYSTEM_BUS_ADDRESS", bus.address())
         .env_remove("ASYA_DRIVE_LOG")
         // A machine without a desktop.
         .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove(DEVELOPMENT_VARIABLE);
-    if unchecked {
-        command.env(DEVELOPMENT_VARIABLE, "1");
-    }
+        .env_remove("WAYLAND_DISPLAY");
     command.into()
 }
 
 /// Runs the program until it ends.
-async fn run(bus: &TestBus, arguments: &[&str], unchecked: bool) -> Ran {
+async fn run(system: &System, arguments: &[&str], unchecked: bool) -> Ran {
     let Output {
         status,
         stdout,
         stderr,
     } = tokio::time::timeout(
         Duration::from_secs(40),
-        program(bus, arguments, unchecked)
+        program(system, arguments, unchecked)
             // Nobody to ask, wherever the tests run.
             .stdin(Stdio::null())
             .output(),
@@ -205,8 +203,14 @@ async fn run(bus: &TestBus, arguments: &[&str], unchecked: bool) -> Ran {
     }
 }
 
-/// Runs the program at a terminal of the test's own, where `typed` was typed.
+/// Runs the program at a terminal of the test's own, where `typed` was typed. A test has none on Windows.
+#[cfg(unix)]
 async fn at_a_terminal(world: &World, arguments: &[&str], typed: &str) -> Ran {
+    use rustix::{
+        fs::{Mode, OFlags, open},
+        pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
+    };
+
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
     let ours = openpt(flags).unwrap();
     grantpt(&ours).unwrap();
@@ -216,7 +220,7 @@ async fn at_a_terminal(world: &World, arguments: &[&str], typed: &str) -> Ran {
     let terminal = open(name.as_c_str(), flags, Mode::empty()).unwrap();
     // It waits there until it is read.
     rustix::io::write(&ours, typed.as_bytes()).unwrap();
-    let output = program(&world.bus, arguments, true)
+    let output = program(&world.system, arguments, true)
         .stdin(Stdio::from(terminal))
         .kill_on_drop(true)
         .output();
@@ -423,7 +427,7 @@ async fn a_busy_daemon_is_asked_again_but_not_for_ever() {
 async fn an_owner_that_is_not_the_daemon_is_refused() {
     let world = World::new(one()).await;
     for arguments in [&["accounts"][..], &["folders"]] {
-        let ran = run(&world.bus, arguments, false).await;
+        let ran = run(&world.system, arguments, false).await;
         assert_eq!((ran.code, ran.out.as_str()), (3, ""), "{}", ran.err);
         assert!(
             ran.err.contains("not taken for the Asya Drive daemon"),
@@ -435,13 +439,16 @@ async fn an_owner_that_is_not_the_daemon_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn no_daemon_and_no_bus_have_their_own_status() {
-    let bus = TestBus::builder().start_or_fail();
-    let ran = run(&bus, &["accounts"], true).await;
+async fn no_daemon_has_its_own_status() {
+    let ran = run(&System::new(), &["accounts"], true).await;
     assert_eq!(ran.code, 3, "{}", ran.err);
     assert!(ran.err.contains("not running"), "{}", ran.err);
-    let mut command = bus.command(PathBuf::from(PROGRAM));
-    let output = command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn no_bus_has_the_same_status() {
+    let output = std::process::Command::new(PROGRAM)
         .arg("accounts")
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .output()
@@ -452,7 +459,7 @@ async fn no_daemon_and_no_bus_have_their_own_status() {
 /// The daemon decides who is its own command line; to another copy it gives no folder names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daemon_that_does_not_know_the_program_gives_no_folders() {
-    let world = World::trusting(one(), "/proc/self/exe").await;
+    let world = World::trusting(one(), &std::env::current_exe().unwrap()).await;
     assert_eq!(world.run(&["accounts"]).await.code, 0);
     let ran = world.run(&["folders"]).await;
     assert_eq!((ran.code, ran.out.as_str()), (1, ""));
@@ -465,13 +472,9 @@ async fn a_closed_output_is_no_failure() {
     let world = World::new(one()).await;
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let mut command = world.bus.command(PathBuf::from(PROGRAM));
-    command
-        .arg("folders")
-        .env(DEVELOPMENT_VARIABLE, "1")
+    let output = program(&world.system, &["folders"], true)
         .stdout(writer)
-        .stderr(std::process::Stdio::piped());
-    let output = tokio::process::Command::from(command)
+        .stderr(Stdio::piped())
         .output()
         .await
         .unwrap();
@@ -580,6 +583,7 @@ async fn nothing_is_set_up_without_a_yes() {
 
 /// A sign-in somebody else finished must not get the user's files: whose drive it is stands before the
 /// folder and in the question, at every provider, and with `--yes` it is still said.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn whose_drive_it_is_is_said_before_the_question() {
     let mut accounts = one();
@@ -662,6 +666,7 @@ async fn an_account_of_somebody_else_is_refused_before_anything_is_set_up() {
 }
 
 /// The same for every other command that has files synced with an account, or others than before.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn every_command_that_syncs_a_folder_says_whose_drive_it_is() {
     let who = "Signed in as ada@example.com\n";
@@ -1359,6 +1364,7 @@ async fn files_that_changed_in_two_places_are_listed() {
     assert!(ran.err.contains("No file"), "{}", ran.err);
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn one_version_is_kept_only_as_both_were_shown() {
     let world = with_conflicts().await;
@@ -2136,6 +2142,7 @@ async fn a_folder_is_downloaded_again_when_the_user_says_so() {
 }
 
 /// What is missing in the folder counts as deleted, so a script names how much it saw there.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_is_gone_on_with_only_as_it_was_seen() {
     let own = "/home/ada/OneDrive";
@@ -2393,7 +2400,12 @@ async fn settings_are_shown_and_changed() {
     });
     let ran = world.run(&["settings", "start-at-login", "on"]).await;
     assert_eq!((ran.code, ran.out.as_str()), (1, ""));
-    assert!(ran.err.contains("doesn't allow it"), "{}", ran.err);
+    let said = if cfg!(target_os = "linux") {
+        "doesn't allow it"
+    } else {
+        "It is turned off in"
+    };
+    assert!(ran.err.contains(said), "{}", ran.err);
     assert_eq!(
         changes(&world),
         [
@@ -2412,8 +2424,7 @@ async fn asya_drive_is_stopped_and_never_started_for_it() {
     assert!(ran.out.contains("stops"), "{}", ran.out);
     assert_eq!(changes(&world), ["Quit()"]);
 
-    let empty = TestBus::builder().start_or_fail();
-    let ran = run(&empty, &["quit", "--json"], true).await;
+    let ran = run(&System::new(), &["quit", "--json"], true).await;
     assert_eq!((ran.code, ran.err.as_str()), (0, ""));
     let shown: Value = serde_json::from_str(&ran.out).unwrap();
     assert_eq!(shown["was_running"], false);
@@ -2430,7 +2441,7 @@ struct SigningIn<'a> {
 impl<'a> SigningIn<'a> {
     /// Starts the program, types `input`, and waits until the daemon got `call`.
     async fn begin(world: &'a World, arguments: &[&str], input: &str, call: &str) -> Self {
-        let mut child = program(&world.bus, arguments, true)
+        let mut child = program(&world.system, arguments, true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2449,7 +2460,7 @@ impl<'a> SigningIn<'a> {
             id: self.world.fake.state().operation_id.clone(),
             step,
         };
-        emit(&self.world.daemon, event).await.unwrap();
+        self.world.daemon.emit(event).await;
     }
 
     async fn types(&mut self, line: &str) {
@@ -2660,7 +2671,8 @@ async fn a_refused_device_code_says_what_to_do_next() {
     }
 }
 
-/// The bus tells the service that the program is gone, which ends the sign-in there.
+/// The service is told that the program is gone, which ends the sign-in there.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_ends_a_sign_in_with_a_device_code() {
     let world = World::new(one()).await;
@@ -2694,7 +2706,7 @@ async fn a_service_that_stops_ends_the_wait() {
     let account = format!("{:032x}", 1);
     let begun = format!("ReauthenticateAccount({account})");
     let running = SigningIn::begin(&world, &["sign-in"], "", &begun).await;
-    world.daemon.clone().close().await.unwrap();
+    world.daemon.stop().await;
     let ran = running.ends().await;
     assert_eq!(ran.code, 1);
     assert!(ran.err.contains("service stopped"), "{}", ran.err);

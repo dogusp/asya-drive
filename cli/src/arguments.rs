@@ -1,6 +1,6 @@
 //! The command line.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, path::Path};
 
 use asya_drive_ipc::types::StopChoice;
 use asya_drive_log::escape;
@@ -863,7 +863,9 @@ fn located(
 
 /// Whether `name` can only be meant as a folder on this computer.
 fn is_place(name: &str) -> bool {
-    name.starts_with('/') || name.starts_with("~/")
+    name.starts_with('/')
+        || name.starts_with("~/")
+        || (cfg!(windows) && (Path::new(name).is_absolute() || name.starts_with(r"~\")))
 }
 
 /// What `settings` changes; `None` when no setting is named.
@@ -973,6 +975,15 @@ const COMMANDS: &str = "Commands:
   quit      Stop Asya Drive: nothing syncs until it is started again
 ";
 
+/// A sync folder as an example.
+const CLOUD: &str = if cfg!(windows) {
+    r"C:\Users\ada\Cloud"
+} else if cfg!(target_os = "macos") {
+    "/Users/ada/Cloud"
+} else {
+    "/home/ada/Cloud"
+};
+
 /// The text `--help` prints.
 pub(crate) fn help() -> String {
     format!(
@@ -987,7 +998,7 @@ Arguments:
   ACCOUNT   The account's name, e-mail address or id; may be left out with only one account
   PATH      A folder on the drive, such as /Documents/Work; for `folders` the top level when left
             out. Without ACCOUNT it has to start with a slash
-  FOLDER    A full path on this computer, such as /home/ada/Cloud; the one Asya Drive proposes
+  FOLDER    A full path on this computer, such as {CLOUD}; the one Asya Drive proposes
             when left out
 
 Options:
@@ -1706,8 +1717,10 @@ mod tests {
 
     #[test]
     fn arguments_that_are_not_text_are_refused() {
-        use std::os::unix::ffi::OsStringExt as _;
-        let odd = OsString::from_vec(vec![b'a', 0xff]);
+        #[cfg(unix)]
+        let odd: OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'a', 0xff]);
+        #[cfg(windows)]
+        let odd: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xd800]);
         assert!(matches!(
             parse([OsString::from("folders"), odd]),
             Err(UsageError::NotUtf8(_))
