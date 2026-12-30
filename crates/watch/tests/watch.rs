@@ -24,10 +24,15 @@ fn changes_arrive_and_everything_ends_cleanly() {
     assert_eq!(next_places(&mut updates), [("a".into(), Depth::Entry)]);
 
     // Stopped with a report nobody took.
+    // A Mac with much to do tells of a change much later: another watcher says when it has.
+    let witness = cfg!(target_os = "macos").then(|| start(dir.path()));
     fs::write(dir.path().join("b"), "x").unwrap();
-    // Until the watcher surely has it: a Mac with much to do tells of a change later.
-    let told = if cfg!(target_os = "macos") { 3000 } else { 200 };
-    std::thread::sleep(Duration::from_millis(told));
+    if let Some((witness, mut seen)) = witness {
+        while !next_places(&mut seen).contains(&("b".into(), Depth::Entry)) {}
+        witness.stop();
+    }
+    // Until the watcher surely has it.
+    std::thread::sleep(Duration::from_millis(200));
     watcher.stop();
     let mut places = next_places(&mut updates);
     // A Mac may tell of the same change twice, that the file was made and that it was written to: in the same
