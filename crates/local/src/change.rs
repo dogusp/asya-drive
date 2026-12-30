@@ -74,7 +74,12 @@ impl SyncRoot {
         sys::rename_new(&old_dir, &old_name, &new_dir, name.as_os_str()).map_err(|errno| {
             match errno {
                 Errno::NOENT => Error::Changed(Unexpected::Gone),
-                Errno::INVAL if *folder == *from || folder.is_below(from) => Error::IntoItself,
+                // Windows only says that something in it is open: the folder it is to go to.
+                Errno::INVAL | Errno::ACCESS | Errno::AGAIN
+                    if *folder == *from || folder.is_below(from) =>
+                {
+                    Error::IntoItself
+                }
                 errno => rename_error("rename an item", errno),
             }
         })?;

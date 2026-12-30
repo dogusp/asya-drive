@@ -3571,7 +3571,8 @@ concluded from an absence that is not proven.
   gets the name, replacing nothing. **Between the two the name is empty.** After a crash there the record says
   so, and until it is closed that path is never told as absent, never deleted at the provider, and the first
   thing the next start does is finish the step or put the old file back. If the user has put another file
-  there meanwhile, theirs stays and both others become copies.
+  there meanwhile, theirs stays, the old one is told as replaced by it, and our download, which nobody has
+  seen, goes.
 - **Renaming without replacing**: `RENAME_EXCL` on macOS; on Windows `SetFileInformationByHandle` with
   `FileRenameInfo` and no `ReplaceIfExists`, through the handle that was looked at, so that nothing can take
   the file's place in between.
@@ -3581,12 +3582,11 @@ concluded from an absence that is not proven.
   is not on the disk is never read, for that would download it, and a folder of Microsoft's client is refused
   as a root. macOS has flags for whole paths (`O_NOFOLLOW_ANY`, `O_RESOLVE_BENEATH`); from which version is to
   be tried, and the walk works without them.
-- **Identity**: on Windows the volume's serial number, the 128-bit file id (`FILE_ID_INFO`) and the creation
-  time; on macOS the volume's UUID, the inode and the birth time. To be tried: that an NTFS id is not given
-  again with the same creation time, as Windows can hand a new file the time of an old one of its name.
+- **Identity**: on Windows the volume's serial number and the 128-bit file id (`FILE_ID_INFO`); on macOS the
+  volume's UUID, the inode and the birth time.
 - **Where a root may be**: NTFS on a fixed disk, and APFS. FAT, exFAT, network drives and, at first, ReFS and
-  HFS+ are refused. The forbidden places are each system's own: `AppData`, `Startup`, the PowerShell profile
-  folder, `Program Files`, `Windows`; `~/Library`, `/Applications`, `/System`, `/Volumes` itself; and hidden
+  HFS+ are refused. The forbidden places are each system's own: `AppData`, `ProgramData`, `Program Files`,
+  `Windows`; `~/Library`, `/Applications`, `/System`, `/Volumes` itself; and hidden
   folders of home on both.
 - **A file in use**: Windows says it better than Linux. Opened without sharing for writing, a file that a
   program writes to refuses us (`InUse`), and while we hold it no program can begin. macOS has nothing of the
@@ -3645,6 +3645,35 @@ while it was written:
 - **To be tried by hand** on a Mac with its usual settings: the Trash without access to the whole disk, "Put Back",
   the question macOS asks before a program reads `Documents` or `Desktop`, and a folder in iCloud. CI's machines ask
   nothing.
+
+**The user's files on Windows** (`crates/local/src/windows`, 2026-12-30). What was decided while it was written; it
+has not run on a real disk of NTFS but for the tests of the library, and `tests/` are still to be ported:
+
+- **The creation time is no part of an identity.** Windows gives a new file the creation time of the one that had its
+  name some seconds before, and any program can set it. NTFS' file number has a part that counts how often its place
+  was used, so it says by itself that a file is another one.
+- **A replacement in three steps:** the old file is renamed to the temporary name with `.old`, the new one gets the
+  name, the old one the temporary name; none replaces anything. A scan takes a file with `.old` for the temporary one,
+  so its record leads to it, and nothing removes or resumes that download while it is there.
+- **The marker** in the root is the exception: it is ours, a root without one stops, and so the new one replaces it
+  in one step, after it was seen to be ours.
+- **A file that a program writes to is `InUse`**, also only to be read: NTFS may move its times when it is closed, so
+  what is read could change without a sign. The same is said when something in a folder is open that is to be
+  renamed, which Windows refuses.
+- **Temporary files are hidden**, for a dot hides nothing here, and only the user has permissions on them until they
+  get their name. What a new file gets there is asked of Windows with an empty one, made and removed.
+- **The mark "from the internet" only on what Windows runs** (`.exe`, `.msi`, `.lnk`, `.ps1`…). It would open each of the
+  user's own documents locked against changes. The old version's mark is not taken over.
+- **Who can write to a root:** `Users` and `Authenticated Users` are accepted where the folder has that from above,
+  for Windows sets up every disk but the system's so. What was allowed on the folder itself, or to anybody else,
+  refuses it.
+- **The PowerShell profile's folder is not forbidden**: it lies in `Documents`, which people want to sync.
+  `OneDrive`'s own folders are refused as already synced.
+- **The Recycle Bin:** `IFileOperation`, which says before each item whether the bin takes it; when it would delete it
+  for good we stop it, and the item stays. It knows no paths in the long form: what has one of 260 units or more, or a
+  name that Windows would read as another, is refused the same way.
+- **To be tried on a real Windows:** whether a file that is changed through a memory map counts as written to, what a
+  folder's flush does, and what a power cut leaves of the three steps.
 
 **Opening things** (`crates/desktop`, 2026-12-30): Windows' shell opens the sign-in page and shows folders in the
 Explorer, on a thread of its own with a time limit, as an extension of the shell may hang; a folder is given to it

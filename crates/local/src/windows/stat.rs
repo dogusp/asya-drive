@@ -1,0 +1,278 @@
+//! Asking what an item is.
+#![allow(
+    unsafe_code,
+    reason = "marks for structures of Windows', and one call the standard library has none for"
+)]
+
+use std::{
+    ffi::OsStr,
+    os::windows::io::{AsHandle, AsRawHandle as _, OwnedHandle},
+    ptr,
+};
+
+use windows_sys::{
+    Wdk::{
+        Storage::FileSystem::{
+            FILE_ALL_INFORMATION, FileAllInformation, FileAttributeTagInformation,
+            NtQueryInformationFile,
+        },
+        System::SystemServices::FILE_ATTRIBUTE_TAG_INFORMATION,
+    },
+    Win32::{
+        Foundation::STATUS_BUFFER_OVERFLOW,
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+            FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ID_INFO,
+            FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandleEx,
+        },
+        System::{
+            IO::IO_STATUS_BLOCK,
+            SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK},
+        },
+    },
+};
+
+use super::{
+    Errno,
+    open::{self, ALL, How, Plain, check, size},
+};
+use crate::{
+    item::Timestamp,
+    stat::{Shape, Stat},
+};
+
+/// What is in it is somewhere else (`OneDrive`, another cloud's program), and is fetched when somebody reads it
+/// or even opens it.
+pub(super) const ELSEWHERE: u32 =
+    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+/// Between 1601, where Windows begins to count, and 1970.
+const EPOCH: i64 = 11_644_473_600;
+/// Windows' unit of time is a tenth of a microsecond.
+const UNITS: i64 = 10_000_000;
+
+/// The serial number of a disk's file system, which stays for as long as that does.
+pub(crate) type DeviceId = u64;
+
+/// Which file system something is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Volume {
+    pub(crate) device: DeviceId,
+}
+
+/// Whose an item is; Windows is asked when it matters ([`super::people`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Owner;
+
+/// A time as Windows has it.
+pub(super) fn from_windows(time: i64) -> Timestamp {
+    Timestamp {
+        sec: time.div_euclid(UNITS) - EPOCH,
+        nsec: u32::try_from(time.rem_euclid(UNITS) * 100).unwrap_or(0),
+    }
+}
+
+/// A time as Windows takes it. It has none before 1601, and numbers below 1 mean something else to it.
+pub(super) fn to_windows(time: Timestamp) -> i64 {
+    time.sec()
+        .saturating_add(EPOCH)
+        .saturating_mul(UNITS)
+        .saturating_add(i64::from(time.nsec() / 100))
+        .max(1)
+}
+
+// SAFETY: numbers, and `bool`s in `FILE_STANDARD_INFORMATION`, which Windows writes as 0 or 1.
+unsafe impl Plain for FILE_ALL_INFORMATION {}
+// SAFETY: two numbers.
+unsafe impl Plain for FILE_ATTRIBUTE_TAG_INFORMATION {}
+
+/// All of it at one moment.
+fn all(item: impl AsHandle) -> Result<FILE_ALL_INFORMATION, Errno> {
+    let mut info = FILE_ALL_INFORMATION::default();
+    let mut answer = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open for as long as it is borrowed. The call writes at most as many bytes as `info`
+    // has, and any that it writes are a value of it.
+    let status = unsafe {
+        NtQueryInformationFile(
+            item.as_handle().as_raw_handle(),
+            &raw mut answer,
+            (&raw mut info).cast(),
+            size::<FILE_ALL_INFORMATION>(),
+            FileAllInformation,
+        )
+    };
+    // The name comes last and has no room here; everything before it is there.
+    if status != STATUS_BUFFER_OVERFLOW {
+        check(status)?;
+    }
+    Ok(info)
+}
+
+/// The number of the file system, and of the item on it.
+fn number(item: impl AsHandle) -> Result<(u64, [u8; 16]), Errno> {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: as above.
+    let done = unsafe {
+        GetFileInformationByHandleEx(
+            item.as_handle().as_raw_handle(),
+            FileIdInfo,
+            ptr::from_mut(&mut info).cast(),
+            size::<FILE_ID_INFO>(),
+        )
+    };
+    if done == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
+fn shape(attributes: u32, tag: u32) -> Shape {
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return match tag {
+            IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT => Shape::Link,
+            _ => Shape::Special,
+        };
+    }
+    if attributes & (ELSEWHERE | FILE_ATTRIBUTE_DEVICE) != 0 {
+        Shape::Special
+    } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        Shape::Folder
+    } else {
+        Shape::File
+    }
+}
+
+fn shape_of(item: impl AsHandle) -> Result<Shape, Errno> {
+    let info: FILE_ATTRIBUTE_TAG_INFORMATION = open::ask(item, FileAttributeTagInformation)?;
+    Ok(shape(info.FileAttributes, info.ReparseTag))
+}
+
+/// `LOOP` when `item` is open on a link, `NOTDIR` when it is on no folder.
+pub(super) fn expect_folder(item: impl AsHandle) -> Result<(), Errno> {
+    match shape_of(item)? {
+        Shape::Folder => Ok(()),
+        Shape::Link => Err(Errno::LOOP),
+        Shape::File | Shape::Special => Err(Errno::NOTDIR),
+    }
+}
+
+/// `LOOP` when `item` is open on a link.
+pub(super) fn refuse_link(item: OwnedHandle) -> Result<OwnedHandle, Errno> {
+    match shape_of(&item)? {
+        Shape::Link => Err(Errno::LOOP),
+        _ => Ok(item),
+    }
+}
+
+impl Stat {
+    /// The item called `name` in `dir`; a link is not followed, and nothing is fetched.
+    pub(crate) fn at(dir: impl AsHandle, name: &OsStr) -> Result<Self, Errno> {
+        let how = How {
+            access: FILE_READ_ATTRIBUTES,
+            share: ALL,
+            options: 0,
+        };
+        open::at(dir, name, &how).and_then(Self::of)
+    }
+
+    /// What is at `path`; a link at its end is not followed.
+    pub(crate) fn at_path(path: &std::path::Path) -> Result<Self, Errno> {
+        open::item(path, FILE_READ_ATTRIBUTES).and_then(Self::of)
+    }
+
+    /// What `item` is open on.
+    pub(crate) fn of(item: impl AsHandle) -> Result<Self, Errno> {
+        let item = item.as_handle();
+        let (volume, number) = number(item)?;
+        let info = all(item)?;
+        let (basic, standard) = (info.BasicInformation, info.StandardInformation);
+        if standard.DeletePending {
+            return Err(Errno::NOENT);
+        }
+        let shape = if basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            shape(basic.FileAttributes, 0)
+        } else {
+            shape_of(item)?
+        };
+        // NTFS has numbers of 64 bits, of which 16 count how often the place was used: no two items have the
+        // same one after the other. Another file system, which is refused, may need all the 128.
+        let (low, high) = number.split_at(8);
+        let half = |half: &[u8]| half.try_into().map_or(0, u64::from_le_bytes);
+        Ok(Self {
+            volume: Volume { device: volume },
+            shape,
+            inode: half(low) ^ half(high),
+            // Windows gives a new file the time of one that had its name a moment ago, and a file that is
+            // renamed too; and any program can set it. It says nothing of who the file is.
+            birth: None,
+            size: u64::try_from(standard.EndOfFile).unwrap_or(0),
+            mtime: from_windows(basic.LastWriteTime),
+            ctime: from_windows(basic.ChangeTime),
+            mode: match shape {
+                Shape::Folder => 0o777,
+                _ if basic.FileAttributes & FILE_ATTRIBUTE_READONLY != 0 => 0o444,
+                _ => 0o666,
+            },
+            links: standard.NumberOfLinks,
+            owner: Owner,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_comes_back_as_it_was() {
+        let time = |sec, nsec| Timestamp::new(sec, nsec).unwrap();
+        for (given, kept) in [
+            (
+                time(1_700_000_000, 123_456_789),
+                time(1_700_000_000, 123_456_700),
+            ),
+            (time(0, 0), time(0, 0)),
+            (time(-5, 100), time(-5, 100)),
+            // Before Windows' first moment.
+            (time(-62_135_596_800, 0), time(-EPOCH, 100)),
+        ] {
+            assert_eq!(from_windows(to_windows(given)), kept);
+        }
+    }
+
+    #[test]
+    fn what_is_kept_elsewhere_is_never_a_file() {
+        assert_eq!(shape(0x20, 0), Shape::File);
+        assert_eq!(shape(FILE_ATTRIBUTE_DIRECTORY, 0), Shape::Folder);
+        for attribute in [0x1000, 0x4_0000, 0x40_0000] {
+            assert_eq!(shape(attribute, 0), Shape::Special);
+            assert_eq!(
+                shape(attribute | FILE_ATTRIBUTE_DIRECTORY, 0),
+                Shape::Special
+            );
+        }
+        let point = FILE_ATTRIBUTE_REPARSE_POINT;
+        assert_eq!(shape(point, IO_REPARSE_TAG_SYMLINK), Shape::Link);
+        assert_eq!(shape(point | 0x10, IO_REPARSE_TAG_MOUNT_POINT), Shape::Link);
+        // `OneDrive`'s.
+        assert_eq!(shape(point, 0x9000_001A), Shape::Special);
+    }
+
+    #[test]
+    fn a_new_file_of_an_old_name_is_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a");
+        std::fs::write(&path, "one").unwrap();
+        let one = Stat::at_path(&path).unwrap();
+        assert_eq!((one.size, one.links, one.shape), (3, 1, Shape::File));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Stat::at_path(&path).unwrap_err(), Errno::NOENT);
+        std::fs::write(&path, "two").unwrap();
+        let two = Stat::at_path(&path).unwrap();
+        assert_ne!(one.identity(0), two.identity(0));
+        std::fs::rename(&path, folder.path().join("b")).unwrap();
+        let moved = Stat::at_path(&folder.path().join("b")).unwrap();
+        assert_eq!(moved.identity(0), two.identity(0));
+    }
+}

@@ -46,6 +46,7 @@ pub(crate) fn places(
         // `/tmp` and `/var` are links to these. The folder of temporary files each user has is below
         // `/private/var/folders`.
         temporary: ["/private/tmp", "/private/var"].map(PathBuf::from).into(),
+        clouds: Vec::new(),
         refuse_memory: true,
         sandbox: None,
     }

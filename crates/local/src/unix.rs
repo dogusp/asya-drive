@@ -8,7 +8,7 @@ use std::{
         fd::{AsFd, OwnedFd},
         unix::fs::FileExt as _,
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use rustix::{
@@ -96,6 +96,28 @@ pub(crate) fn room(at: impl AsFd) -> Result<Room, Errno> {
         all: bytes(room.f_blocks),
         free: bytes(room.f_bavail),
     })
+}
+
+/// The path of what is there, free of links.
+pub(crate) fn resolved(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+/// Where the names of a file's two versions change places in more than one step, what the old one is called
+/// between them. Here it is one step.
+pub(crate) fn aside(_temp: &Name) -> Option<Name> {
+    None
+}
+
+/// The temporary name that `name` was made from by [`aside`], or itself.
+pub(crate) fn without_aside(name: &OsStr) -> &OsStr {
+    name
+}
+
+/// Whether nobody can be changing `file` without its times showing it: a write moves them at once here.
+#[allow(clippy::unnecessary_wraps, reason = "Windows is asked")]
+pub(crate) fn nobody_writes(_file: &File) -> Result<bool, Errno> {
+    Ok(true)
 }
 
 /// Whether the user may add, remove and rename what is in the open `folder`.

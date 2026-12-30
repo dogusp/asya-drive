@@ -53,6 +53,7 @@ pub(crate) fn places(
         trash,
         own,
         temporary: ["/tmp", "/var/tmp", "/dev/shm"].map(PathBuf::from).into(),
+        clouds: Vec::new(),
         refuse_memory: true,
         sandbox: None,
     }

@@ -19,12 +19,14 @@ testing = []
 getrandom = { version = "0.4.4", features = ["std"] }
 # Names that are the same text written in two ways (composed and decomposed letters).
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 # `fcntl`'s leases, which neither rustix nor nix has (`src/linux/lease.rs`); on a Mac the calls it has for a
 # disk's UUID, for times and for its list of users.
 libc = "0.2.191"
 # Every file operation: through directory descriptors, without following links.
 rustix = { workspace = true, features = ["fs", "process"] }
-thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The trash records when something was deleted in local time, so the time zone is needed. Only the
@@ -43,17 +45,43 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSURL",
 ] }
 
+[target.'cfg(windows)'.dependencies]
+asya-drive-portable.workspace = true
+# The Recycle Bin: the shell asks back, through an interface that has to be made, before it deletes something.
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
+# `#[implement]`, for that interface.
+windows-core = "0.62.2"
+# Microsoft's own declarations of Windows' calls.
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemServices",
+] }
+
 [dev-dependencies]
 # The crate itself with the steps its tests stop at.
 asya-drive-local = { path = ".", features = ["testing"] }
 proptest.workspace = true
-# A program that writes through a memory map (`tests/mapped.rs`).
-rustix = { workspace = true, features = ["mm"] }
 tempfile.workspace = true
 
-# The workspace's lints, except `unsafe_code = "forbid"`: leases, a file system's UUID and what macOS has
-# of its own have no safe interface anywhere. Only files in `src/linux` and `src/macos` allow it (and a
-# test's memory map).
+# A program that writes through a memory map (`tests/mapped.rs`).
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["mm"] }
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Memory"] }
+
+# The workspace's lints, except `unsafe_code = "forbid"`: leases, a file system's UUID, what macOS has of its
+# own and Windows' calls have no safe interface anywhere. Only files in `src/linux`, `src/macos` and
+# `src/windows` allow it (and a test's memory map).
 # Keep every other entry identical to `[workspace.lints]` in the root `Cargo.toml`.
 [lints.rust]
 unsafe_code = "deny"

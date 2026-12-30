@@ -194,10 +194,12 @@ impl TempName {
         Ok(Self(Name(format!("{TEMP_PREFIX}{}", random_hex()?).into())))
     }
 
-    /// One that was recorded, or that a scan found; `None` when it is not one of ours.
+    /// One that was recorded, or that a scan found; `None` when it is not one of ours. A file on its way out of
+    /// a replacement can be met under a name between the two, on Windows: that is the temporary file's too.
     #[must_use]
     pub fn from_name(name: &Name) -> Option<Self> {
-        name.is_temp().then(|| Self(name.clone()))
+        name.is_temp()
+            .then(|| Self(Name(sys::without_aside(&name.0).to_owned())))
     }
 
     /// As a name in its folder.
@@ -314,6 +316,17 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
+    fn not_text() -> OsString {
+        std::os::unix::ffi::OsStringExt::from_vec(b"\xff".to_vec())
+    }
+
+    /// Half a letter.
+    #[cfg(windows)]
+    fn not_text() -> OsString {
+        std::os::windows::ffi::OsStringExt::from_wide(&[0xD83D])
+    }
+
     fn key(name: &str) -> String {
         Name::from_remote(name).unwrap().clash_key().unwrap()
     }
@@ -336,11 +349,13 @@ mod tests {
             assert_eq!(Name::from_remote(name), Err(problem), "{name:?}");
         }
         assert_eq!(
-            Name::from_remote(&"字".repeat(86)),
+            Name::from_remote(&"字".repeat(if cfg!(target_os = "linux") { 86 } else { 256 })),
             Err(NameProblem::TooLong)
         );
         assert!(Name::from_remote(&"字".repeat(85)).is_ok());
-        assert!(Name::from_remote("...").is_ok());
+        // Windows would drop the dots.
+        let dots = Name::from_remote("...");
+        assert_eq!(dots.is_ok(), !cfg!(windows));
         assert!(Name::from_remote(".asya-drive").is_ok());
     }
 
@@ -362,8 +377,7 @@ mod tests {
             assert_eq!(key(lower), key(upper));
         }
         assert_ne!(key("a"), key("b"));
-        let not_text =
-            Name::from_disk(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff")).unwrap();
+        let not_text = Name::from_disk(not_text()).unwrap();
         assert_eq!(not_text.clash_key(), None);
         assert_eq!(not_text.as_text(), None);
     }
@@ -373,7 +387,12 @@ mod tests {
         let (one, two) = (TempName::new().unwrap(), TempName::new().unwrap());
         assert_ne!(one, two);
         assert!(one.as_name().is_ours());
-        assert_eq!(TempName::from_name(one.as_name()), Some(one));
+        assert_eq!(TempName::from_name(one.as_name()).as_ref(), Some(&one));
+        // While it changes places with the old version.
+        if let Some(aside) = sys::aside(one.as_name()) {
+            assert!(aside.is_ours());
+            assert_eq!(TempName::from_name(&aside), Some(one));
+        }
         assert_eq!(TempName::from_name(&Name::from_disk("x").unwrap()), None);
     }
 

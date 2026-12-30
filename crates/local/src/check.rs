@@ -6,7 +6,7 @@
 use std::{
     ffi::{OsStr, OsString},
     ops::ControlFlow,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path, PathBuf, is_separator},
 };
 
 use crate::{
@@ -40,6 +40,8 @@ pub struct Places {
     pub own: Vec<PathBuf>,
     /// Folders the system empties.
     pub temporary: Vec<PathBuf>,
+    /// Folders another program keeps in sync, where a file may not even be on the disk.
+    pub clouds: Vec<OtherRoot>,
     /// Whether file systems in memory are temporary folders too; only tests turn it off.
     pub refuse_memory: bool,
     /// The sandbox, when running as a Flatpak.
@@ -319,10 +321,10 @@ pub fn full_path(typed: &OsStr, home: &Path) -> Result<PathBuf, Refusal> {
     let bytes = typed.as_encoded_bytes();
     let path = match bytes.strip_prefix(b"~") {
         Some(b"") => home.to_owned(),
-        Some([b'/', rest @ ..]) => {
+        Some([first, rest @ ..]) if is_separator(char::from(*first)) => {
             let rest = rest
                 .iter()
-                .position(|byte| *byte != b'/')
+                .position(|byte| !is_separator(char::from(*byte)))
                 .map(|at| &rest[at..]);
             home.join(sys::os_str(rest.unwrap_or_default()))
         }
@@ -351,13 +353,13 @@ struct Lineage {
 
 impl Lineage {
     fn of(path: &Path) -> Self {
-        let resolved = std::fs::canonicalize(path);
+        let resolved = sys::resolved(path);
         let exists = resolved.is_ok();
         // The deepest part that exists, with the links on the way followed.
         let resolved = resolved.ok().or_else(|| {
             path.ancestors()
                 .skip(1)
-                .find_map(|above| std::fs::canonicalize(above).ok())
+                .find_map(|above| sys::resolved(above).ok())
         });
         let spots = resolved
             .iter()
@@ -398,7 +400,7 @@ impl Candidate {
     fn relation(&self, other: &Path) -> Relation {
         let theirs = Lineage::of(other);
         // By path first: neither may exist yet.
-        let resolved = std::fs::canonicalize(other).unwrap_or_else(|_| other.to_owned());
+        let resolved = sys::resolved(other).unwrap_or_else(|_| other.to_owned());
         if let (Some(mine), Some(their)) = (self.lineage.itself(), theirs.itself())
             && mine == their
         {
@@ -448,11 +450,11 @@ pub fn check(path: &Path, places: &Places, others: &[OtherRoot]) -> Result<Check
     let typed = path;
     let (path, missing, link_to) = resolve(path)?;
     if let Some(sandbox) = &places.sandbox {
-        let home = std::fs::canonicalize(&places.home).unwrap_or_else(|_| places.home.clone());
+        let home = sys::resolved(&places.home).unwrap_or_else(|_| places.home.clone());
         if !path.starts_with(home)
             && !sandbox.granted.iter().any(|folder| {
                 path.starts_with(folder)
-                    || std::fs::canonicalize(folder).is_ok_and(|folder| path.starts_with(folder))
+                    || sys::resolved(folder).is_ok_and(|folder| path.starts_with(folder))
             })
         {
             return Err(Refusal::OutsideSandbox {
@@ -468,6 +470,7 @@ pub fn check(path: &Path, places: &Places, others: &[OtherRoot]) -> Result<Check
     refuse_place(&candidate, places)?;
     refuse_hidden(typed, &candidate, places)?;
     refuse_overlap(&candidate, others)?;
+    refuse_overlap(&candidate, &places.clouds)?;
 
     // The folder itself, or the nearest one above it that exists.
     let mut existing = candidate.path.clone();
@@ -595,7 +598,7 @@ fn resolve(path: &Path) -> Result<(PathBuf, Vec<Name>, Option<PathBuf>), CheckEr
     let mut existing = path.to_owned();
     let mut missing = Vec::new();
     let resolved = loop {
-        match std::fs::canonicalize(&existing) {
+        match sys::resolved(&existing) {
             Ok(resolved) => break resolved,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 // A link to nothing is there, though what it leads to is not.
@@ -629,10 +632,15 @@ fn resolve(path: &Path) -> Result<(PathBuf, Vec<Name>, Option<PathBuf>), CheckEr
     Ok((full.clone(), missing, is_link.then_some(full)))
 }
 
-/// `path` without a closing `/`, which would make the system follow a link at its end.
+/// `path` without a closing `/`, which would make the system follow a link at its end. (The one after a disk's
+/// letter means its top.)
 fn without_end_slash(path: &Path) -> PathBuf {
     let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
-    while bytes.len() > 1 && bytes.ends_with(b"/") {
+    while let [rest @ .., last] = &bytes[..]
+        && is_separator(char::from(*last))
+        && !rest.is_empty()
+        && !(cfg!(windows) && rest.ends_with(b":"))
+    {
         bytes.pop();
     }
     PathBuf::from(sys::os_str(&bytes))
@@ -676,7 +684,7 @@ fn refuse_place(candidate: &Candidate, places: &Places) -> Result<(), Refusal> {
 /// link to another disk, and `~/.bashrc` one into a folder of dotfiles. The same for each name in
 /// the folders of settings.
 fn refuse_hidden(typed: &Path, candidate: &Candidate, places: &Places) -> Result<(), CheckError> {
-    let home = std::fs::canonicalize(&places.home).unwrap_or_else(|_| places.home.clone());
+    let home = sys::resolved(&places.home).unwrap_or_else(|_| places.home.clone());
     let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
     let below_home = |path: &Path| {
         [&places.home, &home]
@@ -727,7 +735,7 @@ fn refuse_hidden(typed: &Path, candidate: &Candidate, places: &Places) -> Result
 
 /// Where a name leads, also when nothing is there now (a disk that is not mounted).
 fn target(path: &Path) -> PathBuf {
-    if let Ok(target) = std::fs::canonicalize(path) {
+    if let Ok(target) = sys::resolved(path) {
         return target;
     }
     let folder = path.parent().unwrap_or(path);
@@ -818,14 +826,37 @@ mod tests {
 
     #[test]
     fn a_typed_path_must_be_full() {
-        let home = Path::new("/home/u");
-        let read = |typed: &str| full_path(OsStr::new(typed), home);
-        assert_eq!(read("~/OneDrive"), Ok("/home/u/OneDrive".into()));
-        assert_eq!(read("~//etc"), Ok("/home/u/etc".into()));
-        assert_eq!(read("~"), Ok("/home/u".into()));
-        assert_eq!(read("/data/x"), Ok("/data/x".into()));
+        let top = if cfg!(windows) { r"C:\" } else { "/" };
+        let (home, data) = (Path::new(top).join("u"), Path::new(top).join("data"));
+        let read = |typed: &str| full_path(OsStr::new(typed), &home);
+        assert_eq!(read("~/OneDrive"), Ok(home.join("OneDrive")));
+        assert_eq!(read("~//etc"), Ok(home.join("etc")));
+        assert_eq!(read("~"), Ok(home.clone()));
+        assert_eq!(read(data.to_str().unwrap()), Ok(data));
         for typed in ["", "OneDrive", "~other/x", "./x"] {
             assert_eq!(read(typed), Err(Refusal::NotFullPath), "{typed:?}");
+        }
+        // Without a disk, or on whichever folder of one a program is in.
+        #[cfg(windows)]
+        {
+            assert_eq!(read(r"~\\etc"), Ok(home.join("etc")));
+            for typed in [r"\data", "/data", "C:data", "C:"] {
+                assert_eq!(read(typed), Err(Refusal::NotFullPath), "{typed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_separator_at_the_end_is_left_out() {
+        let shown = |path: &str| without_end_slash(Path::new(path)).as_os_str().to_owned();
+        assert_eq!(shown("/a/b//"), "/a/b");
+        assert_eq!(shown("/"), "/");
+        #[cfg(unix)]
+        assert_eq!(shown("/a:/"), "/a:");
+        #[cfg(windows)]
+        {
+            assert_eq!(shown(r"C:\a\/"), r"C:\a");
+            assert_eq!(shown(r"C:\"), r"C:\");
         }
     }
 

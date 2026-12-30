@@ -13,7 +13,7 @@ use crate::{
     name::{MARKER, MARKER_NEW, MARKER_TRY, Name, NameProblem, PATH_MAX, RelPath, random_hex},
     stat::Stat,
     steps::step,
-    sys::{self, AsOpen, Beneath, Errno, Open, exchange, rename_new},
+    sys::{self, AsOpen, Beneath, Errno, Open, rename_new},
     system::{FileSystem, Kind},
 };
 
@@ -514,7 +514,7 @@ fn open_as(path: &Path, record: &RootRecord) -> Result<(PathBuf, Open), RootProb
         errno => Error::os("open the sync folder", errno).into(),
     };
     let folder = sys::open_folder(path).map_err(problem)?;
-    let resolved = std::fs::canonicalize(path)
+    let resolved = sys::resolved(path)
         .map_err(|error| problem(Errno::from_io_error(&error).unwrap_or(Errno::IO)))?;
     let stat = Stat::of(&folder).during("read the sync folder")?;
     let bound = record.identity;
@@ -659,22 +659,7 @@ fn write_marker(
         .during("write the marker")?;
     step("place the marker")?;
     if let Some(replaced) = replacing {
-        let swap = || {
-            exchange(folder, &new, &marker).map_err(|errno| match errno {
-                Errno::NOENT => Error::Changed(Unexpected::Gone),
-                errno => Error::os("place the marker", errno),
-            })
-        };
-        swap()?;
-        step("look at the old marker")?;
-        let old = read_ours(folder, MARKER_NEW)?.and_then(|(_, text)| parse_marker(&text));
-        if old.is_none_or(|(old, _)| old != replaced) {
-            // Something else had taken the name.
-            swap()?;
-            clear(folder, MARKER_NEW)?;
-            return Err(Error::Changed(Unexpected::Other));
-        }
-        remove_ours(folder, MARKER_NEW)?;
+        take_the_markers_place(folder, &new, &marker, replaced)?;
     } else {
         rename_new(folder, &new, folder, marker.as_os_str()).map_err(|errno| match errno {
             Errno::EXIST => Error::Changed(Unexpected::Other),
@@ -683,6 +668,57 @@ fn write_marker(
     }
     step("write the marker's name to the disk")?;
     sys::sync_names(folder, folder).during("write a folder to the disk")
+}
+
+/// Puts the new marker in the place of the one with the number `replaced`; anything else that has the name stays.
+#[cfg(unix)]
+fn take_the_markers_place(
+    folder: sys::Borrowed<'_>,
+    new: &Name,
+    marker: &Name,
+    replaced: RootId,
+) -> Result<(), Error> {
+    let swap = || {
+        sys::exchange(folder, new, marker).map_err(|errno| match errno {
+            Errno::NOENT => Error::Changed(Unexpected::Gone),
+            errno => Error::os("place the marker", errno),
+        })
+    };
+    swap()?;
+    step("look at the old marker")?;
+    let old = read_ours(folder, MARKER_NEW)?.and_then(|(_, text)| parse_marker(&text));
+    if old.is_none_or(|(old, _)| old != replaced) {
+        // Something else had taken the name.
+        swap()?;
+        clear(folder, MARKER_NEW)?;
+        return Err(Error::Changed(Unexpected::Other));
+    }
+    remove_ours(folder, MARKER_NEW)?;
+    Ok(())
+}
+
+/// The same where two names cannot be exchanged at once: a crash between the steps would leave the root without a
+/// marker, and it would stop. So the old marker is replaced in one step, right after it was seen to be ours. A file
+/// that gets this name of ours in the moment between the two is lost.
+#[cfg(windows)]
+fn take_the_markers_place(
+    folder: sys::Borrowed<'_>,
+    new: &Name,
+    marker: &Name,
+    replaced: RootId,
+) -> Result<(), Error> {
+    let is_ours = match read_ours(folder, MARKER)? {
+        None => Err(Unexpected::Gone),
+        Some((_, text)) => match parse_marker(&text) {
+            Some((old, _)) if old == replaced => Ok(()),
+            _ => Err(Unexpected::Other),
+        },
+    };
+    if let Err(why) = is_ours {
+        clear(folder, MARKER_NEW)?;
+        return Err(Error::Changed(why));
+    }
+    sys::replace_ours(folder, new, marker).during("place the marker")
 }
 
 /// Tries, on two empty files of our own, the renames every later operation relies on.
@@ -705,7 +741,9 @@ fn renames_work(folder: &Open, one: &Name, two: &Name) -> Result<(), Error> {
         Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP => Error::Unsupported,
         errno => Error::os("rename a file", errno),
     };
-    exchange(folder, one, two).map_err(unsupported)?;
+    // Windows has none, and makes one of renames that replace nothing.
+    #[cfg(unix)]
+    sys::exchange(folder, one, two).map_err(unsupported)?;
     match rename_new(folder, one, folder, two.as_os_str()) {
         Err(Errno::EXIST) => Ok(()),
         // It would have replaced a file.

@@ -6,6 +6,9 @@
 //! moves no time either. So a file is first written to the disk here: from then on the next write
 //! to any page moves the times again, and shows. (Not on a file system in memory, which has no disk
 //! to write to; a sync root is never on one.)
+//!
+//! On Windows a file's times need not move before the program that writes to it is done, so one that is being
+//! written to is not read at all.
 
 use std::{
     collections::BTreeMap,
@@ -21,7 +24,7 @@ use crate::{
     root::SyncRoot,
     stat::Stat,
     steps::step,
-    sys::{self, AsOpen, Errno, Lease, Open},
+    sys::{self, AsOpen, Lease, Open},
     system::Asked,
 };
 
@@ -50,7 +53,8 @@ impl SyncRoot {
     /// # Errors
     ///
     /// [`Error::Changed`], [`Error::NotFound`], [`Error::NotAFile`], [`Error::NotAFolder`],
-    /// [`Error::OtherFileSystem`], [`Error::Denied`], [`Error::Io`].
+    /// [`Error::OtherFileSystem`], [`Error::Denied`], [`Error::Io`]; [`Error::InUse`] on Windows, while a
+    /// program writes to it.
     pub fn open_file(
         &self,
         path: &RelPath,
@@ -254,6 +258,9 @@ impl LocalFile {
             return Err(Error::NotRead);
         }
         step("check a file that was read")?;
+        if !sys::nobody_writes(&self.file).during("read a file")? {
+            return Err(Error::Changed(Unexpected::Edited));
+        }
         let now = Stat::of(&self.file).during("read a file")?;
         if !now.file(root.fs_id()).is_untouched(&self.state) {
             return Err(Error::Changed(Unexpected::Edited));
@@ -272,11 +279,8 @@ impl LocalFile {
 /// Opens the regular file `name`: never through a link, never waiting on a FIFO that took its
 /// place.
 pub(crate) fn open_regular(dir: impl AsOpen, name: &Name) -> Result<Open, Error> {
-    sys::open_regular(dir, name.as_os_str()).map_err(|errno| match errno {
-        // Another program holds a lease against readers.
-        Errno::AGAIN => Error::InUse,
-        errno => Error::os("open a file", errno),
-    })
+    // `InUse` when another program holds a lease against readers.
+    sys::open_regular(dir, name.as_os_str()).during("open a file")
 }
 
 fn read_full(file: &File, buffer: &mut [u8], offset: u64) -> Result<usize, Error> {

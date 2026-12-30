@@ -26,6 +26,8 @@
 //! [`Error::Changed`].
 
 mod absent;
+#[cfg(any(target_os = "macos", windows))]
+mod by_path;
 mod change;
 mod check;
 mod error;
@@ -44,12 +46,16 @@ mod system;
 mod trash;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 mod write;
 
 #[cfg(target_os = "linux")]
 use linux as sys;
 #[cfg(target_os = "macos")]
 use macos as sys;
+#[cfg(windows)]
+use windows as sys;
 
 pub use absent::{Absent, Missing, NoAbsence, Scanned};
 pub use change::Moved;

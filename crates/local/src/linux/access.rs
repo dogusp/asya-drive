@@ -36,7 +36,7 @@ fn attribute(path: &str, name: impl rustix::path::Arg) -> Result<Vec<u8>, Errno>
 
 /// Gives `file` the permissions a file the user creates in `dir` gets: from the umask, or from the
 /// folder's default access list. A nameless file is created there to ask the system itself.
-pub(crate) fn access_of_a_new_file(dir: &OwnedFd, file: &File) -> Result<(), Error> {
+pub(crate) fn access_of_a_new_file(dir: &OwnedFd, _name: &Name, file: &File) -> Result<(), Error> {
     let everybody = Mode::from_raw_mode(0o666);
     let sample = rustix::fs::openat(
         dir,

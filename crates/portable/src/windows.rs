@@ -13,7 +13,7 @@ use std::{
     os::windows::{
         ffi::{OsStrExt as _, OsStringExt as _},
         fs::{MetadataExt as _, OpenOptionsExt as _},
-        io::{AsRawHandle as _, BorrowedHandle},
+        io::{AsHandle as _, AsRawHandle as _, BorrowedHandle},
     },
     path::{Component, Path, PathBuf, Prefix},
     ptr,
@@ -359,8 +359,9 @@ pub fn owner_of(object: BorrowedHandle<'_>) -> io::Result<String> {
     unsafe { name(owner) }
 }
 
-/// What makes an object of the kernel's the user's alone: nobody else may open it, nor a program of the
-/// user's that is kept in a sandbox, whether by an app container or by a low level of trust.
+/// What makes a thing the user's alone. An object of the kernel's ([`new`](Self::new)) nobody else may open, nor
+/// a program of the user's that is kept in a sandbox, whether by an app container or by a low level of trust. A
+/// file or folder is also open to Windows itself and the administrators, for backups and virus scanners.
 pub struct OnlyTheUser {
     attributes: SECURITY_ATTRIBUTES,
     _descriptor: Given,
@@ -385,7 +386,30 @@ impl OnlyTheUser {
         let user = user()?;
         // The owner is named, as an administrator's program would else make the administrators it. The
         // last part keeps programs of a lower level from reading, writing and running it.
-        let descriptor = descriptor(&format!("O:{user}D:P(A;;GA;;;{user})S:(ML;;NRNWNX;;;ME)"))?;
+        Self::of(&format!("O:{user}D:P(A;;GA;;;{user})S:(ML;;NRNWNX;;;ME)"))
+    }
+
+    /// For a new file.
+    ///
+    /// # Errors
+    ///
+    /// What Windows says.
+    pub fn for_a_file() -> io::Result<Self> {
+        let user = user()?;
+        Self::of(&format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{user})"))
+    }
+
+    /// For a new folder, and what will be made in it.
+    ///
+    /// # Errors
+    ///
+    /// What Windows says.
+    pub fn for_a_folder() -> io::Result<Self> {
+        Self::of(&closed_folder(&user()?))
+    }
+
+    fn of(text: &str) -> io::Result<Self> {
+        let descriptor = descriptor(text)?;
         Ok(Self {
             attributes: SECURITY_ATTRIBUTES {
                 nLength: size::<SECURITY_ATTRIBUTES>(),
@@ -396,10 +420,21 @@ impl OnlyTheUser {
         })
     }
 
+    /// For the calls that want a `SECURITY_DESCRIPTOR`; good for as long as this value.
+    #[must_use]
+    pub fn descriptor(&self) -> *const core::ffi::c_void {
+        self.attributes.lpSecurityDescriptor
+    }
+
     /// For the call that makes the object, a `SECURITY_ATTRIBUTES`; good for as long as this value.
     pub fn attributes(&mut self) -> *mut core::ffi::c_void {
         (&raw mut self.attributes).cast()
     }
+}
+
+/// Who may do what in a folder that is `user`'s alone.
+fn closed_folder(user: &str) -> String {
+    format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})")
 }
 
 /// Reads the text form of who may do what.
@@ -433,8 +468,34 @@ pub fn start_on_its_own<T>(mut start: impl FnMut(u32) -> io::Result<T>) -> io::R
     }
 }
 
-/// Whose the folder is, and whether nobody but `user` can enter it.
-fn security(folder: &File, user: &str) -> io::Result<(String, bool)> {
+/// One entry of an access list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// What it does, as `winnt.h` numbers it: 0 allows, 1 forbids, others do either under some condition.
+    pub kind: u8,
+    /// Whether and how what is made in the folder gets it, and whether this one was got that way.
+    pub flags: u8,
+    /// What it is about.
+    pub mask: u32,
+    /// Whom, written `S-1-5-…`; empty for a kind that names them in another way.
+    pub who: String,
+}
+
+/// Who may do what with a file or folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    /// Whose it is.
+    pub owner: String,
+    /// The list. `None` when there is none, and everybody may do everything.
+    pub entries: Option<Vec<Entry>>,
+}
+
+/// Who may do what with a file or folder; the handle must allow reading that.
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn access(item: BorrowedHandle<'_>) -> io::Result<Access> {
     let mut owner: PSID = ptr::null_mut();
     let mut list: *mut ACL = ptr::null_mut();
     let mut whole: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -442,7 +503,7 @@ fn security(folder: &File, user: &str) -> io::Result<(String, bool)> {
     // third, which is freed at the end.
     check_code(unsafe {
         GetSecurityInfo(
-            folder.as_raw_handle(),
+            item.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             &raw mut owner,
@@ -458,41 +519,61 @@ fn security(folder: &File, user: &str) -> io::Result<(String, bool)> {
     }
     // SAFETY: Windows wrote the owner's name, and it is still there.
     let owner = unsafe { name(owner) }?;
-    // Without a list everybody may do everything.
     if list.is_null() {
-        return Ok((owner, false));
+        return Ok(Access {
+            owner,
+            entries: None,
+        });
     }
     // SAFETY: Windows wrote the list, and it is still there.
-    let entries = unsafe { (*list).AceCount };
-    for at in 0..u32::from(entries) {
+    let count = unsafe { (*list).AceCount };
+    let mut entries = Vec::with_capacity(count.into());
+    for at in 0..u32::from(count) {
         let mut entry: *mut core::ffi::c_void = ptr::null_mut();
         // SAFETY: the list has more than `at` entries.
         check(unsafe { GetAce(list, at, &raw mut entry) })?;
         // SAFETY: every entry begins with this.
-        let kind = unsafe { (*entry.cast::<ACE_HEADER>()).AceType };
-        if kind == DENIED {
-            continue;
-        }
-        if kind != ALLOWED {
-            return Ok((owner, false));
-        }
-        // SAFETY: an entry of this kind is this structure, whose last member is where the name
-        // begins.
-        let who =
-            unsafe { name((&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast()) }?;
-        if who != user && ![SYSTEM, ADMINISTRATORS, CREATOR].contains(&who.as_str()) {
-            return Ok((owner, false));
-        }
+        let head = unsafe { entry.cast::<ACE_HEADER>().read() };
+        // SAFETY: after that every kind has what it is about.
+        let mask = unsafe { (*entry.cast::<ACCESS_ALLOWED_ACE>()).Mask };
+        let who = if [ALLOWED, DENIED].contains(&head.AceType) {
+            // SAFETY: an entry of these kinds is this structure, whose last member is where the name
+            // begins.
+            unsafe { name((&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast()) }?
+        } else {
+            String::new()
+        };
+        entries.push(Entry {
+            kind: head.AceType,
+            flags: head.AceFlags,
+            mask,
+            who,
+        });
     }
-    Ok((owner, true))
+    Ok(Access {
+        owner,
+        entries: Some(entries),
+    })
+}
+
+/// Whose the folder is, and whether nobody but `user` can enter it.
+fn security(folder: &File, user: &str) -> io::Result<(String, bool)> {
+    let Access { owner, entries } = access(folder.as_handle())?;
+    let closed = entries.is_some_and(|entries| {
+        entries.iter().all(|entry| {
+            entry.kind == DENIED
+                || (entry.kind == ALLOWED
+                    && (entry.who == user
+                        || [SYSTEM, ADMINISTRATORS, CREATOR].contains(&entry.who.as_str())))
+        })
+    });
+    Ok((owner, closed))
 }
 
 /// Lets only the user, Windows and the administrators into the folder and what is in it, and takes
 /// nothing over from the folder above.
 fn close(folder: &File, user: &str) -> io::Result<()> {
-    let given = descriptor(&format!(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})"
-    ))?;
+    let given = descriptor(&closed_folder(user))?;
     let whole = given.0;
     let (mut there, mut by_default) = (0, 0);
     let mut list: *mut ACL = ptr::null_mut();
@@ -516,7 +597,7 @@ fn close(folder: &File, user: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::io::{AsHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
     use windows_sys::Win32::System::Threading::CreateEventW;
 
     use std::fs;

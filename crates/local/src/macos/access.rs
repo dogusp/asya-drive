@@ -31,7 +31,7 @@ const THE_SYSTEMS: [&[u8]; 3] = [
 
 /// Gives `file` the permissions a file the user creates in `dir` gets: from the umask, and from the
 /// folder's access list when that hands something down.
-pub(crate) fn access_of_a_new_file(dir: &OwnedFd, file: &File) -> Result<(), Error> {
+pub(crate) fn access_of_a_new_file(dir: &OwnedFd, _name: &Name, file: &File) -> Result<(), Error> {
     let handed = lists::of_open(dir)
         .during("read a folder's permissions")?
         .filter(lists::List::is_handed_down);
@@ -181,7 +181,7 @@ mod tests {
         let name = |name: &str| Name::from_disk(name).unwrap();
         let plain = super::super::create_new(&dir, &name("plain")).unwrap();
         assert_eq!(Stat::of(&plain).unwrap().mode, 0o600);
-        access_of_a_new_file(&dir, &plain).unwrap();
+        access_of_a_new_file(&dir, &name("a"), &plain).unwrap();
         let usual = File::create(folder.path().join("usual")).unwrap();
         assert_eq!(
             Stat::of(&plain).unwrap().mode,
@@ -192,7 +192,7 @@ mod tests {
         chmod(&["+a", "everyone allow read,file_inherit"], folder.path());
         let shared = super::super::create_new(&dir, &name("shared")).unwrap();
         assert!(!list(&shared), "others could read it while it is written");
-        access_of_a_new_file(&dir, &shared).unwrap();
+        access_of_a_new_file(&dir, &name("a"), &shared).unwrap();
         assert!(list(&shared));
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3);
     }

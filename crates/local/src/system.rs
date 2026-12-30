@@ -38,6 +38,7 @@ pub(crate) enum Kind {
     /// another after a restart.
     Good { stable_id: bool },
     /// In memory: gone after a restart.
+    #[cfg_attr(windows, allow(dead_code, reason = "Windows has none of its own"))]
     Volatile,
     /// On another machine, or served by a program: changes made elsewhere are not seen.
     Remote,

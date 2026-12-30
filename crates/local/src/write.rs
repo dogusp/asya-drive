@@ -162,6 +162,10 @@ pub struct Replaced {
 
 /// Where a download that was interrupted stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one at a time, and looked at once"
+)]
 pub enum Recovered {
     /// The temporary file is there, not yet under the name: resume or discard it.
     NotPlaced(FileState),
@@ -298,7 +302,9 @@ impl SyncRoot {
     /// [`Error::Denied`], [`Error::Io`].
     pub fn found_temp(&self, record: &TempRecord, folder: &RelPath) -> Result<TempRecord, Error> {
         let dir = self.folder(folder)?;
-        if self.item_at(&dir, record.name.as_name())?.is_none() {
+        if self.item_at(&dir, record.name.as_name())?.is_none()
+            && self.old_aside(&dir, record)?.is_none()
+        {
             return Err(Error::Changed(Unexpected::Gone));
         }
         Ok(TempRecord {
@@ -335,7 +341,55 @@ impl SyncRoot {
     }
 
     /// The temporary file, when it is as `record` says: once sealed, nobody has written to it.
-    fn expect_temp(&self, dir: impl AsOpen, record: &TempRecord) -> Result<FileState, Error> {
+    ///
+    /// Not while a replacement is stopped in the middle: the user's file is then beside it, and only this record
+    /// leads to it.
+    fn expect_temp(&self, dir: &Open, record: &TempRecord) -> Result<FileState, Error> {
+        if self.old_aside(dir, record)?.is_some() {
+            return Err(Error::Changed(Unexpected::Other));
+        }
+        self.look_at_temp(dir, record)
+    }
+
+    /// The user's file that has stepped aside for the one of `record`, and is not under its temporary name yet
+    /// (only where the two change places in more than one step).
+    fn old_aside(&self, dir: &Open, record: &TempRecord) -> Result<Option<(Name, Item)>, Error> {
+        let Some(aside) = sys::aside(record.name.as_name()) else {
+            return Ok(None);
+        };
+        Ok(self.item_at(dir, &aside)?.map(|item| (aside, item)))
+    }
+
+    /// Finishes a replacement of `name` that stopped between its steps, or takes it back.
+    fn settle(&self, dir: &Open, record: &TempRecord, name: &Name) -> Result<(), Error> {
+        let what = "finish a replacement";
+        let Some((aside, _)) = self.old_aside(dir, record)? else {
+            return Ok(());
+        };
+        let temp = record.name.as_name();
+        match self.item_at(dir, temp)? {
+            // The new file got the name; what became of it since is seen afterwards.
+            None => {}
+            Some(item) if item.identity() == record.identity => {
+                step("put the old file back")?;
+                match sys::rename_new(dir, &aside, dir, name.as_os_str()) {
+                    Ok(()) => return self.sync_folder(dir),
+                    // The user has put another file there: that one stays, and the old one is told as replaced
+                    // by it. Ours goes, as it was never seen.
+                    Err(Errno::EXIST) => {
+                        self.look_at_temp(dir, record)?;
+                        remove(dir, &record.name)?;
+                    }
+                    Err(errno) => return Err(Error::os(what, errno)),
+                }
+            }
+            Some(_) => return Err(Error::Changed(Unexpected::Other)),
+        }
+        step("finish a replacement")?;
+        sys::rename_new(dir, &aside, dir, temp.as_os_str()).during(what)
+    }
+
+    fn look_at_temp(&self, dir: &Open, record: &TempRecord) -> Result<FileState, Error> {
         match self.item_at(dir, record.name.as_name())? {
             None => Err(Error::Changed(Unexpected::Gone)),
             Some(Item::File(state)) if state.identity == record.identity => {
@@ -407,7 +461,7 @@ impl SyncRoot {
             return Err(Error::Occupied);
         }
         step("give a new file its permissions")?;
-        sys::access_of_a_new_file(&dir, &ready.file)?;
+        sys::access_of_a_new_file(&dir, name, &ready.file)?;
         self.prepare(&dir, ready)?;
         step("place a new file")?;
         sys::rename_new(&dir, ready.record.name.as_name(), &dir, name.as_os_str())
@@ -518,6 +572,7 @@ impl SyncRoot {
             Err(Error::NotAFolder | Error::Changed(_)) => return Ok(Recovered::NotFound),
             dir => dir?,
         };
+        self.settle(&dir, record, name)?;
         let temp = self
             .item_at(&dir, record.name.as_name())?
             .filter(|item| record.sealed.is_some() || item.identity() == record.identity);

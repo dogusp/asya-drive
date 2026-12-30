@@ -23,10 +23,14 @@ pub(crate) use people::{others_can_write, refuse_people, unreadable_folder};
 pub(crate) use places::places;
 pub(crate) use rustix::io::Errno;
 pub(crate) use stat::{DeviceId, Owner, Volume};
+pub(crate) use trash::{
+    hold, look_at_trashed, make_trash_folder, rename_from_path, rename_paths, take_to_the_trash,
+    trash_is_there,
+};
 
 pub(crate) use crate::unix::{
-    can_change, create_folder, open_folder, open_regular, open_through_links, open_to_write,
-    read_at, remove, room, write_all_at,
+    aside, can_change, create_folder, nobody_writes, open_folder, open_regular, open_through_links,
+    open_to_write, read_at, remove, resolved, room, without_aside, write_all_at,
 };
 
 /// What `item` has open, to be handed on more than once.

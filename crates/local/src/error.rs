@@ -68,8 +68,9 @@ pub enum Error {
     #[error("the file system is read only")]
     ReadOnly,
     /// Another program has the file open for writing: what it saves next would land in the version
-    /// that is on its way out. Nothing is wrong; try again in the next cycle.
-    #[error("another program is writing to this file")]
+    /// that is on its way out. On Windows also when a program has it open and lets nobody read or rename it,
+    /// or has something open in a folder that is to be renamed. Nothing is wrong; try again in the next cycle.
+    #[error("another program is using this file")]
     InUse,
     /// The disk, or the user's share of it, is full, or nearly so: Asya Drive leaves the last of the
     /// free space to other programs. Every further step would meet the same, the trash too (it
@@ -120,6 +121,8 @@ impl Error {
             Errno::LOOP | Errno::NOTDIR => Self::NotAFolder,
             Errno::XDEV => Self::OtherFileSystem,
             Errno::ACCESS | Errno::PERM => Self::Denied { what },
+            // What Windows says of a file, or a folder with one in it, that a program has open.
+            Errno::AGAIN => Self::InUse,
             Errno::ROFS => Self::ReadOnly,
             Errno::NOSPC | Errno::DQUOT => Self::NoSpace,
             Errno::FBIG => Self::TooLarge,

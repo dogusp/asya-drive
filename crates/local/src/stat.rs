@@ -37,6 +37,7 @@ pub(crate) struct Stat {
     pub(crate) mode: u32,
     pub(crate) links: u32,
     /// Whose it is.
+    #[cfg_attr(windows, allow(dead_code, reason = "Windows is asked when it matters"))]
     pub(crate) owner: Owner,
 }
 

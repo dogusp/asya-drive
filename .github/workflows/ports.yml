@@ -39,7 +39,7 @@ env:
     -p asya-drive-auth -p asya-drive-desktop -p asya-drive-gdrive -p asya-drive-ipc -p asya-drive-log
     -p asya-drive-onedrive -p asya-drive-portable -p asya-drive-secrets -p asya-drive-state
     -p asya-drive-sync -p asya-drive-watch
-  # What is ported to macOS, and to Windows not yet.
+  # What is ported to macOS; on Windows only its library and the tests in it are, and `tests/` not yet.
   PORTED_TO_MACOS: -p asya-drive-local
 
 jobs:
@@ -67,6 +67,12 @@ jobs:
           read -ra crates <<< "$PORTED"
           if [ "$RUNNER_OS" = macOS ]; then read -ra more <<< "$PORTED_TO_MACOS"; crates+=("${more[@]}"); fi
           cargo clippy "${crates[@]}" --all-targets --locked -- -D warnings
+      - name: Test the libraries that Windows has no whole tests for yet
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          read -ra crates <<< "$PORTED_TO_MACOS"
+          cargo clippy "${crates[@]}" --lib --locked -- -D warnings
+          cargo test "${crates[@]}" --lib --locked --no-fail-fast
       - name: Test
         # Also when only the linter had something to say.
         if: ${{ !cancelled() }}
