@@ -30,6 +30,7 @@ windows = { version = "0.62.2", features = [
     "Data_Xml_Dom",
     "Foundation",
     "UI_Notifications",
+    "UI_ViewManagement",
 ] }
 # Microsoft's own declarations of Windows' calls.
 windows-sys = { version = "0.61.2", features = [
@@ -80,14 +81,18 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSStatusBarButton",
     "NSStatusItem",
     "NSView",
+    "NSWorkspace",
     "objc2-core-foundation",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "block2",
     "NSArray",
     "NSBundle",
     "NSError",
     "NSGeometry",
+    "NSNotification",
+    "NSOperation",
     "NSSet",
     "NSString",
     "NSURL",

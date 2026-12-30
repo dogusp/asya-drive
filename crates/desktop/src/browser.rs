@@ -171,6 +171,41 @@ fn is_tenant(tenant: &str) -> bool {
         })
 }
 
+/// The address of a page that the program names itself, such as the project's (Windows and macOS). Whether the page is
+/// one to open is for who names it to know; here it is that nothing but a page in the browser can come of it.
+#[cfg(any(test, not(target_os = "linux")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageAddress(String);
+
+#[cfg(any(test, not(target_os = "linux")))]
+impl PageAddress {
+    /// `address`, when it is a complete `https` address, with a host's name and nothing that has to be escaped.
+    #[must_use]
+    pub fn new(address: &str) -> Option<Self> {
+        let rest = address.strip_prefix("https://")?;
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let plain = |byte: u8| {
+            byte.is_ascii_graphic()
+                && !matches!(
+                    byte,
+                    b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}'
+                )
+        };
+        let is_host = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-');
+        (address.len() <= SIGN_IN_ADDRESS_MAX
+            && host.starts_with(|first: char| first.is_ascii_alphanumeric())
+            && host.bytes().all(is_host)
+            && rest.bytes().all(plain))
+        .then(|| Self(address.to_owned()))
+    }
+
+    /// The address as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Nothing opened a browser: the window shows "Asya Drive couldn't open a browser" and offers the
 /// address to copy (`docs/DESIGN.md` §7.3).
 #[derive(Debug, thiserror::Error)]
@@ -192,6 +227,33 @@ pub enum NotOpened {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_page_is_a_plain_https_address() {
+        for good in [
+            "https://github.com/dogusp/asya-drive",
+            "https://console.cloud.google.com/apis/enableflow;apiid=drive.googleapis.com?project=a-1",
+            "https://example.com",
+            "https://example.com?a=%20b#c",
+        ] {
+            assert_eq!(PageAddress::new(good).unwrap().as_str(), good);
+        }
+        for bad in [
+            "",
+            "https://",
+            "https:///etc",
+            "http://example.com",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://-example.com",
+            "https://user@example.com",
+            "https://example.com:8080/",
+            "https://example.com/a b",
+            "https://example.com/\"b",
+            "https://example.com/\u{202e}",
+        ] {
+            assert_eq!(PageAddress::new(bad), None, "{bad}");
+        }
+    }
 
     const AUTHORIZE: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 

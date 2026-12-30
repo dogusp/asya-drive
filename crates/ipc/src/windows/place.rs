@@ -1,7 +1,8 @@
 //! Where the daemon answers: a named pipe that only the user can open.
 //!
 //! There is one for each user, not for each session: a user can be logged in twice, and what the daemon keeps is the
-//! user's. Who makes the first pipe of the name has it, until the last one is closed.
+//! user's. The window has one for each session: one that opens in another session is not where the user is. Who makes
+//! the first pipe of a name has it, until the last one is closed.
 #![allow(
     unsafe_code,
     reason = "Windows' own calls; the standard library and tokio have none for these"
@@ -11,17 +12,21 @@ use std::{io, time::Duration};
 
 use asya_drive_portable::windows::{OnlyTheUser, user, wide};
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
     time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT},
-    System::Pipes::WaitNamedPipeW,
+    System::{
+        Pipes::WaitNamedPipeW, RemoteDesktop::ProcessIdToSessionId, Threading::GetCurrentProcessId,
+    },
 };
 use zbus::connection::Builder;
 
 pub(crate) use super::pipe::Stream;
 use super::process::Process;
+use crate::direct::For;
 
 /// `winbase.h`, `NMPWAIT_NOWAIT`: do not wait.
 const NOT_AT_ALL: u32 = 1;
@@ -32,21 +37,41 @@ const AGAIN_AFTER: Duration = Duration::from_millis(20);
 /// How long the pipes of a daemon that has just ended may still be there.
 const LEFTOVERS_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Where a daemon answers.
+/// Where a daemon or a window answers.
 #[derive(Debug, Clone)]
 pub struct Place {
     name: String,
 }
 
 impl Place {
-    /// This user's.
+    /// This user's daemon's.
     ///
     /// # Errors
     ///
     /// When Windows does not say who the user is.
     pub fn of_this_user() -> io::Result<Self> {
+        Self::of(For::Daemon)
+    }
+
+    /// The one of this user's window in this session.
+    ///
+    /// # Errors
+    ///
+    /// When Windows does not say who the user is, or which session this is.
+    pub fn of_this_users_window() -> io::Result<Self> {
+        Self::of(For::Window)
+    }
+
+    fn of(whom: For) -> io::Result<Self> {
+        let user = user()?;
         Ok(Self {
-            name: format!(r"\\.\pipe\io.github.dogusp.AsyaDrive.Daemon-{}", user()?),
+            name: match whom {
+                For::Daemon => format!(r"\\.\pipe\io.github.dogusp.AsyaDrive.Daemon-{user}"),
+                For::Window => {
+                    let session = this_session()?;
+                    format!(r"\\.\pipe\io.github.dogusp.AsyaDrive.Window-{session}-{user}")
+                }
+            },
         })
     }
 
@@ -95,6 +120,32 @@ impl Place {
             }
         }
     }
+}
+
+/// The session this program runs in.
+fn this_session() -> io::Result<u32> {
+    let mut session = 0;
+    // SAFETY: it takes no pointer.
+    let this = unsafe { GetCurrentProcessId() };
+    // SAFETY: `session` takes the answer.
+    if unsafe { ProcessIdToSessionId(this, &raw mut session) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(session)
+}
+
+/// A way for single letters.
+pub(crate) trait Letters: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Letters for T {}
+
+/// A pipe for single letters.
+#[expect(clippy::unnecessary_wraps, reason = "a Mac's socket can refuse")]
+pub(crate) fn letters(stream: Stream) -> io::Result<Box<dyn Letters>> {
+    Ok(match stream {
+        Stream::Client(pipe) => Box::new(pipe),
+        Stream::Server(pipe) => Box::new(pipe),
+    })
 }
 
 fn code(error: &io::Error) -> Option<u32> {

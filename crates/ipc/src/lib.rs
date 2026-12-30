@@ -212,7 +212,10 @@ pub use client::{
 ))]
 pub use direct::bus::PLACE_VARIABLE;
 #[cfg(not(target_os = "linux"))]
-pub use direct::{DAEMON_PROGRAM, Place};
+pub use direct::{
+    DAEMON_PROGRAM, Place,
+    window::{FirstWindow, NotShown, show_first_window},
+};
 pub use error::{DaemonError, Error};
 pub use files::{BorrowedFile, OwnedFile, lend};
 pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, emit};

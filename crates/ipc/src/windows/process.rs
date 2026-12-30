@@ -30,6 +30,7 @@ use windows_sys::Win32::{
             PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
         },
     },
+    UI::WindowsAndMessaging::AllowSetForegroundWindow,
 };
 
 use crate::files::{OwnedFile, Sent};
@@ -41,6 +42,7 @@ const PATH_MAX: usize = 32_768;
 #[derive(Debug)]
 pub(crate) struct Process {
     handle: OwnedHandle,
+    number: u32,
     program: PathBuf,
     ours: bool,
 }
@@ -92,6 +94,7 @@ impl Process {
         let path = path.get(..length as usize).unwrap_or_default();
         Ok(Self {
             handle: process,
+            number,
             program: OsString::from_wide(path).into(),
             ours,
         })
@@ -145,6 +148,15 @@ pub(crate) fn this_program() -> io::Result<PathBuf> {
 /// Starts a program that goes on when this one ends.
 pub(crate) fn start_on_its_own(command: &mut Command) -> io::Result<Child> {
     asya_drive_portable::windows::start_on_its_own(|how| command.creation_flags(how).spawn())
+}
+
+/// Lets `process` take the focus, which this program has from the user: Windows lets nobody take it otherwise.
+pub(crate) fn let_come_forward(process: &Process) {
+    // SAFETY: it takes no pointer.
+    if unsafe { AllowSetForegroundWindow(process.number) } == 0 {
+        // Its button in the task bar is lit up then.
+        tracing::debug!(error = %io::Error::last_os_error(), "the open window may not take the focus");
+    }
 }
 
 fn check(answer: i32) -> io::Result<()> {

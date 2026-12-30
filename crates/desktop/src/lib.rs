@@ -13,6 +13,8 @@
 //! - [`files`]: opening a folder in the file manager, or showing a file in it.
 //! - [`window`]: bringing Asya Drive's own window to the front, or starting it.
 //! - [`trash`]: whether what is in a folder can be moved to a trash.
+//! - `looks`: contrast, motion and the size of texts as the user set them (not on Linux, where the window asks the
+//!   portal).
 //! - [`main_thread`]: the program's first thread, which a Mac keeps for what is drawn.
 //! - [`system`]: what a problem report says of the computer.
 //!
@@ -32,6 +34,8 @@ mod child;
 pub mod files;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(not(target_os = "linux"))]
+pub mod looks;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod main_thread;
@@ -62,6 +66,8 @@ use windows as sys;
 use std::path::Path;
 
 pub use availability::{Availability, Unavailable};
+#[cfg(not(target_os = "linux"))]
+pub use browser::PageAddress;
 pub use browser::{
     AddressRefused, Browser, GOOGLE_SIGN_IN_HOST, NoBrowser, NotOpened, SIGN_IN_HOST, SignInAddress,
 };

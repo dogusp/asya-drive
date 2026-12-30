@@ -6,6 +6,7 @@ pub(crate) mod bus;
 pub(crate) mod caller;
 pub(crate) mod owner;
 pub(crate) mod serve;
+pub(crate) mod window;
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,15 @@ pub const DAEMON_PROGRAM: &str = if cfg!(windows) {
 } else {
     "asya-drived"
 };
+
+/// What a place is for. Each has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum For {
+    /// The daemon, which there is one of for each user.
+    Daemon,
+    /// The window, which there is one of for each session of a user.
+    Window,
+}
 
 /// The program `name` beside this one.
 fn beside_this(name: &str) -> std::io::Result<PathBuf> {

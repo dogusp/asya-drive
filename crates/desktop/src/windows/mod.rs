@@ -3,6 +3,7 @@
 pub(crate) mod autostart;
 pub(crate) mod browser;
 pub(crate) mod files;
+pub(crate) mod looks;
 pub(crate) mod main_thread;
 pub(crate) mod network;
 pub(crate) mod notifications;

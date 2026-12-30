@@ -104,6 +104,9 @@ impl Process {
     }
 }
 
+/// Lets `process` take the focus: macOS asks for nothing here.
+pub(crate) fn let_come_forward(_: &Process) {}
+
 /// This program's own file.
 pub(crate) fn this_program() -> io::Result<PathBuf> {
     // The app's own folder, also when it was started through a link.

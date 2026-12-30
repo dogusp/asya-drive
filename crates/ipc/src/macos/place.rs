@@ -1,4 +1,4 @@
-//! Where the daemon answers: a socket in a folder that only the user can enter.
+//! Where the daemon and the window answer: a socket in a folder that only the user can enter.
 //!
 //! The folder is in the one macOS keeps for each user (`DARWIN_USER_DIR`): it is on the computer's own disk, wherever
 //! the home folder is, and its path is short enough for a socket. A lock on a file beside the socket says who has the
@@ -21,29 +21,48 @@ use std::{
     ptr,
 };
 
-use tokio::net::UnixListener;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::UnixListener,
+};
 use zbus::connection::Builder;
 
 use super::process::Process;
+use crate::direct::For;
 
 /// The way between a client and the daemon.
 pub(crate) type Stream = UnixStream;
 
-/// Where a daemon answers.
+/// Where a daemon or a window answers.
 #[derive(Debug, Clone)]
 pub struct Place {
     folder: PathBuf,
+    whom: For,
 }
 
 impl Place {
-    /// This user's.
+    /// This user's daemon's.
     ///
     /// # Errors
     ///
     /// When macOS does not say where the user's folder is.
     pub fn of_this_user() -> io::Result<Self> {
+        Self::of(For::Daemon)
+    }
+
+    /// The one of this user's window. A user has one session on a Mac.
+    ///
+    /// # Errors
+    ///
+    /// When macOS does not say where the user's folder is.
+    pub fn of_this_users_window() -> io::Result<Self> {
+        Self::of(For::Window)
+    }
+
+    fn of(whom: For) -> io::Result<Self> {
         Ok(Self {
             folder: users_folder()?.join("io.github.dogusp.AsyaDrive"),
+            whom,
         })
     }
 
@@ -56,11 +75,22 @@ impl Place {
     pub fn for_tests(folder: &std::path::Path) -> Self {
         Self {
             folder: folder.join("place"),
+            whom: For::Daemon,
         }
     }
 
     fn socket(&self) -> PathBuf {
-        self.folder.join("daemon.socket")
+        self.folder.join(match self.whom {
+            For::Daemon => "daemon.socket",
+            For::Window => "window.socket",
+        })
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.folder.join(match self.whom {
+            For::Daemon => "daemon.lock",
+            For::Window => "window.lock",
+        })
     }
 
     fn connect(&self) -> io::Result<Option<UnixStream>> {
@@ -119,7 +149,18 @@ pub(crate) fn connection_over(stream: Stream) -> Builder<'static> {
     Builder::unix_stream(stream)
 }
 
-/// The daemon's hold on its place.
+/// A way for single letters.
+pub(crate) trait Letters: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Letters for T {}
+
+/// A socket for single letters.
+pub(crate) fn letters(stream: Stream) -> io::Result<Box<dyn Letters>> {
+    stream.set_nonblocking(true)?;
+    Ok(Box::new(tokio::net::UnixStream::from_std(stream)?))
+}
+
+/// The hold of a daemon or a window on its place.
 #[derive(Debug)]
 pub(crate) struct Listener {
     clients: UnixListener,
@@ -142,7 +183,7 @@ impl Listener {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(place.folder.join("daemon.lock"))?;
+            .open(place.lock())?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Ok(None),
@@ -175,7 +216,7 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         if let Err(error) = fs::remove_file(&self.socket) {
-            tracing::debug!(%error, "the daemon's socket could not be taken away");
+            tracing::debug!(%error, "the socket could not be taken away");
         }
     }
 }
@@ -190,7 +231,7 @@ fn make_private(folder: &std::path::Path) -> io::Result<()> {
     if !about.is_dir() || about.uid() != rustix::process::geteuid().as_raw() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the daemon's folder is not a folder of this user's",
+            "the folder for the sockets is not a folder of this user's",
         ));
     }
     if about.mode() & 0o077 != 0 {
