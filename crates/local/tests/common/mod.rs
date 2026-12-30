@@ -45,6 +45,16 @@ pub fn folder_here() -> TempDir {
     dir
 }
 
+/// A trash in the test's own home folder. The one of the system is the user's own elsewhere.
+pub fn trash_in(dir: &Path) -> Trash {
+    let trash = Trash::new(&dir.join("home/.local/share"));
+    if cfg!(target_os = "linux") {
+        trash
+    } else {
+        trash.home_only()
+    }
+}
+
 /// The places of a user whose home is in `dir`; the test's own folder may be in `/tmp`.
 pub fn places(dir: &Path) -> Places {
     let mut places = Places::new(&dir.join("home"), |_| None, OsStr::new(""));
@@ -63,7 +73,7 @@ impl World {
     pub fn new() -> Self {
         let dir = folder_here();
         let root = bind_at(dir.path(), &dir.path().join("home/OneDrive"));
-        let trash = Trash::new(&dir.path().join("home/.local/share"));
+        let trash = trash_in(dir.path());
         Self { dir, root, trash }
     }
 
@@ -453,6 +463,12 @@ pub fn access_list(group: u16) -> Vec<u8> {
     list
 }
 
+/// Makes a FIFO.
+pub fn make_fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
 /// The payload of a simulated crash; no message is printed for it.
 pub struct Crash;
 
@@ -508,7 +524,7 @@ pub fn version(text: &str) -> Option<u64> {
 /// `placed` each version once it and the way of the old one to the trash are on the disk.
 pub fn write_forever(dir: &Path, mut placed: impl FnMut(u64)) {
     let root = bind_at(dir, &dir.join("home/OneDrive"));
-    let trash = Trash::new(&dir.join("home/.local/share"));
+    let trash = trash_in(dir);
     loop {
         let old = root.look(&rel("x")).unwrap().unwrap();
         let old = old.as_file().unwrap();

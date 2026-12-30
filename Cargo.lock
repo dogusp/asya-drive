@@ -279,6 +279,8 @@ dependencies = [
  "icu_normalizer",
  "jiff",
  "libc",
+ "objc2",
+ "objc2-foundation",
  "proptest",
  "rustix",
  "tempfile",

@@ -9,13 +9,13 @@
 mod common;
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs,
     os::unix::{
         ffi::OsStrExt as _,
         fs::{MetadataExt as _, PermissionsExt, symlink},
     },
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use asya_drive_local::*;
@@ -28,6 +28,7 @@ fn refusal(path: impl AsRef<Path>, places: &Places) -> Refusal {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn folders_that_hold_something_else_are_refused() {
     let dir = folder_here();
@@ -74,6 +75,36 @@ fn folders_that_hold_something_else_are_refused() {
     for path in ["Documents", "Documents/.hidden", "OneDrive", "a/b/c"] {
         check(&home.join(path), &places, &[]).unwrap();
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn folders_that_hold_something_else_are_refused_on_a_mac() {
+    let dir = folder_here();
+    let home = dir.path().join("home");
+    let places = places(dir.path());
+    for (path, expected) in [
+        ("", Refusal::Home),
+        ("..", Refusal::ContainsHome),
+        ("Library", Refusal::Settings),
+        ("library/Preferences", Refusal::Settings),
+        ("Library/CloudStorage/OneDrive", Refusal::Settings),
+        (
+            "Library/Application Support/Asya Drive/state",
+            Refusal::OwnData,
+        ),
+        (".ssh/new", Refusal::Keys),
+        (".Trash/x", Refusal::Trash),
+        ("Documents/.Trashes", Refusal::Trash),
+        (".zsh/x", Refusal::Hidden),
+        ("Applications/x", Refusal::Programs),
+        ("../temporary/x", Refusal::Temporary),
+    ] {
+        // The one that is written in another way has to be there to be known.
+        fs::create_dir_all(home.join("Library")).unwrap();
+        assert_eq!(refusal(home.join(path), &places), expected, "{path:?}");
+    }
+    check(&home.join("OneDrive"), &places, &[]).unwrap();
 }
 
 #[test]
@@ -153,12 +184,15 @@ fn a_folder_others_can_write_to_is_refused_and_stops_being_a_root() {
         fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
     };
     let acl = "system.posix_acl_access";
-    let make: [&dyn Fn(&Path); 3] = [
-        &|path| mode(path, 0o777),
-        &|path| mode(path, 0o1777),
-        // Somebody the access list names.
-        &|path| set_attribute(path, acl, &access_list(0)),
-    ];
+    let open = |path: &Path| mode(path, 0o777);
+    let sticky = |path: &Path| mode(path, 0o1777);
+    // Somebody the access list names. (Those of macOS are looked at in its own part.)
+    let listed = |path: &Path| set_attribute(path, acl, &access_list(0));
+    let make: &[&dyn Fn(&Path)] = if cfg!(target_os = "linux") {
+        &[&open, &sticky, &listed]
+    } else {
+        &[&open, &sticky]
+    };
     for others in make {
         others(&folder);
         assert_eq!(refusal(&folder, &places), Refusal::OthersWrite);
@@ -210,7 +244,15 @@ fn system_and_other_peoples_folders_are_refused() {
     let dir = folder_here();
     let home = dir.path().join("home");
     let mut places = places(dir.path());
-    assert!(matches!(refusal("/proc/self", &places), Refusal::Remote(_)));
+    let of_the_system = if cfg!(target_os = "linux") {
+        "/proc/self"
+    } else {
+        "/dev"
+    };
+    assert!(matches!(
+        refusal(of_the_system, &places),
+        Refusal::Remote(_)
+    ));
     // The tests do not run as root. In a container `/usr` is on an overlay, which is refused first.
     match refusal("/usr", &places) {
         Refusal::Unsuitable(system) => assert_eq!(system, "OverlayFS"),
@@ -269,6 +311,7 @@ fn system_and_other_peoples_folders_are_refused() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_system_in_memory_is_a_temporary_folder() {
     let shm = Path::new("/dev/shm");
@@ -733,26 +776,28 @@ fn a_crash_while_binding_leaves_a_folder_that_can_be_bound() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_places_follow_the_environment() {
     let home = Path::new("/home/u");
     let places = Places::new(
         home,
         |name| match name {
-            "XDG_CONFIG_HOME" => Some(OsString::from("/data/config")),
-            "XDG_STATE_HOME" => Some(OsString::from("relative")),
+            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("/data/config")),
+            "XDG_STATE_HOME" => Some(std::ffi::OsString::from("relative")),
             _ => None,
         },
         OsStr::new("/usr/bin:/home/u/tools::relative:/:/home/u"),
     );
-    let has = |list: &[PathBuf], path: &str| list.iter().any(|item| item == Path::new(path));
+    let has =
+        |list: &[std::path::PathBuf], path: &str| list.iter().any(|item| item == Path::new(path));
     assert!(has(&places.settings, "/data/config"));
     assert!(has(&places.settings, "/home/u/.config"));
     assert!(has(&places.own, "/data/config/asya-drive"));
     assert!(!has(&places.settings, "relative"));
     assert_eq!(
         places.programs,
-        ["/home/u/bin", "/usr/bin", "/home/u/tools"].map(PathBuf::from)
+        ["/home/u/bin", "/usr/bin", "/home/u/tools"].map(std::path::PathBuf::from)
     );
 }
 
@@ -761,8 +806,14 @@ fn names_that_cannot_be_used_in_a_folder_are_refused() {
     let world = World::new();
     let name = |folder: &str, name: &str| world.root.new_name(&rel(folder), name);
     assert!(name("", "x").is_ok());
-    assert_eq!(name("", ".Trash-1000"), Err(NameProblem::System));
-    assert_eq!(name("", "lost+found"), Err(NameProblem::System));
+    let systems = if cfg!(target_os = "linux") {
+        [".Trash-1000", "lost+found"]
+    } else {
+        [".Trashes", ".fseventsd"]
+    };
+    for system in systems {
+        assert_eq!(name("", system), Err(NameProblem::System));
+    }
     assert!(name("a", ".Trash-1000").is_ok());
     assert!(name("", ".Trash-old").is_ok());
     let deep = vec!["x".repeat(250); 16].join("/");

@@ -16,7 +16,8 @@ use crate::{
     root::{RootProblem, RootRecord, SyncRoot},
     scan::{Place, ScanEvent, ScanOptions, scan},
     stat::Stat,
-    sys::{self, Beneath, Errno, FileSystem, Kind, Open, open_folder},
+    sys::{self, Beneath, DeviceId, Errno, Open, open_folder},
+    system::{FileSystem, For, Kind},
 };
 
 /// How many items of a chosen folder are counted before the count ends with "more".
@@ -335,7 +336,7 @@ pub fn full_path(typed: &OsStr, home: &Path) -> Result<PathBuf, Refusal> {
 }
 
 /// Which folder on the disk, for as long as the system runs.
-type Spot = ((u32, u32), u64);
+type Spot = (DeviceId, u64);
 
 fn spot(stat: &Stat) -> Spot {
     (stat.volume.device, stat.inode)
@@ -560,7 +561,7 @@ fn bind_with(
         return Err(changed().into());
     }
     for name in &token.missing {
-        sys::create_folder(&folder, name, sys::For::TheUserAlone).during("create the folder")?;
+        sys::create_folder(&folder, name, For::TheUserAlone).during("create the folder")?;
         sys::sync_names(&folder, &folder).during("write a folder to the disk")?;
         folder = sys::folder_at(&folder, name)
             .and_then(sys::readable)

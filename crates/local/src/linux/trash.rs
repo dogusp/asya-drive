@@ -21,12 +21,7 @@ use rustix::{
     io::Errno,
 };
 
-use super::{
-    calls::rename_new,
-    lease::{Asked, Lease},
-    people::Groups,
-    stat::proc_path,
-};
+use super::{lease::Lease, people::Groups, stat::proc_path};
 use crate::{
     error::{During as _, Error, TrashProblem, Unexpected},
     name::{NAME_MAX, Name, RelPath, random_hex},
@@ -34,7 +29,9 @@ use crate::{
     root::SyncRoot,
     stat::Stat,
     steps::step,
+    system::Asked,
     trash::{Goal, Trash, Trashed},
+    unix::rename_new,
 };
 
 const INFO_SUFFIX: &str = ".trashinfo";

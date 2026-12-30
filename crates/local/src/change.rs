@@ -8,6 +8,7 @@ use crate::{
     stat::Stat,
     steps::step,
     sys::{self, Errno},
+    system::For,
     write::{refuse_ours, rename_error},
 };
 
@@ -34,7 +35,7 @@ impl SyncRoot {
         refuse_ours(name)?;
         let dir = self.folder(folder)?;
         step("create a folder")?;
-        sys::create_folder(&dir, name, sys::For::AsUsual).during("create a folder")?;
+        sys::create_folder(&dir, name, For::AsUsual).during("create a folder")?;
         self.sync_folder(&dir)?;
         let created = sys::folder_at(&dir, name)
             .and_then(Stat::of)

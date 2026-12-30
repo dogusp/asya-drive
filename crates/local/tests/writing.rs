@@ -19,10 +19,16 @@ use std::{
 use asya_drive_local::*;
 use common::*;
 
+/// What only its trash and its leases have is looked at on Linux only.
+const LINUX: bool = cfg!(target_os = "linux");
+
+/// What the shell says it got from this program.
 fn umask() -> u32 {
-    let status = fs::read_to_string("/proc/self/status").unwrap();
-    let line = status.lines().find(|line| line.starts_with("Umask:"));
-    u32::from_str_radix(line.unwrap()[6..].trim(), 8).unwrap()
+    let shell = std::process::Command::new("/bin/sh")
+        .args(["-c", "umask"])
+        .output();
+    let text = String::from_utf8(shell.unwrap().stdout).unwrap();
+    u32::from_str_radix(text.trim(), 8).unwrap()
 }
 
 #[test]
@@ -119,15 +125,23 @@ fn a_replaced_file_keeps_its_permissions_and_goes_to_the_trash() {
         .root
         .trash_displaced(&world.trash, &done.previous, &name("x.sh"))
         .unwrap();
-    assert_eq!(trashed.name, "x.sh");
+    let shown = if LINUX {
+        "x.sh"
+    } else {
+        "x (older version).sh"
+    };
+    assert_eq!(trashed.name, shown);
     assert_eq!(trashed.bytes, 3);
     assert_eq!(world.trashed(), ["old"]);
-    let info = fs::read_to_string(trashed.trash.join("info/x.sh.trashinfo")).unwrap();
-    let shown = format!("Path={}\n", path.display());
-    assert!(info.contains(&shown), "{info}");
+    if LINUX {
+        let info = fs::read_to_string(trashed.trash.join("info/x.sh.trashinfo")).unwrap();
+        let shown = format!("Path={}\n", path.display());
+        assert!(info.contains(&shown), "{info}");
+    }
     assert_eq!(world.names(), ["other name", "x.sh"]);
 }
 
+#[cfg(target_os = "linux")]
 fn attribute(path: &Path, name: &str) -> Option<Vec<u8>> {
     let mut value = vec![0; 4096];
     let len = rustix::fs::getxattr(path, name, &mut value).ok()?;
@@ -135,6 +149,7 @@ fn attribute(path: &Path, name: &str) -> Option<Vec<u8>> {
     Some(value)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_replaced_file_keeps_its_tags_and_access_list() {
     const ACL: &str = "system.posix_acl_access";
@@ -159,6 +174,7 @@ fn a_replaced_file_keeps_its_tags_and_access_list() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_file_follows_the_folders_default_access_list() {
     let world = World::new();
@@ -557,6 +573,7 @@ fn a_file_just_placed_can_be_trashed_and_replaced() {
     assert_eq!(trashed, ["first", "second"]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_a_program_has_open_for_writing_is_not_replaced() {
     use std::io::Write as _;
@@ -1048,7 +1065,7 @@ fn a_folder_that_cannot_be_written_to_is_reported() {
     );
     assert_eq!(world.trashed(), NOTHING);
     let info = world.dir.path().join("home/.local/share/Trash/info");
-    assert_eq!(walk(&info), Vec::<std::path::PathBuf>::new());
+    assert!(!info.exists() || walk(&info).is_empty());
     // Writable but not readable: everything works all the same.
     mode(0o300);
     let old = world.state("a/x");

@@ -1,0 +1,35 @@
+//! macOS: file descriptors and one name at a time, renames that exchange or replace nothing, the access
+//! lists of its own kind, and the Trash. No program can keep another from writing to a file here.
+
+mod access;
+mod beneath;
+mod calls;
+mod disk;
+mod lists;
+mod names;
+mod people;
+mod places;
+mod stat;
+mod trash;
+
+pub(crate) use std::os::fd::{AsFd as AsOpen, BorrowedFd as Borrowed, OwnedFd as Open};
+
+pub(crate) use access::{access_of, access_of_a_new_file};
+pub(crate) use beneath::{Beneath, readable};
+pub(crate) use calls::*;
+pub(crate) use disk::disk_uuid;
+pub(crate) use names::*;
+pub(crate) use people::{others_can_write, refuse_people, unreadable_folder};
+pub(crate) use places::places;
+pub(crate) use rustix::io::Errno;
+pub(crate) use stat::{DeviceId, Owner, Volume};
+
+pub(crate) use crate::unix::{
+    can_change, create_folder, open_folder, open_regular, open_through_links, open_to_write,
+    read_at, remove, room, write_all_at,
+};
+
+/// What `item` has open, to be handed on more than once.
+pub(crate) fn borrow(item: &impl AsOpen) -> Borrowed<'_> {
+    item.as_fd()
+}

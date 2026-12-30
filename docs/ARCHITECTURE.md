@@ -2748,8 +2748,8 @@ them. Every operation is told what it expects, does nothing when the disk shows 
   becomes the conflict copy. The lease's signal is set to `SIGURG`, which is ignored; the usual
   `SIGIO` would end the daemon. Where no lease can be had (a file of another user, one that cannot
   be read) a program that has the file open is not noticed, and what it saves late is in the trash.
-  Leases and UUIDs have no safe interface in any crate: `src/sys.rs` is the only unsafe code, and
-  the crate denies it elsewhere.
+  Leases and UUIDs have no safe interface in any crate: `src/linux/lease.rs` is the only unsafe code
+  on Linux, and the crate denies it elsewhere.
 - **After a crash,** the recorded name, identity and seal of the temporary file say which state it
   is in (`SyncRoot::recover`): not placed, exchanged, placed, or placed and then edited. `NotFound`
   proves nothing: the user may have renamed the folder, with the old file in it under the temporary
@@ -3617,6 +3617,34 @@ concluded from an absence that is not proven.
   looked at once a minute, and before every report; a name in the short form (`LONGNA~1`) makes its folder the
   place to look at. That Windows' handle does not keep the user from renaming the root or removing the disk is
   to be tried.
+
+**The user's files on a Mac** (`crates/local/src/macos`, 2026-12-30). The rules are the same code as on Linux; what
+the system is asked is in `src/linux` and `src/macos`, and what both do alike in `src/unix.rs`. What was decided
+while it was written:
+
+- **The time a file was made belongs to its identity, and macOS moves it.** Whoever gives a file a modification time
+  before that moves the other one back too. We say both in one call, so a download keeps its identity. A program of
+  the user's that does it (unpacking an archive over a file) makes the file look like another one in its place, which
+  is what it is taken for: no deletion follows from it.
+- **Which disk:** the volume's UUID, for the number of a mounted disk is another after a restart.
+- **A name that differs only in case** (or in the way `é` is written) is taken, by the item itself. Only when both
+  names are shown to be one entry of one folder, and the file has no second name, is it given the other spelling by
+  a rename that could replace something: there is nothing else it could be.
+- **Names** are measured in units of UTF-16, 255 of them, and a path has at most 1,023 bytes.
+- **What is not on the disk** (`SF_DATALESS`: iCloud and other clouds' programs) counts as something special: never
+  read, for that would fetch it, never entered, and nothing is ever concluded from it.
+- **Access lists** are macOS' own kind. One that lets somebody else write refuses a root, as on Linux; `admin` and
+  `wheel` count as `root`, since who is in them can become it. A download has no list while it is written, whatever
+  its folder hands down. On a disk whose owners macOS ignores (a usual setting for external ones) every user of the
+  Mac can write; that is the user's choice and not told.
+- **The Trash:** `trashItemAtURL`, so that "Put Back" works. It takes a path, so the item is held open, compared
+  before and after, and put back when it was not the one. The Trash is closed to programs without access to the whole
+  disk; then the item is asked through what is open, and a folder, which was read whole right before, is not read once
+  more in it. An old version would lie there under our own hidden name, so it is called `name (older version)` first.
+- **Late writers:** nothing says whether a program has a file open. What it saves after a replacement is in the Trash.
+- **To be tried by hand** on a Mac with its usual settings: the Trash without access to the whole disk, "Put Back",
+  the question macOS asks before a program reads `Documents` or `Desktop`, and a folder in iCloud. CI's machines ask
+  nothing.
 
 **Opening things** (`crates/desktop`, 2026-12-30): Windows' shell opens the sign-in page and shows folders in the
 Explorer, on a thread of its own with a time limit, as an extension of the shell may hang; a folder is given to it

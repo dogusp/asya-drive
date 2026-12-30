@@ -28,7 +28,8 @@ use crate::{
     root::SyncRoot,
     stat::Stat,
     steps::step,
-    sys::{self, Beneath, Borrowed, Errno, Names, Open, What, readable},
+    sys::{self, Beneath, Borrowed, Errno, Names, Open, readable},
+    system::What,
 };
 
 /// Why an item is not synced. It is there, so it is never absent.

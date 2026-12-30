@@ -1,5 +1,5 @@
 //! The three system calls no crate wraps safely: a lease on a file, and the UUID of a mounted file
-//! system asked in two ways. The only unsafe code of this crate.
+//! system asked in two ways. The only unsafe code on Linux.
 
 #![allow(
     unsafe_code,
@@ -13,7 +13,7 @@ use rustix::{
     ioctl::{Getter, Opcode, ioctl, opcode},
 };
 
-use super::filesystem::FileSystem;
+use crate::system::{Asked, FileSystem};
 
 /// `F_SETSIG` (`asm-generic/fcntl.h`); libc has it for some systems only.
 const F_SETSIG: libc::c_int = 10;
@@ -35,16 +35,6 @@ fn number(file: impl AsFd, command: libc::c_int, argument: libc::c_int) -> Resul
 #[derive(Debug)]
 pub(crate) struct Lease {
     file: OwnedFd,
-}
-
-/// What asking for a lease gave.
-#[derive(Debug)]
-pub(crate) enum Asked {
-    Held(Lease),
-    /// A program has the file open for writing.
-    InUse,
-    /// The file system or the system gives no leases on it.
-    Impossible,
 }
 
 impl Lease {

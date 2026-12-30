@@ -14,7 +14,8 @@ use crate::{
     root::SyncRoot,
     scan::{Place, Reading, ScanEvent, ScanOptions, scan},
     stat::Stat,
-    sys::{Asked, Beneath, readable},
+    sys::{Beneath, readable},
+    system::Asked,
     write::{AsExpected, Displaced},
 };
 

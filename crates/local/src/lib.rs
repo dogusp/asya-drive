@@ -32,16 +32,24 @@ mod error;
 mod item;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod name;
 mod read;
 mod root;
 mod scan;
 mod stat;
 mod steps;
+mod system;
 mod trash;
+#[cfg(unix)]
+mod unix;
 mod write;
 
+#[cfg(target_os = "linux")]
 use linux as sys;
+#[cfg(target_os = "macos")]
+use macos as sys;
 
 pub use absent::{Absent, Missing, NoAbsence, Scanned};
 pub use change::Moved;

@@ -4,28 +4,7 @@ use std::os::fd::AsFd;
 
 use rustix::io::Errno;
 
-/// What a file system is to Asya Drive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Kind {
-    /// It has inodes that stay, birth times, and renames that replace nothing. Whether its id
-    /// (`f_fsid`) is made from something on the disk, or is the device number, which can be
-    /// another after a restart.
-    Good { stable_id: bool },
-    /// In memory: gone after a restart.
-    Volatile,
-    /// On another machine, or served by a program: changes made elsewhere are not seen.
-    Remote,
-    /// Its inodes or names are not what Asya Drive needs.
-    Unsuitable,
-}
-
-/// A mounted file system.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct FileSystem {
-    pub(crate) kind: Kind,
-    pub(crate) name: &'static str,
-    pub(crate) id: u64,
-}
+use crate::system::{FileSystem, Kind};
 
 impl FileSystem {
     pub(crate) fn of(fd: impl AsFd) -> Result<Self, Errno> {

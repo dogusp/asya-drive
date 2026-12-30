@@ -4,6 +4,7 @@
 //! These tests are ignored in a plain `cargo test`, which cannot mount anything.
 //! `tools/local-tests/run.sh` runs them in a virtual machine, whose `init` mounts the disks.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

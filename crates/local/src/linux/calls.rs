@@ -3,79 +3,25 @@
 use std::{
     ffi::OsStr,
     fs::File,
-    io,
     mem::MaybeUninit,
     os::{
         fd::{AsFd, OwnedFd},
-        unix::{ffi::OsStrExt as _, fs::FileExt as _},
+        unix::ffi::OsStrExt as _,
     },
-    path::Path,
 };
 
 use rustix::{
-    fs::{
-        Access, AtFlags, FileType, Mode, OFlags, RawDir, RawDirEntry, RenameFlags, Timespec,
-        Timestamps,
-    },
+    fs::{FileType, Mode, OFlags, RawDir, RawDirEntry, Timespec, Timestamps},
     io::Errno,
 };
 
 use super::{beneath::readable, people::Groups, stat::proc_path};
-use crate::{item::Timestamp, name::Name, stat::Stat};
-
-/// For whom a new folder is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum For {
-    /// With the permissions any new folder of the user's gets there.
-    AsUsual,
-    TheUserAlone,
-}
-
-/// What a folder's list of names says of one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum What {
-    Folder,
-    Other,
-    Unknown,
-}
-
-/// The room of a disk, in bytes.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Room {
-    pub(crate) all: u64,
-    /// For this user.
-    pub(crate) free: u64,
-}
-
-/// Opens a folder that must be there, following no link at its end.
-pub(crate) fn open_folder(path: &Path) -> Result<OwnedFd, Errno> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    rustix::fs::open(path, flags, Mode::empty())
-}
-
-/// Opens a folder, wherever a link leads.
-pub(crate) fn open_through_links(path: &Path) -> Result<OwnedFd, Errno> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    rustix::fs::open(path, flags, Mode::empty())
-}
+use crate::{item::Timestamp, name::Name, stat::Stat, system::What};
 
 /// The folder `name` in `dir`, as a place to work from.
 pub(crate) fn folder_at(dir: impl AsFd, name: &Name) -> Result<OwnedFd, Errno> {
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     rustix::fs::openat(dir, name.as_os_str(), flags, Mode::empty())
-}
-
-/// Opens what should be a regular file: never through a link, never waiting on a FIFO that took its
-/// place.
-pub(crate) fn open_regular(dir: impl AsFd, name: &OsStr) -> Result<OwnedFd, Errno> {
-    let flags =
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    rustix::fs::openat(dir, name, flags, Mode::empty())
-}
-
-pub(crate) fn open_to_write(dir: impl AsFd, name: &Name) -> Result<File, Errno> {
-    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    rustix::fs::openat(dir, name.as_os_str(), flags, Mode::empty()).map(File::from)
 }
 
 /// Creates the empty file `name`, which nothing has, for the user alone.
@@ -90,43 +36,14 @@ pub(crate) fn only_for_reading(file: &File) -> Result<File, Errno> {
     rustix::fs::open(proc_path(file), flags, Mode::empty()).map(File::from)
 }
 
-pub(crate) fn create_folder(dir: impl AsFd, name: &Name, whose: For) -> Result<(), Errno> {
-    let mode = match whose {
-        For::AsUsual => Mode::from_raw_mode(0o777),
-        For::TheUserAlone => Mode::RWXU,
-    };
-    rustix::fs::mkdirat(dir, name.as_os_str(), mode)
-}
-
-/// Removes the file `name`.
-pub(crate) fn remove(dir: impl AsFd, name: &Name) -> Result<(), Errno> {
-    rustix::fs::unlinkat(dir, name.as_os_str(), AtFlags::empty())
-}
-
-/// Renames `old` in `from` to `new` in `to`, replacing nothing.
-pub(crate) fn rename_new(
-    from: impl AsFd,
-    old: &Name,
-    to: impl AsFd,
-    new: &OsStr,
-) -> Result<(), Errno> {
-    rustix::fs::renameat_with(from, old.as_os_str(), to, new, RenameFlags::NOREPLACE)
-}
-
-/// Exchanges two names of one folder.
-pub(crate) fn exchange(folder: impl AsFd, one: &Name, two: &Name) -> Result<(), Errno> {
-    let folder = folder.as_fd();
-    rustix::fs::renameat_with(
-        folder,
-        one.as_os_str(),
-        folder,
-        two.as_os_str(),
-        RenameFlags::EXCHANGE,
-    )
-}
-
 /// Writes a file to the disk.
 pub(crate) fn sync_file(file: impl AsFd) -> Result<(), Errno> {
+    rustix::fs::fsync(file)
+}
+
+/// Writes to the disk what programs changed through memory maps: from then on the next write to any page
+/// moves the file's times.
+pub(crate) fn write_back(file: impl AsFd) -> Result<(), Errno> {
     rustix::fs::fsync(file)
 }
 
@@ -145,12 +62,10 @@ pub(crate) fn sync_names(folder: impl AsFd, root: impl AsFd) -> Result<(), Errno
     }
 }
 
-pub(crate) fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
-    file.read_at(buffer, offset)
-}
-
-pub(crate) fn write_all_at(file: &File, piece: &[u8], offset: u64) -> io::Result<()> {
-    file.write_all_at(piece, offset)
+/// Tells the system that a file came from the internet. Linux has no such mark that programs heed.
+#[allow(clippy::unnecessary_wraps, reason = "it can fail on the other systems")]
+pub(crate) fn mark_as_downloaded(_file: &File) -> Result<(), Errno> {
+    Ok(())
 }
 
 /// Gives a file its modification time, and leaves the others.
@@ -168,25 +83,10 @@ pub(crate) fn set_modified(file: &File, modified: Timestamp) -> Result<(), Errno
     rustix::fs::futimens(file, &times)
 }
 
-pub(crate) fn room(at: impl AsFd) -> Result<Room, Errno> {
-    let room = rustix::fs::fstatvfs(at)?;
-    let bytes = |blocks: u64| blocks.saturating_mul(room.f_frsize);
-    Ok(Room {
-        all: bytes(room.f_blocks),
-        free: bytes(room.f_bavail),
-    })
-}
-
 /// The longest name the file system takes, in bytes.
 pub(crate) fn name_max(folder: impl AsFd) -> Result<usize, Errno> {
     let most = rustix::fs::fstatvfs(folder)?.f_namemax;
     Ok(usize::try_from(most).unwrap_or(usize::MAX))
-}
-
-/// Whether the user may add, remove and rename what is in the open `folder`.
-pub(crate) fn can_change(folder: impl AsFd) -> bool {
-    let access = Access::WRITE_OK | Access::EXEC_OK;
-    rustix::fs::accessat(folder, c".", access, AtFlags::EACCESS).is_ok()
 }
 
 /// Whether somebody other than the user and `root` can write to the open `item`.

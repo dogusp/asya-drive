@@ -18,13 +18,14 @@ pub(crate) use std::os::fd::{AsFd as AsOpen, BorrowedFd as Borrowed, OwnedFd as 
 pub(crate) use access::{access_of, access_of_a_new_file};
 pub(crate) use beneath::{Beneath, readable};
 pub(crate) use calls::*;
-pub(crate) use filesystem::{FileSystem, Kind};
-pub(crate) use lease::{Asked, Lease, disk_uuid};
+pub(crate) use lease::{Lease, disk_uuid};
 pub(crate) use names::*;
 pub(crate) use owners::{refuse_people, unreadable_folder};
 pub(crate) use places::places;
 pub(crate) use rustix::io::Errno;
-pub(crate) use stat::{Owner, Volume};
+pub(crate) use stat::{DeviceId, Owner, Volume};
+
+pub(crate) use crate::unix::*;
 
 /// What `item` has open, to be handed on more than once.
 pub(crate) fn borrow(item: &impl AsOpen) -> Borrowed<'_> {

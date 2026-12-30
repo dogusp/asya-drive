@@ -33,7 +33,8 @@ use crate::{
     root::SyncRoot,
     stat::Stat,
     steps::step,
-    sys::{self, AsOpen, Asked, Errno, Open},
+    sys::{self, AsOpen, Errno, Open},
+    system::Asked,
 };
 
 /// Free space left to other programs: a hundredth of the disk, at most this much.
@@ -682,6 +683,7 @@ impl TempFile {
         if look()?.mtime != before.mtime {
             return Err(Error::Changed(Unexpected::Edited));
         }
+        sys::mark_as_downloaded(&self.file).during("mark a downloaded file")?;
         if let Some(modified) = modified {
             step("set the time")?;
             sys::set_modified(&self.file, modified).during("set a file's time")?;

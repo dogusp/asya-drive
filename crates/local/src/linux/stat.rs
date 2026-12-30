@@ -13,11 +13,14 @@ use crate::{
     stat::{Shape, Stat},
 };
 
+/// The number of a mounted file system.
+pub(crate) type DeviceId = (u32, u32);
+
 /// Which mounted file system something is on, for as long as the system runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Volume {
     /// The device; each Btrfs subvolume has its own.
-    pub(crate) device: (u32, u32),
+    pub(crate) device: DeviceId,
     /// The mount, where the kernel says (5.8 and later): a bind mount of the same disk is another.
     pub(crate) mount: Option<u64>,
 }

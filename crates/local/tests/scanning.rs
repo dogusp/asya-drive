@@ -25,6 +25,9 @@ use asya_drive_local::*;
 use common::*;
 use proptest::prelude::*;
 
+/// Its paths can be longer, and its names any bytes.
+const LINUX: bool = cfg!(target_os = "linux");
+
 #[test]
 fn everything_is_told_once_with_what_it_is() {
     for openat2 in [true, false] {
@@ -36,14 +39,17 @@ fn everything_is_told_once_with_what_it_is() {
         symlink("/etc", world.path("a/folder link")).unwrap();
         let _socket = UnixListener::bind(world.path("s")).unwrap();
         fs::write(world.path(".asya-drive-tmp-0"), "").unwrap();
-        fs::create_dir(world.path(".Trash-1000")).unwrap();
-        fs::write(world.path(".Trash-1000/x"), "").unwrap();
+        let trash = if LINUX { ".Trash-1000" } else { ".Trashes" };
+        fs::create_dir(world.path(trash)).unwrap();
+        fs::write(world.path(trash).join("x"), "").unwrap();
         fs::write(world.path("a/.asya-drive-root"), "of a copied root").unwrap();
-        fs::write(world.path("a").join(OsStr::from_bytes(b"\xff")), "").unwrap();
+        // APFS takes only names that are text.
+        let odd = if LINUX { &b"\xff"[..] } else { b"z" };
+        fs::write(world.path("a").join(OsStr::from_bytes(odd)), "").unwrap();
         let (seen, summary) = world.scan("", ScanOptions::default());
         assert_eq!(
             seen.files.keys().collect::<Vec<_>>(),
-            ["a/b/x", "a/y", "a/\u{fffd}"]
+            ["a/b/x", "a/y", if LINUX { "a/\u{fffd}" } else { "a/z" }]
         );
         assert_eq!(seen.folders.keys().collect::<Vec<_>>(), ["", "a", "a/b"]);
         assert_eq!(
@@ -52,7 +58,7 @@ fn everything_is_told_once_with_what_it_is() {
                 .map(|(k, v)| (k.as_str(), *v))
                 .collect::<Vec<_>>(),
             [
-                (".Trash-1000", SkipReason::System),
+                (trash, SkipReason::System),
                 (".asya-drive-tmp-0", SkipReason::Temporary),
                 ("a/.asya-drive-root", SkipReason::Marker),
                 ("a/folder link", SkipReason::Link),
@@ -729,7 +735,7 @@ fn a_tree_deeper_than_a_path_can_be_is_no_danger() {
         let (seen, summary) = world.scan("", ScanOptions::default());
         assert_eq!(seen.skipped.len(), 1);
         assert_eq!(seen.skipped.values().next(), Some(&SkipReason::PathTooLong));
-        assert!(summary.folders > 10);
+        assert!(summary.folders > if LINUX { 10 } else { 2 });
         // What was moved into it is told by nobody.
         assert_eq!(summary.too_deep, 1);
         assert!(!summary.is_complete());

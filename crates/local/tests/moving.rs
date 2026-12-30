@@ -17,6 +17,9 @@ use asya_drive_local::*;
 use common::*;
 use rustix::io::Errno;
 
+/// What only its trash and its leases have is looked at on Linux only.
+const LINUX: bool = cfg!(target_os = "linux");
+
 #[test]
 fn a_folder_is_created_once() {
     let world = World::new();
@@ -190,11 +193,17 @@ fn a_file_goes_to_the_trash_only_as_it_was() {
     assert!(matches!(trash(&now), Err(Error::Changed(Unexpected::Gone))));
     // A second one of the same name.
     let again = world.write("x.txt", "again");
-    assert_eq!(trash(&again).unwrap().name, "x.2.txt");
+    assert_eq!(
+        trash(&again).unwrap().name,
+        if LINUX { "x.2.txt" } else { "x 2.txt" }
+    );
     let mut trashed = world.trashed();
     trashed.sort();
     assert_eq!(trashed, ["again", "edit"]);
     assert_eq!(world.names(), NOTHING);
+    if !LINUX {
+        return;
+    }
     let trash = world.dir.path().join("home/.local/share/Trash");
     for folder in ["", "files", "info"] {
         assert_eq!(
@@ -252,14 +261,17 @@ fn a_crash_or_failure_at_any_step_of_a_trashing_loses_nothing() {
                 world.root.trash_file(&world.trash, &rel("x"), &old)
             });
             if matches!(result, Some(Ok(_))) {
-                assert!(at > 4);
+                assert!(at > if LINUX { 4 } else { 2 }, "{at}");
                 break;
             }
             let there = world.path("x").exists();
             assert_ne!(there, world.trashed() == ["old"], "step {at}");
             let info = world.dir.path().join("home/.local/share/Trash/info");
             if !there {
-                assert_eq!(walk(&info).len(), 1, "it can be restored, step {at}");
+                assert!(
+                    !LINUX || walk(&info).len() == 1,
+                    "it can be restored, step {at}"
+                );
             } else if !crashes {
                 assert!(matches!(result, Some(Err(Error::NoSpace))));
                 assert!(!info.exists() || walk(&info).is_empty(), "step {at}");
@@ -268,6 +280,7 @@ fn a_crash_or_failure_at_any_step_of_a_trashing_loses_nothing() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_trash_that_cannot_be_used_leaves_the_file() {
     let world = World::new();
@@ -345,7 +358,9 @@ fn a_folder_goes_to_the_trash_as_one_when_all_in_it_may() {
         .append(true)
         .open(world.path("a/b/y"))
         .unwrap();
-    assert!(matches!(trash(vec![x, y]), Err(Error::InUse)));
+    if LINUX {
+        assert!(matches!(trash(vec![x, y]), Err(Error::InUse)));
+    }
     drop(writer);
     // A file that comes in at the last moment comes back with the folder.
     let path = world.path("a/b/new");
@@ -492,14 +507,7 @@ fn a_file_is_hashed_only_when_it_stayed_the_same() {
 fn only_regular_files_are_opened() {
     let world = World::new();
     let fifo = world.path("fifo");
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &fifo,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::RWXU,
-        0,
-    )
-    .unwrap();
+    make_fifo(&fifo);
     symlink("/etc/passwd", world.path("link")).unwrap();
     for path in ["fifo", "link", ""] {
         assert!(matches!(
@@ -577,6 +585,7 @@ fn a_sparse_file_reads_as_zeros() {
     assert!(read == vec![0; 300_000]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_a_program_has_open_for_writing_is_not_trashed() {
     let world = World::new();
@@ -592,6 +601,7 @@ fn a_file_a_program_has_open_for_writing_is_not_trashed() {
     assert_eq!(trash().unwrap().bytes, 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_record_a_crash_left_in_the_trash_is_used_again() {
     let world = World::new();
@@ -625,6 +635,7 @@ fn a_record_a_crash_left_in_the_trash_is_used_again() {
     assert_eq!(walk(&info).len(), 2);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_record_that_may_be_another_programs_is_left_alone() {
     let world = World::new();

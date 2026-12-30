@@ -52,6 +52,13 @@ impl Map {
 
 /// A file system in memory writes nothing to a disk, so there nothing can be done about this; no
 /// sync root is ever on one.
+#[cfg(not(target_os = "linux"))]
+fn in_memory(_world: &World) -> bool {
+    false
+}
+
+/// As above.
+#[cfg(target_os = "linux")]
 fn in_memory(world: &World) -> bool {
     rustix::fs::statfs(world.root.path()).unwrap().f_type == 0x0102_1994
 }
@@ -124,6 +131,7 @@ fn a_write_through_a_memory_map_at_any_moment_of_reading_is_read_or_noticed() {
     assert!(noticed > 0);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_that_is_mapped_for_writing_is_in_use() {
     let world = World::new();

@@ -5,8 +5,10 @@ use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
 /// What no name can hold, since it separates the parts of a path.
 pub(crate) const SEPARATORS: &[u8] = b"/";
 
-/// The longest name a disk has, in bytes.
-pub(crate) const LONGEST_NAME: usize = 255;
+/// Whether a disk has no name this long: 255 bytes.
+pub(crate) fn is_too_long(name: &OsStr) -> bool {
+    name.len() > 255
+}
 
 /// The system's `PATH_MAX` counts the closing NUL; this does not.
 pub(crate) const PATH_MAX: usize = 4095;

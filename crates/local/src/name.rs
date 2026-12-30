@@ -19,8 +19,8 @@ pub(crate) const MARKER: &str = ".asya-drive-root";
 pub(crate) const MARKER_NEW: &str = ".asya-drive-root-new";
 /// The second one.
 pub(crate) const MARKER_TRY: &str = ".asya-drive-root-try";
-/// The longest name anything here is given, in bytes. Windows and macOS count otherwise and have longer
-/// ones on the disk.
+/// A name of at most this many bytes is never too long. Linux takes no longer one; Windows and macOS count
+/// in units of UTF-16, 255 of them.
 pub const NAME_MAX: usize = 255;
 /// The longest path a program can open in one go, in bytes.
 pub const PATH_MAX: usize = sys::PATH_MAX;
@@ -37,8 +37,8 @@ pub enum NameProblem {
     Slash,
     /// It holds a NUL character.
     Nul,
-    /// It is longer than the file system takes (255 bytes on every Linux file system; `OneDrive`
-    /// counts characters, so long names in most scripts overflow).
+    /// It is longer than the file system takes (255 bytes on every Linux file system, 255 units of UTF-16
+    /// elsewhere; `OneDrive` counts characters, so long names in most scripts overflow on Linux).
     TooLong,
     /// The path to it would be longer than programs can open.
     PathTooLong,
@@ -83,7 +83,7 @@ impl Name {
             Err(NameProblem::Slash)
         } else if bytes.contains(&0) {
             Err(NameProblem::Nul)
-        } else if bytes.len() > sys::LONGEST_NAME {
+        } else if sys::is_too_long(name.as_ref()) {
             Err(NameProblem::TooLong)
         } else {
             Ok(Self(name.as_ref().to_owned()))
@@ -100,8 +100,6 @@ impl Name {
         let name = Self::from_disk(name)?;
         if name.is_ours() {
             Err(NameProblem::Reserved)
-        } else if name.0.len() > NAME_MAX {
-            Err(NameProblem::TooLong)
         } else if name.as_text().is_some_and(sys::is_forbidden) {
             Err(NameProblem::Forbidden)
         } else {

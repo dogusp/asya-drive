@@ -21,7 +21,8 @@ use crate::{
     root::SyncRoot,
     stat::Stat,
     steps::step,
-    sys::{self, AsOpen, Asked, Errno, Lease, Open},
+    sys::{self, AsOpen, Errno, Lease, Open},
+    system::Asked,
 };
 
 /// How often a file is looked at again when it changes while it is written to the disk.
@@ -81,7 +82,7 @@ impl SyncRoot {
             // From here on every change gets a time later than the state's.
             wait_past(state.ctime);
             step("write a file's changes to the disk")?;
-            sys::sync_file(&file).during("write a file to the disk")?;
+            sys::write_back(&file).during("write a file to the disk")?;
             step("look at a file again")?;
             stat = Stat::of(&file).during("read a file")?;
             // The same before and after: no page got its first write in between, so none can now be
