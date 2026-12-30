@@ -21,7 +21,8 @@ A native client for OneDrive and Google Drive, for Linux, Windows and macOS. Wri
 </div>
 
 > **Not released yet, and not ready for your files.** The first release will have OneDrive and Google Drive, on Linux, Windows and macOS.
-> Today Asya Drive is built and tested on Linux alone, against stand-ins for Microsoft and Google: it has not yet synced a real account.
+> Today it is built and tested on all three systems, against stand-ins for Microsoft and Google; with real accounts it has been tried on Linux
+> alone so far.
 
 ## Why Asya Drive
 
@@ -51,13 +52,15 @@ The people and files in these pictures are made up.
 | | |
 | --- | --- |
 | **Two-way sync** | What you add, change, move or delete on one side is done on the other. It goes on where it stopped, also after a crash. |
+| **Files on demand** | A file comes down when you open it, and takes no space before. Looking at a folder downloads nothing. Keep what you always need, and give the space of the rest back. |
 | **Google's own documents** | Docs, Sheets and Slides have no file to download, so the folder holds a link that opens each one. |
 | **Files that can't sync** | Names a drive doesn't take, files in use, a full drive: listed with the reason and what to do. |
 | **Considerate** | Pause and resume. On a metered network files over 10 MB wait, unless you say otherwise. |
 | **On the desktop** | Starts at login, an icon in the tray where there is one, a notification when something needs you. Each can be turned off. |
 | **At a terminal** | Every function in `asya-drive-cli`, with `--json` for scripts. |
 
-Files on demand, where a file comes down only when you open it, is planned for the first release and [not built yet](docs/ROADMAP.md).
+Files on demand has been tried by hand on Linux; on Windows and macOS it has passed its automatic tests and is
+[still being tried](docs/ROADMAP.md).
 
 ## Installing
 
