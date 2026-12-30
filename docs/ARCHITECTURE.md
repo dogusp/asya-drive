@@ -2677,7 +2677,10 @@ them. Every operation is told what it expects, does nothing when the disk shows 
   is replaced when the folder is bound.
 - **Which file systems:** ext2 to ext4, Btrfs, XFS, F2FS, bcachefs and ZFS. Any other is refused, an
   unknown one too: network, FUSE and system ones as "network or virtual", tmpfs as a temporary
-  folder, FAT, exFAT, NTFS, OverlayFS and eCryptfs as unsuitable.
+  folder, FAT, exFAT, NTFS, OverlayFS and eCryptfs as unsuitable. So is a folder that was made to take upper and
+  lower case for one (`chattr +F`, 2026-12-30): Linux cannot change only the spelling of a name there in one step,
+  which the other side may ask for. The tests of `crates/local` and the engine use such a folder all the same, for
+  what a Mac's disk does; the stand-in for that step is behind the feature `testing`, which no program of ours has on.
 - **Checking a folder** compares places by device and inode as well as by path, so a link or a bind
   mount to `~/.config` is `~/.config`. The default XDG folders count beside those the environment
   names. What a hidden name in home, or any name in a folder of settings, leads to is refused like
@@ -3610,7 +3613,9 @@ concluded from an absence that is not proven.
   decomposed letters for one: two files of the drive that would be one here are reported, and neither
   overwrites the other. The open root says what its disk takes for one name (`SyncRoot::same_name_key`; a Mac's disk
   is asked, for it can be made to tell upper and lower case apart), and the planner gets that key beside the
-  drive's own (`NameRules::here_key`), so it never plans two such names into one folder. The single
+  drive's own (`NameRules::here_key`), so it never plans two such names into one folder. An item's place counts as
+  taken also when what is there has another spelling of its name (2026-12-30): without that the planner took the item
+  for deleted, the executor found something at its place, and the two never came to rest. The single
   folders in which Windows can be told to mind case count as the rest of the disk: a name taken for one with
   another there is reported or gets a conflict name, and nothing is overwritten. Paths are opened in the long
   form (`\\?\`). A Windows name that is no valid UTF-16 is reported. In the database a name stays what it is
@@ -3739,6 +3744,25 @@ which macOS colours to fit the menu bar.
 **The window** (`crates/desktop`, 2026-12-30): a click in the tray or on a notification starts the window's program,
 whether one is open or not; the second one hands over to the first and ends, and the click's right to the focus goes
 along (`AllowSetForegroundWindow`). On a Mac `open` with the app's own path does both.
+
+**The window's program** (`app/`, 2026-12-30). What is Linux's own (the bus, the portals, Wayland and X11) is in files
+of its own beside those for the other two; the QML is the same everywhere. What was decided while it was written:
+
+- **One window.** The first one holds a place of its own, a pipe or a socket as the daemon's but with another name. A
+  second start asks there who holds it, lets that one come to the front, passes on what it was started for, and ends.
+- **Its own files** are in the state folder of the core (below). On a Mac and on Windows they are kept private by the
+  folder they are in. The window's size and place are also saved when the session ends, not only when it is closed.
+- **Choosing a file or folder** is the system's own dialog, through Qt's platform plugin and not Qt's own drawn one:
+  people know theirs, and it has their places. Pages open through the same code as the daemon's (above).
+- **A pasted secret** goes to the daemon through a pipe where Linux has a sealed memory file. The daemon reads no more
+  of a pipe than a client file or a secret can have.
+- **On the clipboard** a copied secret is marked so that Windows' history and other computers do not get it, as
+  password managers do it. The mark for a Mac's clipboard programs is set too; that it arrives is not verified.
+- **Light, dark and contrast** come from the system's settings and change while the window is open.
+- **The network guard** (Qt may load only plugins that are Qt's own) trusts the folder that Qt itself was built with.
+  Linux also asks who owns it; on the other two Qt is part of our package, and who can write there can replace the
+  program too.
+- **No terminal on Windows:** the window's log goes nowhere there until it is decided where it belongs.
 
 **The core** (`crates/core`, 2026-12-30). What was decided while it was written:
 

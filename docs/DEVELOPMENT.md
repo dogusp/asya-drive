@@ -1,6 +1,7 @@
 # Development
 
-Asya Drive is built and run on Linux so far; Windows and macOS are to come (ROADMAP, W1 to W5). The owner
+Asya Drive is developed on Linux; what it does on Windows and macOS is built and tested in CI (`ports.yml`) and is not
+finished (ROADMAP, W1 to W5). The owner
 develops on Fedora.
 
 ## Tools

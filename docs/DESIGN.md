@@ -847,6 +847,10 @@ while another one waits), `typeAhead` 1 s (letters typed in a tree within it bel
   around it; dialogs centre on the whole window, are `min(their width, window − 2×space6)` wide and
   scroll their body while title and buttons stay put.
 
+**Windows and macOS** (2026-12-30): the same window. Its file is in `%LOCALAPPDATA%\Asya Drive` and in
+`~/Library/Application Support/Asya Drive`; a second start brings the open window to the front there too; the dialogs
+for files and folders are the system's own. ARCHITECTURE §8, "The window's program", has the rest.
+
 ### 4.2 Regions and the sidebar
 
 ```
