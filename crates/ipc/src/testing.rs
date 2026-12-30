@@ -5,14 +5,13 @@
 use std::{
     collections::HashMap,
     io::{Read as _, Write as _},
-    os::fd::OwnedFd,
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use zbus::names::OwnedUniqueName;
 
 use crate::{
-    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface,
+    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, OwnedFile,
     types::{
         AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
         AccountSummary, ActivityEntry, ActivityPage, AdoptResult, Appearance, ChangeStep,
@@ -471,7 +470,7 @@ impl FakeBackend {
     }
 
     /// Reads `file` to its end, as the core does, and keeps it.
-    fn receive(&self, file: OwnedFd) {
+    fn receive(&self, file: OwnedFile) {
         let mut text = String::new();
         #[expect(clippy::expect_used, reason = "test support: a failure fails the test")]
         let _ = std::fs::File::from(file)
@@ -658,7 +657,7 @@ impl Backend for FakeBackend {
     fn read_client_file(
         &self,
         caller: OwnedUniqueName,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
         self.record(Some(&caller), "ReadClientFile()".to_owned());
         self.receive(file);
@@ -669,7 +668,7 @@ impl Backend for FakeBackend {
         &self,
         caller: OwnedUniqueName,
         client_id: String,
-        secret: OwnedFd,
+        secret: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientCheck, DaemonError>> {
         self.record(Some(&caller), format!("CheckClient({client_id})"));
         self.receive(secret);
@@ -1625,7 +1624,7 @@ impl Backend for FakeBackend {
         &self,
         caller: OwnedUniqueName,
         id: String,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<(), DaemonError>> {
         self.record(Some(&caller), format!("SaveDiagnostics({id})"));
         let prepared = self.state().diagnostics.clone();

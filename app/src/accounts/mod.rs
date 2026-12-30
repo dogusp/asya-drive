@@ -312,7 +312,8 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
             .is_none_or(|signals| signals.from != from)
         {
             self.signals = None;
-            let listening = tokio::time::timeout(self.limits.read, listen(session.client())).await;
+            let listening =
+                tokio::time::timeout(self.limits.read, session.client().signals()).await;
             let stream = match listening {
                 Ok(Ok(stream)) => stream,
                 Ok(Err(error)) => {
@@ -457,7 +458,7 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
 /// The daemon's signals, and whose they are.
 struct Signals {
     from: Source,
-    stream: zbus::proxy::SignalStream<'static>,
+    stream: asya_drive_ipc::Signals,
 }
 
 /// A daemon as one connection of the window sees it.
@@ -484,16 +485,6 @@ async fn next(signals: &mut Option<Signals>) -> Option<Message> {
         Some(signals) => signals.stream.next().await,
         None => std::future::pending().await,
     }
-}
-
-/// Every signal of the daemon's interface from the checked owner, in one stream.
-async fn listen(client: &DaemonClient) -> Result<zbus::proxy::SignalStream<'static>, Error> {
-    let proxy = client.proxy().await?;
-    proxy
-        .inner()
-        .receive_all_signals()
-        .await
-        .map_err(Error::Watch)
 }
 
 /// What a signal says; `None` for one this version does not know, or whose arguments it cannot

@@ -1031,7 +1031,7 @@ These rules apply to every "What the daemon provides" table below. Names there a
   so the window cannot say it didn't answer. Only `NotRunning` (nobody owns the name, or its
   process is gone) leads elsewhere, to **Asya Drive stopped**.
 
-  **Body and detail line per reason** (`OwnerError` in `crates/ipc/src/owner/mod.rs`; 2026-12-15).
+  **Body and detail line per reason** (`OwnerError` in `crates/ipc/src/linux/owner/mod.rs`; 2026-12-15).
   Body A says the check proved the owner is not our service; body B says the check could not be
   made, which is also true of our own daemon on a system the check cannot read. `{path}`,
   `{state}` and `{error}` are text from outside: cut to 512 characters, escaped and wrapped in

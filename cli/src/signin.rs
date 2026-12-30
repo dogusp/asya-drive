@@ -17,7 +17,7 @@ use std::{
 };
 
 use asya_drive_ipc::{
-    DaemonClient, DaemonError, Error as IpcError,
+    DaemonClient, DaemonError, Error as IpcError, Signals,
     types::{
         AccountStatus, CLIENT_SECRET_MAX, GOOGLES_PAGE, GooglePage, PASTED_ADDRESS_MAX,
         PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, PastedAddress, SignInError, SignInStep, TreeProblem,
@@ -398,25 +398,20 @@ impl Attempt<'_> {
         input: &mut Input,
     ) -> Result<Ended, Failure> {
         let gone = || refused("the Asya Drive service stopped, and the sign-in with it; try again");
-        let proxy = self.daemon.proxy().await?;
         // Listening before it begins: no step is missed.
-        let mut steps = proxy
-            .receive_sign_in_progress()
-            .await
-            .map_err(IpcError::Proxy)?;
+        let mut signals = self.daemon.signals().await?;
         let mut owners = watch_owner(self.daemon.connection()).await?;
         let id = begin.await?;
         let mut listening = false;
         loop {
             tokio::select! {
                 biased;
-                step = steps.next() => {
-                    let step = step.ok_or_else(gone)?;
-                    let Ok(step) = step.args() else { continue };
-                    if step.id != id {
+                signal = signals.next() => {
+                    let signal = signal.ok_or_else(gone)?;
+                    let Some((of, step)) = Signals::sign_in_step(&signal) else { continue };
+                    if of != id {
                         continue;
                     }
-                    let step = SignInStep::from_wire(&step.step, step.data.clone());
                     listening |= self.waits_for_browser(&id, &step).await?;
                     if let Some(ended) = self.step(step).await? {
                         return Ok(ended);

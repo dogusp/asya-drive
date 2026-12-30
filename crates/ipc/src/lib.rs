@@ -176,23 +176,32 @@
 mod caller;
 mod client;
 mod error;
-mod owner;
+mod files;
+#[cfg(target_os = "linux")]
+mod linux;
 mod server;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod types;
 
-pub use caller::{Admitted, CallerPolicy, OWN_PROGRAMS, Refusal};
+#[cfg(target_os = "linux")]
+use linux as sys;
+
+pub use caller::{Admitted, OWN_PROGRAMS};
 pub use client::{
-    Activation, CONNECT_TIMEOUT, DaemonClient, DaemonProxy, OwnerStream, Started, connect,
-    connect_on, start_daemon, watch_owner,
+    Activation, CONNECT_TIMEOUT, DaemonClient, DaemonProxy, Signals, Started, connect, connect_on,
 };
 pub use error::{DaemonError, Error};
-pub use owner::{
-    CheckedOwner, DEVELOPMENT_VARIABLE, FileDistrust, OwnerCheck, OwnerError, SYSTEM_UNIT_FOLDERS,
-    SystemBus, UNIT, UnitFiles, Verification,
+pub use files::{BorrowedFile, OwnedFile};
+pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, emit};
+#[cfg(target_os = "linux")]
+pub use sys::owner::{FileDistrust, SYSTEM_UNIT_FOLDERS, SystemBus, UNIT, UnitFiles};
+pub use sys::{
+    bus::{OwnerStream, Route, open_route, start_daemon, watch_owner},
+    caller::{CallerPolicy, Refusal},
+    owner::{CheckedOwner, DEVELOPMENT_VARIABLE, OwnerCheck, OwnerError, Verification},
+    serve::{Registration, serve},
 };
-pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, Registration, emit, serve};
 
 /// The prefix of the names of the daemon's own D-Bus errors; see "Error names" above.
 pub const ERROR_PREFIX: &str = "io.github.dogusp.AsyaDrive.Error.";

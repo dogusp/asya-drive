@@ -5,25 +5,23 @@
 use std::{
     collections::HashSet,
     future::Future,
-    os::fd::OwnedFd,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use zbus::{
-    Connection,
-    fdo::{RequestNameFlags, RequestNameReply},
-    interface,
+    Connection, interface,
     message::Header,
     names::{BusName, OwnedUniqueName},
-    object_server::{Interface, SignalEmitter},
+    object_server::SignalEmitter,
 };
 
 use crate::{
-    BUS_NAME, Error, OBJECT_PATH,
-    caller::{Admitted, CallerPolicy, Refusal},
+    Admitted, CallerPolicy, OBJECT_PATH, OwnedFile,
     error::DaemonError,
+    files,
+    sys::{caller::refusal_text, serve::is_there},
     types::{
         ACTIVATION_TOKEN_MAX, AccountDetails, AccountProblem, AccountStatus, AccountStorage,
         AccountSummary, ActivityPage, AdoptResult, Appearance, CONFLICTS_MAX, ChangeOutcome,
@@ -200,7 +198,7 @@ pub trait Backend: Send + Sync + 'static {
     fn read_client_file(
         &self,
         caller: OwnedUniqueName,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
         let _ = (caller, file);
         no_google()
@@ -211,7 +209,7 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         caller: OwnedUniqueName,
         client_id: String,
-        secret: OwnedFd,
+        secret: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientCheck, DaemonError>> {
         let _ = (caller, client_id, secret);
         no_google()
@@ -779,7 +777,7 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         caller: OwnedUniqueName,
         id: String,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<(), DaemonError>> {
         let _ = (caller, id, file);
         no_settings()
@@ -987,15 +985,13 @@ impl DaemonInterface {
         header: &Header<'_>,
         own: bool,
     ) -> Result<OwnedUniqueName, DaemonError> {
-        let Some(sender) = header.sender() else {
-            // A peer-to-peer connection has no sender: nobody the bus vouches for.
+        let Some(caller) = self.policy.caller(header) else {
             return Err(DaemonError::NotAllowed(
-                "the call came without a sender on the bus".to_owned(),
+                "nobody vouches for who makes this call".to_owned(),
             ));
         };
         let member = header.member().map(ToString::to_string);
-        let caller: OwnedUniqueName = sender.to_owned().into();
-        match self.policy.check(connection, sender).await {
+        match self.policy.check(connection, &caller).await {
             Ok(Admitted::Own) => Ok(caller),
             Ok(Admitted::Other) if !own => Ok(caller),
             Ok(Admitted::Other) => {
@@ -1018,49 +1014,14 @@ impl DaemonInterface {
     }
 
     /// After a call that started something bound to `caller` (a sign-in, a view): when the
-    /// caller left the bus while the call ran, the departure may have come before the thing
-    /// existed and been missed, so it is told again now. The bus answers `NameHasOwner` in
-    /// order with its `NameOwnerChanged`, so a caller still there is told later by the
-    /// departure itself.
+    /// caller left while the call ran, the departure may have come before the thing existed and
+    /// been missed, so it is told again now. A caller still there is told later by the departure
+    /// itself.
     async fn forget_if_gone(&self, connection: &Connection, caller: &OwnedUniqueName) {
-        forget_if_gone(&*self.backend, connection, caller).await;
-    }
-}
-
-/// [`DaemonInterface::forget_if_gone`].
-async fn forget_if_gone(backend: &dyn Backend, connection: &Connection, caller: &OwnedUniqueName) {
-    let present = async {
-        zbus::fdo::DBusProxy::builder(connection)
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .await?
-            .name_has_owner(BusName::from(caller.as_ref()))
-            .await
-            .map_err(zbus::Error::from)
-    };
-    match present.await {
-        Ok(true) => {}
-        Ok(false) => {
+        if !is_there(connection, caller).await {
             tracing::debug!(caller = %caller, "the caller left while its call ran");
-            backend.caller_left(caller);
+            self.backend.caller_left(caller);
         }
-        Err(error) => {
-            // Fail closed: what cannot be confirmed alive is treated as gone.
-            tracing::debug!(caller = %caller, %error, "cannot tell whether the caller is still on the bus");
-            backend.caller_left(caller);
-        }
-    }
-}
-
-/// What a refused caller is told.
-fn refusal_text(refusal: &Refusal) -> String {
-    match refusal {
-        Refusal::OtherNamespace(_) => "Asya Drive's background service accepts calls only from \
-                                       programs running on this system itself, not inside a \
-                                       container (toolbox, distrobox) or a sandbox; run it on \
-                                       the host"
-            .to_owned(),
-        other => format!("Asya Drive's background service does not accept this caller: {other}"),
     }
 }
 
@@ -1526,14 +1487,14 @@ impl DaemonInterface {
     /// Reads the file of a client the user made at Google (DESIGN §18.3). Own.
     async fn read_client_file(
         &self,
-        file: zbus::OwnedFd,
+        file: files::Sent,
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<ClientDraft, DaemonError> {
         let caller = self.admit(connection, &header, true).await?;
         let draft = self
             .backend
-            .read_client_file(caller.clone(), file.into())
+            .read_client_file(caller.clone(), self.policy.receive(file)?)
             .await?;
         self.forget_if_gone(connection, &caller).await;
         Ok(draft)
@@ -1544,7 +1505,7 @@ impl DaemonInterface {
     async fn check_client(
         &self,
         client_id: &str,
-        secret: zbus::OwnedFd,
+        secret: files::Sent,
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<ClientCheck, DaemonError> {
@@ -1556,7 +1517,11 @@ impl DaemonInterface {
         }
         let check = self
             .backend
-            .check_client(caller.clone(), client_id.to_owned(), secret.into())
+            .check_client(
+                caller.clone(),
+                client_id.to_owned(),
+                self.policy.receive(secret)?,
+            )
             .await?;
         self.forget_if_gone(connection, &caller).await;
         Ok(check)
@@ -2770,13 +2735,15 @@ impl DaemonInterface {
     async fn save_diagnostics(
         &self,
         id: &str,
-        file: zbus::OwnedFd,
+        file: files::Sent,
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<(), DaemonError> {
         let caller = self.admit(connection, &header, true).await?;
         let id = given_token(id)?;
-        self.backend.save_diagnostics(caller, id, file.into()).await
+        self.backend
+            .save_diagnostics(caller, id, self.policy.receive(file)?)
+            .await
     }
 
     /// Stops the daemon: `Quitting` is sent, and nothing syncs until it is started again (DESIGN §4.5).
@@ -2960,152 +2927,6 @@ pub async fn emit(connection: &Connection, event: Event) -> zbus::Result<()> {
     }
 }
 
-/// The daemon's hold on the bus: its object is served and it owns [`BUS_NAME`].
-///
-/// Dropping it keeps both until the connection closes; [`Registration::release`] gives them up
-/// before that, so a new daemon can start at once.
-#[derive(Debug)]
-#[must_use = "the name is held until the connection closes or `release` is called"]
-pub struct Registration {
-    connection: Connection,
-}
-
-impl Registration {
-    /// Gives up [`BUS_NAME`] and stops serving the object, in that order, so no call reaches a
-    /// half-removed daemon.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Release`] when the bus does not answer the request or the object cannot be
-    /// removed; the bus releases the name anyway when the connection closes.
-    /// [`Error::NotOwner`] when this connection no longer owned the name, so this release did
-    /// not free it. The object is removed in both cases where the call got that far.
-    pub async fn release(self) -> Result<(), Error> {
-        let released = self
-            .connection
-            .release_name(BUS_NAME)
-            .await
-            .map_err(Error::Release)?;
-        self.connection
-            .object_server()
-            .remove::<DaemonInterface, _>(OBJECT_PATH)
-            .await
-            .map_err(Error::Release)?;
-        if released {
-            Ok(())
-        } else {
-            Err(Error::NotOwner)
-        }
-    }
-}
-
-/// Serves `daemon` at [`OBJECT_PATH`] on `connection`, then claims [`BUS_NAME`].
-///
-/// The object is registered first, so a call that started the daemon through D-Bus activation,
-/// which the bus delivers as soon as the name has an owner, always finds it; and the name is
-/// asked for only once a call to this connection was answered, because zbus begins to take calls
-/// in the background and never answers one that comes before. The name is asked for without queueing and without allowing replacement: owning it is the lock that keeps one
-/// daemon per session, and no other program can take it over.
-///
-/// # Errors
-///
-/// [`Error::AlreadyRunning`] when another connection owns the name (the object is removed again
-/// before returning), [`Error::Register`] when the object cannot be registered, this connection
-/// already serves one or it takes no calls within 20 seconds, [`Error::RequestName`] when the bus fails the request.
-pub async fn serve(
-    connection: &Connection,
-    daemon: DaemonInterface,
-) -> Result<Registration, Error> {
-    let objects = connection.object_server();
-    let refused = objects
-        .at(OBJECT_PATH, daemon)
-        .await
-        .map_err(Error::Register)?;
-    if refused.is_some() {
-        return Err(Error::Register(zbus::Error::InterfaceExists(
-            DaemonInterface::name(),
-            // `OBJECT_PATH` is a valid object path: `at` above has just parsed it.
-            zbus::ObjectPath::from_static_str_unchecked(OBJECT_PATH),
-        )));
-    }
-    if let Err(error) = takes_calls(connection).await {
-        remove_object(connection).await;
-        return Err(Error::Register(error));
-    }
-
-    match connection
-        .request_name_with_flags(BUS_NAME, RequestNameFlags::DO_NOT_QUEUE)
-        .await
-    {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(Registration {
-            connection: connection.clone(),
-        }),
-        // Without `DO_NOT_QUEUE` the bus would queue us; with it, a taken name is `NameTaken`.
-        // Should a bus queue us anyway, leave the queue: waiting would make a second daemon.
-        Ok(RequestNameReply::InQueue) => {
-            let _ = connection.release_name(BUS_NAME).await;
-            remove_object(connection).await;
-            Err(Error::AlreadyRunning)
-        }
-        // zbus turns the bus's `Exists` reply into `Err(NameTaken)`, so `Ok(Exists)` cannot
-        // happen; it is matched with it so that a zbus that returned it would still be right.
-        Err(zbus::Error::NameTaken) | Ok(RequestNameReply::Exists) => {
-            remove_object(connection).await;
-            Err(Error::AlreadyRunning)
-        }
-        Err(error) => {
-            remove_object(connection).await;
-            Err(Error::RequestName(error))
-        }
-    }
-}
-
-/// How long [`serve`] waits for the connection to take calls. It is a matter of milliseconds,
-/// on a machine so busy that it is not, of seconds.
-const TAKES_CALLS_WITHIN: Duration = Duration::from_secs(20);
-
-/// How long one `Ping` of [`takes_calls`] is waited for before the next: one that came too early
-/// gets no answer at all.
-const PING_AGAIN_AFTER: Duration = Duration::from_millis(50);
-
-/// Waits until calls to `connection` are answered, by calling itself through the bus. A direct
-/// connection (without a bus, and so without a name to wait for) is not looked at.
-async fn takes_calls(connection: &Connection) -> zbus::Result<()> {
-    let Some(this) = connection.unique_name().filter(|_| connection.is_bus()) else {
-        return Ok(());
-    };
-    let answered = async {
-        loop {
-            let ping = connection.call_method(
-                Some(this),
-                OBJECT_PATH,
-                Some("org.freedesktop.DBus.Peer"),
-                "Ping",
-                &(),
-            );
-            if let Ok(answer) = tokio::time::timeout(PING_AGAIN_AFTER, ping).await {
-                return answer.map(drop);
-            }
-        }
-    };
-    tokio::time::timeout(TAKES_CALLS_WITHIN, answered)
-        .await
-        .unwrap_or_else(|_| {
-            let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
-            Err(zbus::Error::InputOutput(Arc::new(late)))
-        })
-}
-
-/// Removes the object [`serve`] registered, when serving failed. A failure here is not
-/// reported: the caller already gets the error that matters, and a daemon that cannot claim the
-/// name exits right after.
-async fn remove_object(connection: &Connection) {
-    let _ = connection
-        .object_server()
-        .remove::<DaemonInterface, _>(OBJECT_PATH)
-        .await;
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -3121,13 +2942,15 @@ mod tests {
     use zbus::{Guid, Variant, connection::Builder, object_server::Interface};
 
     /// A caller gone by the time its call returns is forgotten; one still there is not.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn what_a_caller_started_does_not_outlive_it() {
         let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
         let connection = bus.connect().await.unwrap();
         let fake = std::sync::Arc::new(crate::testing::FakeBackend::default());
+        let daemon = DaemonInterface::with_fake("1.0.0", std::sync::Arc::clone(&fake));
         let present: zbus::names::OwnedUniqueName = connection.unique_name().unwrap().to_owned();
-        super::forget_if_gone(&*fake, &connection, &present).await;
+        daemon.forget_if_gone(&connection, &present).await;
         assert_eq!(fake.state().calls, Vec::<String>::new());
 
         let other = bus.connect().await.unwrap();
@@ -3141,7 +2964,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        super::forget_if_gone(&*fake, &connection, &gone).await;
+        daemon.forget_if_gone(&connection, &gone).await;
         assert_eq!(fake.state().calls, ["CallerLeft()"]);
         assert_eq!(fake.state().callers, [Some(gone.to_string())]);
     }

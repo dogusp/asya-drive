@@ -222,12 +222,58 @@ pub(crate) const SERVICE_ANSWERS: &[&str] = &[
     "org.freedesktop.DBus.Error.NotSupported",
 ];
 
+/// The bus's error names, all under this prefix.
+pub(crate) const BUS_ERRORS: &str = "org.freedesktop.DBus.Error.";
+
 /// The D-Bus error name of `error`, when it is an error reply.
 pub(crate) fn error_name(error: &zbus::Error) -> Option<String> {
     match error {
         zbus::Error::FDO(fdo_error) => Some(zbus::DBusError::name(&**fdo_error).to_string()),
         zbus::Error::MethodError(name, _, _) => Some(name.to_string()),
         _ => None,
+    }
+}
+
+/// What the tests of the mappings share.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::Error;
+
+    /// An error reply with `name`, as zbus gives it to a caller.
+    pub(crate) fn reply(name: &str) -> zbus::Error {
+        let call = zbus::message::Message::method_call("/", "Get")
+            .destination("io.github.dogusp.AsyaDrive.Daemon")
+            .build(&())
+            .unwrap();
+        let reply = zbus::message::Message::error(&call.header(), name)
+            .build(&("a message from the bus",))
+            .unwrap();
+        zbus::Error::from(reply)
+    }
+
+    pub(crate) fn kind(error: &Error) -> &'static str {
+        match error {
+            Error::NotRunning => "NotRunning",
+            Error::ActivationFailed(_) => "ActivationFailed",
+            Error::Refused(_) => "Refused",
+            Error::Call(_) => "Call",
+            Error::NotAllowed(_) => "NotAllowed",
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The bus's own message stays with the error.
+    pub(crate) fn keeps_the_message(name: &str, error: &Error) {
+        if let Error::ActivationFailed(source)
+        | Error::Refused(source)
+        | Error::Call(source)
+        | Error::NotAllowed(source) = error
+        {
+            assert!(
+                source.to_string().contains("a message from the bus"),
+                "{name}: {source}"
+            );
+        }
     }
 }
 

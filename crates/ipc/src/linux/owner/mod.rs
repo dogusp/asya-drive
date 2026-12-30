@@ -177,6 +177,15 @@ impl CheckedOwner {
         self.verification
     }
 
+    /// The connection it is called through.
+    #[expect(
+        clippy::unused_self,
+        reason = "on the other systems the owner has the connection"
+    )]
+    pub(crate) fn connection<'a>(&self, route: &'a crate::Route) -> &'a Connection {
+        route
+    }
+
     /// Whether it was checked on the bus `connection` is connected to.
     #[must_use]
     pub fn is_on(&self, connection: &Connection) -> bool {
