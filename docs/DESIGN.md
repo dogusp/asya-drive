@@ -3048,7 +3048,8 @@ the watch limit, which slows Asya Drive down but needs nobody (its banner stays,
 
 Where the desktop shows StatusNotifierItems (Plasma, Xfce, Cinnamon, most bars; not stock GNOME):
 
-- **Icon**: a cloud outline; with an up arrow while syncing, a pause mark when paused, "!" when an
+- **Icon** (2026-12-30; a cloud outline until then, which nobody took for Asya Drive): the app icon in one colour, a full
+  folder with the cloud cut out of it. In the cloud an up arrow while syncing, a pause mark when paused, "!" when an
   account needs attention; monochrome, as tray icons are on both Plasma and the GNOME extensions.
 - **Left click** opens the window (raises it if open). On a Mac (2026-12-30) it opens the menu, as with every item
   of the menu bar there; **Open Asya Drive** is its first command.

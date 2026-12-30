@@ -17,10 +17,10 @@ const GREY: u8 = 0x80;
 /// Each pixel is looked at in this many places across and down.
 const SAMPLES: u8 = 4;
 
-/// The circles of the cloud's outline (x, y, radius), on a grid of 16 by 16.
-const CIRCLES: [(f32, f32, f32); 3] = [(4.5, 9.5, 3.0), (8.0, 6.5, 4.0), (11.5, 9.5, 3.0)];
-/// Half the width of the outline.
-const HALF_LINE: f32 = 0.5;
+/// The circles of the cloud (x, y, radius), on a grid of 16 by 16.
+const CLOUD: [(f32, f32, f32); 3] = [(5.4, 9.9, 2.1), (7.93, 8.5, 3.1), (10.3, 9.77, 2.25)];
+/// How round the folder's corners are.
+const CORNER: f32 = 1.5;
 
 /// The icon in every size.
 #[cfg(any(test, target_os = "linux"))]
@@ -41,7 +41,7 @@ pub(crate) fn draw(icon: TrayIcon, size: u8) -> Pixmap {
             for down in 0..SAMPLES {
                 for across in 0..SAMPLES {
                     let (x, y) = (place(column, across), place(row, down));
-                    covered += u16::from(on_outline(x, y) || on_mark(icon, x, y));
+                    covered += u16::from(on_folder(x, y) && !in_cloud(x, y) || on_mark(icon, x, y));
                 }
             }
             let all = u16::from(SAMPLES) * u16::from(SAMPLES);
@@ -52,17 +52,22 @@ pub(crate) fn draw(icon: TrayIcon, size: u8) -> Pixmap {
     (i32::from(size), i32::from(size), pixels)
 }
 
-/// Whether the point is on the cloud's outline: at most half a line from the edge of the circles
-/// and the box that joins them.
-fn on_outline(x: f32, y: f32) -> bool {
-    let circles = CIRCLES
-        .iter()
-        .map(|&(cx, cy, radius)| (x - cx).hypot(y - cy) - radius);
-    let (left, right, top, bottom) = (4.5, 11.5, 8.0, 12.5);
-    let across = (left - x).max(x - right);
-    let down = (top - y).max(y - bottom);
-    let joined = across.max(0.0).hypot(down.max(0.0)) + across.max(down).min(0.0);
-    circles.fold(joined, f32::min).abs() <= HALF_LINE
+/// Whether the point is on the folder: its body, or the tab at its upper left with a slanted end.
+fn on_folder(x: f32, y: f32) -> bool {
+    let rounded = |left: f32, top: f32, right: f32, bottom: f32| {
+        let across = (left + CORNER - x).max(x - right + CORNER).max(0.0);
+        let down = (top + CORNER - y).max(y - bottom + CORNER).max(0.0);
+        across.hypot(down) <= CORNER
+    };
+    let on_tab = rounded(1.0, 2.0, 9.0, 8.0) && x <= 4.0 + y;
+    on_tab || rounded(1.0, 3.5, 15.0, 14.0)
+}
+
+/// Whether the point is in the cloud, which is cut out of the folder.
+fn in_cloud(x: f32, y: f32) -> bool {
+    let between = (5.4..10.6).contains(&x) && (8.5..12.0).contains(&y);
+    let mut circles = CLOUD.iter();
+    between || circles.any(|&(cx, cy, radius)| (x - cx).hypot(y - cy) <= radius)
 }
 
 /// Whether the point is on the mark inside the cloud.
@@ -73,11 +78,11 @@ fn on_mark(icon: TrayIcon, x: f32, y: f32) -> bool {
     match icon {
         TrayIcon::Idle => false,
         TrayIcon::Syncing => {
-            let head = (5.0..8.0).contains(&y) && (x - 8.0).abs() <= y - 5.0;
-            head || within(7.0, 8.0, 9.0, 11.0)
+            let head = (7.0..9.5).contains(&y) && (x - 8.0).abs() <= y - 7.0;
+            head || within(7.0, 9.5, 9.0, 11.0)
         }
-        TrayIcon::Paused => within(5.0, 6.0, 7.0, 10.0) || within(9.0, 6.0, 11.0, 10.0),
-        TrayIcon::Attention => within(7.0, 5.0, 9.0, 8.0) || within(7.0, 9.0, 9.0, 11.0),
+        TrayIcon::Paused => within(6.0, 8.0, 7.0, 11.0) || within(9.0, 8.0, 10.0, 11.0),
+        TrayIcon::Attention => within(7.0, 7.0, 9.0, 9.0) || within(7.0, 10.0, 9.0, 11.0),
     }
 }
 
@@ -133,11 +138,14 @@ mod tests {
     }
 
     #[test]
-    fn the_pause_mark_is_two_bars_in_a_closed_cloud() {
+    fn the_pause_mark_is_two_bars_in_a_cloud_cut_out_of_a_folder() {
         let rows = rows(TrayIcon::Paused);
-        assert_eq!(&rows[7][4..12], ".##..##.");
-        // The line along the bottom, and nothing under it.
-        assert_eq!(&rows[12][5..11], "######");
+        assert_eq!(rows[9], ".##+..#..#..+##.");
+        // The folder under the cloud, and nothing under it.
+        assert_eq!(&rows[12][2..14], "#".repeat(12));
         assert_eq!(rows[14], ".".repeat(16));
+        // The tab is at the left only.
+        assert_eq!(&rows[2][3..6], "###");
+        assert_eq!(&rows[2][8..], "........");
     }
 }
