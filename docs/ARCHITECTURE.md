@@ -27,7 +27,7 @@ fix it in the same change.
 | Daemon | **Rust** | runs the core in the background, serves it over D-Bus, the tray icon; no Qt |
 | Window | **Rust with `cxx-qt`** + **QML** (Qt Quick) | a D-Bus client of the daemon: Qt models fed from it, drawing and input |
 | CLI | **Rust** | a D-Bus client of the daemon, for terminals and headless machines |
-| Files on demand | **Rust** (FUSE) | showing remote files in the local file system, phase 3 (§7) |
+| Files on demand | **Rust** (FUSE) | showing remote files in the local file system (§7) |
 
 **The boundary rules:** QML never decides anything; the core never knows about pixels; the window
 and the CLI never touch the state database or a provider: everything goes through the daemon.
@@ -51,7 +51,7 @@ crates/
   ipc/                     the D-Bus interface (zbus): types and proxies shared by daemon, window and CLI
   log/                     logging for daemon, window and CLI: the filter and the escaping, capped formatter (§12)
   core/                    the engine host: accounts, scheduling, commands in, events out
-  vfs/                     FUSE file system (fuser), phase 3
+  vfs/                     FUSE file system (fuser), files on demand
   test-bus/                for tests only: a private D-Bus session bus (its own dbus-daemon, activatable services)
 daemon/                    asya-drived: main.rs, the D-Bus service, wiring the tray icon from desktop/
 app/                       Asya Drive: the window
@@ -3249,15 +3249,61 @@ under way (`upload_session`); the temporary files are in the engine's journal ("
   that the readers keep their rules mid-sequence; the crash test above; corruption, permission and
   migration tests; and the `delta_sequence` fuzz target (`crates/state/fuzz`).
 
-## 7. Files on demand (phase 3)
+## 7. Files on demand
 
-The sync engine stays the same; only how files appear locally changes. A **FUSE** file system
-(`fuser` crate) lists folders from the state database and fetches file content on first read into
-a cache; "always keep on this device" and "free up space" work per file and folder. FUSE is not
-allowed in Flatpak's sandbox, so this mode ships in the native packages (§9). The file system is
-mounted without `allow_other` or `allow_root`, with `default_permissions`; the cache folder is 0700.
-The daemon's unit sets `NoNewPrivileges=yes`, which stops the setuid `fusermount3`, so how the
-mount is made is designed with phase 3.
+In the first release, on all three systems (the owner, 2026-12-30; until then phase 3, on Linux only). Not built
+yet. A file is shown with its name, size and time, and its content comes down when a program opens it.
+
+**One idea for the three systems: the online-only file.** The engine, the planner and the database know one new
+state of a local file, "online only: item X in version V". How a system shows such a file sits behind one interface
+in `crates/local`; the planner never learns which system it is.
+
+Rules, each with tests that try to break it (§6 comes first):
+
+1. **An online-only file is never content.** It is not hashed, uploaded, kept as a conflict copy or taken as proof
+   that a version is still here. A read that cannot be answered fails with an error; it never gives zeros or a part.
+2. **The mark counts only with the base.** A file is online only when the system's mark and our database both say
+   so, for the same item and version. When they disagree nothing is deleted or sent, and the item is looked at anew.
+3. **Deleting, renaming and moving it are the user's doing** and go to the drive as for any file: to its recycle bin,
+   counted by the safety stop.
+4. **Writing first fetches the whole file**, except when it is cut to nothing. From then on it is an ordinary
+   changed file.
+5. **Space is freed only for what the drive has.** Right before, the content here is compared by hash with the version
+   the drive names now, the file is held against writers, and it is checked again after. A changed, open or unsent
+   file, or one marked "Always keep on this device", stays.
+6. **A new version on the drive** changes the shown size and time of an online-only file and fetches nothing. A fetch
+   under way of the older version ends with an error, never with a mixture of the two.
+7. **Our service not running is never an empty folder.** Missing files count as deleted only while the mechanism is
+   known to be up; the engine looks at its own storage, not through the mount.
+8. **Turning it off** fetches everything first, after the check for free space. Uninstalling leaves no online-only
+   file that can only fail: the user is told what is online only, and that it stays on the drive.
+9. **Fetching for reading goes before the plan's transfers** and can be cancelled. Our own scans, hashes and
+   thumbnails never cause a fetch.
+
+**Linux: FUSE** (`crates/vfs`, `fuser`), in the .rpm and .deb only; the Flatpak says why it lacks it. The sync folder
+is the mount; what is here lies in a storage folder of ours (0700) on the same file system, where the engine scans
+and writes. An online-only file is there as an empty file with an extended attribute naming the item and version.
+Mounted without `allow_other` or `allow_root`, with `default_permissions`. While it is not mounted the place is an
+empty folder without write permission, so nothing can be saved below the mount by mistake. The daemon's
+`NoNewPrivileges=yes` stops the setuid `fusermount3`: a small program in a unit of its own makes the mount and hands
+the open `/dev/fuse` to the daemon over a socket; it takes only the sync roots the daemon has, reads no file and has
+no network. A folder synced before is moved into the storage by renaming, one recorded step that a crash can finish
+or take back.
+
+**Windows: the Cloud Files API** (`cfapi`, Windows 10 1709 or newer, NTFS only). The system keeps the placeholders
+and shows its own marks and its "Always keep on this device" and "Free up space" in Explorer. The provider answers
+`FETCH_DATA`; every request has 60 s, which each answer renews. In-sync state, USN and an exclusive handle guard
+rule 5. The documentation names no need for a package identity for `CfRegisterSyncRoot`, and does not say it is not
+needed: tried in the VM first.
+
+**macOS: File Provider** (`NSFileProviderReplicatedExtension`): an app extension beside the program. The system
+keeps the files and picks the folder, below `~/Library/CloudStorage`. By what Apple's staff write in the developer
+forum, an extension signed ad hoc cannot use a provisioning profile, nor, since macOS 15, rely on a shared app group;
+so it very likely needs a membership of the Apple Developer Program, which only the owner can take. Not proven
+yet, and everything but this extension works without it.
+
+**Order:** the planner and the database with the new state and its simulation; Linux; Windows; macOS; each with the
+window's and the CLI's part.
 
 ## 8. Living on the Linux desktop (`crates/desktop`)
 

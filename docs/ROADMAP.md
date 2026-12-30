@@ -389,6 +389,19 @@ over by path; hold back unusable items and what is below them, never delete them
 and parent an upload returns, with live uploads of names like `v1.0.0`; report a local name that
 collides with the Personal Vault.
 
+## Files on demand (in the first release; the owner, 2026-12-30)
+
+Files that take no space until they are opened, on Linux, Windows and macOS (ARCHITECTURE §7). Nothing of it is
+built yet.
+
+- **F1** The state "online only" in the planner, the database and the simulation, with the rules of §7 as invariants.
+- **F2** Linux: `crates/vfs`, the program that mounts, moving an existing folder over, the engine on the storage folder.
+- **F3** Windows: the Cloud Files API, tried first in the VM as an unpackaged program.
+- **F4** macOS: the File Provider extension. Waits for the owner's decision on the Apple Developer Program.
+- **F5** The window and the CLI: the choice when an account is set up and for one that is there, "Always keep on
+  this device", "Free up space", what is online only and how much space it saves.
+- **F6** Tried with a real drive on each system, with files of our own.
+
 ## Phase 2: Google Drive for everyone
 
 A client id of our own for Google, so that nobody needs to make one: Google's verification and
@@ -396,8 +409,7 @@ perhaps its yearly security assessment (below). Google Drive itself is in phase 
 
 ## Phase 3: files on demand
 
-A FUSE file system in the native packages. "Always keep on this device" and "free up space" per
-file and folder.
+Moved into the first release (the owner, 2026-12-30): see "Files on demand" below phase 1.
 
 ## Phase 4: more
 

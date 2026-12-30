@@ -57,7 +57,7 @@ The people and files in these pictures are made up.
 | **On the desktop** | Starts at login, an icon in the tray where there is one, a notification when something needs you. Each can be turned off. |
 | **At a terminal** | Every function in `asya-drive-cli`, with `--json` for scripts. |
 
-Files on demand, where a file comes down only when you open it, is planned for [later](docs/ROADMAP.md).
+Files on demand, where a file comes down only when you open it, is planned for the first release and [not built yet](docs/ROADMAP.md).
 
 ## Installing
 

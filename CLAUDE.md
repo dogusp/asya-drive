@@ -183,7 +183,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   `io.github.dogusp.AsyaDrive`; `ASYA_DRIVE_` for variables. No migration from the old names: nothing
   was released under them. The project folder is `/work/my-dev/asya-drive` (moved from
   `/work/my-dev/my-drive` on 2026-12-28).
-- **OneDrive first, as a synced folder** (2026-12-14); files on demand in phase 3, through FUSE.
+- **OneDrive first, as a synced folder** (2026-12-14). **Files on demand are in the first release,
+  on all three systems** (2026-12-30, the owner; phase 3 until then): FUSE, Cloud Files API, File Provider (ARCHITECTURE §7).
 - **OneDrive and Google Drive are both in the first release** (2026-12-29, the owner). Google Drive with a
   client the user makes at Google themselves (ARCHITECTURE §5, DESIGN §18).
 - **The icon** (2026-12-29, the owner): a white folder with a blue cloud on it, on a tile in the accent blue.
