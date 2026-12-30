@@ -92,6 +92,8 @@ their own folders; the packages can't do it for them.
 
 ## Adding an account
 
+![The first start](pictures/first-start-light.png)
+
 Press **Add account** in the sidebar, or `Ctrl+N`, and choose the service. It takes three steps: sign in, choose the folder on this computer,
 choose what to keep in it. If you stop halfway, the account waits in the sidebar as "Setup not finished".
 
@@ -151,6 +153,8 @@ A file that is not here is **online only**. Looking at a folder, its previews or
 opened, a notification says why.
 
 **Manage** on the account's page opens **Files on this computer**:
+
+![How much is on this computer, and what is always kept there](pictures/files-here-light.png)
 
 - **Always keep on this device** is for what you need without the internet. New versions of it download by themselves.
 - **Free up space** removes the copies here that are safely on the drive. They stay visible, download again when you open them, and don't go to the

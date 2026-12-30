@@ -15,7 +15,7 @@ A native client for OneDrive and Google Drive, for Linux, Windows and macOS. Wri
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/pictures/main-window-dark.png">
-  <img src="docs/pictures/main-window-light.png" alt="The main window: three accounts on the left, and on the right the first one, up to date, with its folder, its storage and what changed last">
+  <img src="docs/pictures/main-window-light.png" alt="The main window: three accounts on the left, and on the right the first one, up to date, with its folder, how much of it is on this computer, its storage and what changed last">
 </picture>
 
 </div>
@@ -30,6 +30,8 @@ A native client for OneDrive and Google Drive, for Linux, Windows and macOS. Wri
 - **Made not to lose a file.** Deleted files go to the trash here and to the recycle bin there. A file that changed in two places is kept in
   both versions. When very much would be deleted at once, Asya Drive stops and asks.
 - **Nobody in between.** Asya Drive talks to Microsoft and Google directly. There is no account with us, no server of ours, no telemetry and no ads.
+- **Files that take no space until you open them.** Everything is in the folder, and a file downloads when a program opens it. Or keep
+  everything on this computer; it is your choice for each account.
 - **Only the folders you want.** Choose what is kept on this computer; the rest stays on the drive.
 - **The same on every desktop.** GNOME, KDE Plasma, Xfce and the others show the same program, light or dark.
 - **Without a desktop too.** A background service does the work, and `asya-drive-cli` controls it from a terminal.
@@ -42,8 +44,8 @@ A native client for OneDrive and Google Drive, for Linux, Windows and macOS. Wri
 | **Choose folders.** Before anything is removed from this computer you see how much it is, and you can undo it. | **Two versions of a file.** Both are kept. Look at them when you have time, and keep one or both. |
 | ![Syncing has stopped, with two answers to choose from](docs/pictures/safety-stop-light.png) | ![The settings](docs/pictures/settings-dark.png) |
 | **The safety stop.** Too many deletions at once are never just carried out. | **Settings.** Few, in plain words, and they apply at once. |
-| ![The first start](docs/pictures/first-start-light.png) | ![The choice between OneDrive and Google Drive](docs/pictures/add-account-dark.png) |
-| **The first start.** You sign in on Microsoft's or Google's own page; Asya Drive never sees your password. | **Add an account.** As many as you like, of both services. |
+| ![How much is on this computer, and what is always kept there](docs/pictures/files-here-light.png) | ![The choice between OneDrive and Google Drive](docs/pictures/add-account-dark.png) |
+| **Files on this computer.** Choose what is always here, and free the space of the rest. | **Add an account.** As many as you like, of both services. You sign in on Microsoft's or Google's own page; Asya Drive never sees your password. |
 
 The people and files in these pictures are made up.
 

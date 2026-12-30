@@ -38,6 +38,7 @@ d folder 2 /home/alex/Work
 d both-ways 2 on
 d folder 3 /home/alex/Google_Drive
 d both-ways 3 on
+d files-of 1 opened 12 36 1200 3 210
 d activity 1 example
 """
 
@@ -50,6 +51,7 @@ CLICK = "k click:200,175 park\ns 400\n"
 SCENES = {
     "main-window": ORDINARY + "start\n" + CLICK + "v Account",
     "choose-folders": ORDINARY + "start\n" + CLICK + "d page choose_folders 1\ns 900\nv ChooseFolders\nk down down space\ns 700",
+    "files-here": ORDINARY + "d kept 1 Music Photos/Summer\nstart\n" + CLICK + "k click:400,368 park\ns 900\nv FilesHere",
     "conflicts": ORDINARY + "start\n" + CLICK + "d conflicts 1 2\nd page conflicts 1\ns 1200\nv Conflicts",
     "safety-stop": ORDINARY + "start\n" + CLICK + "d stop 1 remote limit 120\nd page safety_stop 1\ns 1200\nv SafetyStop",
     "settings": ORDINARY + "start\n" + CLICK + "d page settings\ns 900\nv Settings",
