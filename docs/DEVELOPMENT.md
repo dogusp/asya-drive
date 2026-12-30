@@ -453,6 +453,24 @@ container, checks them, and installs, upgrades and removes them in another; `ope
 on this machine (`packaging/README.md`, "Building the packages"). A change users will notice also
 gets a line under "Unreleased" in `CHANGELOG.md`.
 
+### A Mac of our own
+
+The package for macOS can be built on the owner's Mac in place of GitHub's, where a job often waits for hours before a machine is free.
+The variable `OWN_MACHINES` of the repository says so:
+
+```bash
+gh variable set OWN_MACHINES --body '{"macos-26": "asya-drive-mac"}'
+gh variable delete OWN_MACHINES   # everything at GitHub again
+```
+
+- Only the job that builds goes there. The tests on clean machines, the signature of a release, the attestation and the draft stay at GitHub.
+- The Mac runs [GitHub's agent](https://github.com/actions/runner) with that one label and none of the default ones, and **only while a
+  package is built**: a job that waits for one that is off waits for a day. So the variable goes when the agent is stopped.
+- The agent has a home folder of its own, with its own Rust and Qt; of the Mac itself it needs Xcode or its command line tools
+  (`xcode-select --install`), with the macOS 26 SDK or newer.
+- **Nobody else's code runs there.** No workflow starts for a pull request, and GitHub asks the owner before it runs anything of
+  somebody from outside (Settings, Actions, "Require approval for all external contributors").
+
 ## Rules for changes
 
 - One change, one purpose; its tests and its docs in the same commit.

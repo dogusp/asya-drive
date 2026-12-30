@@ -29,6 +29,17 @@ class Triggers(unittest.TestCase):
             with self.subTest(workflow.name):
                 self.assertEqual(refused(workflow.read_text(encoding="utf-8")), [])
 
+    def test_only_the_build_for_macos_goes_to_the_owners_machine(self) -> None:
+        there = [
+            (workflow.name, line.strip())
+            for workflow in sorted(WORKFLOWS.glob("*.y*ml"))
+            for line in workflow.read_text(encoding="utf-8").splitlines()
+            if re.search(r"OWN_MACHINES|self-hosted", line) and not line.lstrip().startswith("#")
+        ]
+        self.assertEqual(
+            there, [("installers.yml", "runs-on: ${{ fromJSON(vars.OWN_MACHINES || '{}')['macos-26'] || 'macos-26' }}")]
+        )
+
     def test_every_way_to_write_it_is_found(self) -> None:
         for text in ("on:\n  pull_request:\n", "on: pull_request", "on: [push, pull_request_target]", "on:\n  - 'workflow_run'"):
             with self.subTest(text):

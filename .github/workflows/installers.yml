@@ -83,7 +83,9 @@ jobs:
 
   macos:
     name: macOS, build
-    runs-on: macos-26
+    # The owner's own Mac where the variable OWN_MACHINES names one (docs/DEVELOPMENT.md, "A Mac of our own"). What is built there is
+    # tried on GitHub's clean ones below, and signed on one of them.
+    runs-on: ${{ fromJSON(vars.OWN_MACHINES || '{}')['macos-26'] || 'macos-26' }}
     timeout-minutes: 120
     steps:
       - name: Check out
