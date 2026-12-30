@@ -1,0 +1,59 @@
+[package]
+name = "asya-drive-cloud-files"
+description = "Files on demand on Windows: placeholders, holds and downloads through the Cloud Files API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Where a content waits until all of it is here and proven (`src/spool.rs`).
+tempfile.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Which file it is, and where it is now.
+asya-drive-portable.workspace = true
+tracing.workspace = true
+# Microsoft's own declarations of Windows' calls.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_CloudFilters",
+    "Win32_Storage_FileSystem",
+    "Win32_System_CorrelationVector",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+] }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+# That a folder Windows was told of is still watched.
+asya-drive-watch = { path = "../watch" }
+tokio = { workspace = true, features = ["rt", "time"] }
+# A program that maps a file.
+windows-sys = { version = "0.61.2", features = ["Win32_System_Memory"] }
+
+# The workspace's lints, except `unsafe_code = "forbid"`: Windows' calls are `unsafe` (`src/windows/`, the only place
+# that allows it).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
