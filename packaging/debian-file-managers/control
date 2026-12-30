@@ -23,7 +23,7 @@ Rules-Requires-Root: no
 Package: asya-drive-dolphin
 Architecture: amd64 arm64
 Depends:
- asya-drive-cli (>= ${source:Upstream-Version}),
+ asya-drive-cli (>= @NATIVE_VERSION@),
  hicolor-icon-theme,
  ${misc:Depends},
  ${shlibs:Depends},
@@ -40,7 +40,7 @@ Description: Asya Drive's marks and menu in Dolphin
 Package: asya-drive-nautilus
 Architecture: amd64 arm64
 Depends:
- asya-drive-cli (>= ${source:Upstream-Version}),
+ asya-drive-cli (>= @NATIVE_VERSION@),
  hicolor-icon-theme,
  ${misc:Depends},
  ${shlibs:Depends},

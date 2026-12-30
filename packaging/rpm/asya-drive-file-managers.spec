@@ -72,7 +72,7 @@ This package is for Files (Nautilus), GNOME's file manager.
 %autosetup -n asya-drive-@VERSION@
 
 %build
-export CFLAGS="%{build_cflags}" CXXFLAGS="%{build_cxxflags}" LDFLAGS="%{build_ldflags}"
+export CFLAGS="%{?build_cflags}" CXXFLAGS="%{?build_cxxflags}" LDFLAGS="%{?build_ldflags}"
 cmake -S file-managers -B file-managers/build \
     -DCMAKE_BUILD_TYPE=None \
     -DCMAKE_INSTALL_PREFIX=%{_prefix} \

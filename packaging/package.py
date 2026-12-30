@@ -361,10 +361,11 @@ def sources(root: Path, target: Path, revision: str) -> None:
                 text, {**values, "SYSTEM": system, "CODENAME": codename}, "debian/changelog"))
             folder = out / f"debian-file-managers-{system}"
             shutil.copytree(packaging / "debian-file-managers", folder)
-            text = (folder / "changelog").read_text()
-            (folder / "changelog").write_text(render(
-                text, {**values, "SYSTEM": system, "CODENAME": codename},
-                "debian-file-managers/changelog"))
+            for name in ("changelog", "control"):
+                text = (folder / name).read_text()
+                (folder / name).write_text(render(
+                    text, {**values, "SYSTEM": system, "CODENAME": codename},
+                    f"debian-file-managers/{name}"))
         flatpak = out / "flatpak"
         flatpak.mkdir()
         manifest = f"{APP_ID}.yml"
