@@ -1,0 +1,10 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: GPL-3.0-or-later
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@ --buildsystem=cmake --sourcedirectory=file-managers
+
+override_dh_auto_configure:
+	dh_auto_configure -- -DKDE_INSTALL_USE_QT_SYS_PATHS=ON \
+		-DASYA_DRIVE_CLI=/usr/bin/asya-drive-cli

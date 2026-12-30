@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Description": "Download files, always keep them on this device, or free up their space",
+        "Icon": "io.github.dogusp.AsyaDrive",
+        "MimeTypes": [
+            "application/octet-stream",
+            "inode/directory"
+        ],
+        "Name": "Asya Drive"
+    },
+    "MimeType": "application/octet-stream;inode/directory;"
+}

@@ -1,0 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#2e3436" fill-rule="evenodd" d="M8 1A7 7 0 1 0 8 15 7 7 0 0 0 8 1zM8 2.5A5.5 5.5 0 1 1 8 13.5 5.5 5.5 0 0 1 8 2.5zM5.5 7.1L7 8.6 10.5 5.1 11.6 6.2 7 10.8 4.4 8.2z"/>
+</svg>

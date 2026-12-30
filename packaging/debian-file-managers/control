@@ -1,0 +1,55 @@
+Source: asya-drive-file-managers
+Section: net
+Priority: optional
+Maintainer: The Asya Drive contributors <dogusp@users.noreply.github.com>
+Build-Depends:
+ cmake (>= 3.25),
+ dbus-daemon <!nocheck>,
+ debhelper-compat (= 13),
+ extra-cmake-modules (>= 6.13),
+ libglib2.0-dev (>= 2.80),
+ libkf6coreaddons-dev (>= 6.13),
+ libkf6kio-dev (>= 6.13),
+ libnautilus-extension-dev (>= 48),
+ pkgconf,
+ python3:any,
+ qt6-base-dev (>= 6.8),
+Standards-Version: 4.7.2
+Homepage: https://github.com/dogusp/asya-drive
+Vcs-Browser: https://github.com/dogusp/asya-drive
+Vcs-Git: https://github.com/dogusp/asya-drive.git
+Rules-Requires-Root: no
+
+Package: asya-drive-dolphin
+Architecture: amd64 arm64
+Depends:
+ asya-drive-cli (>= ${source:Upstream-Version}),
+ hicolor-icon-theme,
+ ${misc:Depends},
+ ${shlibs:Depends},
+Enhances:
+ dolphin,
+Description: Asya Drive's marks and menu in Dolphin
+ Asya Drive is a free cloud drive client for OneDrive and Google Drive. In a
+ folder whose files download when they are opened, this add-on shows which files
+ are on this computer, and adds "Download now", "Always keep on this device" and
+ "Free up space" to the right-click menu.
+ .
+ This package is for Dolphin, KDE's file manager.
+
+Package: asya-drive-nautilus
+Architecture: amd64 arm64
+Depends:
+ asya-drive-cli (>= ${source:Upstream-Version}),
+ hicolor-icon-theme,
+ ${misc:Depends},
+ ${shlibs:Depends},
+Enhances:
+ nautilus,
+Description: Asya Drive's marks and menu in GNOME Files
+ Asya Drive is a free cloud drive client for OneDrive and Google Drive. In a
+ folder whose files download when they are opened, this add-on shows which files
+ are on this computer, and adds "Download now", "Always keep on this device" and
+ "Free up space" to the right-click menu.
+ .
+ This package is for Files (Nautilus), GNOME's file manager.

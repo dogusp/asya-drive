@@ -1,0 +1,5 @@
+asya-drive-file-managers (@NATIVE_VERSION@-1~@SYSTEM@) @CODENAME@; urgency=medium
+
+  * See CHANGELOG.md.
+
+ -- @MAINTAINER@  @DEB_DATE@

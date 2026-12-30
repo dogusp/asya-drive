@@ -90,6 +90,13 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: packaging/run.sh --out "$RUNNER_TEMP/out" --jobs "$(nproc)" "$TARGET"
 
+      # Packages of their own: a file manager's add-on can't be in a Flatpak.
+      - name: Build the add-ons for the file managers
+        if: matrix.target != 'flatpak'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: packaging/file-managers.sh --out "$RUNNER_TEMP/out" --jobs "$(nproc)" "$TARGET"
+
       - name: Keep the packages
         if: inputs.keep
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -98,5 +105,6 @@ jobs:
           path: |
             ${{ runner.temp }}/out/${{ matrix.target }}/*
             !${{ runner.temp }}/out/${{ matrix.target }}/upgrade
+            ${{ runner.temp }}/out/file-managers-${{ matrix.target }}/*
           retention-days: 5
           if-no-files-found: error

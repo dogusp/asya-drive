@@ -349,12 +349,22 @@ def sources(root: Path, target: Path, revision: str) -> None:
         packaging = tree / "packaging"
         (out / "asya-drive.spec").write_text(
             render((packaging / "rpm/asya-drive.spec").read_text(), values, "asya-drive.spec"))
+        # The add-ons for the file managers are packages of their own, so that Asya Drive's own
+        # never need KDE's or GNOME's libraries.
+        name = "asya-drive-file-managers.spec"
+        (out / name).write_text(render((packaging / "rpm" / name).read_text(), values, name))
         for system, codename in DEB_SYSTEMS.items():
             folder = out / f"debian-{system}"
             shutil.copytree(packaging / "debian", folder)
             text = (folder / "changelog").read_text()
             (folder / "changelog").write_text(render(
                 text, {**values, "SYSTEM": system, "CODENAME": codename}, "debian/changelog"))
+            folder = out / f"debian-file-managers-{system}"
+            shutil.copytree(packaging / "debian-file-managers", folder)
+            text = (folder / "changelog").read_text()
+            (folder / "changelog").write_text(render(
+                text, {**values, "SYSTEM": system, "CODENAME": codename},
+                "debian-file-managers/changelog"))
         flatpak = out / "flatpak"
         flatpak.mkdir()
         manifest = f"{APP_ID}.yml"
