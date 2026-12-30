@@ -3,7 +3,9 @@
 
 #include "program.h"
 
-1 ICON "asya-drive.ico"
+// Qt gives its windows, and with them the taskbar, the icon of this very name
+// (https://doc.qt.io/qt-6/appicon.html); without it they have Windows' own.
+IDI_ICON1 ICON "asya-drive.ico"
 1 24 MANIFEST_FILE
 
 1 VERSIONINFO
