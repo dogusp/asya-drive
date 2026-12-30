@@ -4054,6 +4054,13 @@ impl World {
         let (shared, answers) = (Arc::clone(&self.shared), Rc::clone(&self.answers));
         let mut before = "";
         on_steps(move |what| {
+            // What the step before removed took its mark with it. Some file systems, as ext4, give its number to the very
+            // next file, which has none.
+            if let Ok(user) = user.try_borrow()
+                && let Some(plain) = &user.on_demand
+            {
+                plain.forget_gone();
+            }
             // The looks into several folders count as one: what comes into one of them while the next is
             // looked into comes in the time no request to the drive can close.
             if std::mem::replace(&mut before, what) == LISTING && what == LISTING {
