@@ -147,6 +147,15 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work, and the proje
 - **Commit and push to `main` without asking**: the owner's standing approval for this repository
   (2026-12-14). Small commits, each passing the checks above; no AI attribution trailers in commit
   messages. CI must stay green; a red CI is fixed first.
+- **A pull request starts no tests** (the owner's permanent rule, 2026-12-30, as in Asya Mail): no workflow has the trigger
+  `pull_request` or `pull_request_target`, so nobody else's code runs, at GitHub or on a machine of the owner's, before the owner has
+  read and taken it. In the repository's settings GitHub asks the owner before it runs anything of somebody from outside ("Require
+  approval for all external contributors"). A test keeps the workflows so (`.github/scripts`).
+- **Every release is installed and tried on Linux, Windows and macOS before it goes out** (the owner's permanent rule, 2026-12-30, as in
+  Asya Mail): the very packages that will go out are installed as a user does, started, used, updated over the version before and
+  removed, on this computer, in the virtual machine `asya-drive-win` (KVM, `qemu:///session`) and on the owner's Mac, all three at the
+  same time, and the tests on the screen pass on all three. It is done before the draft is published, and once more with what the
+  release page gives. The `release` skill says how. A release that was not tried on all three does not go out.
 - **Never release on your own.** No version tag, no GitHub release, no package published
   (Flathub, .rpm, .deb) until the work is completely finished, the owner has tested the build
   on real accounts and says to release (the owner's rule, 2026-12-14, confirmed 2026-12-15:

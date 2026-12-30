@@ -1,4 +1,4 @@
-# Continuous integration: every push and every pull request, on Linux. Windows and macOS are in
+# Continuous integration: every push to main, on Linux. Windows and macOS are in
 # ports.yml, crate by crate (ROADMAP W1).
 #
 # - debian-13: Debian 13 with its own Qt 6.8, the oldest Qt we support (ARCHITECTURE §9, §11).
@@ -33,8 +33,9 @@
 name: CI
 
 on:
+  # Not on pull requests (the owner, 2026-12-30): nobody else's code runs before the owner has read and taken it.
   push:
-  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -124,7 +125,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main writes the cache, so pull requests cannot fill or poison it.
+          # Only main writes the cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The checkout, the toolchain and the restored cache belong to root; the build runs as `ci`.

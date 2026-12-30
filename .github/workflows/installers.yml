@@ -1,7 +1,7 @@
 # The packages of Asya Drive for Windows (.exe) and macOS (.dmg): built on their systems, installed, started, updated over an
 # older version and removed there (packaging/README.md, "Windows and macOS"). It publishes nothing.
 #
-# Called by ci.yml on every push and pull request, and by release.yml, which alone asks for the packages to be kept
+# Called by ci.yml on every push to main, and by release.yml, which alone asks for the packages to be kept
 # (`keep`). No secret comes here: cargo runs other people's code on these machines. The .dmg is signed without a certificate;
 # release.yml signs the one of a release in a job of its own.
 # In every other run a package is there for a day, as one Mac builds it and another kind tests it too, under a name that a

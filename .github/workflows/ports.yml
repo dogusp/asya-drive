@@ -10,8 +10,9 @@
 name: Ports
 
 on:
+  # Not on pull requests (the owner, 2026-12-30): nobody else's code runs before the owner has read and taken it.
   push:
-  pull_request:
+    branches: [main]
 
 permissions:
   contents: read

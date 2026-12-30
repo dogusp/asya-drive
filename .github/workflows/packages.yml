@@ -1,7 +1,7 @@
 # The packages of Asya Drive: built, checked, installed, upgraded and removed, each in containers of
 # its own distribution, by packaging/run.sh (packaging/README.md). It publishes nothing.
 #
-# Called by ci.yml on every push and pull request, and by release.yml, which alone asks for the
+# Called by ci.yml on every push to main, and by release.yml, which alone asks for the
 # packages to be kept (`keep`): packages of a build nobody has tested must not be lying around to
 # be taken for a release.
 #

@@ -6,7 +6,7 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
 # CI and releases
 
 ## CI (`.github/workflows/ci.yml`)
-- Triggers: every push and pull request; a newer run on the same ref cancels the older one.
+- Triggers: every push to `main`, never a pull request (the owner, 2026-12-30); a newer run on the same ref cancels the older one.
   `permissions: contents: read`, checkout without persisted credentials.
 - Linux here; Windows and macOS in `ports.yml`. Two build jobs, each running `cargo fmt --all --check`,
   `cargo clippy --locked --workspace --all-targets -- -D warnings`,
@@ -92,6 +92,19 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
 Only the owner decides when a release goes out, after testing the build on real accounts. Without
 their word: no `vX.Y.Z` tag, no GitHub release, nothing published. Everything else in this file can
 be prepared in advance.
+
+## Trying a release (the owner's permanent rule, 2026-12-30)
+Before the draft is published, with the very files of the draft, and again with what the release page gives; on all three at the same time.
+On each: install it as a user does, start it, add a made-up account (then the owner's real ones, with files of our own only), sync both ways,
+open a file that was online only, keep one, free one up, quit, start again, update over the version before, remove it. Look at every screen,
+light and dark. The files the user had must still be there after the removal.
+- **Linux:** the owner's computer with the Fedora packages, beside the owner's real accounts, which stay as they are; the other packages in
+  containers (`packaging/run.sh`).
+- **Windows:** the virtual machine `asya-drive-win` (`virsh -c qemu:///session`), never one of another project. Mark the installer as a
+  download first (`Zone.Identifier`), or Windows doesn't warn as it warns the user. Look at it with `virsh screenshot`.
+- **macOS:** the owner's Mac, over ssh; the owner is told before windows open. Start the app with `open`, never its program directly: macOS
+  keeps the keychain shut for a program started over ssh, and only `open` shows what a click does. Also click it while its service runs.
+- What was seen is written into the task of the release, and what could not be tried is named in the release notes.
 
 ## Versions
 - Semantic Versioning, one version for the workspace. `CHANGELOG.md` in Keep a Changelog form:
