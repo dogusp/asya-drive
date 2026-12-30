@@ -45,7 +45,8 @@ pub struct Identity {
     /// The inode number.
     pub inode: u64,
     /// When the inode was created, where the file system says: another birth time is another file
-    /// that got a used inode number.
+    /// that got a used inode number. On NTFS the number itself is never used again, and this is always the
+    /// same.
     pub birth: Option<Timestamp>,
 }
 

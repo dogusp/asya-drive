@@ -165,6 +165,10 @@ pub(super) fn refuse_link(item: OwnedHandle) -> Result<OwnedHandle, Errno> {
     }
 }
 
+/// In place of a birth time, which tells whether a number is used by another file now: NTFS counts in the
+/// number itself how often its place was used, so another file never has it.
+const NUMBER_IS_ENOUGH: Option<Timestamp> = Timestamp::new(0, 0);
+
 impl Stat {
     /// The item called `name` in `dir`; a link is not followed, and nothing is fetched.
     pub(crate) fn at(dir: impl AsHandle, name: &OsStr) -> Result<Self, Errno> {
@@ -204,8 +208,8 @@ impl Stat {
             shape,
             inode: half(low) ^ half(high),
             // Windows gives a new file the time of one that had its name a moment ago, and a file that is
-            // renamed too; and any program can set it. It says nothing of who the file is.
-            birth: None,
+            // renamed too; and any program can set it. It says nothing of who the file is, and need not.
+            birth: NUMBER_IS_ENOUGH,
             size: u64::try_from(standard.EndOfFile).unwrap_or(0),
             mtime: from_windows(basic.LastWriteTime),
             ctime: from_windows(basic.ChangeTime),
@@ -257,6 +261,13 @@ mod tests {
         assert_eq!(shape(point | 0x10, IO_REPARSE_TAG_MOUNT_POINT), Shape::Link);
         // `OneDrive`'s.
         assert_eq!(shape(point, 0x9000_001A), Shape::Special);
+    }
+
+    /// The planner takes nothing for a move whose number may be another file's by now.
+    #[test]
+    fn a_number_is_known_never_to_be_used_again() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(Stat::at_path(folder.path()).unwrap().birth.is_some());
     }
 
     #[test]
