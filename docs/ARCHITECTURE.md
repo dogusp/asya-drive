@@ -52,13 +52,16 @@ crates/
   log/                     logging for daemon, window and CLI: the filter and the escaping, capped formatter (§12)
   core/                    the engine host: accounts, scheduling, commands in, events out
   vfs/                     FUSE file system (fuser), files on demand
+  file-provider/           files on demand on macOS: what the File Provider extension shows and brings back (§7)
   test-bus/                for tests only: a private D-Bus session bus (its own dbus-daemon, activatable services)
+macos/file-provider/       the File Provider extension (Swift), its build and its trial
 daemon/                    asya-drived: main.rs, the D-Bus service, wiring the tray icon from desktop/
 app/                       Asya Drive: the window
   src/                     main.rs, the cxx-qt bridge (D-Bus → Qt models)
   qml/                     accounts, status, activity, conflicts, settings, our controls
   resources/               bundled fonts and icons
 cli/                       asya-drive-cli
+file-managers/             optional add-ons for Dolphin (C++) and GNOME Files (C): menu and marks (§7, DESIGN §20.12)
 packaging/
   flatpak/                 io.github.dogusp.AsyaDrive (sync-folder mode)
   rpm/ deb/                native packages (needed for files on demand, §9)
@@ -797,6 +800,27 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     gives the texts of the report, `SaveDiagnostics` writes the archive of those very texts into the descriptor
     of the file the user chose, which has to be a regular file. A report belongs to the connection that
     prepared it: its last two are kept, eight in all, until it leaves the bus.
+- **A new version** (2026-12-30; DESIGN §21; `crates/core/src/new_version.rs`, `crates/ipc/src/types/version.rs`).
+  - `CheckNewVersion` (own) sends one `GET` to GitHub's "latest release" of the project, and nothing else ever
+    does: no timer, no start, no other call. It says `User-Agent: asya-drive`, no version, no cookie, no token,
+    with the client of `crates/auth` (its TLS, no redirect followed). 15 seconds and 1 MB are the limits; another
+    call joins the one that is open, and `CancelNewVersion` or the daemon's end answers all of them at once.
+  - Of the answer only the tag (`v` and a version by Semantic Versioning, at most 64 bytes) and the date are read;
+    anything else is `failed`, with a sentence of ours: what GitHub sent is neither shown nor logged. `details` is
+    untrusted plain text all the same, as a TLS error can name what stands in a certificate. No address is
+    taken from it; `release_page` makes the one of the page for the window and the CLI.
+    The parser has a fuzz target (`crates/core/fuzz`, `newest_release`): any bytes, and only what has the shape of
+    a version or a date gets through.
+  - The request is always sent, as the user asked for it and the desktop can be wrong about the network. What the
+    desktop says only names a failure: with "no network", a connection that fails and the time limit are `offline`.
+    Without its word, a network that cannot be reached and a name that cannot be found are `offline`; a refused
+    connection, TLS and the time limit are `failed`.
+  - A check does not wait for the core's start. It goes on when its caller leaves, 15 seconds at the most, and once
+    the daemon stops, a new one is answered `cancelled` and sends nothing.
+  - `InstallKind` and `ReleasedAt` are built in: each package gives `packaging/build-programs.sh`
+    `ASYA_DRIVE_INSTALL_KIND`, and the script takes `ASYA_DRIVE_RELEASED` from the version's heading in
+    `CHANGELOG.md`. Without them it is a build from source without a day. `ReleasedAt` is noon in UTC, the same
+    day nearly everywhere, and 0 for "none", as a D-Bus property cannot be absent.
 - **How the daemon checks its callers** (built with M1, 2026-12-15; `crates/ipc`,
   `CallerPolicy`). Each method call is judged before its arguments are used (zbus decodes them
   as it dispatches; the method reads none before the check, and they are bounded by the bus's
@@ -2952,7 +2976,10 @@ under way (`upload_session`); the temporary files are in the engine's journal ("
 - **One process at a time** (decided 2026-12-22): an open database holds an exclusive `flock` on
   `<account id>.lock` until it is closed or its process ends; a second one gets `Error::InUse` and
   changes nothing. The daemon's bus name alone did not do it: two session buses of one user share
-  one home folder. **On a file system of another machine** (NFS, SMB, FUSE, Ceph, AFS, 9p, by
+  one home folder. A folder with files on demand has a lock of its own beside it, `folder-<marker>.lock` (2026-12-30): it is shown and its
+  files are moved also without the database, and after its account is gone. The daemon that shows it or moves its files holds that
+  lock until it ends or the folder is an ordinary one; another one says that Asya Drive has the folder in another session, touches
+  nothing, and tries again. **On a file system of another machine** (NFS, SMB, FUSE, Ceph, AFS, 9p, by
   `statfs`) the write-ahead log is not used, since its index is memory shared within one machine:
   the rollback journal is, which is as safe, only without readers beside a writer: they wait for
   each other, up to 30 seconds instead of five, since the longest write measured took 6.7. Refusing
@@ -3264,13 +3291,21 @@ Rules, each with tests that try to break it (§6 comes first):
    that a version is still here. A read that cannot be answered fails with an error; it never gives zeros or a part.
 2. **The mark counts only with the base.** A file is online only when the system's mark and our database both say
    so, for the same item and version. When they disagree nothing is deleted or sent, and the item is looked at anew.
+   What would be deleted once they agree counts for the safety stop at once. While a stop holds everything else back,
+   only the steps that make them agree are done.
 3. **Deleting, renaming and moving it are the user's doing** and go to the drive as for any file: to its recycle bin,
-   counted by the safety stop.
+   counted by the safety stop. When it was deleted on the drive, the stop says how many of its files are online only.
+   "Bring them back" (and "Keep them here" in download-only) has nothing here to bring back for these: they stay, each
+   told as online only with nothing on the drive, until the drive has them again under the same id. Only "Delete" takes
+   them away.
 4. **Writing first fetches the whole file**, except when it is cut to nothing. From then on it is an ordinary
    changed file.
 5. **Space is freed only for what the drive has.** Right before, the content here is compared by hash with the version
    the drive names now, the file is held against writers, and it is checked again after. A changed, open or unsent
-   file, or one marked "Always keep on this device", stays.
+   file, or one marked "Always keep on this device", stays. When the drive has a newer version, that is not downloaded
+   only to be freed: the content here has to be what was synced, by hash, and the file then stands for the newer one. A
+   file with several hard links is exchanged for one that stands for it, never emptied in place, which would take the
+   content from its other names too.
 6. **A new version on the drive** changes the shown size and time of an online-only file and fetches nothing. A fetch
    under way of the older version ends with an error, never with a mixture of the two.
 7. **Our service not running is never an empty folder.** Missing files count as deleted only while the mechanism is
@@ -3282,7 +3317,46 @@ Rules, each with tests that try to break it (§6 comes first):
 10. **Looking at a folder downloads nothing** (the owner, 2026-12-30). Listing it, and the previews, search index and
    file-type guesses that programs make on their own, get an error at once for an online-only file, and the file manager
    shows the file's ordinary icon. Only a program the user opens the file with fetches it. When it can't be told
-   which of the two it is, the file is fetched: a file that doesn't open is worse than one download too many.
+   which of the two it is, the file is fetched: a file that doesn't open is worse than one download too many. On Linux two
+   more are refused (2026-12-30, found in review): the file manager that reads `.hidden` or `.directory` to show the
+   folder it is in, as in a shared folder these are other people's files of any size; and **programs made for backups**
+   (restic, Borg, rclone and others, `callers.rs`). Whoever chose "when opened" doesn't want everything downloaded, and a
+   backup that is refused reports the file, where one that got nothing would keep it empty and say nothing. `rsync`,
+   `tar`, `cp` and `grep` go on fetching, unless a backup program started them. A backup that reads the hidden storage
+   folder finds the online-only files empty there; nothing can tell it.
+11. **What came keeps the time it showed** (2026-12-30, found by the simulation). A fetched file has the drive's time
+   of its last change, never the moment it came. Otherwise a program that writes in that very moment, and as many bytes,
+   leaves size and time as the database knows them; nobody sees the edit, and the drive's next version takes its
+   place.
+12. **A lost mark takes nothing away.** The empty file the base knows, by identity, size and time, still stands for its
+   item wherever it was moved. And while a scan did not see everything, another file in its place is no new version of
+   it: the content is on the drive alone.
+13. **A file that is filled in place** (Windows) has the size and time it had while it was empty. So the scan asks the
+   system whether it is whole and unchanged, and tells the base when the record of its coming was lost. Without that,
+   and without a hash from the drive, the file is fetched again and what is there is kept beside it if it differs.
+14. **An online-only file is held while it is marked anew or removed** (2026-12-30, found in review): against every program
+   that opens it or writes to it, from the last check until the mark is set and recorded or the file is gone. Otherwise a
+   program fetches it and writes in that moment, and its edit is marked as "no content" or deleted without the trash.
+   Where the system can't hold it, it is moved aside, looked at once more there, and put back when it has a content or
+   no mark.
+15. **An older plan never overwrites what a program did** (2026-12-30, found in review). Whoever lets a program fetch a
+   file or cut it to nothing writes that into the base, for the latter before the mark goes and once more after. A step
+   on such a file is recorded only if the base still says what the plan was made with, and the mark is still there where
+   that is all it records: compared and written in one transaction. Else the drive's old content would come back in the
+   place of what the user left.
+16. **The later wish holds.** "Free up space" or "Download now" for a folder ends the earlier one-time wishes for what is
+   in it. A wish ends when it is done or can't be done; it never waits for good.
+17. **A mark from elsewhere means nothing** (2026-12-30, found in review). An archive, a backup or another program can
+   bring our attributes along on a file with a content. So a folder that is taken into the storage first loses all
+   attributes that begin with `user.asya-drive.`, on every file and folder in it; and before anything of a marked file is
+   changed, the database is asked whether it knows this very file with this mark. If not, opening it fails and its bytes
+   stay.
+18. **The scan takes a marked file for online only whatever its size is.** A crash during a fetch leaves a part of the
+   content in it. That is only space, and the next fetch begins from nothing.
+
+**Known limit:** when the mark and the database are lost together, an empty file is all there is, and nothing tells it
+from one the user made. It is uploaded as an ordinary new empty file, or beside the drive's file as a conflict copy;
+nothing on the drive is overwritten or deleted by it.
 
 **Linux: FUSE** (`crates/vfs`, `fuser`), in the .rpm and .deb only; the Flatpak says why it lacks it. The sync folder
 is the mount; what is here lies in a storage folder of ours (0700) on the same file system, where the engine scans
@@ -3290,29 +3364,349 @@ and writes. An online-only file is there as an empty file with an extended attri
 Mounted without `allow_other` or `allow_root`, with `default_permissions`. While it is not mounted the place is a
 folder without write permission, so nothing can be saved below the mount by mistake; all it holds is one read-only
 text of ours that says where the files are (DESIGN §20.7), which is never synced or counted. The daemon's
-`NoNewPrivileges=yes` stops the setuid `fusermount3`: a small program in a unit of its own makes the mount and hands
-the open `/dev/fuse` to the daemon over a socket; it takes only the sync roots the daemon has, reads no file and has
-no network. A folder synced before is moved into the storage by renaming, one recorded step that a crash can finish
+`NoNewPrivileges=yes` stops the setuid `fusermount3`: a small program in a unit of its own, `asya-drive-mount`, makes
+the mount and hands the open `/dev/fuse` to the daemon over D-Bus. It serves only the process that `OwnerCheck` proves
+to be the user's daemon, mounts only on an empty folder that was prepared and marked for it, reads no file and opens
+no network connection. Nothing enforces the last two: in a user unit every such option also switches
+`NoNewPrivileges` on. A folder synced before is moved into the storage by renaming, one recorded step that a crash can finish
 or take back.
+
+How the mount works (decided 2026-12-30, in `crates/vfs`):
+
+- **The whole file, at `open`.** Not by ranges and not at the first read: a program gets a plain error or the whole
+  file, never a part, two versions or a `SIGBUS` in a memory map. `O_TRUNC` and cutting to nothing fetch nothing;
+  opening for writing, another length and another time fetch first.
+- **One gate for each file.** Whoever opens a file, cuts it or changes its time passes it, and so does a fetch, which
+  begins only when no cut is under way and ends before one begins. **The engine holds a file** (`Served::hold`) only
+  while no program has it open; programs that come then wait at the gate, without a thread. While it is held it is
+  freed, marked anew or removed, each with one more look at its mark (for freeing: identity, size, times and the number
+  of names) right before. A write lease keeps those out that open the file in the storage itself, for the 45 seconds
+  the kernel grants. The hold ends after the database has it. A file with several hard links is not freed in place.
+- **What the kernel was told has to be true.** If the version changed between its look at a file and the opening, or the
+  file has lost its last name, the answer is `ESTALE`, and the kernel looks again. What is appended goes to the real
+  end of the file.
+- **The mark is the commit.** The content goes into the marked file itself, so its inode, permissions and hard links
+  stay. Then its time, `fsync`, and last the mark goes, only if it is still the one that was fetched for;
+  this is on the disk before any program gets the file, so a power cut can't bring the mark back over an edit. The
+  database is told before a cut takes a mark away, and after (rule 15).
+- **Nobody waits but who opened it.** A waiting `open` holds no thread and no lock; what waits for the disk is done by at
+  most 32 threads. A fetch ends 5 seconds after the last program that waits was stopped, so that one that only got a
+  signal and asks again goes on with it, and after 60 seconds without a byte; the time before its turn doesn't count.
+- **Room on the disk** is taken when a fetch has its turn, not while it waits for it, and as much is left to other
+  programs as for the engine's own downloads (a hundredth of the disk, at most 1 GiB).
+- **Limits.** The daemon raises its limit of open files to the hard one at its start. Programs may have an eighth of it
+  open through all mounts together, then they get `ENFILE`.
+- **Who asks is looked up beside everything else**, on a few threads of its own and for two seconds at most: a program can
+  make the look at itself hang. After that it can't be told, and the file is fetched.
+- **The sync folder's own permissions stay as they are.** A `chmod` or `chown` of it is taken and changes nothing: it would
+  open the storage folder to others, past the mount.
+- **Numbers and locks.** A file has its inode number of the storage, and its birth time tells it from a later one with
+  the same number. Locks are the kernel's and hold among the programs of this computer. Attributes of ours can't
+  be seen or set through the mount, and the root's marker and temporary files are not there, the marker also not under
+  another spelling in a folder that makes no difference between upper and lower case.
+- **The kernel asks again for every file and folder** (no caching of names and sizes): the engine replaces them below the
+  mount, and a remembered name would write into the one that is in the trash already.
+- **When the daemon dies**, open files give errors: their content is not kept by anybody else. The mounting program sees
+  it, unmounts, so the place shows its text again, and ends, so that an upgrade brings a new one. A mount that was left all the same is taken away before the next.
+  **What a program had changed in a memory map** and the kernel had not written yet is lost then, as in a power cut: that is
+  about the last half minute, unless the program asked for it to be written (`msync`, `fsync`). What is written in the
+  ordinary way is in the storage at once and stays.
+- **Stopping:** fetches first, then a lazy unmount, which no open file can hold up; then the kernel is made to write what
+  programs changed in memory maps (`Served::end`); what is still open is served until it is closed or the daemon ends,
+  and right before that end the maps are written once more (`Served::write_back`). For each file, as `syncfs` waits for
+  nothing on FUSE. Both have a time limit; when the last one runs out, the connection is cut, so that the daemon can end.
+  When the folder can't be unmounted (something else lies over it), it is served as before and fetches again.
+- **A mount that is over changes no online-only file**, though a program may still sit in it: the next mount may be fetching
+  that very file. Cutting it gives `ECANCELED`.
+- **Only our own mount is unmounted**, found by its device number wherever its folder is now, and only while nothing of
+  others lies over it: `fusermount3` knows it by its path alone.
+- **The place is writable for a moment.** `fusermount3` mounts only on a folder its user may write to, so the program
+  opens it right before (0700) and closes it right after (0500). Then it looks into the covered folder once more; if
+  something was saved there meanwhile, or the mount went to another folder that had just taken the name, it unmounts and says so.
+- **Both sides check each other.** The daemon asks only the main process of the installed `asya-drive-mount.service`, by
+  its unique name, takes nothing but an open `/dev/fuse`, and looks whether the mount is really there before it serves.
+- **Paths of the engine** are walked name by name, each without following a link: `openat2` is forbidden to the daemon.
+- **An empty folder that can't be deleted** has a file of ours in it that is being written. The answer is "in use"
+  (`EBUSY`), not "not empty".
+- **Who looks and who opens** (rule 10) is told by the program that asks and those that started it, from a table in
+  `callers.rs`. Refused with `EACCES`: with `EPERM`, GIO would try again in a way that fetches. KDE takes a mount of
+  the type `fuse.` something for remote and makes no previews there by itself; GNOME knows no such thing.
+- **`user.asya-drive.state`** answers the file managers' add-ons (DESIGN §20.12) from memory and for everybody. What the
+  mount can't know (always kept, not synced, a whole folder) the engine supplies through `Contents::state`.
 
 **The file managers on Linux** (the owner, 2026-12-30). On Windows and macOS the system brings the menu and the marks. For
 Dolphin and GNOME Files there are optional add-ons, in packages of their own: "Download now" (once), "Always keep on
 this device" and "Free up space" on a right click, for one or several files and folders, only inside a folder whose
 files download when opened, and a mark for online only, on this computer and always kept where the file manager lets an
 add-on show one. An add-on holds no logic: it asks and tells the daemon through our own program, waits for nothing on
-the file manager's thread, and causes no fetch.
+the file manager's thread (Dolphin's menu alone waits, for at most 50 ms), and causes no fetch.
 
 **Windows: the Cloud Files API** (`cfapi`, Windows 10 1709 or newer, NTFS only). The system keeps the placeholders
 and shows its own marks and its "Always keep on this device" and "Free up space" in Explorer. The provider answers
 `FETCH_DATA`; every request has 60 s, which each answer renews. In-sync state, USN and an exclusive handle guard
-rule 5. The documentation names no need for a package identity for `CfRegisterSyncRoot`, and does not say it is not
-needed: tried in the VM first.
+rule 5. Tried on Windows 11 (build 26100) with a small program of ours (2026-12-30):
 
-**macOS: File Provider** (`NSFileProviderReplicatedExtension`): an app extension beside the program. The system
-keeps the files and picks the folder, below `~/Library/CloudStorage`. By what Apple's staff write in the developer
-forum, an extension signed ad hoc cannot use a provisioning profile, nor, since macOS 15, rely on a shared app group;
-so it very likely needs a membership of the Apple Developer Program, which only the owner can take. Not proven
-yet, and everything but this extension works without it.
+- It works for an ordinary user with an unsigned program that is in no package.
+- Listing a folder fetches nothing. A request names the program that reads, so rule 10 can be kept.
+- A read fails with an error, never with zeros, when the fetch fails and when the provider doesn't run.
+- An edit by another program takes the in-sync state away, and freeing is then refused (`0x80070179`). **An edit by
+  the provider's own process does not**, and freeing then drops it: the daemon counts what it writes itself as
+  unsent until it says otherwise, and compares the hash before it frees, whatever the system says.
+- `CfUnregisterSyncRoot` **removes every online-only file** and keeps those that are here, edited ones too. The root is
+  therefore scanned with that in mind: files gone after a lost registration are no deletions, and the root is
+  registered again before anything is planned.
+- `attrib +p` ("Always keep on this device") sets the pin state and fetches nothing: the provider does that.
+
+How it is done (2026-12-30, `crates/cloud-files` and `crates/core/src/placeholders.rs`; written from Microsoft's documentation and
+not tried yet: ROADMAP, F3):
+
+- **Nothing is moved.** The folder the user knows holds the files; it is registered with the policy "the whole file before
+  the first read", and every name is there from the beginning, so listing asks nobody. Windows is not allowed to free space by
+  itself, as it would do so for every file it takes for in sync.
+- **The mark is the placeholder's identity** (item, version, size, time and a sum). What decides is what is on the disk: a file that
+  came keeps its mark and is an ordinary one from the last byte on. So no step has to follow a download that a crash could
+  come before. **Online only is only what reading would fetch** (the two recall attributes; not `OFFLINE`, which any program
+  can set). Fewer bytes on the disk than the file
+  shows are no proof: a tiny, compressed or sparse file may say so too. Where the two do not go together, or somebody
+  wrote into a file that is not whole, the file is told to the user and nothing is done with it.
+- **A content waits beside the file** until all of it is here and its hash is right, and only then goes to Windows. The
+  daemon says every ten seconds that it goes on (`CfReportProviderProgress`), or Windows would give up after sixty. Before it begins
+  there has to be room where it waits and in its file, twice the size on one disk, beside what the folder's other downloads
+  still need; and 1 % of each disk, at most 1 GiB, stays free.
+- **A file is held with a handle that shares nothing**, not with an oplock, which the next program would break in the middle.
+  A program that comes meanwhile is told that the file is in use. Such a handle does not show that a program still writes
+  through a map of the file whose own handle it has closed. Windows is expected to refuse to empty a mapped file; beside that no
+  file is freed within two minutes of its last change, and the engine waits for that before it reads the file
+  (`Placeholders::quiet_before_freeing`). A map written to after a longer pause is the part that is left, and is on
+  the list of what is tried.
+- **A file that is to stand for another version** first says that what is in it is of nobody ("unsettled"), is then emptied, and
+  gets the mark last: should Windows show what a file grew by as zeros, they are never taken for a content. No program can open a
+  file that a crash left in between, so the engine is told a version of it that no drive has, and marks it again in the next
+  cycle. The same goes for one that was half emptied: Windows says that nobody wrote to it, so what is left in it is the drive's.
+  It says so by calling the file in sync. That it counted no edited byte is not enough: then only the state database, which knows
+  the file as online only with this mark, or the hash allows the file to be emptied. Else it is told to the user.
+- **A lost registration is no deletion.** Before a folder is registered anew its marker says that the last cycle did not
+  finish (`SyncRoot::leave_unfinished`), and in such a cycle nothing missing counts as deleted. It is on the disk before Windows
+  is asked, so a crash changes nothing. The same is done before every end of a registration.
+- **It can be lost while the daemon runs**: any program of the user's may take it back. So the engine asks whether the folder is
+  still registered (`Placeholders::is_up`) before it looks at the folder, after the scan before anything missing counts, and
+  right before each deletion on the drive, after the missing file was looked for once more. **The files may go before the
+  registration does**, so that question alone can come too early. An online-only file that is missing is therefore deleted on the
+  drive only after two whole looks at the folder at least a minute apart, when no other online-only file went in between
+  (each new one begins the minute again) and the folder was registered at both (`crates/engine/src/missing.rs`,
+  `Placeholders::are_in_the_users_folder`). The minute is kept in memory and begins anew after a start. A folder waits
+  for what is in it. A file whose content was here waits for nothing: Windows leaves it. On "no" the engine writes the
+  unfinished cycle into the marker and stops, the old connection ends, and the host shows the folder again. On Linux and macOS the
+  engine works in a storage folder of our own, from which nothing goes with the mount or the view, so there it is always up.
+- **Previews, the search index and backups are refused** by the name of the program: Windows' own ones only from Windows' folder,
+  backup programs wherever they are, the same as on Linux, and Windows' own backups (`wbengine.exe`, File History). Windows names
+  only the program that asks. **What a backup program starts to read for it is not recognised, nor a backup that is a script
+  running in an interpreter**; on Linux both are. Our own process fetches nothing by reading.
+- **Refused before anything is changed:** Windows before 10 1709 (`cldapi.dll` is loaded while the program runs, so it still
+  starts there), a disk that is not NTFS or is on another computer, and a folder in one another program keeps in sync.
+- **Explorer's menu and our own window say the same.** The wishes in the state database are the truth, and Explorer's pins follow
+  them (`crates/engine/src/pins.rs`). For each pin the database has what was there at the last look and what is being written; a
+  pin that is neither is a word of the user's, whenever they said it, and becomes a wish with the limits of our window, in the same
+  transaction in which it is written down. So there is no circle: a wish changes only by a word, and what we write is never one. When a
+  kept file is made to stand for another version its pin has to go for a moment, which is written down before; after a crash it
+  comes back. Letting a folder go in Explorer also lets go what was kept in it, as Explorer takes their pins away too. A file
+  that can show no pin for a while (Windows forgot it, and it was edited) is written down as that, and a pin missing later is no
+  word. What is not carried out shows again at once, and a notification says why, once for all that is said within a minute (DESIGN §20.5).
+  **A known limit:** Windows has no call that sets a pin only if it is still the one that was read. A word said in the
+  moment between our look and our writing (`show_pin`, and `renew` for a kept file) is overwritten, and has to be said again. It
+  costs no content: a file is freed only for a wish in the database.
+- **A synced file is told to Windows as in sync** only when its bytes were read since anything of it changed, and are what the
+  base and the drive have. Who writes to it in between moves a time that no program can set, and then it is not told. Folders
+  are told too, or they could have no pin.
+- **Going back to an ordinary folder is refused while a file is online only that the state database knows.** One it does not know
+  holds nobody's content; it goes with the registration, after it is written down that nothing missing was deleted. Every file is
+  asked, as an empty one that is online only has no attribute that says so. **Neither going back nor leaving is done while a file that is
+  not whole has something in it that somebody wrote**: Windows would remove it, and it is nowhere else. The message names the file.
+- **Our name and icon** are in Windows' list of such folders (`SyncRootManager`), one entry per user and folder. Without the right
+  to write there the folder works the same under its own name.
+- **`crates/local` tells a file without its content from any other special item** only for a sync root that has such files; an
+  open one is never read. A placeholder whose content is here is an ordinary file, as in a folder inside OneDrive's.
+
+**macOS: File Provider** (`NSFileProviderReplicatedExtension`, macOS 13 and later; `crates/file-provider`,
+`macos/file-provider`, `crates/core/src/provided.rs`, `on_demand/moves_macos.rs`; written 2026-12-30, neither built nor tried). macOS keeps the folder a person
+sees, below `~/Library/CloudStorage`, and a copy of its own of what is in it.
+
+- **The folder in Finder is never the sync folder.** The engine syncs a storage folder of ours with the same marks as on
+  Linux, and the system's copy is only another program that reads and writes there. So the engine's model, its base and its
+  safety stop are the same on every system, and what macOS shows can be lost without losing a file. On APFS a content goes from
+  one to the other as a clone, which takes no space; on another disk it is copied.
+- **All decisions are in Rust**, in `crates/file-provider`, which runs its tests on Linux too. The extension passes on what it is asked, and
+  holds no file and no secret. It is written in **Swift**: the class macOS starts has to be one of Apple's kind with some fifteen
+  callbacks, Swift comes with the system, and a second Rust runtime in the sandbox would bring nothing. The daemon's end is
+  Objective-C (`link.m`), as `NSXPCConnection` takes only protocols that clang wrote.
+- **The daemon connects to the extension, not the other way round**: through a service of the extension
+  (`NSFileProviderServicing`, restricted), which macOS hands only to programs that may manage the folder. So the extension needs no
+  network, no file outside its sandbox and no shared folder. Started while nobody is connected, it posts a notification without a content,
+  and the daemon comes. Each end checks the other: the extension takes only this user's process whose signature is the daemon's, as
+  written into its `Info.plist` when the app is signed; the daemon only the extension in its own app. Messages are JSON with
+  at most one open file; `tests/messages.json` holds one of each, for both sides' tests.
+- **An item is known by a number of our own index**, not by its id on the drive, which a new file does not have. The index has a
+  name of its own (the epoch). An item of another epoch is never "gone": macOS is asked to offer everything anew.
+- **A version is that of the content**: fetching a file or giving its space back changes none, so macOS drops and asks for nothing.
+
+What can end in the middle, and what is there then:
+
+| The end comes | What is there | What happens next |
+| --- | --- | --- |
+| before an edit is on the disk in the storage folder | the old version; the edit in macOS' copy | macOS was not told "done" and sends it again |
+| after it, before macOS hears of it | the edit | it is sent again, found to be the same, and nothing is written |
+| while a content is fetched | the marked file, partly filled | the mark still says that it has none; the next fetch begins anew |
+| while a deleted item is taken away | it lies beside the storage folder | it goes to the Trash at the next start, never away for good, as nobody knows any more whether it was looked at once more |
+| the daemon is not there | both copies | macOS shows what it has, and waits; what programs change is sent later |
+| the index is lost | the storage folder | macOS offers all it has; what is the same is recognised, what differs is kept beside it |
+
+- **An edit made from another version than the one here never replaces it**: it is kept beside it as a conflict. A file or folder is deleted
+  for a program only when macOS had been told of its version and of everything in it; else it is brought back. That is looked at once
+  more after it was taken out of the files, where nobody can put anything into it.
+- **To a request with a content we never answer "no such item"**: macOS would delete the user's edit with its item. A file that was
+  deleted meanwhile gets its content back under the same number, in its folder or the nearest one that is there; one we have forgotten
+  waits. An edit outlives a deletion.
+- **Links and special files are not synced and are counted**: we are told of them once and refuse them, so they are only in macOS' copy.
+  While there is one, the folder is not taken away, and the user is told.
+- **A list of the contents macOS has is used only when all its parts came**, on one connection and not after a newer list, and never between
+  asking for everything anew and `importDidFinish`: half a list would look as if the rest had been given up.
+- **Space is given back in one order**: macOS gives up its copy first, and refuses while that is open or has an edit we don't know;
+  then ours goes, as on Linux. "Remove Download" in Finder, and what macOS removes when the disk is full, reach the engine as the user's wish to
+  free these files. "Always keep" is macOS' own policy for the item.
+- **Looking downloads nothing** (rule 10): macOS lists and searches by name without contents, the extension says there is no
+  thumbnail, and names the programs for previews, the search index and backups as ones that get no content. macOS compares the names
+  of their files. It does not say which program asks, so the window can't either.
+- **Where the files are.** The storage folder is `~/Library/Application Support/Asya Drive/Files/<name>`, with what comes and the index
+  beside it. The folder in Finder has a place and a name that macOS chooses; it is written down as the folder's path once it is shown.
+  Going back, the files get the place the user chose (`goes_to` in the account file), else the folder's earlier one, or a new one in the home
+  folder when that is in `Library` or taken. All of these are on the disk of the storage folder: a folder is only ever renamed.
+- **A storage folder keeps its path**, because macOS knows the folder by it. One that somebody moved and that **Locate folder…** finds goes
+  back there, so Finder has one folder and not two. One whose account has to be confirmed again goes in with what is in it, also what never
+  synced; a new, empty one takes its place only when it is certainly gone.
+- **What macOS keeps when its folder goes is noted before** (`<name>-going` beside the storage folder), until the account file has its
+  answer. A run that ends in between tells the user at the next start that there may be something.
+- **One at a time answers macOS and writes into a storage folder.** While an ended link or a download has not come to its end, the folder is
+  not shown again and not taken away.
+- **The end of a run leaves the folder**, unlike a mount. It goes when files on demand are turned off or the account is removed: only after macOS
+  said that it told us everything, and in a way that keeps what was not synced. When that can't be done, the folder and the files stay.
+  Removing the app without that takes the folder in Finder with it; the storage folder stays.
+- **What Finder shows otherwise than elsewhere:** a file that is here but was not opened in Finder yet can have the cloud for a while; tags, the
+  time of the last opening and whether a file can be run stay on this Mac.
+- **Whether it works without a paid certificate is open.** Apple's API wants the program that adds a folder to be in the extension's app group;
+  by what Apple's staff write in the developer forum an ad hoc signature cannot count on one since macOS 15. The trial for it is
+  `macos/file-provider/trial.sh` (ROADMAP, F4). Where macOS refuses, nothing is moved, the app says why (DESIGN §20.2, §20.7) and
+  every file is kept on the computer.
+
+**The engine so far** (2026-12-30; not everything is written):
+
+- **Without the marks nothing is synced.** While nothing can read the system's marks, a folder that has files on
+  demand, or one online-only file in the base, is not touched at all and says why (`OnDemandError::NotAvailable`):
+  there an online-only file looks like an empty one, which would be sent or replaced.
+- **One interface for the three systems** (`crates/engine/src/system.rs`, `Placeholders`): read a mark, make an
+  online-only file, hold a file, and while it is held mark it anew, empty it or remove it, and fetch through the system,
+  so that programs that wait get it too. The engine decides and records, the system only does. The file is held from the
+  engine's last look until the result is in the database.
+- **Contents come from one place** (`supply.rs`, `Supply`), for programs and for the engine alike: at most four for
+  programs at a time, which don't wait for the transfers of a plan. The hash is taken from the bytes that were written, not from
+  what the drive says of them. `Supply` also answers from memory which marks the base knows (rule 17) and where every path stands.
+  With no drive behind it, as while the account is signed out, programs get an error and every file stays as it is.
+- **A mount of somebody else over the folder's place is left alone** (2026-12-30). `/proc/self/mountinfo` is read before anything is shown or taken
+  away there. Our note or an unmount would otherwise reach into, or away, what the user put there.
+- **A storage folder that is certainly gone is given up, and remembered** (2026-12-30): `lost_folders` in the account file has where it had been, as nothing
+  else does. It is told after every start until its notification was pressed, 30 days at most.
+- **Before the programs are removed** (§9) every folder is counted by what `leave` would take out of it, on the disk and not only in the
+  database, so the number the user agrees to is the one that goes. The programs that use a file of any folder are asked for before the
+  first goes out of view, as the unmount doesn't wait for them and the daemon ends right after, and once more when all are out of view: what a
+  program opened until then is found by the number of the mount, as it has no path any more. All folders are out of view before the first is moved. If a later one fails all the same, those before it are merged and shown again by themselves.
+- **What a program could not open is told, once** (2026-12-30, DESIGN §20.7). The mount says how each wait of a program ended, the engine's
+  supply adds what the drive said, and `syncing/opening.rs` keeps it: a file once, the last thousand of an account, for an hour at most, in memory. It is
+  gone when the cause is: the file opens, the network is back, anything comes from the drive, the account signs in, space was
+  freed. A notification says something new at most once a minute, so that a program that opens a whole folder is told of once. A
+  version that was just replaced waits 3 seconds, as the system mostly opens the file again by itself. Not told at all: a download
+  somebody stopped, programs that only look (previews, search, backups), which are refused before anything is fetched, and a file whose place is
+  not known, as "a file" without a name would only worry its user. Offline, throttled and failed count as over with the first
+  byte from the drive, whichever file it is for.
+- **A paused account still brings what programs open** (`serving.rs`, `Serving`): the user paused syncing, not their files, and one
+  that then can't be opened looks broken. It is `Supply` with the drive and the base behind it, and no engine: no look at the folder, no
+  plan and no journal, so nothing can move but the content a program asked for. What was fetched or cut is written into the base as
+  beside an engine, so the next one finds it true. Three things follow from it. A download that is under way in the moment the user
+  pauses or goes on ends with an error, and the file can be opened again. A file that changed on the drive since the pause can't
+  be opened once that is known, until syncing goes on: its mark is of the version before. And the file managers' marks stay as they
+  were at the last plan, but for what was opened.
+- **Linux' part is in `crates/core`** (`mounted.rs`), which joins `Placeholders` and `Supply` to `crates/vfs`: the engine
+  is the same on every system and needs neither FUSE nor the bus, and `crates/core` starts and stops both (below).
+- **A file with several names (hard links) keeps its content**, and that is told: to empty it would empty them all.
+- **A file that the drive serves with another size than it lists** (§5) can't be opened with that mark. The program gets
+  an error this once, and the engine fetches the file with the size it really has.
+- **A crash between the mark and the emptying** leaves a marked file with its bytes. They are cleared only when
+  they are what the drive has, or what the base has as this file's synced content; anything else is told and stays.
+- An online-only file that goes because it was deleted on the drive is told as that in the activity (`online_only_removed`), and never as
+  something in the trash: nothing of it was here. One that goes because its folder was left out is told with that folder.
+- The marks are read after every look at the folder. A marked file is never opened or hashed, and what was known of
+  its content before is forgotten. A step whose file has another mark than at the look does nothing.
+- **A file that changes between the scan and the look at its mark waits alone**, as one that is being written, and is
+  looked at again soon. A program that never stops writing to one file keeps nothing else from syncing.
+- **Space is given back only for what was read and found to be the drive's.** When the content is another one though
+  size and time are the same, it is an edit: it goes to the drive, and the file stays. Where the base doesn't know what was
+  synced, the file stays too, and that is told.
+- What the base says is written only where it still says what the plan read, in one transaction: a program may have
+  fetched the file meanwhile. A move writes only the place, for the same reason.
+- The user's "Bring them back" for an online-only file is written into the journal, the only answer that is: without
+  it every start would ask again. It only ever keeps a file, and goes with the question.
+- "Keep this computer's version" of a conflict works when the drive's version is online only: only its mark goes, and
+  into no trash. It is refused when the version that would be kept has no content here.
+
+**How an account changes over on Linux** (2026-12-30, `crates/core`: `on_demand/`, `syncing/shelf.rs`, `syncing/files.rs`):
+
+- **What the user wants and where the files are is kept apart** in the account file. A call only writes the wish (`when_opened`,
+  `free_up`); the account's host does the work, one step after the other, each written down before it begins (`Step`: `into`,
+  `there`, `back`, `leave`). So a crash at any point is finished at the next start, and a wish that is taken back in the middle needs
+  no undoing of its own.
+- **The folder is renamed, never copied**, into `.<name> (Asya Drive)` beside it. The rename replaces nothing (`RENAME_NOREPLACE`)
+  and stays on the file system; the top folder of a disk is refused. Each function first looks where the folder is, by
+  its identity, so doing it again is safe; one that has another marker by now is still the user's folder. The storage folder is closed to other users, and the permissions it had are given back.
+  It is closed again before each time it is shown: one that somebody opened up would otherwise be refused at every start.
+- **Marks from elsewhere are taken off** when the files go into the storage folder: an archive or a backup can bring one, and a
+  file with a mark counts as one without content. The same holds on the way back: only a mark the state database knows counts, by the
+  file's number and version. Without the database an empty marked file is taken for one of ours, and nothing that has a byte in it goes.
+- **Files that can't be found are not given up** as long as they may only be out of reach. They are only when the folder above is there,
+  on the disk they were on, without them; then a notification says where they were kept. Else it is tried again, at later starts too.
+- **Turning it off never needs the mount** when everything is here: the folder goes back without being shown. Files that are only on the
+  drive do need it, as only the mount keeps a program from a file that is not whole; the details then say so, and that choosing another
+  folder moves back what is here. A new folder in which it is not possible keeps every file, whatever the old one did.
+- **A storage folder that the user put at the folder's own place** and located there goes into a new one. The account file remembers that its
+  marks are ours (`own_marks`), or its online-only files would become empty ones of the user's. In the open nothing kept a program from writing
+  into one of them, and the next download would write over that: its content is copied to "<name> (incomplete)" beside it, on the disk before the file
+  is emptied. When the folder becomes an ordinary one instead, the file gets that name and never goes to the trash.
+- **An online-only file that was made and not written down**, as after a crash, is told by its mark: it is empty, and the drive has its item. It leaves
+  with the others, also while the account is paused and no engine comes that would find it.
+- **What was synced is forgotten when a folder becomes an ordinary one**, in the state database too. A second daemon with an older account file in
+  memory finds nothing deleted in it then. What is always kept stays.
+- **A folder with a storage folder is never taken as an ordinary one**: naming the hidden folder to `LocateSyncRoot` finds the folder beside
+  it, and no setup binds it. A mount is found by its number and not its path, which changes with every folder above it.
+- **Back only when everything is here.** `everything` has the engine download first; the folder goes back once nothing is online
+  only, and is looked through once more before it is moved. Until then it stays as it is, and `when_opened` stops it.
+- **Leaving without the contents** (the account is removed or takes another folder, the state database is lost, the drive was
+  replaced): the empty online-only files are taken out, each put aside and looked at again first. A part of a file goes to the
+  trash as "(incomplete)", or stays under that name. A file with a mark nobody can read stays as an ordinary file. The folder is then
+  merged with the drive, so nothing that is missing counts as deleted. When something is in the folder's place, the files go
+  beside it as "<name> (2)": they never stay hidden.
+- **The folder is shown as long as Asya Drive runs**, also while the account is paused, signed out or offline, as what is here can be used.
+  The mount belongs to the account and outlives its engine. At the end: the engine, then the mount, then what programs changed in
+  memory maps is written, for at most ten seconds. A file that a program still has open is served until the daemon ends, and right before that
+  the last of it is written once more: Asya Drive stands between that program and the disk, and nobody else would do it. While it can't be
+  shown nothing syncs, the state says why, and it is tried again by itself. Each account has its own.
+- **Whether it is possible is tried**, with a file of a moment beside the folder: the disk has to keep marks and to rename without
+  replacing. A program that has a file of the folder open is a reason to ask only for a folder that is in use already
+  (`ChangeFiles`), not at a setup.
+- **Existing accounts stay as they are** until the user changes them.
+- **Always keep, download once and free are wishes in the state database**, for the engine. Freeing is the one that is not
+  kept for later: offline or paused nothing is freed, and a freeing that is cut off is taken back, as nobody expects files to go hours later.
+- **A path counts by its names.** One outside the sync folders, and one of a folder above them, is refused; only the sync folder
+  itself, or `/` on the drive, is everything. A call that names files of two accounts and can be taken back or followed is
+  refused, as its answer has one id.
+- **Before the computer sleeps the downloads for programs are stopped**: a program that waits for one can't be frozen, and the
+  computer would stay awake. None begins until it is awake again.
 
 **Order:** the planner and the database with the new state and its simulation; Linux; Windows; macOS; each with the
 window's and the CLI's part.
@@ -3608,7 +4002,7 @@ Everything goes through freedesktop standards, and through the portal when runni
 ### Windows and macOS: what takes the place of Linux's own means
 
 Decided 2026-12-29 from Microsoft's and Apple's references and Asya Mail's experience; **most of it is
-not written yet**: ROADMAP W1 to W5 says what is. What a reference leaves open is marked "to be tried": it is settled by a
+not written yet**: ROADMAP W1 to W5 names the parts. What a reference leaves open is marked "to be tried": it is settled by a
 test on the system itself before the code that needs it, never by assumption.
 
 **How the code is divided.** The rules stay where they are, once. Where a crate asks the system, it does so
@@ -3786,6 +4180,10 @@ when it is turned off, so turning a setting off would stop the sync. The file on
 Both systems let the user switch it off in their own settings and keep the entry: that is read, never undone, and
 turning it on here then says that the system does not allow it (Windows does not describe where the Task Manager keeps
 this; what is read there is only believed when it says "off"). An entry for a program that has moved gets its new place.
+On a Mac a daemon below `/Volumes`, as on the disk image, or in macOS' passing place for an app that was only downloaded
+(`AppTranslocation`) isn't there at the next login: it counts as not installed, writes its path nowhere, and leaves the
+entry of an installed one alone. So an Asya Drive kept on another disk doesn't start at login either. The first account
+turns start at login on once Asya Drive is installed.
 
 **Notifications** (`crates/desktop`, 2026-12-30): toasts on Windows, `UNUserNotificationCenter` on a Mac. What both have
 in common is in one place (`board.rs`): the order, what replaces what, at most 64, and that only one that is still on
@@ -3869,6 +4267,12 @@ daemon when nobody answers. Built 2026-12-30 (`crates/ipc/src/direct`, `windows`
   another's by then; Windows' process is held open so that its number is not given again. **A signature is not
   asked for**: without a paid certificate every program can carry one like ours. What this does not stop is a program
   of the same user that writes over ours or into it, which could read the files by itself.
+- **The daemon gets nothing of the program that starts it** (2026-12-30). A script that reads the CLI's output waits until
+  nobody has that pipe open, so a daemon that got it would keep the script waiting for as long as it runs. Windows: Rust's
+  `Command` always lets every handle be inherited that can be (its switch for that is not stable yet), so
+  `crates/portable` calls `CreateProcessW` itself and names the one handle that is: `NUL`. The daemon starts the window in the
+  same way. macOS: the standard three are `/dev/null`; whatever else came from the caller is marked to be closed, and
+  the daemon has a session of its own, which the end of the terminal doesn't reach.
 - **A file is handed over open**, as on Linux: a socket carries it. A pipe does not, so the message has the number of
   the caller's handle, and the daemon has Windows copy it out of the caller's process, never out of its own. Only a
   file or a pipe is taken.
@@ -3883,7 +4287,7 @@ daemon when nobody answers. Built 2026-12-30 (`crates/ipc/src/direct`, `windows`
 - **The end of the session** is told to windows on Windows and to the first thread on a Mac. The daemon therefore
   works on a second thread everywhere but on Linux, and the first one waits (`asya_drive_desktop::main_thread`): on
   Windows with a window that is never shown. Windows ends a program as soon as that window has answered, so it answers
-  only once the core has stopped. An installer that needs the program to end asks the same window.
+  only once the core has stopped. So does the Task Manager's question to end. Our installer uses "Quit" (§9).
 - **No terminal.** On Windows it is a program without one, or every login would open a black window. `--help` and
   `--version` still write to the terminal they were typed in.
 - **The command line** (`cli/`) is the same program with the same answers. Only what belongs to a system is said in its
@@ -3913,6 +4317,8 @@ milestone W2 is done when a crash at every single step loses nothing on NTFS and
 | --- | --- | --- |
 | **Flatpak** `io.github.dogusp.AsyaDrive` on Flathub | sync folders | Qt from the current KDE runtime branch (a library, not the desktop) |
 | **.rpm** (Fedora, openSUSE) and **.deb** (Debian, Ubuntu) | sync folders and files on demand | the systemd user unit, the D-Bus activation file; FUSE |
+| **.exe** (Windows 10 1809 and newer, x86-64) | sync folders and files on demand | Inno Setup, for one user, with its own Qt |
+| **.dmg** (macOS 14.4 and newer, both processors) | sync folders | an app with its own Qt; the File Provider extension is built but left out (below) |
 
 **Flatpak permissions** (`finish-args`), each with its reason:
 
@@ -3939,6 +4345,10 @@ portals and need no permission. Flathub's linter is run on this list before the 
   `asya-drive` (the window) and `asya-drive-cli` (the command line, no Qt). The last two need the
   first in exactly their own version. Someone with a desktop installs `asya-drive` and gets what it
   needs; a server installs `asya-drive-cli` and gets no Qt.
+- **Two optional add-ons** (2026-12-30): one for Dolphin and one for GNOME Files, built by
+  `packaging/file-managers.sh` as a source package of their own, so that the three above never need KDE's or
+  GNOME's libraries. Asya Drive never needs them. A Flatpak can't bring them: a file manager loads its add-ons
+  from the system.
 - **Built for** Fedora 45, openSUSE Tumbleweed, Debian 13 and Ubuntu 26.04 LTS, each in its own
   container against its own Qt. A `.deb` fits only the release it was built for, so its version
   names it (`-1~debian13`). Debian 13's Rust is older than our minimum: there the compiler comes
@@ -3952,6 +4362,38 @@ portals and need no permission. Flathub's linter is run on this list before the 
   compares it with `Cargo.lock`, `CHANGELOG.md`, the AppStream releases and a release's tag.
 - **An upgrade restarts a running daemon**, a removal stops it; neither touches the user's files,
   and installing enables the unit for nobody ("Start at login" is each user's choice).
+- **Before the programs are removed, folders with files on demand become ordinary ones** (2026-12-30), or their files would stay in
+  a folder nobody finds (Linux), or be placeholders that nothing fills any more (Windows, macOS). That is
+  `asya-drive-cli before-removal`, as the user whose folders they are and with that user's session (Linux: `XDG_RUNTIME_DIR`), while the
+  daemon and the mounting program are still installed. On Windows the uninstaller calls it. **The scripts of the .rpm and the .deb
+  don't**: they run as root for all users at once, can ask nobody, may come after the command line is gone, and must neither fail nor
+  touch a home folder. There the user runs it before, as the guide says; the package tells how to get the folder back after a removal
+  without it (`packaging/README.md`). A Mac has no uninstaller (below).
+
+  | Call | What it does |
+  | --- | --- |
+  | `asya-drive-cli before-removal --check [--json]` | says how many files are online only and in which folders; changes nothing |
+  | `asya-drive-cli before-removal` | says the same, asks at the terminal, then does it |
+  | `asya-drive-cli before-removal --yes --online-only N` | does it without asking, if no more than `N` files are online only: the number that was shown to the user. Without `--online-only`, `--yes` is enough only when there are none |
+
+  | Exit status | Meaning |
+  | --- | --- |
+  | 0 | done, and the daemon has ended; with `--check`: no file is online only, so nobody needs to be asked |
+  | 1 | failed or refused (a program uses a file: it is named; a disk is away; an account was signed out meanwhile and its files are still being moved); the reason is on the standard error. Nothing has changed, or is put back by itself: a folder that fails after another was done |
+  | 2 | wrong arguments |
+  | 3 | the daemon can't be reached or started. Nothing has changed |
+  | 7 | files are online only and that was not confirmed: the answer was no, there is no terminal, or there are more than `N`. Nothing has changed |
+  | 8 | every folder is an ordinary one, but the daemon still runs. It has to be ended before its programs are removed |
+
+  `--json` prints `{"online_only_files", "online_only_bytes", "folders": [{"account", "name", "path", "online_only_files", "online_only_bytes", "unreadable_folders", "gone_from"}]}`
+  with every folder that is brought back. On 1 and 7 a removal with somebody in front of it stops and says so; one without
+  goes on, but for the Windows uninstaller, which stops on 1 and 3 as long as nobody said otherwise. After a removal without the call, on Linux, the note in the folder says where the files are.
+  Online-only files leave the folder and stay on the drive; what is on this computer stays, and so do accounts and sign-ins. When Asya Drive is
+  installed again, or started because the removal was given up, each folder is merged with its drive and kept as it was before,
+  with the folders left out and what is always kept. A folder that waited for its user to confirm it, as its state database was lost, still
+  waits for that (`Again` stays `Again`). So does one whose database can't say which folders were left out: they would all be downloaded.
+  `unreadable_folders` counts what nobody can look into; an online-only file in there stays as an empty one. `gone_from` is where the files had been of a
+  folder that is certainly gone.
 - **The Flatpak exports an activation file**, without `SystemdService=`: the host's session bus
   then starts the daemon in the app's sandbox when the window asks for it. This needs no
   permission. The Background portal stays the way to start it at login (M6).
@@ -3960,6 +4402,69 @@ portals and need no permission. Flathub's linter is run on this list before the 
   it. That needs the `Hello`/`Prove` handshake (§4), not a wider permission.
 - **CI builds, checks, installs, upgrades and removes every package** on each push and publishes
   none of them. The release workflow makes a draft only, and only the owner can start it.
+
+**The .exe and the .dmg** (written 2026-12-30, neither built nor tried yet; the files and the steps are in `packaging/README.md`):
+
+- **Windows: Inno Setup.** It is free, maintained for decades, makes one file and
+  has a script for what is special here. An MSI installs for the whole computer in practice; MSIX needs a certificate, and its
+  virtual registry hides the entries that Explorer has to see.
+- **For one user, without an administrator**, in `%LOCALAPPDATA%\Programs\Asya Drive` and nowhere else. Everything needed works so: the `Run` key,
+  toasts, and the Cloud Files API. As the place is fixed, all in it is ours, and an update can build it anew.
+  Setup refuses that folder when it has files and Windows knows of no Asya Drive there.
+- **The installer turns nothing on.** Starting at login is written by the daemon when the user wants it. The command line isn't put on `PATH`: the
+  folder also holds Qt's libraries, which other programs would then find.
+- **An update is whole or it didn't happen.** Setup ends the window and the daemon (as a click and as "Quit" do; after thirty seconds by
+  force, which the sync is made for), then:
+  1. The three programs get names that nothing starts (`.aside`): Windows follows a moved program from the Start menu, and one that
+     ran from there would write that place into the `Run` entry.
+  2. The folder is renamed to `….before1`, or the next free number, which works only when nothing in it is in use. As long as it has
+     `asya-drived.exe.aside`, it is the version that counts.
+  3. The new version is copied into an empty folder: first the list of its files, last its programs, and of those the daemon last. So nothing starts at
+     login before everything it needs is there.
+  4. `asya-drived.exe.aside` is deleted: the new version counts. Only then is the daemon started, if it ran before and Setup has no
+     administrator's rights. The rest of `….before1` is cleared by its own list; a file somebody else put there moves over.
+
+  When copying fails, 2 and 1 are undone and the daemon is started again. When the computer goes off in between, Asya Drive may not start
+  until Setup is opened again. That first asks whether the new version is complete, which Inno Setup's `unins000.dat` says, as it is filled last. If so the new
+  one stays; if not the old one comes back, and Setup goes on. A folder that something keeps from being deleted is in nobody's way. A first
+  installation that was cut off is cleared when only our files are in it. Only one Setup or uninstaller of a user runs at a time. **An older version is
+  refused**, for it can't read a newer one's databases.
+- **No program of ours stays in the folder it was started in** (Windows). It could not be renamed then, and a browser that we opened would be in it
+  too. The daemon and the window go to Windows' own folder when they start, and what they start begins there.
+- **Inno Setup's `RedirectionGuard` is off.** The programs that Setup starts would inherit it, and the daemon could then open no folder behind a
+  junction that the user made, such as a sync folder on another disk. It protects installers that write where others can; this one doesn't.
+- **The uninstaller** asks `before-removal --check` how many files are online only and says so before anything is changed or closed; after a "no" the service is as
+  it was. Then it closes the window, runs
+  `before-removal` with that number, ends a daemon that still runs (by force after thirty seconds), and removes the programs, the `Run` entry and what is left of this user's folders
+  in `SyncRootManager`. If the folders can't be given back it stops, also without a window, unless the user goes on, or `/REMOVEANYWAY` is
+  given. Without a window it goes on with online-only files, which are on the drive. **Accounts stay** unless the user says otherwise (`/REMOVEDATA`):
+  then the state folder and the saved sign-ins go, but only once the folders were given back.
+- **macOS: one app for both processors**, laid out by Qt's `macdeployqt`: the window is its program, the daemon and the command line are beside
+  it, as each looks for the others there. It starts at login through the daemon's own launch agent (§8); the package adds nothing.
+- **Signed from the inside out, in the hardened runtime.** Without a certificate the signature is ad hoc, which Apple silicon needs to start a program
+  at all, and the window has the one exception it needs then to load Qt (`disable-library-validation`). With a
+  "Developer ID" certificate there is no exception, and with a key of App Store Connect Apple checks app and image (notarisation). Neither exists yet.
+  Both would be secrets of the environment `release`, for a job that only signs what another machine built: cargo runs other people's code.
+- **A packaged window uses the Qt it came with.** With that exception, and on Windows in any case, Qt's variables (`QT_PLUGIN_PATH` and its
+  like) would let any program put a library into our window, whose wishes the daemon believes. On Windows and macOS the window takes them out of
+  its environment before Qt starts, and refuses `-platformpluginpath` (`app/cpp/own_qt.*`). On Linux Qt is the system's, and the network guard judges it.
+- **The File Provider extension is built in CI but not in the package.** It was not tried yet, and an app group that a signature
+  without a team can't count on would make macOS ask the user about it. `FILE_PROVIDER=yes` puts it in. That becomes the default
+  when the trial of ROADMAP F4 passed.
+- **A Mac has no uninstaller:** the app is dragged away. The guide says what comes before (`before-removal`) and what stays.
+- **Not signed by a company the system knows**, so Windows' SmartScreen and macOS' Gatekeeper warn once for each version. The guide shows what they
+  say; every file has a checksum. A certificate costs money each year and is the owner's decision.
+- **Qt's licence** (LGPL-3.0): Qt is in shared libraries that the user can replace; its licence texts, the list of its parts and where its source is are in the
+  package's folder `licences`, and a release has Qt's source archives beside the packages. The build stops when a part of Qt has a
+  licence without its text.
+- **Microsoft's runtime libraries** (2026-12-30, the owner). The `.exe` carries `vcruntime140.dll` and its like. The GPL's exception for system libraries doesn't hold for
+  libraries that come with the program (the FSF's FAQ, "WindowsRuntimeAndGPL"). So the copyright holder gives an additional permission for them under
+  section 7, in the FSF's own form: the file `ADDITIONAL-PERMISSION`, beside a `LICENSE` that stays word for word the GPL's, and in every package for
+  Windows and macOS. `license` in `Cargo.toml` stays `GPL-3.0-or-later`, which is true with and without it. The file isn't called `LICENSE-…`, so that
+  programs that read the licence by file name still find the GPL. The other way was Qt's MinGW build, whose libraries need no permission: another
+  compiler than the one CI tests with. Code under the GPL of somebody else can't be taken in without their consent to the permission.
+- **CI** builds both, installs, starts, updates and removes them (`installers.yml`), and publishes nothing. There is no released
+  version yet to update from: the older one in this test is the same build under the version 0.0.1.
 
 **Qt:** 6.8 is the oldest Qt we build against. Native packages therefore need Debian 13 or newer,
 Ubuntu 25.04 or newer, or a current Fedora or openSUSE; older releases (Ubuntu 24.04 ships Qt 6.4)

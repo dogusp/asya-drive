@@ -23,6 +23,10 @@ Nothing has been released yet.
 - Choose which folders of the drive are kept on this computer, also later on. A folder you leave out goes to
   the trash here and stays on the drive; what you changed or added in it is uploaded first, and files the
   drive doesn't take stay. `asya-drive-cli choose` shows what a choice does before it asks.
+- Files that take almost no space until you open them, on Linux, Windows and macOS: every file is in the folder and downloads when a program opens
+  it. Choose what is always kept on this computer, and free the space of what is safely on the drive. When a file can't be
+  opened, a notification says why. Before you remove Asya Drive, `asya-drive-cli before-removal` makes such a folder an
+  ordinary one again.
 - When a file changed in two places, look at both versions and keep one or both. The one you don't keep goes
   to the trash, and nothing happens to a version that changed after you looked.
   `asya-drive-cli conflicts` does the same without a desktop.
@@ -39,6 +43,11 @@ Nothing has been released yet.
 - Asya Drive starts at login, shows an icon in the tray where the desktop has one, and tells you with a
   notification when something needs you. On a metered network files over 10 MB wait, unless you say
   otherwise. Each of these can be turned off, and none is needed: it works without a desktop too.
+- `asya-drive-cli new-version` asks GitHub whether there is a newer version and says how to install it. Asya
+  Drive never asks by itself, and downloads nothing.
+- An installer for Windows, which needs no administrator, and a disk image for macOS, for Apple silicon and Intel. Both
+  can go over an older version, and removing them leaves your files where they are. They have no paid certificate, so
+  Windows and macOS warn once for each version you download; the guide shows what to do.
 - Packages for Fedora, openSUSE, Debian and Ubuntu. A Flatpak can be built too, but it is not usable
   yet: its window does not accept its own background service.
 

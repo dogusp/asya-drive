@@ -10,6 +10,7 @@ How to use Asya Drive, from the first sign-in to the day something goes wrong. [
 - [Installing](#installing)
 - [Adding an account](#adding-an-account): [OneDrive](#onedrive), [Google Drive](#google-drive), [removing one](#removing-an-account)
 - [The folder](#the-folder)
+- [Files that download when you open them](#files-that-download-when-you-open-them)
 - [The window](#the-window)
 - [What happens to a file](#what-happens-to-a-file)
 - [Choosing folders](#choosing-folders)
@@ -29,8 +30,65 @@ How to use Asya Drive, from the first sign-in to the day something goes wrong. [
 There is no release to download yet. [README](../README.md#installing) lists the packages that are being prepared, and
 [packaging](../packaging/README.md) shows how to build one yourself.
 
-On Linux, Asya Drive keeps your sign-in in a keyring that offers the Secret Service, such as GNOME Keyring, KWallet or KeePassXC. GNOME and
+Every file of a release has its SHA-256 in `SHA256SUMS` beside it. Asya Drive has no paid certificate, so Windows and macOS warn you once for
+each version you download.
+
+### On Windows
+
+Windows 10 (version 1809) or newer, 64-bit. Open the `.exe`. It installs for you alone and needs no administrator.
+
+- **"Windows protected your PC"** appears because Windows doesn't know who made the file. Choose **More info**, then **Run anyway**. To be sure the file is ours,
+  compare what `Get-FileHash .\asya-drive-*.exe` prints in PowerShell with `SHA256SUMS`.
+- **Updating:** open the newer `.exe`. A running Asya Drive is closed and started again; accounts, settings and files stay as they are. Close files you
+  have open from Asya Drive first. An older version can't go over a newer one.
+  If the computer went off during the update and Asya Drive doesn't start, open the `.exe` again: it puts everything right.
+- **The command line** is `asya-drive-cli.exe` in `%LOCALAPPDATA%\Programs\Asya Drive`. In PowerShell:
+  `& "$env:LOCALAPPDATA\Programs\Asya Drive\asya-drive-cli.exe" status`
+- **Removing:** Settings › Apps › Installed apps › Asya Drive › Uninstall. Files that are on this computer stay in their folders. Files that are online only
+  leave it and stay in your cloud drive; you are told how many before anything happens. To keep them here, cancel, open Asya Drive and choose **Keep everything on
+  this computer**. Your accounts stay for the next time, unless you say that they go too.
+  If Windows can't find the uninstaller, an update was cut off: open the `.exe` again first, then uninstall.
+
+### On macOS
+
+macOS 14.4 or newer. Open the `.dmg` and drag Asya Drive onto Applications. Start it from there, not from the image: only from there can it start
+when you log in.
+
+- **"Apple could not verify…"** appears at the first start. Choose **Done**, not Move to Trash. Then open System Settings › Privacy & Security, scroll down to
+  "Asya Drive was blocked" and choose **Open Anyway**. To be sure the file is ours, compare what
+  `shasum -a 256 ~/Downloads/asya-drive-*.dmg` prints in Terminal with `SHA256SUMS`.
+- **Updating:** quit Asya Drive first (Settings › General), then drag the new one onto Applications and choose **Replace**. macOS asks once
+  whether the new version may use your saved sign-in: choose **Always Allow**. Accounts, settings and files stay as they are.
+- **The command line:** `"/Applications/Asya Drive.app/Contents/MacOS/asya-drive-cli" status`
+- **Removing:** turn off **Start at login** in Settings › General. Then run this in Terminal, which ends Asya Drive and makes its folders ordinary ones, and
+  tells you first if files are online only:
+
+  ```bash
+  "/Applications/Asya Drive.app/Contents/MacOS/asya-drive-cli" before-removal
+  ```
+
+  Then drag Asya Drive from Applications to the Trash. Your files stay. If you forgot to turn off starting at login, delete
+  `~/Library/LaunchAgents/io.github.dogusp.AsyaDrive.daemon.plist`. Your accounts stay in `~/Library/Application Support/Asya Drive`, and the
+  sign-ins in Keychain Access under `io.github.dogusp.AsyaDrive.RefreshToken`; delete both if you don't want them back.
+
+### On Linux
+
+Asya Drive keeps your sign-in in a keyring that offers the Secret Service, such as GNOME Keyring, KWallet or KeePassXC. GNOME and
 KDE Plasma bring one. Without a keyring no account can be added, and Asya Drive says so.
+
+Before you remove the packages, run `asya-drive-cli before-removal`: it makes folders with online-only files ordinary ones, and says first how
+many there are. Without the command line, choose **Keep everything on this computer** in the window. Each user of the computer does this for
+their own folders; the packages can't do it for them.
+
+**If you removed them without that,** nothing is lost. A folder whose files download when you open them now holds only a text,
+"Asya Drive isn't running.txt". What was on this computer is in a hidden folder beside it: for `~/OneDrive` that is
+`~/.OneDrive (Asya Drive)`, and the text has the exact name. The rest is in your cloud drive.
+
+- **To have it all back,** install Asya Drive again and open it: the folder is as it was. If it is to go for good, run
+  `asya-drive-cli before-removal` now and remove the packages after it.
+- **Without installing it again,** copy what you need out of the hidden folder (`Ctrl+H` shows it in most file managers). An empty file in there is
+  usually one that was online only; get it from the drive's web page. Copy rather than move, so that Asya Drive finds everything if you do install
+  it again.
 
 ## Adding an account
 
@@ -77,6 +135,34 @@ If there are files in it already, they are merged with the drive: what is only h
 differs is kept in both versions. Nothing is overwritten.
 
 Syncing goes **both ways**. What you change or delete in the folder is changed or deleted on the drive too, and the other way round.
+
+## Files that download when you open them
+
+At the end of the setup you choose how files are kept:
+
+| Choice | What it means |
+| --- | --- |
+| **Files download when you open them** | All your files are in the folder, but take almost no space until you open them. One you haven't opened needs the internet. |
+| **Keep everything on this computer** | Every file is downloaded and opens without the internet. |
+
+The first one is selected where it can work. An account you set up before changes only when you say so: **Settings** > **Accounts** > **Files** > **Change…**.
+
+A file that is not here is **online only**. Looking at a folder, its previews or a search downloads nothing; opening a file does. When one can't be
+opened, a notification says why.
+
+**Manage** on the account's page opens **Files on this computer**:
+
+- **Always keep on this device** is for what you need without the internet. New versions of it download by themselves.
+- **Free up space** removes the copies here that are safely on the drive. They stay visible, download again when you open them, and don't go to the
+  trash. Asya Drive never does this by itself.
+
+Explorer on Windows and Finder on a Mac have such choices on a right click too. For Dolphin and GNOME Files there are add-ons in packages of their own.
+
+- **On Linux** it needs the .rpm or .deb package; the Flatpak can't do it. While Asya Drive is stopped, the folder is empty but for a note that says so.
+- **On a Mac** macOS chooses the folder. You find it in the sidebar of Finder.
+
+Before you remove Asya Drive, read what [Installing](#installing) says about removing it: files that are online only leave the computer then, and stay on
+the drive.
 
 ## The window
 
@@ -174,7 +260,7 @@ When you delete such a link, Asya Drive asks before the document itself goes to 
 | General | start at login, the icon in the tray, light or dark, the desktop's title bar in place of our own (where the desktop has one), quit |
 | Sync | **Pause large transfers on metered networks**: files over 10 MB wait, small ones still sync |
 | Accounts | the name of each account, its storage, its client ID, **Sign out** |
-| About | the version, the licences, **Save diagnostics** |
+| About | the version, **Check for a new version**, the licences, **Save diagnostics** |
 
 ## Keyboard shortcuts
 
@@ -208,8 +294,12 @@ asya-drive-cli status            # how it is going
 asya-drive-cli issues            # files that don't sync, and why
 asya-drive-cli conflicts         # files that changed in two places
 asya-drive-cli choose --exclude /Photos
+asya-drive-cli files             # what is on this computer, and what is online only
+asya-drive-cli always-keep /Travel
+asya-drive-cli free-up --all     # everything else is online only again
 asya-drive-cli pause
 asya-drive-cli resume
+asya-drive-cli new-version       # is there a newer one? Nothing is downloaded
 ```
 
 A command that removes something shows it first and asks. With `--json` the answer is made for scripts. `man asya-drive-cli` has every command and option.
@@ -218,7 +308,8 @@ A keyring is needed here too, and it has to be unlocked.
 ## Privacy
 
 - Asya Drive talks to Microsoft for a OneDrive account and to Google for a Google Drive account, and to nobody else. We have no server, and there is no
-  telemetry. It doesn't look for new versions either.
+  telemetry. It never looks for a new version by itself. Only when you press **Check for a new version** in Settings › About, or use
+  `asya-drive-cli new-version`, does it ask GitHub, which learns your internet address and nothing about you or your files.
 - Your sign-in, and for Google the client's secret, is in your keyring only.
 - On this computer Asya Drive keeps the names, sizes and times of your files in `~/.local/state/asya-drive`, so that it knows what changed.
 - **Save diagnostics** makes an archive for a problem report. You see what is in it before it is saved, and nothing is sent.
@@ -236,7 +327,9 @@ Then please [report it](https://github.com/dogusp/asya-drive/issues), with the d
 
 ## What Asya Drive does not do
 
-- **Show files that are not downloaded.** Every file of the folders you keep takes its space here. Files on demand are planned for a later version.
 - **Browse or share files.** Your file manager and the drive's web page do that.
 - **Sync shared folders, OneNote notebooks and shortcuts to other drives.** They stay on the drive as they are.
 - **Replace a backup.** What you delete or spoil on one side is deleted or spoiled on the other.
+- **Download everything for your backup program.** Where files download when they are opened, programs made for backups (restic, Borg,
+  rclone and others) can't read the ones that are online only, and report them. Choose **Always keep on this device** for what
+  belongs in the backup. A backup of the hidden folder beside it, whose name ends in "(Asya Drive)", has empty files in their place.

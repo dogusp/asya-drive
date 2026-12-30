@@ -2423,6 +2423,7 @@ used again or the state changes. Asya Drive syncs the same while it runs, whatev
 | `Masked` | off, disabled | The service asya-drived is blocked (masked) on this computer, so it can't start by itself. |
 | `Systemd` unavailable | off, disabled | This system has no systemd for your user, which Asya Drive needs to start at login. Open Asya Drive after you log in, or start asya-drived from your desktop's autostart settings. |
 | `NotInstalled` | off, disabled | This is a development build. Start at login works once Asya Drive is installed. |
+| `NotInstalled` on a Mac (2026-12-30: opened from the disk image, or where it was downloaded) | off, disabled | Asya Drive starts at login only from the Applications folder. Drag it there and open it from there. |
 | `NoEffect`, `Portal`, anything unknown | where it was | This couldn't be changed. **Show details** · **Try again** |
 | `Untold` (the desktop doesn't say) | what was last set | none |
 | The daemon doesn't know whether it is on (2026-12-29) | not known (§12.5) | Asya Drive can't tell whether it starts when you log in. Turn this on to make sure. |
@@ -2633,7 +2634,7 @@ core's choice (ARCHITECTURE §8).
 
 ### 9.5 About
 
-- Asya Drive {version}, "{Installed as a Flatpak | Installed from a package}" (`caption`). When the
+- Asya Drive {version}, and how it was installed (`caption`; the words for each package are in §21.2). When the
   background service reports another version (an update while it kept running), one more
   `caption` line (2026-12-15): "The background service is version {version}. It updates when you
   log out and back in." Both versions follow the shape rule of §4.5.
@@ -3171,6 +3172,7 @@ What is on the drive keeps the service's words.
 | Where sign-ins are | your keyring, your system's password store | Credential Manager | your keychain |
 | A good disk for the folder | a Linux disk (ext4, Btrfs or XFS) | a built-in disk with NTFS | a disk with APFS |
 | Start at login was forbidden | your desktop's settings for background apps | Apps, then Startup | General, then Login Items |
+| It isn't installed (§9.2) | a development build | a development build | not in the Applications folder |
 
 States only Linux can have (no password store is running, it doesn't encrypt, no keyring is open, no default one) keep
 Linux' words everywhere.
@@ -4512,7 +4514,8 @@ drives don't sync." The unlisted rest is in "Files that can't sync".
 ## 20. Files on demand (2026-12-30)
 
 How a file that is not downloaded yet is chosen, seen, kept and freed. The rules that protect files are
-ARCHITECTURE §7; nothing here loosens them. Not built yet. Where this section and an earlier one differ, this
+ARCHITECTURE §7; nothing here loosens them. On Linux the background service has it (written, not built yet), but for
+`FilesNotOpened` and its notification (§20.7). Where this section and an earlier one differ, this
 one holds. {service} and {bin} are §18.9's words.
 
 ### 20.1 Decisions
@@ -4561,7 +4564,8 @@ Down change the choice, Tab leaves it.
 | **Files download when you open them** (preselected) | You see all your files here, and they take almost no space until you open them. Files you haven't opened need the internet. |
 | **Keep everything on this computer** | Every file is downloaded now and opens without the internet. Needs {needed}. (The last sentence once the size is known.) |
 
-- Until the folder was checked both can be chosen; the check may disable the first. If it was only preselected,
+- The choice shows once the first check has answered, as only that says whether the background service has files on demand.
+  While another folder is looked at both can be chosen; the check may disable the first. If it was only preselected,
   the second is then selected by the window. The user's own click is kept and comes back with a folder where it works.
 - **Body** of the step with the first choice: "Your {service} shows up in this folder." The sentences about both
   ways stay (§2, 2026-12-29). With the second it stays "Asya Drive keeps a copy of your {service} in this
@@ -4573,7 +4577,9 @@ Down change the choice, Tab leaves it.
   stay on this computer."
 - **On a Mac** the system chooses the folder of the first choice. The field and **Choose…** give way to one line at
   the same place: "macOS keeps this folder. You find it in the sidebar of Finder." With the second choice the field is
-  back, with what was in it.
+  back, with what was in it. An account whose setup has to be confirmed again keeps what it has: "… The folder this account had goes
+  into it, with everything that is in it." While that folder can't be reached the setup says so and waits; a new one is made only when
+  it is certainly gone.
 
 **When the first choice can't be had**, it is disabled, its second line is the reason (`text`, with an `info` icon), and
 the second choice is selected. The code comes with the folder's check (§20.9):
@@ -4592,7 +4598,8 @@ the second choice is selected. The code comes with the folder's check (§20.9):
 
 **Step 3** with the first choice has other words, as nothing is downloaded there: title **Choose which folders to show**,
 body "Unchecked folders stay on {service} and don't appear on this computer. You can change this later." Summary
-line: "Shows {n} folders · files download when you open them"; it never says "doesn't fit", so **Start syncing** isn't
+line: "Checked folders are shown · files download when you open them" (without a number: the preview of a choice doesn't count
+what it shows); it never says "doesn't fit", so **Start syncing** isn't
 disabled for space. The toast afterwards: "{Account} is ready. Files in {path} download when you open them." On a Mac: "… Your
 files are in the sidebar of Finder and download when you open them."
 
@@ -4605,10 +4612,12 @@ and macOS: "Online-only files of {account} can't be opened until you open Asya D
 
 - The page's body (§8.1) for such an account: "Checked folders appear on this computer, and their files download when you
   open them. Unchecked folders stay on {service} only." §19.5's sentence follows. Sizes stay the whole folder's.
-- **Checking** a folder downloads nothing. Summary: "Shows {n} more folders · files download when you open them".
+- **Checking** a folder downloads nothing. Summary: "Checked folders are shown · files download when you
+  open them", as in the setup.
 - **Unchecking**: files of it that are on this computer go to the trash by all rules of §8.3 and §19.4; online-only ones
   just leave, and count as neither changed nor deleted. Summary: "Removes {n} folders from this computer", more:
-  "They stay on {service}. {size} that is on this computer goes to the trash; empty it to get the space back."; when
+  "They stay on {service}. What of them is on this computer goes to the trash; empty it to get the space back." (without a
+  figure: the preview gives the folders' whole size, not what is here); when
   nothing of it is here: "They stay on {service}. Nothing in them is on this computer."
 - A folder that is always kept has the `caption` "Always kept on this computer" after its name; one with such files or
   folders in it "Some of it always kept". The choice itself is made on §20.5's page: two controls in one row of the tree
@@ -4640,31 +4649,44 @@ here until you free up their space." Check box, off: **Free up {size} now**, des
   Nothing was changed." with **Try again**.
 - Toast: "Files of {account} now download when you open them".
 - **On a Mac** the system keeps such files in a place of its own. Body instead: "macOS keeps these files in a folder of its own,
-  which you find in the sidebar of Finder. {path} stays as it is and no longer syncs; delete it yourself when you don't need it."
-  The check box is left out. Changes that aren't uploaded go up first; while that can't be done: "{n} changes haven't
-  been uploaded yet. Asya Drive changes over once they are." and **Change** is disabled.
+  which you find in the sidebar of Finder. The files in {path} move there. Those that are on this computer now stay on it until
+  you free up their space." The check box is as elsewhere. Nothing has to be uploaded first: the files are moved as they are, as on
+  Linux, and {path} is gone afterwards.
 
 **To "keep everything"**. Title **Keep everything on this computer?** Body: "Asya Drive downloads all files that are
 online only: {n} files, {size}. After that every file opens without the internet." Line: "{free} is free on this disk."
 Buttons **Cancel**, **Download everything** (primary).
 
 - Doesn't fit: error line "Not enough space: {size} to download, {free} free." with the link **Choose folders…**; the button is
-  disabled. Tight: §8.4's warning.
+  disabled. Tight: "Downloads {size}, which leaves only {left} free on this disk." in place of the line, below 2 GB. §8.4's other limit, a
+  tenth of the disk, needs the size of the disk, which `FilesHere` doesn't give.
 - Size not known yet: "Asya Drive is still listing your {service}, so the size isn't known yet." The button works, and the
   disk's reserve holds.
 - Meanwhile the row reads "Downloading everything · {size} left" with **Stop** in place of **Change…**. Files open as before.
   **Stop** goes back to downloading when opened and keeps what has come: "Stopped. Files that were downloaded stay here."
 - Offline, paused or signed out it waits, and the row says "Downloading everything waits until you're back online." / "…until you
   resume." / "…until you sign in."
-- If a file can't come (§20.7), the change isn't finished: the row says "{n} files are still online only" with **Show them**
-  (§10.6). Nothing is called complete that isn't.
+- If a file can't come (§20.7), the change isn't finished: the row says "{n} files are still online only", and what the rest waits for,
+  with **Show them** (§10.6) and **Stop** beside it, as it can still be ended. Nothing is called complete that isn't.
+- A change that was taken and ends without holding is told: "Asya Drive couldn't change how files of {account} are kept. They are as
+  they were." / "Downloading everything ended early. Files of {account} still download when you open them."
+- An answer nobody can read is no "nothing was changed": "Asya Drive can't tell whether that worked."
 - What was always kept is remembered, in case the user goes back.
-- **On a Mac** a folder has to be chosen: the dialog has the field of §7.4 first.
+- **On a Mac** the folder goes with macOS' own, so the dialog says where the files will be, before anything is changed (2026-12-30): "The
+  files go to ~/OneDrive." It is proposed as at a setup: the service's name in the home folder, with " (2)" after it if that is taken,
+  because that is where a user looks, and nobody has to choose. **Choose folder…** takes another folder, in which the new one is made.
+  While the place is looked at, or can't be used, **Download everything** is disabled, and what stands in the way is said as at a setup;
+  "This folder is on another disk. The files are moved, not copied, so choose a folder on the same disk as your home folder." If the
+  name is taken by the time it is confirmed, nothing changes, the dialog names the next one and says "The files can't go there any more. Look
+  at the place and try again. Nothing was changed." If it can't be used once everything is downloaded, the files go to the home folder.
+  After signing out, removing the account or `before-removal` the files that are on this computer are where the folder was before macOS
+  kept it, or in the home folder.
 
 **Signing out** (§9.4): the online-only files can't stay, as nobody could download them. The dialog's body gains:
 "{n} files ({size}) are online only. They leave this computer and stay on {service}. Files that are on this computer stay
 in {path}." and a quiet button **Download everything first…**, which closes it and opens the dialog above. The same sentence is on
-**Remove anyway**.
+**Remove anyway**. While it isn't known how the files are kept, the dialog never says that nothing is deleted, but: "Files that are
+online only leave this computer and stay on {service}. …"
 
 **Uninstalling.** The Windows uninstaller says on its first page: "Files that are online only leave this computer and stay
 in your cloud drive. To keep them here, cancel, open Asya Drive and choose Keep everything on this computer." A Linux package
@@ -4674,7 +4696,7 @@ can't ask, and a Mac app is dragged away; the guide says it for those. §20.7's 
 
 **The Folder card** (§5.1), for an account whose files download when opened. Path, then:
 
-- "{kept} of {total} folders shown · [Choose folders]"
+- Its line about folders and the button **Choose folders…** stay as in §5.1.
 - "{here} on this computer · {online} online only · [Manage]" (`small`, `muted`). The link's accessible name is "Manage files on
   this computer". Until it is known: "Working out what is on this computer…". Sizes are §14's: the first rounded down as
   used, the second to the nearest.
@@ -4690,7 +4712,7 @@ them. Here you choose which ones are always here, and free up space." Then three
 2. **Always keep on this device.** Description: "These open without the internet, and new versions download by themselves." One
    row for each: folder or file icon, name, "in {folder}", its size and state at the right ("On this computer" · "{size} left" ·
    "Waits for space" · "Waits until you're online"), and an icon button `x`, tooltip and name "Stop always keeping {name}". Below:
-   secondary **Add folder…** and **Add files…**. Empty: "Nothing yet. Add what you need without the internet, for a journey for
+   secondary **Add folder…** and **Add files…**. The first 100 rows show, more with **Show more**. Empty: "Nothing yet. Add what you need without the internet, for a journey for
    example."
 3. **Free up space.** Description: "Removes files from this computer that are safely on {service}. They stay visible and
    download again when you open them. They don't go to the trash." Rows:
@@ -4726,7 +4748,14 @@ not uploaded yet" · "Always kept" · "Different from the one on {service}" · "
 the same". Button **Close**.
 
 Choosing something in an always kept folder frees nothing and says "{name} is in {folder}, which is always kept. Stop always
-keeping it first." In Explorer it can be done; then {folder}'s row reads "{n} files in it are online only".
+keeping it first." In Explorer both menu entries are there all the same. The limits are the same too, as a file freed in a kept folder
+would only be downloaded again: nothing is freed, Explorer shows "Always keep" for it again at once, and one notification says why
+(corrected 2026-12-30), for a whole folder or selection only once: "{name} is in {folder}, which is always kept. Stop always keeping
+it first." For what is kept itself: "{name} is always kept on this computer. Stop always keeping it first." What has no room is told as in §20.12.
+Explorer writes a word for a folder into one file after the other, so all that is said within a minute counts as one.
+
+On Windows, deleting something that is online only reaches {service} about a minute later; until then the header reads Syncing (§7 of
+ARCHITECTURE: Windows itself may have taken it away). Freeing a file that was changed in the last two minutes waits for these too.
 
 For an account that keeps everything the page is not offered. It also shows when the service can't say: "Couldn't read what is on
 this computer." with **Try again**; unknown figures are left out, never 0.
@@ -4760,7 +4789,7 @@ with **Dismiss**.
 | `no_space` | Not enough space to open {name} | It needs {size}, and {free} is free on this disk. | Free up space (opens §20.5) |
 | `signed_out` | Sign in to open {name} | It isn't on this computer yet, and Asya Drive isn't signed in to {account}. | Sign in |
 | `password_store` | {name} couldn't be opened | Asya Drive can't reach your password store, which it needs to download it. | Open Asya Drive |
-| `throttled` | {name} couldn't be downloaded yet | {company} asked Asya Drive to wait. Try again {at {time} \| in a few minutes}. | none |
+| `throttled` | {name} couldn't be downloaded yet | {company} asked Asya Drive to wait. Try again {in a minute \| in a few minutes \| in {n} minutes \| in an hour \| in {n} hours}. | none |
 | `failed` | {name} couldn't be downloaded | {service} didn't answer. The file is still there; try to open it again. | Open Asya Drive |
 | `gone` | {name} is no longer on {service} | It was deleted or moved there. It leaves this folder in a moment. | none |
 | `changed` | {name} was just changed on {service} | Open it again to get the new version. | none |
@@ -4770,6 +4799,18 @@ with **Dismiss**.
 | `disk` | {name} couldn't be opened | Asya Drive couldn't write to this disk. The file is still on {service}. | Open Asya Drive |
 
 A download the user stopped is told nowhere. `{company}` is Microsoft or Google.
+
+As built (2026-12-30):
+
+- The wait is told as a length, not as a time of day: the background service doesn't know the user's time zone.
+- Several files keep the page and the button of the last reason. A file whose name the system didn't give is not told of: a
+  notification that can't say which file helps nobody.
+- Never told of: thumbnails, search and backup programs, which only look, and what was refused as the folder went out of view.
+- "Over" is: the service is reached again (`offline`, `throttled`, `failed`), space was freed, or the account is signed in again.
+- **A folder whose files are gone** from the hidden folder beside it is told in a notification that names that place. It is the only word of where they
+  were, so it comes again after a restart, until it is pressed or 30 days are over. Looking at the account's page doesn't count.
+- **Asya Drive runs in another session of the same user**: the folder is shown there only, and the account says so here (`system`).
+- **Something else is mounted over the folder's place**: `place_taken`. Nothing in it or under it is touched.
 
 **A long download** (Linux): after 10 seconds, unless the account's page is in front: "Downloading {name}", "{program} opened it.
 {size} left.", button **Stop**. Quiet (low urgency), never a second time for the same download, and it goes when that ends.
@@ -4786,6 +4827,25 @@ A download the user stopped is told nowhere. `{company}` is Microsoft or Google.
 | `files_unavailable`: `system` | Your files can't be shown | {Your system \| Windows \| macOS} reported an error. Syncing waits, and nothing was deleted. | **Try again**; details |
 | `files_unavailable`: `turned_off` (macOS) | Asya Drive is turned off in Finder | Turn it on in System Settings, under Login Items & Extensions. Nothing was deleted. | **Try again** |
 | `moving_files` (while it changes over) | Changing how files are kept | {path} is away for a moment. Nothing is deleted. | none |
+
+**On a Mac, what stands in the way of taking the folder in Finder away.** It goes when everything is kept on this computer, on
+signing out and with `before-removal`.
+
+- Links and special files that programs made in it do not sync, so they are nowhere else. While there are any the folder stays:
+  "{n} links or special files are in this folder and nowhere else, as Asya Drive doesn't sync them. Move them out of the folder in
+  Finder, and it goes on by itself." Deleting a folder with one in it is refused by Finder with: "This folder holds a link or a
+  special file that only this computer has."
+- Files that were changed and never came to us are kept by macOS, in a place it chooses. Notification "macOS kept files that didn't
+  sync", body "Files of {account} were changed and never synced. They are in {place}. Copy what you need from there." It is shown again
+  after a restart, as nothing else knows the place. When Asya Drive ended before it could note what macOS said, nobody knows whether there
+  are any: "macOS may have kept files that didn't sync", body "Files of {account} that were changed and never synced may still be on this
+  Mac. Look in {place} and beside it, and copy what you need from there."
+- While Asya Drive is turned off in System Settings nobody can look for those links. If some were made, the folder stays and the reason
+  tells the user to turn Asya Drive on; if none were, or the extension is gone altogether, it goes on.
+
+**A folder without an account whose files can't go back yet** (on every system: after signing out, or when the account took another
+folder). No page shows it any more, so after three tries a notification does, once in a run: "A folder's files can't go back to their
+place yet", body "The files of {account} are in {place}. Asya Drive tries again by itself. What stands in the way: {reason}"
 
 Icon `folder-x` on `warningTint`; `moving_files` a spinner on `accentTint`. They have §11.1's notification for a folder
 problem, `moving_files` none. In the sidebar "Needs attention", "Changing…".
@@ -4806,7 +4866,11 @@ problem, `moving_files` none. In the sidebar "Needs attention", "Changing…".
 
   What was already downloaded is kept in this folder on this computer:
   {storage}
-  Please don't change anything in it. Everything else is in your {service}.
+  Please don't change anything in it; an empty file there may be one that is online only.
+  Everything else is in your {service}.
+
+  If Asya Drive was removed, install it again and open it, and this folder is as it was.
+  To have an ordinary folder instead, run "asya-drive-cli before-removal" then.
   ```
 
   It never syncs and is never counted as a file of the user's.
@@ -4827,14 +4891,17 @@ A path is one on the drive, as in every other command. Without ACCOUNT it starts
 asya-drive-cli files [ACCOUNT] [--json]
 asya-drive-cli files [ACCOUNT] --when-opened | --everything [--yes] [--json]
 asya-drive-cli always-keep [ACCOUNT] PATH... [--stop] [--json]
+asya-drive-cli download [ACCOUNT] PATH... [--json]
 asya-drive-cli free-up [ACCOUNT] PATH... | --all [--yes] [--json]
 asya-drive-cli setup … [--when-opened | --everything]
+asya-drive-cli always-keep [--stop] | download | free-up --from-file-manager
 ```
 
 | For `--help` | |
 | --- | --- |
 | `files` | Show how much is on this computer and how much is online only, and what is always kept; or change how files are kept |
 | `always-keep` | Always keep files or folders on this computer, or with --stop no longer. Nothing is removed by it |
+| `download` | Download files or folders that are online only, once: new versions don't come by themselves |
 | `free-up` | Remove files from this computer that are safely on the drive. They stay visible and download when they are opened |
 | `--when-opened` | Files download when they are opened. For `setup`, what happens when neither is given and it is possible here |
 | `--everything` | Download every file and keep it on this computer |
@@ -4848,8 +4915,28 @@ asya-drive-cli setup … [--when-opened | --everything]
 - **`files --everything`** says the number, the size and what is free, then asks "Download everything? [y/N]"; not enough space is status 1.
 - **`free-up`** asks "Free up {size}? They stay on {service} and download when opened. [y/N]", then prints "Freed up {size}" and each
   file that stayed with §20.5's reason. Files that stayed are no failure (0); nothing freed because the drive can't be reached is 1.
-- `status` has one more line: "{here} on this computer, {online} online only"; when it can't be shown, §20.7's title and detail.
-- Both ways off, without a terminal or `--yes`: as every other command.
+  To know the size the command asks for a freeing that waits, and takes it back before the question: one that waits is made when its
+  time is over, and nobody may have said yes by then. After the yes it has a freeing wait again, compares and makes it at once. When it is
+  clearly more than was agreed to, more than a tenth and more than 10 MB, it is taken back and the command asks again. A freeing that
+  doesn't say that it waits is never asked about: that is an error. When the drive goes away midway, what was freed is told, status 0.
+- **A path that isn't taken** is named with its reason. What was wanted and holds anyway (kept with its folder) is no failure; else the
+  status is 1, or 4 when there is nothing at any of the paths.
+- **`--from-file-manager`** (§20.12): full paths on this computer on the standard input, each ended by a NUL byte, of any accounts.
+  Nothing is asked or printed. It ends as soon as the service took them. When that can't be reached or refuses, the command shows §20.12's
+  notification itself, "Asya Drive couldn't do that", and stays up to a minute for its button (GNOME takes a notification away when its
+  program ends). The status is then 1 or 3; 2 stays for a command line it doesn't know, and 6 says that it failed and no notification
+  could be shown: the add-on then writes to the file manager's log. The service has 25 seconds to answer. After that, and after an answer
+  this version doesn't know, the title is "Asya Drive may not have done that" and the body ends with "It may still do it."
+- On a Mac, where the system keeps the folder, `setup` with a FOLDER and neither option keeps everything in it and says so;
+  `--when-opened` with a FOLDER is an error. `files --everything` says where the files go before it asks; `--folder FOLDER` has them in a
+  new folder in that one. Elsewhere `--folder` is an error.
+- `status` has one more line: "{here} on this computer, {online} online only"; when it can't be shown, §20.7's title and detail. Files that
+  couldn't be opened have a line too: how many, the last one and why.
+- In `--json`, `unknown` as the result says that it may have been done: the answer didn't come, or this version doesn't know it.
+- Changing it asks, but for stopping a download of everything; without a terminal or `--yes`: as every other command.
+- **`before-removal`** makes these folders ordinary ones before Asya Drive is removed (its arguments and statuses: ARCHITECTURE §9). It lists each
+  folder with how many files are online only, says "Files that are online only leave the folder and stay on the drive. Files on this
+  computer stay." and asks "Go on, and end Asya Drive?". Without such a folder it says so.
 
 ### 20.9 What it needs from the background service
 
@@ -4861,6 +4948,8 @@ Names are indicative, `crates/ipc` owns them (§4.5). Unknown figures are absent
 | method | `FinishSetupAs(account, check_token, excluded, files)` | own | as `FinishSetup`, with `files`: `when_opened` or `everything`; a member of its own, as `FinishSetup` keeps its signature. On a Mac the token may be empty with `when_opened` |
 | method | `FilesHere(account)` | any | `files`, `changing?` (`to_everything`, `to_when_opened`) with `left_bytes?`, `waits_for?`, `remaining_files?`; `possible` or the code, with its command; `here_bytes?`, `online_bytes?`, `online_files?`, `freeable_bytes?`, `free_bytes?` |
 | method | `ChangeFiles(account, files, free_up)` | own | `ok`, `in_use{programs}`, `not_possible{code}`, `no_space{needed, free}`, `uploads_waiting{count}`, `failed{details}`. `when_opened` during `to_everything` is **Stop** |
+| method | `PlaceForFiles(account, folder)` | own | on a Mac: where the files would go, in `folder` or, when that is empty, in the home folder; the keys of `CheckSyncRoot`'s answer, `new` with `path`, or why not. Nothing is made |
+| method | `KeepEverythingIn(account, path)` | own | `ChangeFiles` to `everything`, with that place; `place_refused{place}` when it isn't free any more, and nothing changed; `Busy` once the files are on their way to another place |
 | method | `ListAlwaysKept(account, after, limit)` | own | `{path, kind, bytes?, left_bytes?, waits_for?, online_only_files?}`, `more` |
 | method | `SetAlwaysKept(account, paths, kept, grace)` | own | `paths` each with whether it is one on this computer (from the chooser) or on the drive; per path `ok`, `outside`, `not_synced`, `covered_by{path}`, `not_found`; for all `no_space`. With `kept` false a pending change |
 | method | `FreeUpSpace(account, paths, grace)` | own | no path: all that isn't always kept. A pending change; `covered_by` refuses a path |
@@ -4869,10 +4958,37 @@ Names are indicative, `crates/ipc` owns them (§4.5). Unknown figures are absent
 | method | `StopFetch(account, fetch)` | own | |
 | method | `FilesNotOpened(account)`, `DismissFilesNotOpened(account)` | own | `{count, name, code, size?, free?, retry_at?}` for the banner |
 | values | `AccountState`: `files_unavailable` with a reason, `moving_files` | any | §20.7 |
+| method | `BeforeRemoval()` | own | `done` (false), `folders` each with `account`, `name`, `path`, `online_only_files`, `online_only_bytes?`, `unreadable_folders`, `gone_from?` |
+| method | `MakeReadyForRemoval(online_only)` | own | the same; `done` false when more files are online only than that, and then nothing changed |
 | signal | `FilesHereChanged(account)` | to all | an id only; at most once a second |
 
 A right click in Explorer or Finder, a second window and the command line change the same state, so the page reads it again at the
 signal.
+
+The types (`crates/ipc/src/types/on_demand.rs`), the members, the client, the fake for tests and the command line are written; the core
+behind them is not. A service without them answers `NotSupported`. Where the types and the table differ, the types hold:
+
+- `when_opened` is one dictionary (`result`, `command?`, `programs?`, `file_system?`, `folder_by_system?`, `details?`), the same in
+  `CheckSyncRoot`, `FilesHere` and `ChangeFiles`.
+- `paths` are bytes, with one word for the whole list: `local` or `drive`. At most 100,000 and 16 MiB together. An answer names only the
+  paths that were refused, by their place in the list, at most 500, and how many there were.
+- `DownloadNow(account, paths)` is added for §20.12: fetched once, not kept.
+- `SetAlwaysKept`, `FreeUpSpace` and `DownloadNow` say where the result goes: `answer` or `notification` (a call from a file manager).
+  With local paths the account may be empty: the service finds it for each path.
+- `AccountStatus` has `files_unavailable` with the reason and `files_command` with the command that installs what is missing;
+  `opened_by` is in `Activity` too.
+- A safety stop says how many of its files are online only, and which (`online_only`).
+- `ChangeFiles` has no folder and keeps its signature: on a Mac `PlaceForFiles` and `KeepEverythingIn` go beside it. `folder_by_system` in
+  `FilesHere` says that they are to be used. A caller that doesn't know them gets the service's choice (§20.4), and `AccountDetails` has the
+  path afterwards.
+- `FreeUpSpace` with `answer` needs the account, as `FreedUp` asks for the end by account.
+
+`crates/ipc` checks only the shape of paths. The core decides:
+
+- A local path that is `/`, a folder above a sync folder, or anywhere else outside one is `outside`. It never means "everything below it".
+- Local paths are compared name by name, never as text: `/home/ada/OneDrive2` is not in `/home/ada/OneDrive`.
+- `/` with `drive` is the whole drive.
+- `FinishSetupAs` with an empty token and `when_opened` is for the Mac alone; on Linux and Windows it is refused.
 
 ### 20.10 Components and object names
 
@@ -4888,11 +5004,13 @@ and title at `disabledOpacity`, the reason in full `text`, and the row stays rea
 | Folder step | `filesChoice`, `filesWhenOpened`, `filesEverything`, `filesReason`, `filesCommand`, `filesRetry`, `systemFolder` |
 | Folder card | `filesLine`, `manageFiles` |
 | Settings › Accounts | `cardFiles`, `cardFilesLine`, `changeFiles`, `stopEverything`, `showStillOnline` |
-| Dialogs | `changeFilesDialog`, `freeUpNow`, `changeFilesTrouble`, `confirmChangeFiles`; `downloadFirst` in the sign-out dialog |
-| The page | `filesPage`, `filesHere`, `filesBar`, `filesOnline`, `filesFree`, `changeHow`, `keptList`, `kept{index}`, `stopKeeping`, `keepFolder`, `keepFiles`, `freeAll`, `freeFolder`, `freeFiles`, `filesUnavailable` |
-| After freeing | `stayedDialog`, `stayed{index}` |
+| Dialogs | one dialog shows them all, so its parts keep their names (`dialogBody`, `dialogTrouble`, `dialogPrimary`); new: `freeUpNow`, `dialogLink` (**Choose folders…**), `downloadFirst` in the sign-out dialog |
+| The page | `filesPage`, `filesHere`, `filesBar`, `filesOnline`, `filesFree`, `changeHow`, `keptList`, `kept{index}`, `stopKeeping`, `keepFolder`, `keepFiles`, `moreKept`, `freeAll`, `freeFolder`, `freeFiles`, `filesUnavailable` |
+| After freeing | `stayedList`, `stayed{index}` |
 | Transfers card | `openedBy`, `stopFetch` |
-| Banner | `notOpened` |
+| Banner | `banner{index}`, as all of them |
+| Account page | `stateCommand`: what to install where the files can't be shown |
+| Settings › General | `loginFiles` |
 
 ### 20.11 To be seen when it is built
 
@@ -4904,6 +5022,80 @@ and title at `disabledOpacity`, the reason in full `text`, and the row stays rea
 - macOS: the words of Finder's own menu, whether it can keep files of other apps always, and the extension itself.
 - Windows: whether our words and Explorer's are the same in an English Windows, and what the system shows by itself at a failed fetch.
   If it shows our reason, §20.7's notification is left out there.
+
+### 20.12 In the file managers on Linux
+
+Optional add-ons for Dolphin and GNOME Files, in packages of their own (`asya-drive-dolphin`, `asya-drive-nautilus`). Everything
+they do can be done in the window (§20.5) and on the command line (§20.8) too. How they are made: `file-managers/README.md`.
+Written, not built or tried yet.
+
+**Decisions**
+
+- **Our own small add-on for each, not a menu file and not a Python script.** Dolphin's menu files can't be limited to a folder: the
+  entries would stand on every file of the computer. GNOME Files' Python add-ons need one more package and run an interpreter in
+  the file manager. Dolphin's interface for version control has no words for our states and has to be turned on by hand.
+- **Three plain entries, no submenu**, as in Explorer: "Asya Drive ›" would cost a click on each. The words are Windows' own, so
+  someone who knows OneDrive knows them.
+- **An entry that would do nothing is left out**, not greyed. The one exception says why something is missing: "Always kept with its
+  folder".
+- **No question and no "are you sure"**: nothing is lost by any of them. Freeing space checks each file first (ARCHITECTURE §7, rule 5),
+  and the file stays visible. There is no Undo here as in the window; **Download now** is the way back.
+- **Success is seen in the mark** and told nowhere. Only what could not be done is told, in one notification by the background service.
+- **Nothing is explained when Asya Drive isn't running**: there is no menu and no mark. The folder itself says it (§20.7).
+- **The account's own folder has no entries**: keeping or freeing everything is a choice with a size and a warning (§20.4, §20.5).
+  A click on the empty space in a folder has none in GNOME Files; Dolphin takes it for a click on that folder.
+
+**The menu**, for one or several files and folders, all of them in folders whose files download when they are opened. When one of
+them isn't, there is no menu.
+
+| Entry | There when at least one |
+| --- | --- |
+| Download now | is online only, or is a folder with such files in it. Once: a new version doesn't come by itself |
+| Always keep on this device | isn't always kept |
+| Stop always keeping on this device | – in its place, when all are always kept. Nothing is removed |
+| Always kept with its folder (greyed) | – in its place, when all are kept because a folder above them is |
+| Free up space | is here, wholly or partly, and isn't always kept |
+
+What doesn't sync counts for nothing, and alone it has no menu. Until it is known what a file is, all three entries show and the
+background service sorts it out; they correct themselves as soon as the answer comes, normally before the menu is seen.
+
+**The marks**
+
+| State | Mark | In words (column) |
+| --- | --- | --- |
+| online only | a cloud, outlined | Online only |
+| on this computer | a ring with a check | On this computer |
+| always kept, and here | a filled disc with a check | Always kept |
+| downloading | an arrow down | Downloading |
+| a folder with both in it | none | Partly on this computer |
+| doesn't sync | none | Doesn't sync |
+
+- The shapes differ, not only the colours. Always kept but not here yet has the cloud: it would not open without the internet.
+- **Dolphin**: in colour (`accent`, `success`) with a white edge, in the icon's corner, as its other marks are; also on Plasma's desktop
+  and in KDE's file dialogs.
+- **GNOME Files**: one colour, beside the name or the icon, as its own marks are.
+- **In words**: GNOME Files has the column "Availability" in its list view, off until it is chosen; a screen reader reads it. Dolphin lets
+  no add-on add a column; there the menu's entries say what a file is.
+
+**What the notification says** when something was not done:
+
+| Entry | Title | Body | Button |
+| --- | --- | --- | --- |
+| Free up space, a part | Freed up {size} | {n} files stayed on this computer. | Why? (opens §20.5's list) |
+| Free up space, nothing | Nothing was freed | {n} files stayed on this computer. | Why? |
+| Free up space, unreachable | Nothing was freed | Asya Drive first checks that {service} has each file, and can't reach it now. | none |
+| Always keep, Download now: no room | Not enough space on this disk | {size} to download, {free} free. Nothing was changed. | Free up space (opens §20.5) |
+| Always keep, Download now: offline | It downloads later | It starts when you're back online. | none |
+| any other | Asya Drive couldn't do that | the reason, in §20.5's and §20.7's words | Open Asya Drive |
+
+"Later" and "unreachable" name what it waits for: "It starts when you resume syncing." while the account is paused, "It starts when
+you sign in again." while it is signed out; to say "back online" then would send the user to look for a fault in their network.
+The buttons that name §20.5 open that page (`files_here` in the requested page; an older window opens the account's page). A notification that is an hour old is
+taken back.
+
+**To be seen when it is tried**: the list in `file-managers/README.md`; whether a selection of files and folders together has the menu in
+Dolphin; whether the outlined cloud is clear at Dolphin's smallest mark (8 px), and whether a screen reader
+says anything of a mark there.
 
 ## 21. A new version (2026-12-30)
 
@@ -4926,14 +5118,14 @@ In Settings › About, as Asya Mail has it (the owner, 2026-12-30).
 ### 21.2 The row
 
 A card right under the version lines (§9.5), one row of `settingsRowMin`: title (`body` 600), second line (`caption`, `muted`),
-the buttons at the right; under 640 wide the buttons go below. What happens is said in the row and announced politely. There is no
+the buttons at the right; they go below when the card itself is narrower than `Theme.flowWidth` (scaled with the text). What happens is said in the row and announced politely. There is no
 spinner: the words are enough, and nothing jumps.
 
 | State | Title | Second line | Buttons |
 | --- | --- | --- | --- |
 | Before | Released on {d MMMM yyyy} | Asya Drive never looks for a newer version by itself. | **Check for a new version** |
 | Looking | Asking GitHub… | It learns your internet address, and nothing about you or your files. | Cancel (`Esc`) |
-| None newer (`check`, `success`) | {version} is the newest version | Checked just now. | Check again |
+| None newer (`check`, `success`) | {version} is the newest version | Checked {just now \| 2 minutes ago \| …}. | Check again |
 | Offline | You're offline | Connect to the internet, then check again. | Check again |
 | Failed | GitHub didn't answer | Try again in a moment, or look at the page yourself. | Open the page, Check again |
 | GitHub limits the questions | GitHub asks you to wait | Too many questions came from your internet address. Try again {at {time} \| in an hour}, or look at the page yourself. | Open the page, Check again |
@@ -4941,6 +5133,7 @@ spinner: the words are enough, and nothing jumps.
 | Nothing released yet | No version has been released yet | This one was built from the source code. | Check again |
 | A newer one | see below | | **Open its page**, Check again |
 | Three months old, before a check (`triangle-exclamation-point`, `warning`) | This version is {n} months old | A newer one may repair faults that matter for security. | **Check for a new version** (primary) |
+| A package that doesn't know its day, before a check | Asya Drive {version} | Asya Drive never looks for a newer version by itself. | **Check for a new version** |
 | Built from source, before a check | A development build | Asya Drive never looks for a newer version by itself. | Check for a new version |
 | The background service is another version | The background service can't check | It is another version than this window. Log out and back in, then check again. | Open the page |
 
@@ -4961,7 +5154,10 @@ buttons, **Open its page** primary. It stays while the window is open; nothing i
 - The window and the background service are packages of their own that fit only each other, so `.rpm` and `.deb` are installed
   together: opening one of them in a software app fails.
 - When one account's files download when they are opened, one more sentence: "Close files you have open from Asya Drive first."
-- After an update §9.5's line says when the service is still the old one.
+- After an update §9.5's line says when the service is still the old one. It is not asked then, since it would compare
+  with its own version; and what was found before is forgotten.
+- **Check** and **Cancel** are one button. For `keyGuard` after it changed, presses on the card's buttons do nothing, so that a
+  double click doesn't cancel and a late **Cancel** doesn't ask again. `Esc` works at once.
 - **Under the version** the `caption` names the package: "Installed as a Flatpak", "Installed from an .rpm package", "… from a .deb
   package", "Installed with the Windows installer", "Installed from the .dmg", "A development build".
 - **Open the page** without a version leads to the list of releases. When the browser can't be opened: the toast and the copying of

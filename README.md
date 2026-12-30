@@ -68,8 +68,8 @@ There is nothing to download yet. These packages are being prepared for the firs
 | Debian 13, Ubuntu 26.04 | `.deb` |
 | Fedora 45, openSUSE Tumbleweed | `.rpm` |
 | Any other Linux | Flatpak |
-| Windows | `.exe` |
-| macOS | `.dmg` |
+| Windows 10 (1809) or newer | `.exe` |
+| macOS 14.4 or newer, Apple silicon and Intel | `.dmg` |
 
 Until then you can [build it yourself](#building-it).
 
@@ -109,5 +109,6 @@ The window works only with a background service that was installed properly, so 
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). The notices of the crates, fonts and icons built into the programs are in
+[GPL-3.0-or-later](LICENSE), with an [additional permission](ADDITIONAL-PERMISSION) for Microsoft's runtime libraries, which
+the Windows package brings. The notices of the crates, fonts and icons built into the programs are in
 [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).

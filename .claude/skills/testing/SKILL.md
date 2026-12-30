@@ -70,7 +70,7 @@ accounts the work is "waiting for live tests", never "done".
   writing side.
 - **Every live test that writes, in all three crates, needs a drive marked by hand:** a folder called
   `Asya Drive may delete everything here` at the top. What the owner does by hand for each account is in
-  `docs/ROADMAP.md`, "Things the owner has to do by hand". No test and no agent ever makes the marker. Without
+  `docs/DEVELOPMENT.md`, "The test accounts of the live tests". No test and no agent ever makes the marker. Without
   it, with a file directly at the top, with more than 1000 items or 1 GiB, they stop before changing anything. The rule is
   one file, `crates/onedrive/tests/live/test_drive.rs`, whose own tests run with every `cargo test`: a new live
   test that writes asks it first, and it is never loosened to get a test to run.

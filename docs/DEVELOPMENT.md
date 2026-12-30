@@ -370,6 +370,33 @@ files, which the kernel gives to root. Run as root, the test starts the daemon a
 (uid 65534), so the binary in `target/` must be executable by that user. To check that path
 without root: `unshare --map-auto --map-root-user -- target/…/daemon-<hash> it_is_not_dumpable`.
 
+## The test accounts of the live tests
+
+What the owner does by hand, once for each of the three (OneDrive personal, OneDrive work or school, Google). Never an
+account with real files, a company's or a private one:
+
+1. Create the account. The Google one also needs a client ID and secret of its own: ARCHITECTURE §5 ("The
+   user's own client id") has the steps, the top of `crates/gdrive/tests/live.rs` the two commands that store them.
+2. Sign in, with the test account and no other. The engine's tests use these sign-ins too:
+
+   ```bash
+   ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact live_browser_sign_in
+   ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact live_browser_sign_in
+   ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=google cargo test -p asya-drive-gdrive --test live -- --ignored --nocapture --exact signing_in::live_sign_in_browser
+   ```
+3. In the provider's web page, make a folder called `Asya Drive may delete everything here` at the top of the drive
+   (My Drive at Google): one, the account's own, no shortcut. It is your word that everything in the account may
+   be lost. No test and no agent makes it, and without it no live test writes anything.
+4. Move files that lie directly at the top of the drive into a folder, Google documents too. The drive may
+   have at most 1000 items and 1 GiB.
+5. For the tests that read, put a few small files into a folder. In the OneDrive accounts: an Office file and a Live
+   Photo among them, one shared folder added to the drive, and one file deleted by hand, whose id goes
+   into `ASYA_DRIVE_LIVE_DELETED_ITEM`.
+6. OneDrive work or school, after the first run of the engine's tests: `live_deletions_go_to_the_trash_and_the_recycle_bin`,
+   `live_the_drives_version_of_a_conflict_is_kept` and `live_this_computers_version_of_a_conflict_is_kept` fail at
+   their end, and each says what the account's recycle bin has to have. Look there in the web page; if it is
+   there, that test runs again with `ASYA_DRIVE_LIVE_BIN_SEEN=1`.
+
 ## Third-party licences
 
 `THIRD-PARTY-LICENSES`, at the top of the repository, holds the notices of everything built into

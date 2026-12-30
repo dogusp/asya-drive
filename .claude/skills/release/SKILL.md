@@ -1,6 +1,6 @@
 ---
 name: release
-description: How Asya Drive is versioned, built in CI and released: GitHub Actions, Flatpak, .rpm and .deb, changelog, tags. Windows and macOS are still to come (ROADMAP W1 to W5). Read before changing CI or cutting a release.
+description: How Asya Drive is versioned, built in CI and released: GitHub Actions, Flatpak, .rpm, .deb, .exe and .dmg, changelog, tags. Read before changing CI or cutting a release.
 ---
 
 # CI and releases
@@ -8,7 +8,7 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
 ## CI (`.github/workflows/ci.yml`)
 - Triggers: every push and pull request; a newer run on the same ref cancels the older one.
   `permissions: contents: read`, checkout without persisted credentials.
-- Linux so far; Windows and macOS come with ROADMAP W1. Two build jobs, each running `cargo fmt --all --check`,
+- Linux here; Windows and macOS in `ports.yml`. Two build jobs, each running `cargo fmt --all --check`,
   `cargo clippy --locked --workspace --all-targets -- -D warnings`,
   `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps` and
   `cargo test --locked --workspace` with `QT_QPA_PLATFORM=offscreen` (CI has
@@ -70,6 +70,9 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
   sources, linted, installed, upgraded and removed in containers. It keeps no package: only the
   release workflow asks for that. The same script runs locally; what it does and the files it
   uses are in `packaging/README.md`.
+- `installers` (`installers.yml`, also called by the release workflow): the `.exe` and the `.dmg`, built, installed, updated and
+  removed on their systems. Only the release workflow keeps them and has the optional secrets for signing on macOS, in the environment `release`.
+  `packaging/README.md`, "Windows and macOS".
 - `hooks`: the tests of `.claude/hooks`.
 - Every third-party action pinned to a full commit SHA with its version in a comment;
   `.github/dependabot.yml` proposes updates once a month. Tools a step downloads are pinned by

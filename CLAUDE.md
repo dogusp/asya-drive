@@ -5,7 +5,7 @@ same product on every system, distribution and desktop. It began because Linux h
 so Linux is finished and tested first; the first release has all three. OneDrive and Google Drive first,
 then more. It stands on its own: no code is shared with the owner's other projects.
 
-Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the plan.
+Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work, and the project's open tasks (see "Tracking").
 
 ## Hard rules
 
@@ -41,7 +41,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   change comes with its complete tests (unit, integration, property and fuzz where they apply), and
   every change that touches a provider, sign-in or the sync engine runs the **live tests** against the
   test accounts before it counts as done. Until the test accounts exist, such a milestone is marked
-  "waiting for live tests" in ROADMAP, never done.
+  "waiting for live tests" in its task, never done.
 - **Verification is real.** Something works only after it ran; say which desktops it ran on. Never
   test sync against a real account holding real files.
 
@@ -51,8 +51,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   standards and by what is easiest for the user, written down with its reason (`docs/DESIGN.md` for
   the interface, ARCHITECTURE or this file for the rest) and the work goes on. The owner reviews
   afterwards. Only what truly needs the owner's own hands (an account in their name, a payment, a
-  registration in their Microsoft or Google account) is listed under "Things the owner has to do by
-  hand" in ROADMAP; everything else continues meanwhile, with fixtures and fakes where needed.
+  registration in their Microsoft or Google account) becomes a task marked "For the owner"
+  (see "Tracking"); everything else continues meanwhile, with fixtures and fakes where needed.
 - **End to end, industry standard.** A milestone is built through every layer (core, bridge,
   interface, tests, docs, CI) to production quality, not as a prototype: typed errors, no panics in
   library code, documented public APIs, accessible and keyboard-operable interface, light and dark.
@@ -119,7 +119,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   The runs are the main session's ("Write first, build once"); agents write the tests so that they
   obey the switch.
 - **What a review covers.** One full review of each part, then one look at the fixes only, no further
-  rounds. Data loss, security and crash findings are mended at once; small ones are listed in ROADMAP
+  rounds. Data loss, security and crash findings are mended at once; small ones become a task (see "Tracking")
   and closed together before the first release. Code that deletes or overwrites the user's files
   always gets its full review.
 - **Checks before a commit of code:** `cargo fmt --all --check`, the clippy and test runs of the
@@ -153,12 +153,22 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   commits and pushes are free, releases come only at the very end). Until then, prepare everything a release needs (changelog,
   packaging, CI) and stop there.
 
+## Tracking (the owner's rule, 2026-12-30)
+
+- Tasks, their state, history and notes live in the owner's private Obsidian vault, in this project's folder there, and **no longer
+  in md files of this repository**. The vault's own `CLAUDE.md` says how a task is written; the memory of this project says where the
+  vault is.
+- Before work: search the open tasks, and open one if there is none. While working: `doing`, and a line in its log. At the end: its
+  result (cause, what was done, how it was verified, commits), then `done`.
+- What is found and not mended at once becomes a task. Documents of the product (ARCHITECTURE, DESIGN, DEVELOPMENT, GUIDE,
+  CHANGELOG) stay here.
+- Nothing from the vault is copied into this public repository.
+
 ## Working conventions
 
 - Development and testing happen on the owner's Fedora machine (2026-12-15). The app runs on
   GNOME and KDE Plasma before a milestone is done; CI builds on Debian 13 and Fedora.
-- Small, tested steps that follow the roadmap's milestones; mark a milestone done in ROADMAP.md in
-  the change that finishes it.
+- `docs/ROADMAP.md` says only what the product has and what comes later; it changes when that changes.
 - **Self-contained.** This project shares no code with the owner's other projects (Asya
   Mail, Asya KDE and the rest): its backend and its interface are its own. No shared crates or QML modules; what looks
   similar elsewhere is written here again, the way this project needs it.
@@ -168,7 +178,7 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
 - **Rust + Qt Quick, `cxx-qt` bridge** (2026-12-14): one look of our own, identical on every
   desktop; Qt is a library here, not KDE, and brings Wayland, AT-SPI accessibility and input methods.
 - **Linux, Windows and macOS** (2026-12-29, the owner), all in the first release; "Linux only" held from
-  2026-12-15 to then (ARCHITECTURE §1, ROADMAP "Windows and macOS").
+  2026-12-15 to then (ARCHITECTURE §1, ROADMAP).
 - **Two processes** (2026-12-15): the daemon `asya-drived` (no Qt) and the window `asya-drive`, over
   D-Bus with `zbus`; plus `asya-drive-cli` for headless machines (ARCHITECTURE §4).
 - **The user's own client id** as an advanced setting per account (2026-12-15, ARCHITECTURE §5).
@@ -191,6 +201,8 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work: they are the 
   demand with the file managers' menus, the new-version button.
 - **OneDrive and Google Drive are both in the first release** (2026-12-29, the owner). Google Drive with a
   client the user makes at Google themselves (ARCHITECTURE §5, DESIGN §18).
+- **An additional permission for Microsoft's runtime libraries** (2026-12-30, the owner): GPLv3 section 7, in the file
+  `ADDITIONAL-PERMISSION`; `LICENSE` stays word for word the GPL's (ARCHITECTURE §9).
 - **The icon** (2026-12-29, the owner): a white folder with a blue cloud on it, on a tile in the accent blue.
 - **README, guide and pictures as in Asya Mail** (2026-12-29, the owner): the layout, not the code or the text.
   The pictures show made-up data only (`tools/pictures`).
