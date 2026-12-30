@@ -1,0 +1,58 @@
+[package]
+name = "asya-drive-file-provider"
+description = "Files on demand on macOS: what the File Provider extension shows, and what it brings back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What a file without its content is, and who brings that. No system's part is in it.
+asya-drive-engine = { path = "../engine" }
+asya-drive-local = { path = "../local" }
+# Which item the system knows by which number (`src/index.rs`): the same bundled SQLite as `asya-drive-state`.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+# What is said between the daemon and the extension (`src/message.rs`).
+serde.workspace = true
+serde_json.workspace = true
+# Versions have at most 128 bytes, a drive's can be longer.
+sha2 = "0.11.3"
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Marks, renames that replace nothing, and exchanges.
+rustix = { workspace = true, features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Both times of a file in one call, which rustix does not have.
+libc = "0.2.191"
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+# The link to the extension is Objective-C: `NSXPCConnection` takes only protocols that clang wrote.
+cc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+# The workspace's lints, except `unsafe_code = "forbid"`: Apple's calls are `unsafe` (`src/macos/`, the only place that
+# allows it).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"

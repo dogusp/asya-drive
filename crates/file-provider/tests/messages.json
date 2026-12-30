@@ -1,0 +1,81 @@
+{
+  "protocol": 1,
+  "asked": [
+    { "n": 1, "ask": { "item": { "id": "0a1b-7" } } },
+    { "n": 2, "ask": { "list": { "folder": "root", "page": null } } },
+    { "n": 3, "ask": { "list": { "folder": "0a1b-7", "page": "12" } } },
+    { "n": 4, "ask": "anchor" },
+    { "n": 5, "ask": { "changes": { "anchor": "0a1b:12" } } },
+    { "n": 6, "ask": { "fetch": { "id": "0a1b-8", "finder": true } } },
+    { "n": 7, "ask": { "finished": { "fetch": 6, "copied": true } } },
+    {
+      "n": 8,
+      "ask": {
+        "create": {
+          "new": {
+            "parent": "root",
+            "name": "Año \"1\".txt",
+            "kind": "file",
+            "modified": { "s": 1700000000, "n": 5 },
+            "contents": true,
+            "empty": false
+          },
+          "mayExist": false
+        }
+      }
+    },
+    {
+      "n": 9,
+      "ask": {
+        "modify": {
+          "id": "0a1b-8",
+          "base": "o.12",
+          "name": "b.txt",
+          "parent": null,
+          "modified": null,
+          "contents": false
+        }
+      }
+    },
+    { "n": 10, "ask": { "delete": { "id": "0a1b-8", "base": "o.12", "recursive": true } } },
+    { "n": 11, "ask": { "materialized": { "list": 3, "part": 0, "of": 1, "ids": ["0a1b-7"] } } },
+    { "n": 12, "ask": "imported" }
+  ],
+  "told": [
+    {
+      "n": 1,
+      "tell": {
+        "item": {
+          "item": {
+            "id": "0a1b-7", "parent": "root", "name": "Photos", "folder": true, "size": 0,
+            "modified": { "s": -1, "n": 999999999 }, "version": "", "kept": true
+          },
+          "fetch": false
+        }
+      }
+    },
+    { "n": 2, "tell": { "page": { "items": [], "next": "12" } } },
+    { "n": 4, "tell": { "anchor": { "anchor": "0a1b:12" } } },
+    {
+      "n": 5,
+      "tell": { "changes": { "updated": [], "deleted": ["0a1b-9"], "anchor": "0a1b:13", "more": false } }
+    },
+    {
+      "n": 6,
+      "tell": {
+        "content": {
+          "item": {
+            "id": "0a1b-8", "parent": "0a1b-7", "name": "a.txt", "folder": false, "size": 5,
+            "modified": { "s": 1700000000, "n": 5 }, "version": "o.12", "kept": false
+          }
+        }
+      }
+    },
+    { "n": 6, "tell": { "progress": { "written": 2, "size": 5 } } },
+    { "n": 10, "tell": "done" },
+    { "n": 10, "tell": { "refused": { "why": "not_deleted", "item": null } } },
+    { "n": 3, "tell": { "refused": { "why": "no_such_item", "item": null } } },
+    { "n": 8, "tell": { "refused": { "why": "no_such_folder", "item": null } } },
+    { "n": 10, "tell": { "refused": { "why": "holds_others", "item": null } } }
+  ]
+}

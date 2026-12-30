@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- build.sh fills in the version, the group and the daemon's requirement. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Asya Drive</string>
+	<key>CFBundleExecutable</key>
+	<string>AsyaDriveFileProvider</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.dogusp.AsyaDrive.FileProvider</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Asya Drive</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0</string>
+	<key>CFBundleVersion</key>
+	<string>0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>AsyaDriveDaemonRequirement</key>
+	<string></string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.fileprovider-nonui</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>AsyaDriveFileProviderExtension</string>
+		<key>NSExtensionFileProviderDocumentGroup</key>
+		<string></string>
+		<key>NSExtensionFileProviderSupportsEnumeration</key>
+		<true/>
+		<key>NSExtensionFileProviderDownloadPipelineDepth</key>
+		<integer>4</integer>
+		<key>NSExtensionFileProviderUploadPipelineDepth</key>
+		<integer>4</integer>
+	</dict>
+</dict>
+</plist>
