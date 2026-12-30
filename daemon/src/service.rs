@@ -234,7 +234,7 @@ async fn run_with(
         events,
         service,
     } = started;
-    info!(version = VERSION, "serving on {}", sys::PLACE);
+    info!(version = VERSION, place = sys::PLACE, "serving");
 
     let service = Arc::new(service);
     let quit = Arc::new(Notify::new());
