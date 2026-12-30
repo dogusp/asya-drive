@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_folder_whose_path_would_be_too_long_is_not_absent() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::temporary_folder();
         // The same folder, by a path as long as one can be that takes a name of three more letters.
         let mut long = dir.path().as_os_str().to_owned();
         while long.len() + 5 <= PATH_MAX - 3 {

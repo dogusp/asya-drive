@@ -547,8 +547,9 @@ pub(crate) mod tests {
         left.age(foreign);
         let notes = left.databases().join("notes.txt");
         std::fs::write(&notes, "mine").unwrap();
-        // The database is old, and an engine wrote its journal a while later.
-        std::fs::write(left.journal(young), "").unwrap();
+        // The database is old, and an engine wrote its journal a while later. Not nothing: Windows would leave the
+        // time of an empty file.
+        std::fs::write(left.journal(young), "new").unwrap();
         let open = left.open(busy);
         left.age(busy);
         left.knows(1);

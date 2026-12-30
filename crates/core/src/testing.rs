@@ -90,6 +90,12 @@ pub(crate) fn resolved(path: &Path) -> std::path::PathBuf {
     asya_drive_local::real_path(path).unwrap()
 }
 
+/// A folder where the system keeps temporary ones, by its whole path: the system may lead there through a link
+/// or a short name.
+pub(crate) fn temporary_folder() -> tempfile::TempDir {
+    tempfile::tempdir_in(resolved(&std::env::temp_dir())).unwrap()
+}
+
 /// Makes a link at `at` to what is at `to`; where nothing is, one to a file.
 pub(crate) fn link(to: &Path, at: &Path) {
     #[cfg(unix)]

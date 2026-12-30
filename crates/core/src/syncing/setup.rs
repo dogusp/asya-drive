@@ -1529,7 +1529,7 @@ mod tests {
     #[tokio::test]
     async fn every_step_waits_for_the_engine() {
         let session = Session::start();
-        let outer = tempfile::tempdir().unwrap();
+        let outer = crate::testing::temporary_folder();
         let (running, home) = core(&session, outer.path(), SHORT).await;
         let (one, two) = (record(1).id, record(2).id);
         let me = caller(1);
@@ -1613,7 +1613,7 @@ mod tests {
     #[tokio::test]
     async fn a_disk_that_does_not_answer_holds_up_its_own_account_only() {
         let session = Session::start();
-        let outer = tempfile::tempdir().unwrap();
+        let outer = crate::testing::temporary_folder();
         let (running, home) = core(&session, outer.path(), SHORT).await;
         let (one, two) = (record(1).id, record(2).id);
         let me = caller(1);
@@ -1651,7 +1651,7 @@ mod tests {
     #[tokio::test]
     async fn a_folder_whose_disk_does_not_answer_can_be_left() {
         let session = Session::start();
-        let outer = tempfile::tempdir().unwrap();
+        let outer = crate::testing::temporary_folder();
         let (running, home) = core(&session, outer.path(), SHORT).await;
         let one = record(1).id;
         let me = caller(1);
@@ -1687,7 +1687,7 @@ mod tests {
     #[tokio::test]
     async fn a_folder_is_taken_for_the_drive_that_was_meant() {
         let session = Session::start();
-        let outer = tempfile::tempdir().unwrap();
+        let outer = crate::testing::temporary_folder();
         let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let me = caller(1);
@@ -1749,7 +1749,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_folder_found_again_was_in_step() {
         let session = Session::start();
-        let outer = tempfile::tempdir().unwrap();
+        let outer = crate::testing::temporary_folder();
         let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let root = root(&running, &home.join("OneDrive"));
@@ -1775,7 +1775,7 @@ mod tests {
     #[tokio::test]
     async fn what_has_to_be_confirmed_again_is_not_passed_over() {
         let session = Session::start();
-        let outer = tempfile::tempdir().unwrap();
+        let outer = crate::testing::temporary_folder();
         let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let root = root(&running, &home.join("OneDrive"));
@@ -1796,7 +1796,7 @@ mod tests {
     #[tokio::test]
     async fn the_choice_of_folders_is_not_changed_under_a_setup() {
         let session = Session::start();
-        let outer = tempfile::tempdir().unwrap();
+        let outer = crate::testing::temporary_folder();
         let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let root = root(&running, &home.join("OneDrive"));

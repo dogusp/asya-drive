@@ -1103,7 +1103,9 @@ pub struct World {
 impl World {
     /// A world whose keyring is in `state`; `None`: no Secret Service at all.
     pub async fn new(state: Option<KeyringState>) -> Self {
-        let outer = tempfile::tempdir().unwrap();
+        // By its whole path: the system may lead to its temporary folder through a link or a short name.
+        let usual = asya_drive_local::real_path(&std::env::temp_dir()).unwrap();
+        let outer = tempfile::tempdir_in(usual).unwrap();
         private_folder(&outer.path().join("home"));
         Self {
             session: Session::new(state).await,
@@ -1363,6 +1365,41 @@ pub fn appears_under(folder: &Path, text: &str) -> bool {
     panic!("{} kept changing while it was read", folder.display());
 }
 
+/// The content of a file. SQLite holds single bytes of its own files, which on Windows nobody else reads then:
+/// they are a zero here.
+fn read_whole(path: &Path) -> std::io::Result<Vec<u8>> {
+    let content = std::fs::read(path);
+    #[cfg(windows)]
+    if content
+        .as_ref()
+        .is_err_and(|error| error.raw_os_error() == Some(LOCKED))
+    {
+        use std::os::windows::fs::FileExt as _;
+
+        let file = std::fs::File::open(path)?;
+        let mut content = vec![0; usize::try_from(file.metadata()?.len()).unwrap()];
+        for (piece, offset) in content.chunks_mut(512).zip((0..).step_by(512)) {
+            match file.seek_read(piece, offset) {
+                Err(error) if error.raw_os_error() == Some(LOCKED) => {
+                    for (byte, offset) in piece.chunks_mut(1).zip(offset..) {
+                        match file.seek_read(byte, offset) {
+                            Err(error) if error.raw_os_error() == Some(LOCKED) => {}
+                            read => drop(read?),
+                        }
+                    }
+                }
+                read => drop(read?),
+            }
+        }
+        return Ok(content);
+    }
+    content
+}
+
+/// `ERROR_LOCK_VIOLATION`.
+#[cfg(windows)]
+const LOCKED: i32 = 33;
+
 /// One pass of [`appears_under`]: `NotFound` when a listed file was gone before it was read.
 fn scan(folder: &Path, text: &[u8]) -> std::io::Result<bool> {
     for entry in std::fs::read_dir(folder)? {
@@ -1370,7 +1407,7 @@ fn scan(folder: &Path, text: &[u8]) -> std::io::Result<bool> {
         let found = if entry.file_type()?.is_dir() {
             scan(&entry.path(), text)?
         } else {
-            std::fs::read(entry.path())?
+            read_whole(&entry.path())?
                 .windows(text.len())
                 .any(|window| window == text)
         };

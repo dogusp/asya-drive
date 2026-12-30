@@ -756,7 +756,9 @@ async fn leaves_but_for_a_txt(core: &Core, id: &str, documents: &Path) {
     }
 }
 
-/// A program still writes into a file of the folder: it stays until that is done, and then goes up first.
+/// A program still writes into a file of the folder: it stays until that is done, and then goes up first. A Mac
+/// does not say that one does (ARCHITECTURE §8).
+#[cfg(not(target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_is_open_stays_until_it_is_closed_and_uploaded() {
     use std::io::Write as _;
