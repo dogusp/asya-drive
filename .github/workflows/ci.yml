@@ -1,8 +1,8 @@
 # Continuous integration: every push and every pull request, on Linux. Windows and macOS are in
 # ports.yml, crate by crate (ROADMAP W1).
 #
-# - debian-13: Debian 13 with its own Qt 6.8, the oldest Qt we support (ARCHITECTURE §9, §11),
-#              plus a check with the oldest Rust the workspace declares (`rust-version`).
+# - debian-13: Debian 13 with its own Qt 6.8, the oldest Qt we support (ARCHITECTURE §9, §11).
+# - minimum:   a check with the oldest Rust the workspace declares (`rust-version`).
 # - fedora:    the current Fedora release with its own Qt, the newest we build against.
 # - deny:      cargo-deny (advisories, licences, bans, sources), policy in deny.toml; and no
 #              test-only code (the crates' features for tests and fuzzing, the test-bus crate)
@@ -24,7 +24,7 @@
 # nobody runs Asya Drive as root. The bus tests start a private dbus-daemon and fail, not skip,
 # without it, so both jobs install it; the Secret Service tests (crates/secrets) do the same with
 # GNOME Keyring, so both jobs install `gnome-keyring` too (Debian 13 ships 48.0, Fedora 45 ships
-# 51.1: both sides of the 51.0 fix for dismissed prompts, see crates/secrets/src/store.rs).
+# 51.1: both sides of the 51.0 fix for dismissed prompts, see crates/secrets/src/linux/store.rs).
 #
 # Every third-party action is pinned to a full commit SHA, its version in a comment; Dependabot
 # (.github/dependabot.yml) proposes updates. Tools downloaded by a step are pinned by version and
@@ -106,24 +106,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust (stable and the declared minimum)
+      - name: Install Rust
         shell: bash
         run: |
           curl --proto '=https' --tlsv1.2 --retry 3 -sSf https://sh.rustup.rs \
             | sh -s -- -y --no-modify-path --profile minimal \
                 --default-toolchain stable --component clippy,rustfmt
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-          # The minimum is read from Cargo.toml, so this job follows every change of it.
-          msrv="$(sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' Cargo.toml)"
-          test -n "$msrv"
-          "$CARGO_HOME/bin/rustup" toolchain install "$msrv" --profile minimal
-          echo "MSRV=$msrv" >> "$GITHUB_ENV"
 
       - name: Show the Rust version
         run: |
           rustc --version
           cargo --version
-          echo "declared minimum: $MSRV"
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -157,8 +151,59 @@ jobs:
           TMPDIR: /srv/local-tests/ci
         run: cargo test --locked --workspace --no-fail-fast
 
-      - name: Check with the declared minimum Rust
-        run: cargo "+$MSRV" check --locked --workspace --all-targets
+  # Beside the tests and not after them: together they passed the hour a job has.
+  minimum:
+    name: Declared minimum Rust
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/debian:trixie
+    timeout-minutes: 30
+    env:
+      CARGO_HOME: /opt/cargo
+      RUSTUP_HOME: /opt/rustup
+      LC_ALL: C.UTF-8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # What the build needs, as in the job above; nothing runs here.
+      - name: Install system packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends \
+            ca-certificates curl git tar zstd \
+            g++ lld pkgconf \
+            qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
+            libwayland-dev libwayland-bin libxcb1-dev
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the declared minimum Rust
+        run: |
+          # Read from Cargo.toml, so this job follows every change of it.
+          msrv="$(sed -n 's/^rust-version = "\([0-9.]*\)"$/\1/p' Cargo.toml)"
+          test -n "$msrv"
+          curl --proto '=https' --tlsv1.2 --retry 3 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$msrv"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Show the Rust version
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check
+        run: cargo check --locked --workspace --all-targets
 
   fedora:
     name: Fedora 45 (current Qt)
