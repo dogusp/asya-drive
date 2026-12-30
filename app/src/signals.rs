@@ -9,21 +9,29 @@
 //! being written is caught and ignored, and the process ends a moment later on its own.
 //!
 //! Closing the normal way needs the Qt thread, which may hang. A process that is still there
-//! [`PATIENCE`] after the first signal did not serve it: the next signal gets its default action
-//! back and is raised again, so it ends the process as if it had never been caught. A second
-//! signal before that (an impatient second Ctrl+C) still leaves the window its time to close.
+//! [`PATIENCE`] after the first signal did not serve it: both signals get their default action
+//! back, so the next one ends the process as if it had never been caught. A second signal before
+//! that (an impatient second Ctrl+C) still leaves the window its time to close.
 //!
-//! This must work while the rest of the window does not, so it runs on a thread of its own, not
-//! on the runtime of the D-Bus work, and waits for the log only a moment: a Qt thread stuck
+//! This must work while the rest of the window does not, so the signals have a thread of their own,
+//! not the runtime of the D-Bus work, and wait for the log only a moment: a Qt thread stuck
 //! writing a line (to a terminal stopped with Ctrl+S, or a pipe nobody reads) holds the log,
-//! and every other thread that logs waits for it.
+//! and every other thread that logs waits for it. A thread can hang in worse places, with the
+//! lock of the memory itself; then the signals' thread hangs too. What gives the default action
+//! back is therefore a second thread, there from the start, which until it has done that takes no
+//! memory and no lock.
 
 use std::{
     io,
-    time::{Duration, Instant},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, Thread},
+    time::Duration,
 };
 
-use rustix::process::{Signal, getpid, kill_process};
+use rustix::process::Signal;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
@@ -37,6 +45,9 @@ const LOG_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The name of the signals' thread in `top` and in crash reports.
 const THREAD_NAME: &str = "asya-drive-signal";
+
+/// The name of the thread that gives the signals their default action back.
+const PATIENCE_THREAD_NAME: &str = "asya-drive-patience";
 
 /// Catches `SIGTERM` and `SIGINT` and calls `quit` for each, from a thread of its own, until it
 /// answers false (the window is gone). A signal that comes [`PATIENCE`] or more after the first
@@ -58,6 +69,7 @@ fn catch<F>(patience: Duration, quit: F) -> io::Result<()>
 where
     F: Fn() -> bool + Send + 'static,
 {
+    let patience = Patience::start(patience)?;
     let (installed, result) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name(THREAD_NAME.to_owned())
@@ -78,7 +90,7 @@ where
                 match signals {
                     Ok((terminate, interrupt)) => {
                         let _ = installed.send(Ok(()));
-                        serve(terminate, interrupt, patience, quit).await;
+                        serve(terminate, interrupt, &patience, quit).await;
                     }
                     Err(error) => {
                         let _ = installed.send(Err(error));
@@ -91,32 +103,59 @@ where
         .unwrap_or_else(|_| Err(io::Error::other("the signals' thread ended")))
 }
 
+/// The time the window has once it was asked to close.
+struct Patience {
+    begun: Arc<AtomicBool>,
+    thread: Thread,
+}
+
+impl Patience {
+    /// Starts the thread that waits for the first signal, and then `patience` long.
+    fn start(patience: Duration) -> io::Result<Self> {
+        let begun = Arc::new(AtomicBool::new(false));
+        let theirs = Arc::clone(&begun);
+        let thread = thread::Builder::new()
+            .name(PATIENCE_THREAD_NAME.to_owned())
+            .spawn(move || {
+                while !theirs.load(Ordering::Acquire) {
+                    thread::park();
+                }
+                thread::sleep(patience);
+                // No line, no memory and no lock before this is done.
+                let restored = [Signal::TERM, Signal::INT].map(restore_default);
+                for problem in restored.into_iter().filter_map(Result::err) {
+                    error!(error = %problem, "a signal's default action could not be restored");
+                }
+                warn!("the window was asked to close and has not: the next signal ends it at once");
+            })?
+            .thread()
+            .clone();
+        Ok(Self { begun, thread })
+    }
+
+    /// The first signal is there; later ones change nothing.
+    fn begin(&self) {
+        self.begun.store(true, Ordering::Release);
+        self.thread.unpark();
+    }
+}
+
 /// Acts on each signal as it comes; see [`quit_on_signals`].
 async fn serve(
     mut terminate: tokio::signal::unix::Signal,
     mut interrupt: tokio::signal::unix::Signal,
-    patience: Duration,
+    patience: &Patience,
     quit: impl Fn() -> bool,
 ) {
-    let mut first = None;
     let mut open = true;
     loop {
-        let (signal, name) = tokio::select! {
-            Some(()) = terminate.recv() => (Signal::TERM, "SIGTERM"),
-            Some(()) = interrupt.recv() => (Signal::INT, "SIGINT"),
+        let name = tokio::select! {
+            Some(()) = terminate.recv() => "SIGTERM",
+            Some(()) = interrupt.recv() => "SIGINT",
             else => return,
         };
-        if first.get_or_insert_with(Instant::now).elapsed() >= patience {
-            log(move || {
-                warn!(
-                    signal = name,
-                    "asked to quit again, and the window has not closed: ending it at once"
-                );
-            })
-            .await;
-            end_with(signal).await;
-            return;
-        }
+        // Before anything that a hung window could hold up.
+        patience.begin();
         if open {
             log(move || info!(signal = name, "asked to quit: closing the window")).await;
             open = quit();
@@ -128,18 +167,6 @@ async fn serve(
 async fn log(write: impl FnOnce() + Send + 'static) {
     // Late or failed, the signal matters more than its line.
     let _ = tokio::time::timeout(LOG_TIMEOUT, tokio::task::spawn_blocking(write)).await;
-}
-
-/// Ends the process with the default action of `signal`, so whoever waits for it sees that the
-/// signal ended it.
-async fn end_with(signal: Signal) {
-    let raised = restore_default(signal).and_then(|()| Ok(kill_process(getpid(), signal)?));
-    if let Err(problem) = raised {
-        // Neither can fail for these signals and this process; the user still asked twice.
-        log(move || error!(error = %problem, "the signal's default action could not be restored"))
-            .await;
-        let _ = kill_process(getpid(), Signal::KILL);
-    }
 }
 
 /// Gives `signal` its default action back.
@@ -168,13 +195,11 @@ fn restore_default(signal: Signal) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::{
-        os::unix::process::ExitStatusExt as _,
-        process::ExitStatus,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
+        os::unix::process::ExitStatusExt as _, process::ExitStatus, sync::atomic::AtomicUsize,
+        time::Instant,
     };
+
+    use rustix::process::{getpid, kill_process};
 
     use super::*;
 
@@ -198,12 +223,12 @@ mod tests {
     /// A window that hangs, or one whose process hangs after it closed (`quit` answers false):
     /// signals within the patience do not end it, the next one after it does, as if it had
     /// never been caught. The same when the hung thread holds the log, as one stuck writing a
-    /// line does.
+    /// line does, and when it holds up the signals' own thread.
     #[test]
     fn a_signal_after_an_unserved_one_ends_the_process() {
         const PATIENCE: Duration = Duration::from_secs(1);
         let Ok(part) = std::env::var(CHILD) else {
-            for part in ["window hangs", "window gone", "log held"] {
+            for part in ["window hangs", "window gone", "log held", "signals held"] {
                 let status = in_a_child("a_signal_after_an_unserved_one_ends_the_process", part);
                 assert_eq!(
                     status.signal(),
@@ -216,7 +241,16 @@ mod tests {
         let gone = part == "window gone";
         asya_drive_log::init(asya_drive_log::Options::default()).unwrap();
         let held = (part == "log held").then(|| std::io::stderr().lock());
-        catch(PATIENCE, move || !gone).unwrap();
+        let stuck = part == "signals held";
+        catch(PATIENCE, move || {
+            if stuck {
+                loop {
+                    std::thread::park();
+                }
+            }
+            !gone
+        })
+        .unwrap();
         let me = getpid();
         let started = Instant::now();
         kill_process(me, Signal::TERM).unwrap();
