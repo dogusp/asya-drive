@@ -31,8 +31,15 @@ pub struct Words {
     pub silent_store: &'static str,
     /// Where a program is allowed to start at login, when the user has turned that off there.
     pub login_denied: &'static str,
+    /// That a program that is not installed can't start at login.
+    pub not_installed: &'static str,
     /// That the place for the sign-ins cannot be used: the title and what helps.
     pub no_store: [&'static str; 2],
+    /// Who reports an error, where a sentence starts.
+    pub reports: &'static str,
+    /// What a program that shows the files of a folder is called: "in Finder"; empty where there is no
+    /// one name.
+    pub file_manager: &'static str,
     /// Who opens the window in which it is unlocked.
     pub asks: &'static str,
     /// A disk that is good for a sync folder.
@@ -60,11 +67,14 @@ const LINUX: Words = Words {
     silent_store: "Your password store isn't answering.",
     login_denied: "Your desktop didn't allow Asya Drive to start at login. You can allow it in your desktop's \
                    settings for background apps.",
+    not_installed: "This is a development build. Start at login works once Asya Drive is installed.",
     no_store: [
         "Asya Drive can't reach your password store",
         "Asya Drive keeps your sign-in in your system's password store, and it isn't answering. Try again, or \
          log out and back in.",
     ],
+    reports: "Your system",
+    file_manager: "",
     asks: "your desktop",
     good_disk: "a Linux disk (ext4, Btrfs or XFS)",
     read_only_after: "; Linux does that after a disk error, for example",
@@ -88,11 +98,14 @@ const WINDOWS: Words = Words {
     silent_store: "Credential Manager isn't answering.",
     login_denied: "Start at login is turned off in Windows' settings, and only there it can be turned on again: \
                    Apps, then Startup.",
+    not_installed: "This is a development build. Start at login works once Asya Drive is installed.",
     no_store: [
         "Asya Drive can't reach Credential Manager",
         "Asya Drive keeps your sign-in in Windows' Credential Manager, and that isn't answering. Try again, or \
          restart the computer.",
     ],
+    reports: "Windows",
+    file_manager: "Explorer",
     asks: "Windows",
     good_disk: "a built-in disk with NTFS",
     read_only_after: "",
@@ -116,11 +129,14 @@ const MACOS: Words = Words {
     silent_store: "Your keychain isn't answering.",
     login_denied: "Start at login is turned off in your Mac's settings, and only there it can be turned on again: \
                    General, then Login Items.",
+    not_installed: "Asya Drive starts at login only from the Applications folder. Drag it there and open it from there.",
     no_store: [
         "Asya Drive can't use your keychain",
         "Asya Drive keeps your sign-in in your Mac's keychain, and that can't be used. Open Keychain Access and \
          see whether your login keychain is there, then try again.",
     ],
+    reports: "macOS",
+    file_manager: "Finder",
     asks: "macOS",
     good_disk: "a disk with APFS",
     read_only_after: "",

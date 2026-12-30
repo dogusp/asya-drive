@@ -26,6 +26,7 @@ fn with(
         path: Some("~/OneDrive"),
         root,
         progress,
+        files: None,
         clock: &clock(),
     })
     .expect("a state of the folder")
@@ -373,6 +374,7 @@ fn the_other_states_have_their_rows() {
             path: None,
             root: None,
             progress: None,
+            files: None,
             clock: &clock(),
         };
         assert_eq!(header(facts), None, "{state:?}");
@@ -572,6 +574,8 @@ fn file(name: &str, done: u64, size: Option<u64>, queued: bool) -> Transfer {
         done,
         size,
         queued,
+        fetch: None,
+        opened_by: None,
     }
 }
 
@@ -610,6 +614,7 @@ fn entry(kind: ActivityKind, name: Option<&str>, folder: &str, count: u64) -> Ac
         at: NOW - 60,
         moved_from: None,
         other_name: None,
+        opened_by: None,
     }
 }
 
@@ -661,6 +666,7 @@ fn the_activity_says_what_happened_where_and_when() {
         ActivityKind::FolderAdded,
         ActivityKind::Moved,
         ActivityKind::Trashed,
+        ActivityKind::OnlineOnlyRemoved,
         ActivityKind::Uploaded,
         ActivityKind::UpdatedThere,
         ActivityKind::FolderAddedThere,
@@ -787,4 +793,170 @@ proptest! {
         prop_assert!(!view.rows[0].name.contains(raw));
         prop_assert!(!view.rows[0].spoken.contains(raw));
     }
+}
+
+// ---- Files on demand (DESIGN §20.6, §20.7) --------------------------------------------------------
+
+/// Files that download when they are opened, of which enough can be freed.
+fn on_demand() -> FilesHere {
+    FilesHere {
+        freeable_bytes: Some(3 << 30),
+        ..FilesHere::new(
+            asya_drive_ipc::types::FilesMode::WhenOpened,
+            asya_drive_ipc::types::WhenOpened::new(
+                asya_drive_ipc::types::WhenOpenedResult::Possible,
+            ),
+        )
+    }
+}
+
+fn with_files(state: AccountState, files: &FilesHere) -> Header {
+    let status = status(state);
+    header(Facts {
+        status: &status,
+        service: Service::ONEDRIVE,
+        kind: AccountKind::Personal,
+        path: Some("~/OneDrive"),
+        root: None,
+        progress: None,
+        files: Some(files),
+        clock: &clock(),
+    })
+    .expect("a state of the folder")
+}
+
+fn fetched(name: &str, program: Option<&str>) -> Transfer {
+    Transfer {
+        name: name.to_owned(),
+        folder: "Work".to_owned(),
+        direction: Direction::Download,
+        done: MB,
+        size: Some(4 * MB),
+        queued: false,
+        fetch: Some(7),
+        opened_by: program.map(ToOwned::to_owned),
+    }
+}
+
+#[test]
+fn files_that_cannot_be_shown_say_that_nothing_was_deleted() {
+    for (why, title, helps) in [
+        (
+            Some(FilesUnavailable::NoFuse),
+            "Your files can't be shown",
+            "Install it, and ~/OneDrive is back",
+        ),
+        (
+            Some(FilesUnavailable::NotAllowed),
+            "Your files can't be shown",
+            "doesn't let Asya Drive show files",
+        ),
+        (
+            Some(FilesUnavailable::PlaceTaken),
+            "Something is in the place of your folder",
+            "Move them elsewhere",
+        ),
+        (
+            Some(FilesUnavailable::TurnedOff),
+            "Asya Drive is turned off in Finder",
+            "System Settings",
+        ),
+        (
+            Some(FilesUnavailable::System),
+            "Your files can't be shown",
+            "reported an error",
+        ),
+        (None, "Your files can't be shown", "reported an error"),
+    ] {
+        let status = AccountStatus {
+            files_unavailable: why,
+            ..status(AccountState::FilesUnavailable)
+        };
+        let header = shown(&status);
+        assert_eq!(header.title, title);
+        assert!(plain(&header.detail).contains(helps), "{}", header.detail);
+        assert!(
+            header.detail.to_lowercase().contains("nothing was deleted"),
+            "{}",
+            header.detail
+        );
+        assert_eq!(header.primary.action, Some(Action::CheckNow));
+        let taken = why == Some(FilesUnavailable::PlaceTaken);
+        assert_eq!(header.secondary.action, taken.then_some(Action::OpenFolder));
+    }
+    let moving = shown(&status(AccountState::MovingFiles));
+    assert!(moving.spinner && moving.detail.ends_with("Nothing is deleted."));
+}
+
+#[test]
+fn a_full_disk_offers_what_brings_space_at_once() {
+    let mut files = on_demand();
+    let header = with_files(AccountState::DiskFull, &files);
+    assert_eq!(header.secondary.action, Some(Action::ManageFiles));
+    assert_eq!(header.secondary.text, "Free up space");
+    files.freeable_bytes = Some(0);
+    let header = with_files(AccountState::DiskFull, &files);
+    assert_eq!(header.secondary.action, Some(Action::ChooseFolders));
+    let offline = with_files(AccountState::Offline, &files);
+    assert!(offline.detail.contains("online only open when"));
+}
+
+#[test]
+fn a_file_that_was_opened_is_what_the_user_waits_for() {
+    let progress = |transfers: Vec<Transfer>| SyncProgress {
+        downloading: 5,
+        transfers,
+        ..SyncProgress::default()
+    };
+    let detail =
+        |state, progress: &SyncProgress| plain(&with(&status(state), None, Some(progress)).detail);
+    let one = progress(vec![fetched("Plan.odt", Some("Writer"))]);
+    assert_eq!(
+        detail(AccountState::Syncing, &one),
+        "Downloading Plan.odt for Writer"
+    );
+    assert_eq!(
+        detail(AccountState::Paused, &one),
+        "Nothing syncs until you resume. Downloading Plan.odt, because it was opened."
+    );
+    let two = progress(vec![fetched("a", None), fetched("b", None)]);
+    assert_eq!(
+        detail(AccountState::Syncing, &two),
+        "Downloading 2 opened files · 6 MB left"
+    );
+    assert!(detail(AccountState::Paused, &two).ends_with("because they were opened."));
+
+    // It comes first, whatever the daemon's order is, and only it can be stopped.
+    let other = Transfer {
+        fetch: None,
+        ..fetched("other", None)
+    };
+    let view = transfers(&progress(vec![
+        other,
+        fetched("Plan.odt", Some("Wri\nter")),
+    ]));
+    assert_eq!(view.rows[0].fetch, "7");
+    assert!(
+        plain(&view.rows[0].by).starts_with("Opened by Wri") && !view.rows[0].by.contains('\n')
+    );
+    assert!(view.rows[1].fetch.is_empty() && view.rows[1].stop.is_empty());
+}
+
+fn plain(text: &str) -> String {
+    text.replace(['\u{2068}', '\u{2069}'], "")
+}
+
+#[test]
+fn the_activity_of_files_on_demand() {
+    let row = |entry: &ActivityEntry| activity_row(entry, Service::ONEDRIVE, &clock());
+    let freed = row(&entry(ActivityKind::FreedUp, None, "", 12));
+    assert_eq!((&*freed.action, &*freed.name), ("Freed up", "12 files"));
+    let kept = row(&entry(ActivityKind::AlwaysKept, Some("Music"), "", 1));
+    assert_eq!((&*kept.action, &*kept.name), ("Always kept", "Music"));
+    let opened = row(&ActivityEntry {
+        opened_by: Some("Wri\u{202E}ter".to_owned()),
+        ..entry(ActivityKind::Downloaded, Some("a.pdf"), "Work", 1)
+    });
+    assert!(plain(&opened.place).starts_with("Work · opened by Wri"));
+    assert!(!opened.place.contains('\u{202E}') && opened.spoken.contains("opened by"));
 }

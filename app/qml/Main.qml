@@ -294,6 +294,7 @@ Window {
         StoppedPage {
             focus: true
             detail: window.status?.problem ?? ""
+            note: window.accounts?.stoppedNote ?? ""
             starting: window.status?.busy ?? false
             onStartRequested: window.status?.startAgain()
         }

@@ -200,8 +200,13 @@ impl Window {
 
 /// A bus with a fake daemon that takes this test for the window.
 async fn daemon(bus: &TestBus) -> Served {
+    daemon_of(bus, "0.0.1").await
+}
+
+/// The same, of this version.
+async fn daemon_of(bus: &TestBus, version: &str) -> Served {
     let connection = bus.connect().await.unwrap();
-    fake_accounts::serve(connection, "0.0.1", [std::env::current_exe().unwrap()])
+    fake_accounts::serve(connection, version, [std::env::current_exe().unwrap()])
         .await
         .unwrap()
 }
@@ -1384,7 +1389,7 @@ impl Portal {
     ) -> zbus::fdo::Result<zbus::OwnedObjectPath> {
         assert_eq!(parent, "", "the window has no handle to give");
         self.addresses.lock().unwrap().push(address.to_owned());
-        Ok(respond(connection, &header, &options, None))
+        Ok(respond(connection, &header, &options, Vec::new()))
     }
 
     /// Shows a file in its folder; what is kept is where the file is.
@@ -1407,7 +1412,7 @@ impl Portal {
             .lock()
             .unwrap()
             .push(place.to_str().unwrap().to_owned());
-        Ok(respond(connection, &header, &options, None))
+        Ok(respond(connection, &header, &options, Vec::new()))
     }
 }
 
@@ -1443,7 +1448,37 @@ impl Chooser {
             connection,
             &header,
             &options,
-            Some(self.address.clone()),
+            vec![self.address.clone()],
+        ))
+    }
+
+    /// Files are chosen: always these two, one of which is not on this computer.
+    #[allow(
+        clippy::needless_pass_by_value,
+        clippy::unnecessary_wraps,
+        reason = "as open_uri"
+    )]
+    fn open_file(
+        &self,
+        parent: &str,
+        title: &str,
+        options: HashMap<String, OwnedVariant>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<zbus::OwnedObjectPath> {
+        assert_eq!((parent, title), ("", "Choose files"));
+        let on = |name: &str| {
+            options
+                .get(name)
+                .and_then(|value| bool::try_from(value).ok())
+        };
+        assert_eq!((on("multiple"), on("directory")), (Some(true), Some(false)));
+        self.proposed.lock().unwrap().push(title.to_owned());
+        Ok(respond(
+            connection,
+            &header,
+            &options,
+            vec![self.address.clone(), "sftp://example.com/a.txt".to_owned()],
         ))
     }
 }
@@ -1465,13 +1500,13 @@ fn request_path(
     .unwrap()
 }
 
-/// The request a portal answers with, whose response follows: done, with the address that was chosen
-/// if there is one.
+/// The request a portal answers with, whose response follows: done, with the addresses that were chosen
+/// if there are any.
 fn respond(
     connection: &zbus::Connection,
     header: &zbus::message::Header<'_>,
     options: &HashMap<String, OwnedVariant>,
-    chosen: Option<String>,
+    chosen: Vec<String>,
 ) -> zbus::OwnedObjectPath {
     let sender = header.sender().unwrap().to_owned();
     let request = request_path(header, options);
@@ -1483,8 +1518,8 @@ fn respond(
         let emitter = SignalEmitter::new(&connection, path)
             .unwrap()
             .set_destination(sender.into());
-        let results: HashMap<&str, Variant<'_>> = chosen
-            .map(|address| ("uris", Variant::from(vec![address])))
+        let results: HashMap<&str, Variant<'_>> = (!chosen.is_empty())
+            .then(|| ("uris", Variant::from(chosen)))
             .into_iter()
             .collect();
         emitter
@@ -1628,6 +1663,91 @@ async fn a_report_is_saved_where_the_user_says_and_shown_there() {
     );
     window.act(Action::ShowSaved);
     assert_eq!(opened(&addresses, 1).await, [place.to_str().unwrap()]);
+}
+
+/// GitHub is asked when the user presses the button, and at no other time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_version_is_looked_for_and_its_page_opens() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let (_portal, addresses) = portal(&bus).await;
+    // Only one of the window's own version is asked.
+    let daemon = daemon_of(&bus, asya_drive::VERSION).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "package rpm_dnf 10");
+    say(&daemon, "new-version newer 1.2.0 2");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the account", |view| view.screen == Screen::Account)
+        .await;
+    window.act(Action::OpenAbout);
+    let view = window
+        .until("the About tab", |view| {
+            view.screen == Screen::Settings
+                && view.tab == tabs::ABOUT
+                && view.new_version.check.action == Some(Action::CheckVersion)
+        })
+        .await;
+    assert_eq!(view.installed, "Installed from an .rpm package");
+    // The service has heard that the tab shows, and nothing about a version with it.
+    tokio::time::timeout(TIMEOUT, async {
+        while !daemon
+            .backend
+            .view()
+            .is_some_and(|view| view.contains("Settings"))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the service hears of {:?}", daemon.backend.view()));
+    let about_version = |daemon: &Served| {
+        daemon
+            .backend
+            .calls()
+            .iter()
+            .filter(|call| call.contains("NewVersion"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(about_version(&daemon), [] as [String; 0]);
+
+    // Ended here at once, though the service answers neither.
+    say(&daemon, "hang CheckNewVersion");
+    window.act(Action::CheckVersion);
+    window
+        .until("the check", |view| {
+            view.new_version.check.action == Some(Action::CancelVersion)
+        })
+        .await;
+    asked(&daemon, "for a version", |call| call == "CheckNewVersion()").await;
+    window.act(Action::CancelVersion);
+    window
+        .until("the end of the check", |view| {
+            view.new_version.check.action == Some(Action::CheckVersion)
+        })
+        .await;
+    asked(&daemon, "to end it", |call| call == "CancelNewVersion()").await;
+    say(&daemon, "answer CheckNewVersion");
+
+    window.act(Action::CheckVersion);
+    let view = window
+        .until("the newer version", |view| view.new_version.newer)
+        .await;
+    assert!(
+        view.new_version
+            .title
+            .starts_with("Asya Drive 1.2.0 is out, released on")
+    );
+    assert_eq!(
+        view.new_version.command,
+        "sudo dnf install ./asya-drive*.rpm"
+    );
+    window.act(Action::OpenVersion);
+    assert_eq!(
+        opened(&addresses, 1).await,
+        ["https://github.com/dogusp/asya-drive/releases/tag/v1.2.0"]
+    );
 }
 
 /// The `FileChooser` portal of a user who does not answer; what became of its requests.
@@ -2121,4 +2241,331 @@ async fn a_silent_daemon_does_not_keep_the_window_from_ending() {
         tokio::task::spawn_blocking(move || accounts.finish()),
     );
     ended.await.expect("the end waits for ever").unwrap();
+}
+
+// ---- Files on demand (DESIGN §20) ---------------------------------------------------------------------
+
+/// A window with an account whose files download when they are opened, on its page.
+async fn on_demand(bus: &TestBus, systemd: &Systemd, daemon: &Served) -> Window {
+    say(daemon, "accounts Personal");
+    say(daemon, "folder 1 /srv/example/OneDrive");
+    say(daemon, "files-of 1 opened 12 36 1200 3 40");
+    say(daemon, "kept 1 Music Work/Plan.odt");
+    let mut window = Window::open(bus, systemd, Limits::default(), None);
+    window
+        .until("how much is here", |view| {
+            view.folder.here == "12 GB on this computer · 36 GB online only"
+        })
+        .await;
+    window
+}
+
+/// A background service of before has none of it: the window looks as it did, and asks once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_without_files_on_demand_is_followed_as_before() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "folder 1 /srv/example/OneDrive");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("up to date", |view| view.account.title == "Up to date")
+        .await;
+    asked(&daemon, "how files are kept", |call| {
+        call.starts_with("FilesHere(")
+    })
+    .await;
+    say(&daemon, "state 1 paused");
+    let view = window
+        .until("that it is paused", |view| {
+            view.account.title.contains("aused")
+        })
+        .await;
+    assert_eq!(view.folder.here, "");
+    assert_eq!(view.folder.manage.action, None);
+    let calls = daemon.backend.calls();
+    let times = calls.iter().filter(|call| call.starts_with("FilesHere("));
+    assert_eq!(times.count(), 1, "{calls:?}");
+}
+
+/// The setup with files that download when they are opened, which the account then does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_is_set_up_to_download_files_when_they_are_opened() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    say(&daemon, "accounts Personal");
+    say(&daemon, "files possible");
+    let mut window = Window::open(&bus, &systemd, Limits::default(), None);
+    window
+        .until("the account", |view| {
+            !view.rows.is_empty() && view.account.ready
+        })
+        .await;
+    window.act(Action::ContinueSetup);
+    let view = window
+        .until("the choice", |view| {
+            view.screen == Screen::Folder && view.setup.files.shows && view.setup.can_start
+        })
+        .await;
+    assert!(view.setup.files.when_opened.selected);
+    window.act(Action::ToFolders);
+    window
+        .until("the folders", |view| {
+            view.screen == Screen::Choose && view.choose.can_apply
+        })
+        .await;
+    window
+        .accounts
+        .send(Input::TurnRow("folder photos".to_owned()));
+    window
+        .until("the box without its mark", |view| {
+            unchecked(view, "folder photos")
+        })
+        .await;
+    window.act(Action::StartSyncing);
+    asked(&daemon, "to show without the photos", |call| {
+        call.starts_with("FinishSetupAs(") && call.ends_with(", photos, WhenOpened)")
+    })
+    .await;
+    window
+        .until("the way to its files", |view| {
+            view.folder.manage.action == Some(Action::ManageFiles)
+        })
+        .await;
+}
+
+/// What is always kept, and what is freed, reach the background service as they were meant; each can be
+/// taken back, and what came of it is said.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one visit to the page, step after step"
+)]
+async fn files_are_kept_and_space_is_freed_and_taken_back() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    let mut window = on_demand(&bus, &systemd, &daemon).await;
+    window.act(Action::ManageFiles);
+    let view = window
+        .until("what is always kept", |view| view.files.kept.len() == 2)
+        .await;
+    assert_eq!(view.screen, Screen::FilesHere);
+    assert_eq!(view.files.kept[1].icon, "file");
+
+    window.accounts.send(Input::StopKeeping("Music".to_owned()));
+    asked(&daemon, "to keep it no longer", |call| {
+        call.starts_with("SetAlwaysKept(") && call.ends_with(", Drive, /Music, false, 8)")
+    })
+    .await;
+    window
+        .until("the way back", |view| {
+            view.files.kept.len() == 1 && view.toast.button.action == Some(Action::Undo)
+        })
+        .await;
+    window.act(Action::Undo);
+    window
+        .until("that nothing was done", |view| {
+            view.files.kept.len() == 2 && view.toast.text == "Nothing was changed."
+        })
+        .await;
+    let shown = Input::ToastShown(window.view.toast.serial);
+    window.accounts.send(shown);
+
+    say(&daemon, "frees 2048 600");
+    window.act(Action::FreeAll);
+    asked(&daemon, "to free all", |call| {
+        call.starts_with("FreeUpSpace(") && call.ends_with(", Drive, , 8)")
+    })
+    .await;
+    window
+        .until("that it waits", |view| {
+            view.toast.text == "Freeing up 2 GB" && view.files.free_all.busy
+        })
+        .await;
+    // The seconds are over.
+    say(&daemon, "change applied");
+    window
+        .until("what stayed", |view| {
+            view.toast.text == "Freed up 2 GB. 600 files stayed on this computer."
+        })
+        .await;
+    window.act(Action::WhyStayed);
+    let view = window
+        .until("the files that stayed", |view| {
+            view.dialog.kind == DialogKind::Stayed
+        })
+        .await;
+    assert_eq!(view.dialog.stayed.len(), 500);
+    assert_eq!(view.dialog.body, "These are the first 500 of 600.");
+}
+
+/// Files come from the desktop's own chooser, and one that isn't on this computer is said to be none.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_to_keep_are_chosen_in_the_desktops_chooser() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    let (portal, _addresses) = portal(&bus).await;
+    let proposed = Arc::new(Mutex::new(Vec::new()));
+    portal
+        .object_server()
+        .at(
+            "/org/freedesktop/portal/desktop",
+            Chooser {
+                address: "file:///srv/example/OneDrive/A%20plan.txt".to_owned(),
+                proposed: Arc::clone(&proposed),
+            },
+        )
+        .await
+        .unwrap();
+    let mut window = on_demand(&bus, &systemd, &daemon).await;
+    window.act(Action::ManageFiles);
+    window
+        .until("what is always kept", |view| view.files.kept.len() == 2)
+        .await;
+    window.act(Action::KeepFiles);
+    asked(&daemon, "to keep the file", |call| {
+        call.starts_with("SetAlwaysKept(")
+            && call.ends_with(", Local, /srv/example/OneDrive/A plan.txt, true, 0)")
+    })
+    .await;
+    window
+        .until("it in the list", |view| {
+            view.files.kept.iter().any(|row| row.key == "A plan.txt")
+        })
+        .await;
+    assert_eq!(*proposed.lock().unwrap(), ["Choose files"]);
+    window
+        .until("that the other is none", |view| {
+            view.toast.text.starts_with("Choose files inside ")
+        })
+        .await;
+}
+
+/// How files are kept is changed in Settings, in both directions, and stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn how_files_are_kept_is_changed_and_stopped() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    let mut window = on_demand(&bus, &systemd, &daemon).await;
+    let id = window.view.rows[0].id.clone();
+    window.act(Action::OpenSettings);
+    window.accounts.send(Input::Tab(tabs::ACCOUNTS));
+    window
+        .until("the row", |view| {
+            view.screen == Screen::Settings
+                && view.rows[0].files_button.action == Some(Action::ChangeFiles)
+        })
+        .await;
+    window
+        .accounts
+        .send(Input::ActOnAccount(id.clone(), Action::ChangeFiles));
+    let view = window
+        .until("the question", |view| {
+            view.dialog.kind == DialogKind::ChangeFiles
+        })
+        .await;
+    assert!(view.dialog.body.contains("1,200 files, 36 GB"));
+
+    say(&daemon, "changes-files in_use Writer");
+    window.act(Action::ConfirmChangeFiles);
+    window
+        .until("who has files open", |view| {
+            view.dialog.trouble.contains("Writer") && view.dialog.primary.text == "Try again"
+        })
+        .await;
+    say(&daemon, "changes-files well");
+    window.act(Action::ConfirmChangeFiles);
+    window
+        .until("that everything downloads", |view| {
+            view.dialog.kind == DialogKind::None
+                && view.rows[0].files_button.action == Some(Action::StopEverything)
+        })
+        .await;
+    window
+        .accounts
+        .send(Input::ActOnAccount(id, Action::StopEverything));
+    asked(&daemon, "to stop", |call| {
+        call.starts_with("ChangeFiles(") && call.ends_with(", WhenOpened, false)")
+    })
+    .await;
+    window
+        .until("that it stopped", |view| {
+            view.rows[0].files_button.action == Some(Action::ChangeFiles)
+                && view.toast.text == "Stopped. Files that were downloaded stay here."
+        })
+        .await;
+}
+
+/// A file that was opened shows with its program and can be stopped; one that couldn't be opened is said
+/// until it is dismissed.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_were_opened_are_followed() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let daemon = daemon(&bus).await;
+    let mut window = on_demand(&bus, &systemd, &daemon).await;
+    say(&daemon, "fetch 1 Plan.odt Writer");
+    let view = window
+        .until("the file", |view| !view.transfers.rows.is_empty())
+        .await;
+    assert!(view.transfers.rows[0].by.contains("Writer"));
+    let fetch = view.transfers.rows[0].fetch.clone();
+    window.accounts.send(Input::StopFetch(fetch));
+    asked(&daemon, "to stop it", |call| {
+        call.starts_with("StopFetch(") && call.ends_with(", 1)")
+    })
+    .await;
+    window
+        .until("no file", |view| view.transfers.rows.is_empty())
+        .await;
+
+    say(&daemon, "not-opened 1 offline 1 Plan.odt");
+    window
+        .until("that it needs the internet", |view| {
+            view.banners
+                .rows
+                .iter()
+                .any(|banner| banner.text.contains("needs the internet"))
+        })
+        .await;
+    window.act(Action::DismissNotOpened);
+    window
+        .until("no banner", |view| view.banners.rows.is_empty())
+        .await;
+}
+
+/// The service ends while space waits to be freed: nothing is claimed of it, and the page of a service that
+/// is gone says what it means for the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_that_is_gone_leaves_no_claim_about_freed_space() {
+    let bus = TestBus::builder().start_or_fail();
+    let systemd = systemd(&bus).await;
+    let first = daemon(&bus).await;
+    let mut window = on_demand(&bus, &systemd, &first).await;
+    window.act(Action::ManageFiles);
+    window
+        .until("the page", |view| view.files.kept.len() == 2)
+        .await;
+    window.act(Action::FreeAll);
+    window
+        .until("that it waits", |view| {
+            view.toast.button.action == Some(Action::Undo)
+        })
+        .await;
+    drop(first);
+    window
+        .until("what it means for the folder", |view| {
+            !view.stopped_note.is_empty()
+        })
+        .await;
+    window
+        .until("that nobody can tell", |view| {
+            view.toast.text == "Asya Drive can't tell how much space was freed."
+        })
+        .await;
 }

@@ -6,7 +6,7 @@
 //! The parts are maps of finished texts and names ([`View`]'s records): each is set only when
 //! it differs, so a page redraws only what changed.
 
-use std::{path::Path, pin::Pin, sync::Arc};
+use std::{pin::Pin, sync::Arc};
 
 use cxx_qt::{CxxQtType as _, Threading as _};
 use cxx_qt_lib::{
@@ -79,6 +79,7 @@ pub(crate) mod qobject {
         #[qproperty(QMap_QString_QVariant, sign_in, cxx_name = "signIn", READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, dialog, READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, folder, READ, NOTIFY)]
+        #[qproperty(QMap_QString_QVariant, files, READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, transfers, READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, activity, READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, setup, READ, NOTIFY)]
@@ -95,7 +96,15 @@ pub(crate) mod qobject {
         #[qproperty(QMap_QString_QVariant, toast, READ, NOTIFY)]
         #[qproperty(QString, service, READ, NOTIFY)]
         #[qproperty(QString, version, READ, CONSTANT)]
-        #[qproperty(QString, installed, READ, CONSTANT)]
+        #[qproperty(QString, installed, READ, NOTIFY)]
+        #[qproperty(QString, stopped_note, cxx_name = "stoppedNote", READ, NOTIFY)]
+        #[qproperty(
+            QMap_QString_QVariant,
+            new_version,
+            cxx_name = "newVersion",
+            READ,
+            NOTIFY
+        )]
         #[qproperty(QString, source_address, cxx_name = "sourceAddress", READ, CONSTANT)]
         #[qproperty(QString, issues_address, cxx_name = "issuesAddress", READ, CONSTANT)]
         type Accounts = super::AccountsRust;
@@ -104,6 +113,11 @@ pub(crate) mod qobject {
         #[qsignal]
         #[cxx_name = "cardFocused"]
         fn card_focused(self: Pin<&mut Accounts>, row: i32);
+
+        /// The Files row of the card at `row` in Settings takes the focus.
+        #[qsignal]
+        #[cxx_name = "cardFilesFocused"]
+        fn card_files_focused(self: Pin<&mut Accounts>, row: i32);
 
         /// The rows of the long list differ: its page's `RowList` is to take them in.
         #[qsignal]
@@ -297,6 +311,26 @@ pub(crate) mod qobject {
         #[cxx_name = "chooseFolders"]
         fn choose_folders(self: &Accounts, account: &QString);
 
+        /// Settings: a button in the Files row of `account`, by the name of its action.
+        #[qinvokable]
+        #[cxx_name = "actOnAccount"]
+        fn act_on_account(self: &Accounts, account: &QString, action: &QString);
+
+        /// "Files on this computer": the button that ends keeping what `key` names.
+        #[qinvokable]
+        #[cxx_name = "stopKeeping"]
+        fn stop_keeping(self: &Accounts, key: &QString);
+
+        /// **Stop** beside a file that downloads because it was opened: `key` is its row's `fetch`.
+        #[qinvokable]
+        #[cxx_name = "stopFetch"]
+        fn stop_fetch(self: &Accounts, key: &QString);
+
+        /// The box in the dialog that changes how files are kept was ticked or cleared.
+        #[qinvokable]
+        #[cxx_name = "setFreeUp"]
+        fn set_free_up(self: &Accounts, on: bool);
+
         /// Settings: the card of `account` came into view.
         #[qinvokable]
         #[cxx_name = "cardShown"]
@@ -395,7 +429,7 @@ const FIRST_ROLE: i32 = 0x0100;
 type Read = fn(&Row) -> QVariant;
 
 /// The roles, numbered from [`FIRST_ROLE`], and what each gives.
-const ROLES: [(&str, Read); 16] = [
+const ROLES: [(&str, Read); 17] = [
     ("accountId", |row| text(&row.id)),
     ("name", |row| text(&row.name)),
     ("initial", |row| text(&row.initial)),
@@ -412,6 +446,7 @@ const ROLES: [(&str, Read); 16] = [
     ("trashName", |row| text(row.trash)),
     ("changesClient", |row| QVariant::from(&row.changes_client)),
     ("googleClient", |row| QVariant::from(&row.google_client)),
+    ("files", |row| QVariant::from(&map(row.files_record()))),
 ];
 
 fn text(text: &str) -> QVariant {
@@ -440,18 +475,6 @@ pub(super) fn map(record: Record) -> Map {
     map
 }
 
-/// How the window was installed (DESIGN §9.5): `flatpak` is whether it runs in one, `program` its
-/// own file.
-fn installed(flatpak: bool, program: &Path) -> &'static str {
-    if flatpak {
-        "Installed as a Flatpak"
-    } else if program.starts_with("/usr") {
-        "Installed from a package"
-    } else {
-        "A development build"
-    }
-}
-
 /// The Rust side of `Accounts`: the view as QML has it.
 pub struct AccountsRust {
     shown: View,
@@ -464,6 +487,7 @@ pub struct AccountsRust {
     sign_in: Map,
     dialog: Map,
     folder: Map,
+    files: Map,
     transfers: Map,
     activity: Map,
     setup: Map,
@@ -481,6 +505,8 @@ pub struct AccountsRust {
     service: QString,
     version: QString,
     installed: QString,
+    stopped_note: QString,
+    new_version: Map,
     source_address: QString,
     issues_address: QString,
     /// The texts of the report in the open dialog.
@@ -491,7 +517,6 @@ pub struct AccountsRust {
 impl Default for AccountsRust {
     fn default() -> Self {
         let shown = View::default();
-        let program = std::env::current_exe().unwrap_or_default();
         Self {
             screen: QString::from(shown.screen.name()),
             sidebar: shown.sidebar,
@@ -502,6 +527,7 @@ impl Default for AccountsRust {
             sign_in: map(shown.sign_in.record()),
             dialog: map(shown.dialog.record()),
             folder: map(shown.folder.record()),
+            files: map(shown.files.record()),
             transfers: map(shown.transfers.record()),
             activity: map(shown.activity.record()),
             setup: map(shown.setup.record()),
@@ -518,7 +544,9 @@ impl Default for AccountsRust {
             toast: map(shown.toast.record()),
             service: QString::default(),
             version: QString::from(crate::VERSION),
-            installed: QString::from(installed(Path::new("/.flatpak-info").exists(), &program)),
+            installed: QString::from(shown.installed),
+            stopped_note: QString::from(shown.stopped_note),
+            new_version: map(shown.new_version.record()),
             source_address: QString::from(ProjectPage::Source.address()),
             issues_address: QString::from(ProjectPage::Issues.address()),
             report: Arc::default(),
@@ -810,6 +838,24 @@ impl qobject::Accounts {
         self.send(Input::ChooseFolders(account.to_string()));
     }
 
+    fn act_on_account(&self, account: &QString, action: &QString) {
+        if let Some(action) = Action::from_name(&action.to_string()) {
+            self.send(Input::ActOnAccount(account.to_string(), action));
+        }
+    }
+
+    fn stop_keeping(&self, key: &QString) {
+        self.send(Input::StopKeeping(key.to_string()));
+    }
+
+    fn stop_fetch(&self, key: &QString) {
+        self.send(Input::StopFetch(key.to_string()));
+    }
+
+    fn set_free_up(&self, on: bool) {
+        self.send(Input::FreeUpNow(on));
+    }
+
     fn card_shown(&self, account: &QString) {
         self.send(Input::CardShown(account.to_string()));
     }
@@ -905,6 +951,7 @@ impl qobject::Accounts {
         );
         part!(storage, storage_changed, map(view.storage.record()));
         part!(folder, folder_changed, map(view.folder.record()));
+        part!(files, files_changed, map(view.files.record()));
         part!(transfers, transfers_changed, map(view.transfers.record()));
         part!(activity, activity_changed, map(view.activity.record()));
         part!(setup, setup_changed, map(view.setup.record()));
@@ -935,6 +982,17 @@ impl qobject::Accounts {
             service_changed,
             QString::from(view.service.as_str())
         );
+        part!(installed, installed_changed, QString::from(view.installed));
+        part!(
+            stopped_note,
+            stopped_note_changed,
+            QString::from(view.stopped_note)
+        );
+        part!(
+            new_version,
+            new_version_changed,
+            map(view.new_version.record())
+        );
         part!(sidebar, sidebar_changed, view.sidebar);
         part!(screen, screen_changed, QString::from(view.screen.name()));
         // Its texts are there before the dialog that asks for them.
@@ -943,9 +1001,14 @@ impl qobject::Accounts {
         part!(toast, toast_changed, map(view.toast.record()));
         let card = (self.shown.focus_card.serial != view.focus_card.serial)
             .then(|| number(Some(view.focus_card.value)));
+        let files = (self.shown.focus_files.serial != view.focus_files.serial)
+            .then(|| number(Some(view.focus_files.value)));
         self.as_mut().rust_mut().shown = view;
         if let Some(row) = card {
-            self.card_focused(row);
+            self.as_mut().card_focused(row);
+        }
+        if let Some(row) = files {
+            self.card_files_focused(row);
         }
     }
 
@@ -1049,7 +1112,7 @@ mod tests {
             assert_eq!(title, Some(QString::from("Up to date")));
 
             let names = object.role_names();
-            let name = (FIRST_ROLE..FIRST_ROLE + 16)
+            let name = (FIRST_ROLE..FIRST_ROLE + 17)
                 .find(|role| names.get(role) == Some(QByteArray::from("name")))
                 .unwrap();
             let read = |object: &qobject::Accounts, row| {
@@ -1284,14 +1347,5 @@ mod tests {
             assert!(QList::<QString>::from(&object.diagnostics_lines(0)).is_empty());
             crate::runtime::tests::UNAVAILABLE.set(false);
         });
-    }
-
-    #[test]
-    fn the_install_kind_is_told_from_where_the_program_is() {
-        let of = |flatpak, path: &str| installed(flatpak, Path::new(path));
-        assert_eq!(of(true, "/app/bin/asya-drive"), "Installed as a Flatpak");
-        assert_eq!(of(false, "/usr/bin/asya-drive"), "Installed from a package");
-        assert_eq!(of(false, "/home/a/asya-drive"), "A development build");
-        assert_eq!(of(false, "/usrlocal/asya-drive"), "A development build");
     }
 }

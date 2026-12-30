@@ -2,6 +2,8 @@
 //! what stands in its way, and what waits to be removed afterwards. Pure functions, as
 //! [`super::words`]; the folders and the choice are in [`super::tree`].
 
+use std::collections::BTreeSet;
+
 use asya_drive_ipc::types::{
     AccountState, AccountStatus, FolderFiles, FolderTreeStatus, FolderTreeSummary, LeavingWait,
     NameTrouble, OtherKind, SelectionPreview, SelectionResult, Space, TreeProblem,
@@ -29,6 +31,9 @@ const COUNTED: usize = 1_000;
 const BUSY_AFTER: u32 = 10;
 
 const TRY_AGAIN: &str = "Try again";
+
+/// What a choice does where files download when they are opened, and nothing goes.
+const SHOWN: &str = "Checked folders are shown · files download when you open them";
 
 /// The key of the row of the folder with this id.
 #[must_use]
@@ -71,6 +76,80 @@ pub fn rows(tree: &Tree, service: Service) -> Vec<ListRow> {
     }
     rows.extend(walked.into_iter().map(|walked| row(tree, walked, service)));
     rows
+}
+
+/// Says at the folders of `rows` which are always kept, or hold what is (DESIGN §20.3). `kept` are the paths of
+/// that, a slash between the names.
+pub fn mark_kept(rows: &mut [ListRow], tree: &Tree, kept: &BTreeSet<String>) {
+    if kept.is_empty() {
+        return;
+    }
+    for row in rows {
+        // Why a folder can't be chosen, or goes, says more.
+        let left_out = row.tree.mark == Some(Mark::Unchecked);
+        if row.kind != RowKind::Folder || left_out || !row.text.is_empty() {
+            continue;
+        }
+        let Some(id) = id(&row.key) else { continue };
+        let names = tree.path(id);
+        let whole = (1..=names.len()).any(|end| {
+            names
+                .get(..end)
+                .is_some_and(|above| kept.contains(&above.join("/")))
+        });
+        let caption = if whole {
+            "Always kept on this computer"
+        } else if below(kept, &names.join("/")).next().is_some() {
+            "Some of it always kept"
+        } else {
+            continue;
+        };
+        caption.clone_into(&mut row.text);
+        row.spoken = format!("{}, {caption}", row.spoken);
+    }
+}
+
+/// What of `kept` is in the folder at `path`.
+fn below<'kept>(kept: &'kept BTreeSet<String>, path: &str) -> impl Iterator<Item = &'kept String> {
+    let start = format!("{path}/");
+    kept.range(start.clone()..)
+        .take_while(move |kept| kept.starts_with(&start))
+}
+
+/// What is no longer always kept once the folders with these ids are left out.
+#[must_use]
+pub fn no_longer_kept(tree: &Tree, excluded: &[String], kept: &BTreeSet<String>) -> Vec<Line> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let ends: Vec<String> = excluded
+        .iter()
+        .flat_map(|id| {
+            let path = tree.path(id).join("/");
+            let inside: Vec<String> = below(kept, &path).cloned().collect();
+            kept.get(&path).cloned().into_iter().chain(inside)
+        })
+        .collect();
+    let mut lines: Vec<Line> = ends
+        .iter()
+        .take(NAMED)
+        .map(|path| {
+            let name = super::files::name_of(path);
+            Line::new(Look::Plain, format!("{name} is no longer always kept."))
+        })
+        .collect();
+    match ends.len().saturating_sub(NAMED) {
+        0 => {}
+        1 => lines.push(Line::new(
+            Look::Plain,
+            "And 1 more is no longer always kept.",
+        )),
+        more => lines.push(Line::new(
+            Look::Plain,
+            format!("And {} more are no longer always kept.", thousands_of(more)),
+        )),
+    }
+    lines
 }
 
 fn files_row(count: u64, bytes: u64) -> ListRow {
@@ -267,11 +346,21 @@ fn other(
 
 // ---- The top of the page --------------------------------------------------------------------------
 
-/// The sentence under the title.
+/// The sentence under the title; `opened`: files download when they are opened (DESIGN §20.3).
 #[must_use]
-pub fn body(setup: bool, service: Service) -> String {
+pub fn body(setup: bool, opened: bool, service: Service) -> String {
     let new = "New folders sync by themselves, unless they are in an unchecked one.";
-    if setup {
+    if setup && opened {
+        format!(
+            "Unchecked folders stay on {service} and don't appear on this computer. You can change this \
+             later. {new}"
+        )
+    } else if opened {
+        format!(
+            "Checked folders appear on this computer, and their files download when you open them. \
+             Unchecked folders stay on {service} only. {new}"
+        )
+    } else if setup {
         format!(
             "Unchecked folders stay on {service} and are not downloaded. You can change this later. \
              {new}"
@@ -547,6 +636,10 @@ impl Weighed {
 
 /// What the summary is told of.
 #[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four facts that say nothing of each other"
+)]
 pub struct Facts<'page> {
     /// The account's service.
     pub service: Service,
@@ -556,6 +649,8 @@ pub struct Facts<'page> {
     pub holds: bool,
     /// The choice is another one than the one that holds.
     pub changed: bool,
+    /// Files download when they are opened, so nothing is downloaded for a choice.
+    pub opened: bool,
     /// What it would do.
     pub weighed: &'page Weighed,
     /// The drive's figures.
@@ -566,7 +661,8 @@ pub struct Facts<'page> {
 /// may hold most of what is to come.
 #[must_use]
 pub fn fits(facts: Facts<'_>) -> bool {
-    (facts.setup && facts.holds)
+    facts.opened
+        || (facts.setup && facts.holds)
         || facts
             .weighed
             .known()
@@ -596,9 +692,20 @@ pub fn summary(facts: Facts<'_>) -> (Line, Vec<Line>) {
         return (Line::new(Look::Plain, "No changes"), more);
     }
     let preview = match facts.weighed {
+        // Nothing has to be worked out before folders are shown, and where the system chooses the folder nothing
+        // can be.
+        Weighed::Asking | Weighed::Failed if facts.opened && facts.setup => {
+            return (Line::new(Look::Plain, SHOWN), Vec::new());
+        }
         Weighed::Asking => {
             return (
                 Line::new(Look::Checking, "Working out the sizes…"),
+                Vec::new(),
+            );
+        }
+        Weighed::Failed if facts.opened => {
+            return (
+                Line::new(Look::Plain, "Asya Drive couldn't work out what this does."),
                 Vec::new(),
             );
         }
@@ -614,6 +721,9 @@ pub fn summary(facts: Facts<'_>) -> (Line, Vec<Line>) {
         }
         Weighed::Known(preview) => preview,
     };
+    if facts.opened {
+        return shows(service, preview);
+    }
     let first = if preview.space == Some(Space::TooSmall) {
         too_small(facts, preview)
     } else {
@@ -649,20 +759,7 @@ pub fn summary(facts: Facts<'_>) -> (Line, Vec<Line>) {
             service,
         ));
         if preview.unuploaded.is_none() || preview.local_only.is_none() {
-            more.push(Line::new(
-                Look::Plain,
-                if preview.two_way {
-                    format!(
-                        "Asya Drive couldn't look through these folders in time. New and changed \
-                         files in them are uploaded first; what can't go to {service} stays where \
-                         it is."
-                    )
-                } else {
-                    "Asya Drive couldn't look through these folders in time. New and changed files \
-                     in them stay where they are."
-                        .to_owned()
-                },
-            ));
+            more.push(not_looked_through(preview.two_way, service));
         }
         more.push(Line::new(
             Look::Plain,
@@ -673,23 +770,83 @@ pub fn summary(facts: Facts<'_>) -> (Line, Vec<Line>) {
             ),
         ));
     }
-    if let Some(there) = preview.present_unchecked.filter(|there| *there > 0) {
+    more.extend(already_there(preview));
+    (first, more)
+}
+
+/// The folders that go could not be looked through.
+fn not_looked_through(two_way: bool, service: Service) -> Line {
+    Line::new(
+        Look::Plain,
+        if two_way {
+            format!(
+                "Asya Drive couldn't look through these folders in time. New and changed files in them \
+                 are uploaded first; what can't go to {service} stays where it is."
+            )
+        } else {
+            "Asya Drive couldn't look through these folders in time. New and changed files in them stay \
+             where they are."
+                .to_owned()
+        },
+    )
+}
+
+/// Unchecked folders that the chosen folder holds already.
+fn already_there(preview: &SelectionPreview) -> Option<Line> {
+    let there = preview.present_unchecked.filter(|there| *there > 0)?;
+    Some(Line::new(
+        Look::Plain,
+        if there == 1 {
+            "1 of the unchecked folders is in this folder already. It stays as it is and isn't uploaded."
+                .to_owned()
+        } else {
+            format!(
+                "{} of the unchecked folders are in this folder already. They stay as they are and \
+                 aren't uploaded.",
+                thousands(there)
+            )
+        },
+    ))
+}
+
+/// The same for an account whose files download when they are opened: a choice shows folders or takes them
+/// away, and downloads nothing (DESIGN §20.2, §20.3).
+fn shows(service: Service, preview: &SelectionPreview) -> (Line, Vec<Line>) {
+    let goes = preview.remove_folders > 0;
+    let first = if goes {
+        format!(
+            "Removes {} from this computer",
+            folders(preview.remove_folders)
+        )
+    } else {
+        SHOWN.to_owned()
+    };
+    let mut more = Vec::new();
+    if goes {
+        more.extend(goes_up_first(preview.unuploaded.as_deref()));
+        more.extend(stays(
+            preview.local_only.as_deref(),
+            preview.two_way,
+            service,
+        ));
+        if preview.unuploaded.is_none() || preview.local_only.is_none() {
+            more.push(not_looked_through(preview.two_way, service));
+        }
         more.push(Line::new(
             Look::Plain,
-            if there == 1 {
-                "1 of the unchecked folders is in this folder already. It stays as it is and isn't \
-                 uploaded."
-                    .to_owned()
+            if preview.remove_bytes == 0 {
+                format!("They stay on {service}. Nothing in them is on this computer.")
             } else {
                 format!(
-                    "{} of the unchecked folders are in this folder already. They stay as they are \
-                     and aren't uploaded.",
-                    thousands(there)
+                    "They stay on {service}. What of them is on this computer goes to {}; empty it to get \
+                     the space back.",
+                    HERE.trash
                 )
             },
         ));
     }
-    (first, more)
+    more.extend(already_there(preview));
+    (Line::new(Look::Plain, first), more)
 }
 
 fn too_small(facts: Facts<'_>, preview: &SelectionPreview) -> Line {
@@ -967,12 +1124,12 @@ pub const fn against(state: AccountState) -> Option<SelectionResult> {
 /// The toast about a choice that waits for its 8 seconds. When no folder is known to go, it doesn't say
 /// that one does: files may have come since the question.
 #[must_use]
-pub fn removing(preview: Option<&SelectionPreview>) -> String {
+pub fn removing(preview: Option<&SelectionPreview>, opened: bool) -> String {
     let Some(preview) = preview.filter(|preview| preview.remove_folders > 0) else {
         return "Your folder choice takes effect in a moment".to_owned();
     };
     let goes = folders(preview.remove_folders);
-    match preview.download_bytes.filter(|bytes| *bytes > 0) {
+    match preview.download_bytes.filter(|bytes| *bytes > 0 && !opened) {
         Some(comes) => format!(
             "Removing {goes} and downloading {}",
             size(comes, Rounding::Up)
@@ -983,9 +1140,9 @@ pub fn removing(preview: Option<&SelectionPreview>) -> String {
 
 /// The toast about a choice that holds at once.
 #[must_use]
-pub fn applied(preview: Option<&SelectionPreview>) -> String {
+pub fn applied(preview: Option<&SelectionPreview>, opened: bool) -> String {
     match preview.and_then(|preview| preview.download_bytes) {
-        Some(comes) if comes > 0 => format!("Downloading {}", size(comes, Rounding::Up)),
+        Some(comes) if comes > 0 && !opened => format!("Downloading {}", size(comes, Rounding::Up)),
         _ => "Your folder choice is saved".to_owned(),
     }
 }

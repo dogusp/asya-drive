@@ -382,6 +382,7 @@ fn says(setup: bool, holds: bool, weighed: &Weighed) -> (Line, Vec<String>) {
         setup,
         holds,
         changed: true,
+        opened: false,
         weighed,
         summary: None,
     });
@@ -480,6 +481,7 @@ fn the_summary_says_what_comes_and_what_goes() {
         setup: false,
         holds: false,
         changed: false,
+        opened: false,
         weighed: &Weighed::Asking,
         summary: Some(&FolderTreeSummary {
             folders: Some(1200),
@@ -577,6 +579,7 @@ fn what_does_not_fit_cannot_be_applied() {
         setup,
         holds,
         changed: true,
+        opened: false,
         weighed: &small,
         summary: None,
     };
@@ -712,7 +715,7 @@ fn folders_that_are_only_late_can_still_come() {
 #[test]
 fn the_toasts_have_the_numbers_of_the_summary() {
     assert_eq!(
-        removing(Some(&removes())),
+        removing(Some(&removes()), false),
         "Removing 2 folders from this computer"
     );
     let both = SelectionPreview {
@@ -721,7 +724,7 @@ fn the_toasts_have_the_numbers_of_the_summary() {
         ..removes()
     };
     assert_eq!(
-        removing(Some(&both)),
+        removing(Some(&both), false),
         "Removing 1 folder and downloading 1 GB"
     );
     let comes = SelectionPreview {
@@ -731,12 +734,12 @@ fn the_toasts_have_the_numbers_of_the_summary() {
     // Nobody knows whether a folder goes.
     for preview in [None, Some(&comes)] {
         assert_eq!(
-            removing(preview),
+            removing(preview, false),
             "Your folder choice takes effect in a moment"
         );
     }
-    assert_eq!(applied(Some(&comes)), "Downloading 1 GB");
-    assert_eq!(applied(None), "Your folder choice is saved");
+    assert_eq!(applied(Some(&comes), false), "Downloading 1 GB");
+    assert_eq!(applied(None, false), "Your folder choice is saved");
 }
 
 #[test]

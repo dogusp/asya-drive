@@ -233,6 +233,14 @@ pub enum Action {
     RetryLogin,
     /// **Try again** where the settings could not be read.
     ReadSettings,
+    /// **Check for a new version** and **Check again** in Settings.
+    CheckVersion,
+    /// **Cancel** while it checks.
+    CancelVersion,
+    /// **Open its page** and **Open the page** there.
+    OpenVersion,
+    /// **Copy** beside the command that updates Asya Drive.
+    CopyUpdateCommand,
     /// **Save diagnostics…** in Settings.
     SaveDiagnostics,
     /// **Try again** where no report could be prepared.
@@ -296,6 +304,48 @@ pub enum Action {
     KeepBoth,
     /// **Keep both for all**, up to the newest one that was on screen.
     KeepAllBoth,
+    /// **Manage** and **Free up space** on the account page: its page "Files on this computer".
+    ManageFiles,
+    /// **Change how files are kept**: Settings, at the account's row.
+    ChangeHow,
+    /// **Change…** in that row; which account comes with it.
+    ChangeFiles,
+    /// **Stop** in that row, while everything is downloaded.
+    StopEverything,
+    /// **Show them** in that row: the files that could not come.
+    ShowStillOnline,
+    /// The action of the dialog that changes how files are kept, and **Try again** in it.
+    ConfirmChangeFiles,
+    /// **Choose folders…** in that dialog.
+    ChooseInstead,
+    /// **Choose folder…** in that dialog: where the files go.
+    ChoosePlace,
+    /// **Download everything first…** in the sign-out dialog.
+    DownloadFirst,
+    /// **Files download when you open them** on the Folder step.
+    DownloadWhenOpened,
+    /// **Keep everything on this computer** there.
+    KeepEverything,
+    /// **Try again** on the page "Files on this computer".
+    ReadFiles,
+    /// **Add folder…** there.
+    KeepFolder,
+    /// **Add files…** there.
+    KeepFiles,
+    /// **Show more** under what is always kept.
+    MoreKept,
+    /// **Free up space** of everything that isn't always kept.
+    FreeAll,
+    /// **Choose folder…** beside it.
+    FreeFolder,
+    /// **Choose files…** beside it.
+    FreeFiles,
+    /// **Why?** in a toast: the files that stayed.
+    WhyStayed,
+    /// **Dismiss** on the banner of files that could not be opened.
+    DismissNotOpened,
+    /// **Copy** beside the command that installs what files on demand need.
+    CopyFilesCommand,
 }
 
 impl Action {
@@ -368,6 +418,10 @@ impl Action {
         Self::SyncAnyway,
         Self::RetryLogin,
         Self::ReadSettings,
+        Self::CheckVersion,
+        Self::CancelVersion,
+        Self::OpenVersion,
+        Self::CopyUpdateCommand,
         Self::SaveDiagnostics,
         Self::PrepareReport,
         Self::SaveReport,
@@ -397,6 +451,27 @@ impl Action {
         Self::ShowHereVersion,
         Self::KeepBoth,
         Self::KeepAllBoth,
+        Self::ManageFiles,
+        Self::ChangeHow,
+        Self::ChangeFiles,
+        Self::StopEverything,
+        Self::ShowStillOnline,
+        Self::ConfirmChangeFiles,
+        Self::ChooseInstead,
+        Self::ChoosePlace,
+        Self::DownloadFirst,
+        Self::DownloadWhenOpened,
+        Self::KeepEverything,
+        Self::ReadFiles,
+        Self::KeepFolder,
+        Self::KeepFiles,
+        Self::MoreKept,
+        Self::FreeAll,
+        Self::FreeFolder,
+        Self::FreeFiles,
+        Self::WhyStayed,
+        Self::DismissNotOpened,
+        Self::CopyFilesCommand,
         Self::GooglePage(GooglePage::NewClient),
         Self::GooglePage(GooglePage::EnableApi),
         Self::GooglePage(GooglePage::Clients),
@@ -487,6 +562,10 @@ impl Action {
             Self::SyncAnyway => "syncAnyway",
             Self::RetryLogin => "retryLogin",
             Self::ReadSettings => "readSettings",
+            Self::CheckVersion => "checkVersion",
+            Self::CancelVersion => "cancelVersion",
+            Self::OpenVersion => "openVersion",
+            Self::CopyUpdateCommand => "copyUpdateCommand",
             Self::SaveDiagnostics => "saveDiagnostics",
             Self::PrepareReport => "prepareReport",
             Self::SaveReport => "saveReport",
@@ -516,6 +595,27 @@ impl Action {
             Self::ShowHereVersion => "showHereVersion",
             Self::KeepBoth => "keepBoth",
             Self::KeepAllBoth => "keepAllBoth",
+            Self::ManageFiles => "manageFiles",
+            Self::ChangeHow => "changeHow",
+            Self::ChangeFiles => "changeFiles",
+            Self::StopEverything => "stopEverything",
+            Self::ShowStillOnline => "showStillOnline",
+            Self::ConfirmChangeFiles => "confirmChangeFiles",
+            Self::ChooseInstead => "chooseInstead",
+            Self::ChoosePlace => "choosePlace",
+            Self::DownloadFirst => "downloadFirst",
+            Self::DownloadWhenOpened => "downloadWhenOpened",
+            Self::KeepEverything => "keepEverything",
+            Self::ReadFiles => "readFiles",
+            Self::KeepFolder => "keepFolder",
+            Self::KeepFiles => "keepFiles",
+            Self::MoreKept => "moreKept",
+            Self::FreeAll => "freeAll",
+            Self::FreeFolder => "freeFolder",
+            Self::FreeFiles => "freeFiles",
+            Self::WhyStayed => "whyStayed",
+            Self::DismissNotOpened => "dismissNotOpened",
+            Self::CopyFilesCommand => "copyFilesCommand",
             Self::GooglePage(GooglePage::NewClient) => "openGoogleNewClient",
             Self::GooglePage(GooglePage::EnableApi) => "openGoogleEnableApi",
             Self::GooglePage(GooglePage::Clients) => "openGoogleClients",
@@ -609,6 +709,8 @@ pub enum Screen {
     Account,
     /// Its files that can't sync.
     Files,
+    /// Which of its files are on this computer, where they download when they are opened.
+    FilesHere,
     /// Everything that was done.
     Activity,
     /// Its files that changed in two places.
@@ -637,6 +739,7 @@ impl Screen {
             Self::SwitchOn => "switchOn",
             Self::Account => "account",
             Self::Files => "files",
+            Self::FilesHere => "filesHere",
             Self::Activity => "activity",
             Self::Conflicts => "conflicts",
             Self::Stop => "stop",
@@ -755,6 +858,8 @@ pub struct AccountView {
     pub report: bool,
     /// What **Show details** opens; empty for no expander.
     pub details: String,
+    /// A command for the user to run; empty for none.
+    pub command: String,
 }
 
 impl AccountView {
@@ -777,6 +882,7 @@ impl AccountView {
             ("primary", self.primary.record().into()),
             ("report", self.report.into()),
             ("details", (&self.details).into()),
+            ("command", (&self.command).into()),
         ]
     }
 }
@@ -798,6 +904,10 @@ pub struct FolderCard {
     pub leaving: String,
     /// **Choose folders**.
     pub choose: Button,
+    /// How much of the files is on this computer; empty for an account that keeps everything.
+    pub here: String,
+    /// **Manage**, beside it.
+    pub manage: Button,
 }
 
 impl FolderCard {
@@ -812,6 +922,8 @@ impl FolderCard {
             ("files", self.files.record().into()),
             ("leaving", (&self.leaving).into()),
             ("choose", self.choose.record().into()),
+            ("here", (&self.here).into()),
+            ("manage", self.manage.record().into()),
         ]
     }
 }
@@ -829,6 +941,12 @@ pub struct TransferRow {
     pub filled: f64,
     /// "{name}, 12 percent".
     pub spoken: String,
+    /// The number of the download, for one that runs because the file was opened; empty for the others.
+    pub fetch: String,
+    /// "Opened by {program}".
+    pub by: String,
+    /// "Stop downloading {name}".
+    pub stop: String,
 }
 
 /// The Transfers card (DESIGN §5.7), in place of the Folder and Storage cards.
@@ -854,6 +972,9 @@ impl TransfersView {
                     ("figure", (&row.figure).into()),
                     ("filled", row.filled.into()),
                     ("spoken", (&row.spoken).into()),
+                    ("fetch", (&row.fetch).into()),
+                    ("by", (&row.by).into()),
+                    ("stop", (&row.stop).into()),
                 ]
             })
             .collect();
@@ -1533,6 +1654,8 @@ pub struct FolderView {
     pub about: String,
     /// What syncing means for the files here, under it. **Start syncing** agrees to it.
     pub note: String,
+    /// How files are to be kept.
+    pub files: ChoiceView,
     /// **Choose…** is under way.
     pub choosing: bool,
     /// The user has to wait: the setup is being finished or given up.
@@ -1567,6 +1690,7 @@ impl FolderView {
             ("details", (&self.details).into()),
             ("about", (&self.about).into()),
             ("note", (&self.note).into()),
+            ("files", self.files.record().into()),
             ("choosing", self.choosing.into()),
             ("held", self.held.into()),
             ("cancel", self.cancel.record().into()),
@@ -1575,6 +1699,199 @@ impl FolderView {
             ("canStart", self.can_start.into()),
         ]
     }
+}
+
+/// One of the two ways to keep files (DESIGN §20.2).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OptionView {
+    /// What it is called.
+    pub title: &'static str,
+    /// What it means, or why it can't be had.
+    pub text: String,
+    /// It is the one that is chosen.
+    pub selected: bool,
+    /// It can be chosen.
+    pub enabled: bool,
+}
+
+impl OptionView {
+    fn record(&self) -> Record {
+        vec![
+            ("title", self.title.into()),
+            ("text", (&self.text).into()),
+            ("selected", self.selected.into()),
+            ("enabled", self.enabled.into()),
+        ]
+    }
+}
+
+/// The choice of how files are kept, on the Folder step (DESIGN §20.2).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChoiceView {
+    /// The background service offers it.
+    pub shows: bool,
+    /// Files download when they are opened.
+    pub when_opened: OptionView,
+    /// Everything is on this computer.
+    pub everything: OptionView,
+    /// Nothing can be changed: the setup is being finished.
+    pub held: bool,
+    /// The command that installs what is missing; empty for none.
+    pub command: String,
+    /// **Try again**, where the user can do something about it.
+    pub retry: Button,
+    /// What **Show details** opens; empty for no expander.
+    pub details: String,
+    /// In place of the folder field where the system chooses the folder; empty elsewhere.
+    pub system_folder: &'static str,
+}
+
+impl ChoiceView {
+    fn record(&self) -> Record {
+        vec![
+            ("shows", self.shows.into()),
+            ("whenOpened", self.when_opened.record().into()),
+            ("everything", self.everything.record().into()),
+            ("held", self.held.into()),
+            ("command", (&self.command).into()),
+            ("retry", self.retry.record().into()),
+            ("details", (&self.details).into()),
+            ("systemFolder", self.system_folder.into()),
+        ]
+    }
+}
+
+/// Something that is always kept on this computer (DESIGN §20.5).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeptRow {
+    /// Names it, for what the user does with it. Not to be shown.
+    pub key: String,
+    /// A folder or a file.
+    pub icon: &'static str,
+    /// Its name.
+    pub name: String,
+    /// "in Documents".
+    pub place: String,
+    /// "1.2 GB · On this computer".
+    pub figure: String,
+    /// All of it in words.
+    pub spoken: String,
+    /// "Stop always keeping {name}".
+    pub stop: String,
+}
+
+/// The page "Files on this computer" (DESIGN §20.5).
+#[derive(Debug, Clone, PartialEq, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says how one part of the page is drawn; they are no states of one thing"
+)]
+pub struct FilesView {
+    /// "{Account} · {path}".
+    pub caption: String,
+    /// It can't be read: why; empty when it can.
+    pub trouble: String,
+    /// There are figures, perhaps of before.
+    pub known: bool,
+    /// **Try again**.
+    pub retry: Button,
+    /// The figures are being read for the first time.
+    pub loading: bool,
+    /// "12 GB on this computer"; empty while nobody knows.
+    pub here: String,
+    /// The bar shows, filled so far.
+    pub share: Option<f64>,
+    /// The same in words.
+    pub share_text: String,
+    /// What is online only; empty while nobody knows.
+    pub online: String,
+    /// "40 GB free on this disk"; empty while nobody knows.
+    pub free: String,
+    /// What is always kept.
+    pub kept: Vec<KeptRow>,
+    /// It was read, so an empty list is one.
+    pub kept_known: bool,
+    /// The list could not be read.
+    pub kept_trouble: &'static str,
+    /// **Show more**.
+    pub more: Button,
+    /// **Add folder…**.
+    pub keep_folder: Button,
+    /// **Add files…**.
+    pub keep_files: Button,
+    /// The line under "Everything that isn't always kept".
+    pub freeable: String,
+    /// There may be something to free.
+    pub can_free: bool,
+    /// **Free up space**.
+    pub free_all: Button,
+    /// **Choose folder…**.
+    pub free_folder: Button,
+    /// **Choose files…**.
+    pub free_files: Button,
+    /// Where else this can be done; empty for nowhere.
+    pub elsewhere: &'static str,
+    /// What freeing space means.
+    pub about_freeing: String,
+}
+
+impl FilesView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        let kept: Vec<Record> = self
+            .kept
+            .iter()
+            .map(|row| {
+                vec![
+                    ("key", (&row.key).into()),
+                    ("icon", row.icon.into()),
+                    ("name", (&row.name).into()),
+                    ("place", (&row.place).into()),
+                    ("figure", (&row.figure).into()),
+                    ("spoken", (&row.spoken).into()),
+                    ("stop", (&row.stop).into()),
+                ]
+            })
+            .collect();
+        vec![
+            ("caption", (&self.caption).into()),
+            ("trouble", (&self.trouble).into()),
+            ("known", self.known.into()),
+            ("retry", self.retry.record().into()),
+            ("loading", self.loading.into()),
+            ("here", (&self.here).into()),
+            ("hasShare", self.share.is_some().into()),
+            ("share", self.share.unwrap_or_default().into()),
+            ("shareText", (&self.share_text).into()),
+            ("online", (&self.online).into()),
+            ("free", (&self.free).into()),
+            ("kept", kept.into()),
+            ("keptKnown", self.kept_known.into()),
+            ("keptTrouble", self.kept_trouble.into()),
+            ("more", self.more.record().into()),
+            ("keepFolder", self.keep_folder.record().into()),
+            ("keepFiles", self.keep_files.record().into()),
+            ("freeable", (&self.freeable).into()),
+            ("canFree", self.can_free.into()),
+            ("freeAll", self.free_all.record().into()),
+            ("freeFolder", self.free_folder.record().into()),
+            ("freeFiles", self.free_files.record().into()),
+            ("elsewhere", self.elsewhere.into()),
+            ("aboutFreeing", (&self.about_freeing).into()),
+        ]
+    }
+}
+
+/// A file whose space was not freed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StayedRow {
+    /// Its path in the account's folder.
+    pub name: String,
+    /// Why.
+    pub why: String,
+    /// Both in words.
+    pub spoken: String,
 }
 
 /// Where a sign-in stands (DESIGN §7.3).
@@ -1927,6 +2244,10 @@ pub enum DialogKind {
     Discard,
     /// "Move 12 documents to the trash on Google Drive?"
     Documents,
+    /// "Download files only when you open them?" and "Keep everything on this computer?"
+    ChangeFiles,
+    /// "Files that stayed on this computer".
+    Stayed,
 }
 
 impl DialogKind {
@@ -1948,6 +2269,8 @@ impl DialogKind {
             Self::Diagnostics => "diagnostics",
             Self::Discard => "discard",
             Self::Documents => "documents",
+            Self::ChangeFiles => "changeFiles",
+            Self::Stayed => "stayed",
         }
     }
 }
@@ -2050,12 +2373,39 @@ pub struct DialogView {
     pub details: String,
     /// The report of "Save diagnostics".
     pub diagnostics: DiagnosticsView,
+    /// The words of the check box; empty for none.
+    pub tick: String,
+    /// The line under them.
+    pub tick_text: String,
+    /// It is ticked.
+    pub ticked: bool,
+    /// The action can't be pressed: something stands in the way.
+    pub blocked: bool,
+    /// A link that helps.
+    pub link: Button,
+    /// Where the files go, as a sentence; empty where that needs no word.
+    pub place: String,
+    /// Another way out, quiet and not destructive.
+    pub other: Button,
+    /// The files that stayed.
+    pub stayed: Vec<StayedRow>,
 }
 
 impl DialogView {
     /// For QML.
     #[must_use]
     pub fn record(&self) -> Record {
+        let stayed: Vec<Record> = self
+            .stayed
+            .iter()
+            .map(|row| {
+                vec![
+                    ("name", (&row.name).into()),
+                    ("why", (&row.why).into()),
+                    ("spoken", (&row.spoken).into()),
+                ]
+            })
+            .collect();
         vec![
             ("kind", self.kind.name().into()),
             ("question", f64::from(self.question).into()),
@@ -2077,6 +2427,14 @@ impl DialogView {
             ("report", self.report.into()),
             ("details", (&self.details).into()),
             ("diagnostics", self.diagnostics.record().into()),
+            ("place", (&self.place).into()),
+            ("tick", (&self.tick).into()),
+            ("tickText", (&self.tick_text).into()),
+            ("ticked", self.ticked.into()),
+            ("blocked", self.blocked.into()),
+            ("link", self.link.record().into()),
+            ("other", self.other.record().into()),
+            ("stayed", stayed.into()),
         ]
     }
 }
@@ -2117,6 +2475,27 @@ pub struct Row {
     pub given_name: String,
     /// Why the name typed last was not taken; empty when it was.
     pub name_error: &'static str,
+    /// How its files are kept (DESIGN §20.4); empty where the background service can't say.
+    pub files: &'static str,
+    /// The line under it.
+    pub files_line: String,
+    /// What can be done about it.
+    pub files_button: Button,
+    /// **Stop**, beside a button that does something else.
+    pub files_stop: Button,
+}
+
+impl Row {
+    /// The row "Files" of its card.
+    #[must_use]
+    pub fn files_record(&self) -> Record {
+        vec![
+            ("title", self.files.into()),
+            ("line", (&self.files_line).into()),
+            ("button", self.files_button.record().into()),
+            ("stop", self.files_stop.record().into()),
+        ]
+    }
 }
 
 /// The sentence at the bottom of the window. It stays until QML says that it has been shown,
@@ -2246,6 +2625,10 @@ pub struct SettingsView {
     pub appearance: Option<Choice>,
     /// **Quit**.
     pub quit: Button,
+    /// What starting at login being off means for files that download when they are opened; empty for nothing.
+    pub login_files: String,
+    /// The same of quitting.
+    pub quit_files: &'static str,
 }
 
 impl SettingsView {
@@ -2265,6 +2648,64 @@ impl SettingsView {
             ("metered", self.metered.record().into()),
             ("appearance", appearance.into()),
             ("quit", self.quit.record().into()),
+            ("loginFiles", (&self.login_files).into()),
+            ("quitFiles", self.quit_files.into()),
+        ]
+    }
+}
+
+/// Settings › About › "A new version" (DESIGN §21.2).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewVersionView {
+    /// There is something to say.
+    pub shown: bool,
+    /// There is a newer version: a card of its own colour, with every button under the texts.
+    pub newer: bool,
+    /// This version is old: its button is the primary one.
+    pub urgent: bool,
+    /// The icon before the title; empty for none.
+    pub icon: &'static str,
+    /// Its colour.
+    pub tone: Tone,
+    /// The title.
+    pub title: String,
+    /// The line under it.
+    pub line: String,
+    /// The command that updates Asya Drive; empty for none.
+    pub command: &'static str,
+    /// For **Show details**; empty for none.
+    pub details: String,
+    /// The one that opens a page.
+    pub open: Button,
+    /// The one that checks, or ends a check.
+    pub check: Button,
+    /// What is read out when `serial` changes.
+    pub spoken: String,
+    /// Counts what is read out.
+    pub serial: u32,
+    /// Counts the checks that ended with an answer: the first button takes the focus.
+    pub answers: u32,
+}
+
+impl NewVersionView {
+    /// For QML.
+    #[must_use]
+    pub fn record(&self) -> Record {
+        vec![
+            ("shown", self.shown.into()),
+            ("newer", self.newer.into()),
+            ("urgent", self.urgent.into()),
+            ("icon", self.icon.into()),
+            ("tone", self.tone.name().into()),
+            ("title", (&self.title).into()),
+            ("line", (&self.line).into()),
+            ("command", self.command.into()),
+            ("details", (&self.details).into()),
+            ("open", self.open.record().into()),
+            ("check", self.check.record().into()),
+            ("spoken", (&self.spoken).into()),
+            ("serial", f64::from(self.serial).into()),
+            ("answers", f64::from(self.answers).into()),
         ]
     }
 }
@@ -2312,6 +2753,10 @@ pub struct View {
     pub list_rows: Arc<Vec<ListRow>>,
     /// The safety page.
     pub stop: StopView,
+    /// The page "Files on this computer".
+    pub files: FilesView,
+    /// What the page "Asya Drive stopped" adds, once an account downloads files when they are opened.
+    pub stopped_note: &'static str,
     /// The services accounts can be added of.
     pub services: ServicesView,
     /// The form for a Google client.
@@ -2330,6 +2775,10 @@ pub struct View {
     pub tab: usize,
     /// Its first two tabs.
     pub settings: SettingsView,
+    /// How Asya Drive was installed, on the About tab; empty while nobody can say.
+    pub installed: &'static str,
+    /// The card about a newer version there.
+    pub new_version: NewVersionView,
     /// Light, dark or as the desktop is: for every page.
     pub appearance: Choice,
     /// "The background service is version …" on the About tab; empty when it is the window's.
@@ -2338,6 +2787,8 @@ pub struct View {
     pub toast: Toast,
     /// After an account left from Settings: the card whose Name field takes the focus.
     pub focus_card: Once<usize>,
+    /// Settings: the card in this row whose Files row takes the focus.
+    pub focus_files: Once<usize>,
 }
 
 #[cfg(test)]

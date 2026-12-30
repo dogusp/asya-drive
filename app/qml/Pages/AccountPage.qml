@@ -241,9 +241,21 @@ FocusScope {
                         }
                     }
 
-                    DetailsSection {
+                    // What to install, where the files can't be shown without it.
+                    CommandBox {
+                        objectName: "stateCommand"
                         Layout.column: 1
                         Layout.row: page.narrow ? 2 : 1
+                        Layout.columnSpan: page.narrow ? 1 : 2
+                        Layout.fillWidth: true
+                        visible: command !== ""
+                        command: page.account.command ?? ""
+                        onCopyRequested: page.accounts.act("copyFilesCommand")
+                    }
+
+                    DetailsSection {
+                        Layout.column: 1
+                        Layout.row: page.narrow ? 3 : 2
                         Layout.columnSpan: page.narrow ? 1 : 2
                         Layout.fillWidth: true
                         accounts: page.accounts
@@ -270,6 +282,8 @@ FocusScope {
             Layout.fillWidth: true
             visible: shown > 0
             transfers: page.accounts.transfers
+            onStopRequested: fetch => page.accounts.stopFetch(fetch)
+            onDeparted: reason => page.enter(reason)
         }
 
         // The Folder card and the Storage card, side by side where there is room.
@@ -334,6 +348,35 @@ FocusScope {
                     tabular: true
                     color: Theme.muted
                     wrapMode: Text.Wrap
+                }
+
+                // How much of the files is here, where they download when they are opened (DESIGN §20.5).
+                Flow {
+                    Layout.fillWidth: true
+                    visible: filesLine.text !== ""
+                    spacing: Theme.space2
+
+                    Label {
+                        id: filesLine
+
+                        objectName: "filesLine"
+                        width: Math.min(implicitWidth, parent.width)
+                        height: Math.max(implicitHeight, Theme.pointerTarget)
+                        text: page.accounts.folder.here ?? ""
+                        textStyle: Theme.Small
+                        tabular: true
+                        color: Theme.muted
+                        wrapMode: Text.Wrap
+                    }
+
+                    LinkButton {
+                        objectName: "manageFiles"
+                        width: Math.min(implicitWidth, parent.width)
+                        visible: text !== ""
+                        text: page.accounts.folder.manage?.text ?? ""
+                        Accessible.name: "Manage files on this computer"
+                        onClicked: page.accounts.act(page.accounts.folder.manage.action)
+                    }
                 }
 
                 Label {

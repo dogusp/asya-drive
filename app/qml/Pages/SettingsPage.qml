@@ -39,6 +39,11 @@ FocusScope {
         tab.item?.focusName?.(row)
     }
 
+    // "Change how files are kept" of the account at `row` (DESIGN §20.5).
+    function focusFiles(row) {
+        tab.item?.focusFiles?.(row)
+    }
+
     ColumnLayout {
         id: header
 

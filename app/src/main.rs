@@ -17,8 +17,8 @@ use std::{
 #[cfg(unix)]
 use asya_drive::signals;
 use asya_drive::{
-    APP_ID, APP_QML, VERSION, cache, connection, disk_caches, launch, network_guard, qt_messages,
-    runtime,
+    APP_ID, APP_QML, VERSION, cache, connection, disk_caches, launch, network_guard, own_qt,
+    qt_messages, runtime,
     single_instance::{self, Claim},
     window_state, window_system,
 };
@@ -32,10 +32,26 @@ const FAILURE: u8 = 1;
 fn main() -> ExitCode {
     // First, while the process has one thread: Qt reads nothing back from its cache folder.
     disk_caches::disable();
+    // And no library from anywhere but the package, where that brings Qt.
+    if own_qt::is_in_the_package() {
+        own_qt::forget_foreign_places();
+        if own_qt::names_foreign_place(std::env::args_os()) {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Asya Drive: -platformpluginpath is not taken: this program uses the Qt it came with"
+            );
+            return ExitCode::from(FAILURE);
+        }
+    }
     if let Err(problem) = asya_drive_log::init(asya_drive_log::Options::default()) {
         // Only possible if something set a logger before `main`; the window runs on without
         // its own, and says so where it still can.
         let _ = writeln!(io::stderr().lock(), "Asya Drive: {problem}");
+    }
+    // Before anything is started from here.
+    #[cfg(windows)]
+    if let Err(problem) = asya_drive_portable::windows::leave_this_folder() {
+        warn!(error = %problem, "cannot leave the folder this was started in; an update may find it in use");
     }
     // Still with one thread: the launch ids leave the environment (`launch`), before Qt or any
     // thread could read them.

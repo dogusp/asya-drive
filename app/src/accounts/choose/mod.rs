@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 use zbus::Connection;
 
 use super::{
-    machine::{Choice, ClientFile, Place, ReportFile},
+    machine::{Choice, Chosen, ClientFile, Place, ReportFile},
     sealed::Sealed,
 };
 #[cfg(not(target_os = "linux"))]
@@ -35,6 +35,13 @@ const PATIENCE: Duration = Duration::from_secs(30 * 60);
 enum Question {
     /// For a folder, starting in this one.
     Folder(Option<String>),
+    /// For several files, or folders, starting in this one.
+    Several {
+        /// Folders, not files.
+        folders: bool,
+        /// Where it starts.
+        from: Option<String>,
+    },
     /// For the file of a Google client.
     ClientFile,
     /// For the place of a new file, with this name proposed. The chooser itself asks before a file that is there is
@@ -47,6 +54,8 @@ impl Question {
     const fn title(&self) -> &'static str {
         match self {
             Self::Folder(_) => "Choose a folder",
+            Self::Several { folders: true, .. } => "Choose folders",
+            Self::Several { folders: false, .. } => "Choose files",
             Self::ClientFile => "Choose the client's file",
             Self::NewFile(_) => "Save diagnostics",
         }
@@ -55,7 +64,7 @@ impl Question {
     /// What its button says.
     const fn accept(&self) -> &'static str {
         match self {
-            Self::Folder(_) | Self::ClientFile => "Choose",
+            Self::Folder(_) | Self::Several { .. } | Self::ClientFile => "Choose",
             Self::NewFile(_) => "Save",
         }
     }
@@ -68,8 +77,8 @@ const CLIENT_FILES: [(&str, &str); 2] = [("Client files (JSON)", "*.json"), ("Al
 /// How a chooser ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Asked {
-    /// With this address.
-    Chosen(String),
+    /// With these addresses, one at least; more than one only where several were asked for.
+    Chosen(Vec<String>),
     /// By the user, or by Asya Drive.
     Closed,
     /// It did not open, or named nothing.
@@ -80,10 +89,61 @@ enum Asked {
 pub(super) async fn folder(connection: &Connection, from: Option<&str>) -> Choice {
     let question = Question::Folder(from.map(ToOwned::to_owned));
     match sys::ask(connection, question, pending()).await {
-        Asked::Chosen(address) => chosen(&address),
+        Asked::Chosen(addresses) => chosen(&first(addresses)),
         Asked::Closed => Choice::Cancelled,
         Asked::Failed => Choice::Unavailable,
     }
+}
+
+/// Lets the user choose several files, or `folders`, starting in `from`.
+pub(super) async fn several(
+    connection: &Connection,
+    folders: bool,
+    from: Option<String>,
+) -> Chosen {
+    match sys::ask(connection, Question::Several { folders, from }, pending()).await {
+        Asked::Chosen(addresses) => files_at(&addresses),
+        Asked::Closed => Chosen::Cancelled,
+        Asked::Failed => Chosen::Unavailable,
+    }
+}
+
+/// The paths at `addresses`. One that is on another computer has none.
+fn files_at(addresses: &[String]) -> Chosen {
+    let paths: Vec<Vec<u8>> = addresses
+        .iter()
+        .filter_map(|address| bytes_of(file_of(address)?))
+        .collect();
+    Chosen::Files {
+        elsewhere: paths.len() < addresses.len(),
+        paths,
+    }
+}
+
+/// `path` as the daemon takes it. On Linux and a Mac a name need not be text.
+#[cfg(unix)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "on Windows a name that is no text has no such form"
+)]
+fn bytes_of(path: PathBuf) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    Some(path.into_os_string().into_vec())
+}
+
+/// `path` as the daemon takes it: text.
+#[cfg(windows)]
+fn bytes_of(path: PathBuf) -> Option<Vec<u8>> {
+    path.into_os_string()
+        .into_string()
+        .ok()
+        .map(String::into_bytes)
+}
+
+/// The one address where one was asked for.
+fn first(addresses: Vec<String>) -> String {
+    addresses.into_iter().next().unwrap_or_default()
 }
 
 /// The folder at `address`.
@@ -97,7 +157,7 @@ fn chosen(address: &str) -> Choice {
 /// Lets the user choose the file of a Google client, and opens it.
 pub(super) async fn client_file(connection: &Connection) -> ClientFile {
     match sys::ask(connection, Question::ClientFile, pending()).await {
-        Asked::Chosen(address) => opened(address).await,
+        Asked::Chosen(addresses) => opened(first(addresses)).await,
         Asked::Closed => ClientFile::Cancelled,
         Asked::Failed => ClientFile::Unavailable,
     }
@@ -127,7 +187,7 @@ pub(super) async fn report_place(connection: Connection, name: String) -> Place 
     // On its own, as what is dropped can close nothing.
     tokio::spawn(async move {
         let place = match sys::ask(&connection, Question::NewFile(name), answer.closed()).await {
-            Asked::Chosen(address) => Place::At(address),
+            Asked::Chosen(addresses) => Place::At(first(addresses)),
             Asked::Closed => Place::Cancelled,
             Asked::Failed => Place::Unavailable,
         };
@@ -248,6 +308,27 @@ mod tests {
         ] {
             assert_eq!(chosen(address), choice, "{address}");
         }
+    }
+
+    /// Also of a name that is no text, and what is no file of this computer is told of.
+    #[cfg(unix)]
+    #[test]
+    fn several_addresses_give_their_paths() {
+        let addresses = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            files_at(&addresses(&["file:///srv/a%20b", "file:///srv/%FF"])),
+            Chosen::Files {
+                paths: vec![b"/srv/a b".to_vec(), b"/srv/\xFF".to_vec()],
+                elsewhere: false,
+            }
+        );
+        assert_eq!(
+            files_at(&addresses(&["smb://server/share/a", "file:///srv/b"])),
+            Chosen::Files {
+                paths: vec![b"/srv/b".to_vec()],
+                elsewhere: true,
+            }
+        );
     }
 
     #[cfg(windows)]

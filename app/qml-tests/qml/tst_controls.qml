@@ -141,6 +141,20 @@ TestCase {
         }
     }
 
+    // Two ways, of which the first holds; what is asked for is counted, and nothing moves by itself.
+    Component {
+        id: choiceComponent
+
+        ChoiceRow {
+            property int asked: 0
+
+            width: 300
+            text: "Keep everything on this computer"
+            description: "Every file is downloaded now."
+            onChosen: ++asked
+        }
+    }
+
     Component {
         id: checkBoxComponent
 
@@ -757,5 +771,74 @@ TestCase {
         page.first.forceActiveFocus(Qt.TabFocusReason)
         tryVerify(() => !page.dialog.visible)
         verify(page.first.activeFocus)
+    }
+
+    // ---- One of a few ways (DESIGN §20.10) ---------------------------------------------------
+
+    function test_a_way_is_asked_for_and_never_turns_by_itself() {
+        const row = createTemporaryObject(choiceComponent, testCase)
+        const dot = findChild(row, "dot")
+        const same = on => {
+            verify(row.checkable && row.Accessible.checkable)
+            compare(row.checked, on)
+            compare(row.Accessible.checked, on)
+            compare(dot.visible, on)
+        }
+        compare(row.Accessible.role, Accessible.RadioButton)
+        compare(row.Accessible.name, "Keep everything on this computer")
+        compare(row.Accessible.description, "Every file is downloaded now.")
+        same(false)
+        mouseClick(row)
+        compare(row.asked, 1)
+        same(false)
+        // The click gave it the focus: it comes again, by the keyboard.
+        row.focus = false
+        row.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        compare(row.asked, 2)
+        same(false)
+        verify(findChild(row, "focusRing").visible)
+
+        // The one that holds is not asked for again, and stays.
+        row.on = true
+        same(true)
+        mouseClick(row)
+        keyClick(Qt.Key_Space)
+        compare(row.asked, 2)
+        same(true)
+        row.on = false
+        same(false)
+    }
+
+    function test_a_way_that_cannot_be_had_says_why() {
+        const row = createTemporaryObject(choiceComponent, testCase, {
+            possible: false, description: "Needs the package fuse3."
+        })
+        compare(row.Accessible.description, "Not available. Needs the package fuse3.")
+        mouseClick(row)
+        // The keyboard comes to it, so that the reason is heard.
+        row.forceActiveFocus(Qt.TabFocusReason)
+        verify(row.activeFocus)
+        keyClick(Qt.Key_Space)
+        compare(row.asked, 0)
+        verify(!row.checked && !row.Accessible.checked)
+    }
+
+    function test_the_words_of_a_way_can_be_read_data() {
+        return [{tag: "light", choice: Theme.Light}, {tag: "dark", choice: Theme.Dark}]
+    }
+
+    function test_the_words_of_a_way_can_be_read(data) {
+        Theme.choice = data.choice
+        const can = createTemporaryObject(choiceComponent, testCase)
+        const not = createTemporaryObject(choiceComponent, testCase, { possible: false })
+        tryVerify(() => Qt.colorEqual(can.background.color, Theme.surface))
+        verify(Qt.colorEqual(findChild(can, "choiceText").color, Theme.muted))
+        // A reason is as easy to read as any other text.
+        verify(Qt.colorEqual(findChild(not, "choiceText").color, Theme.text))
+        verify(Qt.colorEqual(findChild(can, "mark").border.color, Theme.control))
+        can.on = true
+        verify(Qt.colorEqual(findChild(can, "mark").border.color, Theme.accent))
+        Theme.choice = Theme.FollowSystem
     }
 }

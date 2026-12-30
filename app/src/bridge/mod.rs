@@ -41,6 +41,7 @@ pub mod disk_caches;
 pub(crate) mod file_chooser;
 pub(crate) mod icon_set;
 pub mod network_guard;
+pub mod own_qt;
 pub mod qt_messages;
 pub(crate) mod row_list;
 #[cfg(test)]

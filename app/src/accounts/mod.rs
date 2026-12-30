@@ -20,7 +20,9 @@
 //! - [`states`]: the texts of an account that has a sync folder.
 //! - [`issues`]: the texts of what does not sync.
 //! - [`stops`]: the texts of the safety stop.
+//! - [`files`]: the texts of files that download when they are opened.
 //! - [`places`]: the texts of choosing a folder.
+//! - [`new_version`]: the texts about a newer version, and the address of its page.
 //! - [`preferences`]: the texts of the settings of Asya Drive itself.
 //! - [`tree`] and [`folders`]: the folders of a drive and which of them sync, and their words.
 //! - [`choose`]: the desktop's choosers of a folder, a file, and the place of a report.
@@ -33,10 +35,12 @@
 
 pub mod choose;
 pub mod conflicts;
+pub mod files;
 pub mod folders;
 pub mod format;
 pub mod issues;
 pub mod machine;
+pub mod new_version;
 pub mod open;
 pub mod paged;
 pub mod places;
@@ -58,10 +62,10 @@ use std::{
 
 use asya_drive_desktop::SignInAddress;
 use asya_drive_ipc::{
-    DaemonClient, Error,
+    DaemonClient, DaemonError, Error,
     types::{
-        ChangeOutcome, ChangeStep, PAGE_MAX, PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, SignInStep,
-        SignOutData, SignOutStep, StepData, StopSort,
+        ChangeOutcome, ChangeStep, PAGE_MAX, PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, PathsAre,
+        SignInStep, SignOutData, SignOutStep, StepData, StopSort, TellBy,
     },
 };
 use futures_util::StreamExt as _;
@@ -76,7 +80,7 @@ use zbus::Message;
 use crate::{appearance::Choice, connection::Session};
 use asya_drive_log::chain;
 use format::Clock;
-use machine::{Call, CallError, Decision, Effect, Input, Machine, ProjectPage, Reply};
+use machine::{Call, CallError, Decision, Effect, Input, Machine, Named, ProjectPage, Reply};
 use open::GoogleAddress;
 use paged::{Cursor, PAGE};
 use tree::TOP;
@@ -367,8 +371,11 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
             Effect::Call(request, call) => {
                 let session = session.clone();
                 let limits = self.limits;
+                let clock = Arc::clone(&self.clock);
                 self.work.spawn(async move {
-                    let result = answer(&session, call, limits).await;
+                    let result = answer(&session, call, limits)
+                        .await
+                        .map(|reply| reply.at(clock.now()));
                     Some(Input::Answered(request, result))
                 });
             }
@@ -437,6 +444,13 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
                     Some(Input::Elapsed(timer))
                 });
             }
+            Effect::ChooseFiles { folders, from } => {
+                let connection = session.client().connection().clone();
+                self.work.spawn(async move {
+                    let chosen = choose::several(&connection, folders, from).await;
+                    Some(Input::FilesChosen(chosen))
+                });
+            }
             Effect::ChooseFolder(from) => {
                 let connection = session.client().connection().clone();
                 self.work.spawn(async move {
@@ -451,7 +465,7 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
         let Some(session) = &self.session else { return };
         let connection = session.client().connection().clone();
         self.work.spawn(async move {
-            (!open::project(&connection, page).await).then_some(Input::PageNotOpened(page))
+            (!open::project(&connection, &page).await).then_some(Input::PageNotOpened(page))
         });
     }
 }
@@ -505,6 +519,7 @@ fn read_signal(message: &Message) -> Option<Input> {
         "ConflictsChanged" => body.deserialize::<String>().map(Input::ConflictsChanged),
         "ActivityChanged" => body.deserialize::<String>().map(Input::ActivityChanged),
         "SyncIssuesChanged" => body.deserialize::<String>().map(Input::IssuesChanged),
+        "FilesHereChanged" => body.deserialize::<String>().map(Input::FilesHereChanged),
         "SettingsChanged" => Ok(Input::SettingsChanged),
         "PageRequested" => Ok(Input::PageRequested),
         "Quitting" => Ok(Input::Quitting),
@@ -545,9 +560,17 @@ const fn limit(call: &Call, limits: Limits) -> Duration {
         | Call::Stops(_)
         | Call::StopPreview(..)
         | Call::StopFiles(..)
+        | Call::FilesHere(_)
+        | Call::Kept(..)
+        | Call::FreedUp(..)
+        | Call::StopFetch(..)
+        | Call::NotOpened(_)
+        | Call::DismissNotOpened(_)
         | Call::Settings
         | Call::TakePage
         | Call::Providers
+        | Call::Installed
+        | Call::CancelNewVersion
         | Call::CheckClient(..)
         | Call::GooglePage(..)
         | Call::CopyAddress(_)
@@ -559,7 +582,7 @@ const fn limit(call: &Call, limits: Limits) -> Duration {
         | Call::SaveDiagnostics(..) => limits.desktop,
         // Also `Level`, though it reads: its row offers to try again long before, and one folder that is
         // slow doesn't take the window away. And `Conflicts`, for which the background service looks at the
-        // disk, which can be slow by itself.
+        // disk, which can be slow by itself. And `CheckNewVersion`, which waits for GitHub 15 seconds at most.
         _ => limits.change,
     }
 }
@@ -569,15 +592,23 @@ const fn limit(call: &Call, limits: Limits) -> Duration {
 async fn answer(session: &Session, call: Call, limits: Limits) -> Result<Reply, CallError> {
     let limit = limit(&call, limits);
     let member = member(&call);
+    let files = is_about_files(&call);
     let outcome = tokio::time::timeout(limit, ask(session.client(), call)).await;
     match outcome {
         Ok(Ok(reply)) => Ok(reply),
         Ok(Err(error)) => {
             let sorted = sort(&error);
+            if files && is_unreadable(&error, &sorted) {
+                warn!(member, error = %chain(&error), "what the daemon answered can't be read");
+                return Ok(Reply::Unreadable);
+            }
             // Every message of the daemon's own is written for its user; what Microsoft said
             // stays out of the log (it is in the details).
             match &sorted {
                 CallError::Refused(_) => debug!(member, "the daemon refused a call"),
+                CallError::Unsupported if matches!(error, Error::NotSupported(_)) => {
+                    debug!(member, "the daemon has no files on demand");
+                }
                 CallError::Unsupported => {
                     warn!(member, error = %chain(&error), "the daemon does not know a call");
                 }
@@ -597,6 +628,29 @@ async fn answer(session: &Session, call: Call, limits: Limits) -> Result<Reply, 
     }
 }
 
+/// The calls about files on demand whose answer matters even when it can't be read: that they were heard says
+/// that something may have been changed, and that the daemon has files on demand.
+const fn is_about_files(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::FilesHere(_)
+            | Call::ChangeFiles(..)
+            | Call::PlaceForFiles(..)
+            | Call::KeepEverythingIn(..)
+            | Call::Kept(..)
+            | Call::SetKept(..)
+            | Call::FreeUp(..)
+            | Call::FreedUp(..)
+            | Call::NotOpened(_)
+    )
+}
+
+/// The daemon knows the call and did not refuse it, so it is not known what came of it. Only
+/// [`Error::NotSupported`] says that nothing did.
+fn is_unreadable(error: &Error, sorted: &CallError) -> bool {
+    *sorted == CallError::Unsupported && !matches!(error, Error::NotSupported(_))
+}
+
 /// The daemon left the bus during the call: the watch on its name says so, better.
 fn gone(error: &Error) -> bool {
     matches!(error, Error::NotRunning)
@@ -608,6 +662,16 @@ fn gone(error: &Error) -> bool {
 
 /// Whose failure it is: the daemon's own answer, a daemon of another version, or no answer.
 fn sort(error: &Error) -> CallError {
+    match error {
+        // Files on demand, which this daemon has not. It says so with an error of its own, or doesn't know the
+        // call at all.
+        Error::NotSupported(_) => return CallError::Unsupported,
+        // Refused before it was sent, for the same reason the daemon would have given.
+        Error::Paths(error) => {
+            return CallError::Refused(DaemonError::InvalidArgument(error.to_string()));
+        }
+        _ => {}
+    }
     if let Some(refused) = error.daemon_error() {
         return CallError::Refused(refused);
     }
@@ -730,6 +794,68 @@ async fn ask_syncing(client: &DaemonClient, call: Call) -> Result<Reply, Error> 
         }
         Call::Resume(id) => {
             client.resume(&id).await?;
+            Reply::Done
+        }
+        call => ask_files(client, call).await?,
+    })
+}
+
+/// The calls about files on demand.
+async fn ask_files(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    let named = |named: &Named| {
+        if named.on_drive {
+            PathsAre::Drive
+        } else {
+            PathsAre::Local
+        }
+    };
+    Ok(match call {
+        Call::FinishSetupAs(id, token, excluded, files) => Reply::Setup(Box::new(
+            client
+                .finish_setup_as(&id, token.as_deref(), &texts(&excluded), files)
+                .await?,
+        )),
+        Call::FilesHere(id) => Reply::FilesHere(Box::new(client.files_here(&id).await?)),
+        Call::ChangeFiles(id, files, free_up) => {
+            Reply::FilesChanged(Box::new(client.change_files(&id, files, free_up).await?))
+        }
+        Call::PlaceForFiles(id, within) => Reply::Check(Box::new(
+            client.place_for_files(&id, within.as_deref()).await?,
+        )),
+        Call::KeepEverythingIn(id, path) => {
+            Reply::FilesChanged(Box::new(client.keep_everything_in(&id, &path).await?))
+        }
+        Call::Kept(id, after, limit) => Reply::Kept(
+            client
+                .list_always_kept(&id, after.as_deref(), limit)
+                .await?,
+        ),
+        Call::SetKept(id, files, kept) => {
+            // Only what ends something can be taken back.
+            let grace = if kept { 0 } else { Call::GRACE };
+            let paths = (named(&files), files.paths.as_slice());
+            Reply::Files(Box::new(
+                client
+                    .set_always_kept(Some(&id), paths, (kept, grace), TellBy::Answer)
+                    .await?,
+            ))
+        }
+        Call::FreeUp(id, files) => {
+            let paths = (named(&files), files.paths.as_slice());
+            Reply::Files(Box::new(
+                client
+                    .free_up_space(Some(&id), paths, Call::GRACE, TellBy::Answer)
+                    .await?,
+            ))
+        }
+        Call::FreedUp(id, change) => Reply::Freed(Box::new(client.freed_up(&id, &change).await?)),
+        Call::StopFetch(id, fetch) => {
+            client.stop_fetch(&id, fetch).await?;
+            Reply::Done
+        }
+        Call::NotOpened(id) => Reply::NotOpened(Box::new(client.files_not_opened(&id).await?)),
+        Call::DismissNotOpened(id) => {
+            client.dismiss_files_not_opened(&id).await?;
             Reply::Done
         }
         call => ask_folders(client, call).await?,
@@ -931,6 +1057,18 @@ async fn ask_daemon(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
             Reply::Done
         }
         Call::TakePage => Reply::Page(client.take_requested_page().await?),
+        Call::Installed => {
+            let kind = client.install_kind().await?;
+            Reply::Installed(kind, client.released_at().await?)
+        }
+        Call::CheckNewVersion => {
+            // When that was is set where the clock is.
+            Reply::NewVersion(Box::new(client.check_new_version().await?), 0)
+        }
+        Call::CancelNewVersion => {
+            client.cancel_new_version().await?;
+            Reply::Done
+        }
         Call::PrepareDiagnostics(names) => {
             Reply::Diagnostics(Box::new(client.prepare_diagnostics(names).await?))
         }
@@ -1013,6 +1151,18 @@ fn member(call: &Call) -> &'static str {
         Call::AdoptIn(..) => "AdoptDriveInFolder",
         Call::SyncBothWays(_) => "SyncBothWays",
         Call::FinishSetup(..) => "FinishSetup",
+        Call::FinishSetupAs(..) => "FinishSetupAs",
+        Call::FilesHere(_) => "FilesHere",
+        Call::ChangeFiles(..) => "ChangeFiles",
+        Call::PlaceForFiles(..) => "PlaceForFiles",
+        Call::KeepEverythingIn(..) => "KeepEverythingIn",
+        Call::Kept(..) => "ListAlwaysKept",
+        Call::SetKept(..) => "SetAlwaysKept",
+        Call::FreeUp(..) => "FreeUpSpace",
+        Call::FreedUp(..) => "FreedUp",
+        Call::StopFetch(..) => "StopFetch",
+        Call::NotOpened(_) => "FilesNotOpened",
+        Call::DismissNotOpened(_) => "DismissFilesNotOpened",
         Call::Tree(_) => "FolderTreeStatus",
         Call::LocateFolder(..) | Call::CountFolder(..) => "LocateSyncRoot",
         Call::UseFolder(..) => "UseSyncRoot",
@@ -1062,6 +1212,9 @@ fn member(call: &Call) -> &'static str {
         Call::SetAppearance(_) => "SetAppearance",
         Call::TakePage => "TakeRequestedPage",
         Call::Providers => "Providers",
+        Call::Installed => "InstallKind",
+        Call::CheckNewVersion => "CheckNewVersion",
+        Call::CancelNewVersion => "CancelNewVersion",
         Call::ReadClientFile(_) => "ReadClientFile",
         Call::CheckClient(..) => "CheckClient",
         Call::UseClientOf(_) => "UseClientOf",
@@ -1096,6 +1249,8 @@ fn input_kind(input: &Input) -> &'static str {
         Input::ConflictsChanged(_) => "conflicts changed",
         Input::IssuesChanged(_) => "issues changed",
         Input::SettingsChanged => "settings changed",
+        Input::FilesHereChanged(_) => "files here changed",
+        Input::FilesChosen(_) => "file chooser closed",
         Input::PageRequested => "page requested",
         Input::Quitting => "quitting",
         Input::Elapsed(_) => "time passed",
@@ -1124,5 +1279,61 @@ mod tests {
         let level = limit(&Call::Level(String::new(), ask), limits);
         assert!(level > machine::PATIENCE, "{level:?}");
         assert_eq!(limit(&Call::Accounts, limits), limits.read);
+    }
+
+    /// The background service gives up after 15 seconds, and says so.
+    #[test]
+    fn a_check_for_a_new_version_is_never_taken_for_a_silent_service() {
+        let limit = limit(&Call::CheckNewVersion, Limits::default());
+        assert!(limit > Duration::from_secs(20), "{limit:?}");
+    }
+
+    /// Its own answer for that is no refusal of a wish, and never ends the connection.
+    #[test]
+    fn a_service_without_files_on_demand_is_no_failure() {
+        for name in [
+            "io.github.dogusp.AsyaDrive.Error.NotSupported",
+            "org.freedesktop.DBus.Error.UnknownMethod",
+        ] {
+            let call = Message::method_call("/", "FilesHere").build(&()).unwrap();
+            let reply = Message::error(&call.header(), name)
+                .build(&("made up",))
+                .unwrap();
+            let error = Error::NotSupported(zbus::Error::from(reply));
+            assert_eq!(sort(&error), CallError::Unsupported, "{name}");
+        }
+        let error = Error::Paths(asya_drive_ipc::types::PathsError::TooMany);
+        assert!(matches!(
+            sort(&error),
+            CallError::Refused(DaemonError::InvalidArgument(_))
+        ));
+    }
+
+    /// It was heard, so nobody may say that nothing was changed, or that the service has no files on demand.
+    #[test]
+    fn an_answer_about_files_that_can_not_be_read_is_no_refusal() {
+        let unreadable = |error: Error| is_unreadable(&error, &sort(&error));
+        assert!(unreadable(Error::Call(zbus::Error::MissingField)));
+        assert!(unreadable(Error::Call(zbus::Error::IncorrectType)));
+        assert!(unreadable(Error::Call(zbus::Error::InvalidReply)));
+        assert!(unreadable(Error::Call(zbus::Error::Failure(
+            "made up".to_owned()
+        ))));
+        assert!(!unreadable(Error::NotSupported(zbus::Error::Unsupported)));
+        assert!(!unreadable(Error::NotRunning));
+        assert!(is_about_files(&Call::FilesHere(String::new())));
+        assert!(!is_about_files(&Call::Accounts));
+    }
+
+    /// One that was not updated yet knows none of this.
+    #[test]
+    fn what_an_older_service_does_not_know_is_unsupported() {
+        for error in [
+            zbus::fdo::Error::UnknownMethod("CheckNewVersion".to_owned()),
+            zbus::fdo::Error::UnknownProperty("InstallKind".to_owned()),
+        ] {
+            let error = Error::Call(zbus::Error::FDO(Box::new(error)));
+            assert_eq!(sort(&error), CallError::Unsupported, "{error:?}");
+        }
     }
 }

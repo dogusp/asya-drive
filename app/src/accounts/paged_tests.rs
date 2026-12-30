@@ -13,6 +13,7 @@ fn entry(id: u64) -> ActivityEntry {
         at: 0,
         moved_from: None,
         other_name: None,
+        opened_by: None,
     }
 }
 
@@ -194,6 +195,7 @@ fn a_list_that_counts_down_and_one_that_never_changes_go_on_too() {
         name: name.to_owned(),
         folder: "Photos".to_owned(),
         size: None,
+        online_only: None,
     };
     let mut list = Paged::default();
     let start = list.due().unwrap();

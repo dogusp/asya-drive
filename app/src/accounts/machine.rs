@@ -25,7 +25,7 @@
 //! `choosing`, an account that has a folder in `syncing`, the pages with a long list in `lists`,
 //! what the user wants of files that changed in two places in `conflicts`, the safety page in
 //! `stops`, and Asya Drive's settings and the page a notification asks for in `preferences`. "Save
-//! diagnostics" is in `diagnostics`.
+//! diagnostics" is in `diagnostics`, and files that download when they are opened in `on_demand`.
 //!
 //! Text from the daemon is made safe for display by [`super::words`] and `crate::text`; ids are
 //! kept only when they have the shape of one.
@@ -36,10 +36,12 @@ mod diagnostics;
 mod documents;
 mod google;
 mod lists;
+mod on_demand;
 mod preferences;
 mod setup;
 mod stops;
 mod syncing;
+mod version;
 
 #[cfg(test)]
 pub(super) use choosing::PATIENCE;
@@ -56,19 +58,23 @@ use asya_drive_ipc::{
     DaemonError,
     types::{
         AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, ActivityPage, AdoptResult, Appearance, ChangeOutcome, ChangeStep,
-        ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption,
-        FolderCheck, FolderTreeStatus, FolderTreeSummary, GooglePage, IssueGroup, IssuePage,
-        IssueSection, LinkAnswer, Page as ReportedPage, RemoteFolderPage, RemoteOtherPage,
-        RenameResult, RequestedPage, SafetyStop, SelectionAnswer, SelectionPreview, Settings,
-        SetupAnswer, ShowResult, SignInError, SignInStep, SignOutResult, SignOutStep, StartAtLogin,
-        StatusReason, StopAnswer, StopChoice, StopFilePage, StopSort, SyncIssues, SyncProgress,
-        SyncRootStatus, TreeProblem, WhenStoreUnreachable, check_name, codes, is_id,
+        AccountSummary, ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, ChangeFilesAnswer,
+        ChangeOutcome, ChangeStep, ClientCheck, ClientDraft, ConflictAnswer, ConflictPage,
+        DiagnosticsPreview, DriveAdoption, FilesAnswer, FilesHere, FilesMode, FilesNotOpened,
+        FolderCheck, FolderTreeStatus, FolderTreeSummary, FreedUp, GooglePage, InstallKind,
+        IssueGroup, IssuePage, IssueSection, LinkAnswer, NewVersion, Page as ReportedPage,
+        RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
+        SelectionAnswer, SelectionPreview, Settings, SetupAnswer, ShowResult, SignInError,
+        SignInStep, SignOutResult, SignOutStep, StartAtLogin, StatusReason, StopAnswer, StopChoice,
+        StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, TreeProblem,
+        WhenStoreUnreachable, check_name, codes, is_id,
     },
 };
 
 use super::{
+    files::Wish,
     format::{Clock, wait_end},
+    new_version::ReleaseAddress,
     open::GoogleAddress,
     paged::Cursor,
     sealed::Sealed,
@@ -94,16 +100,19 @@ pub use diagnostics::{Place, ReportFile};
 pub use google::ClientFile;
 
 pub use conflicts::{Decided, Decision};
+pub use on_demand::{Chosen, Named};
 
 use choosing::{Changes, Choosing, Goes};
 use diagnostics::Report;
 use documents::Work;
 use google::ClientForm;
 use lists::Listing;
+use on_demand::{Changing, FilesPage, Stayed};
 use preferences::{Preferences, Requested};
 use setup::{FolderStep, Leaves};
 use stops::StopPage;
 use syncing::{Repair, RepairStep, Syncing};
+use version::Version;
 
 /// The most steps kept for a sign-in or sign-out whose id has not arrived yet; a real one sends
 /// a handful.
@@ -198,6 +207,30 @@ pub enum Call {
     SyncBothWays(String),
     /// `SyncRootStatus`.
     Folder(String),
+    /// `FinishSetupAs`: this account, with the folder of this check, without these folders, its files kept so.
+    FinishSetupAs(String, Option<String>, Vec<String>, FilesMode),
+    /// `FilesHere`.
+    FilesHere(String),
+    /// `ChangeFiles`; `true` to free space afterwards.
+    ChangeFiles(String, FilesMode, bool),
+    /// `PlaceForFiles`: where the files of this account would go, in this folder or by themselves.
+    PlaceForFiles(String, Option<String>),
+    /// `KeepEverythingIn`, this place.
+    KeepEverythingIn(String, String),
+    /// `ListAlwaysKept`: what comes after this path, at most so many.
+    Kept(String, Option<String>, u32),
+    /// `SetAlwaysKept`: these, or no longer.
+    SetKept(String, Named, bool),
+    /// `FreeUpSpace`; without a path of everything that isn't always kept.
+    FreeUp(String, Named),
+    /// `FreedUp`: how this change ended.
+    FreedUp(String, String),
+    /// `StopFetch`.
+    StopFetch(String, u64),
+    /// `FilesNotOpened`.
+    NotOpened(String),
+    /// `DismissFilesNotOpened`.
+    DismissNotOpened(String),
     /// `SyncProgress`.
     Progress(String),
     /// `Activity`: the newest entries.
@@ -261,6 +294,12 @@ pub enum Call {
     TakePage,
     /// The `Providers` property.
     Providers,
+    /// The `InstallKind` and `ReleasedAt` properties.
+    Installed,
+    /// `CheckNewVersion`: only ever for the user who pressed the button.
+    CheckNewVersion,
+    /// `CancelNewVersion`.
+    CancelNewVersion,
     /// `ReadClientFile`.
     ReadClientFile(Sealed),
     /// `CheckClient`: the ID, and the secret on its way.
@@ -293,6 +332,19 @@ impl Call {
     /// How many files of a stop [`Call::StopPreview`] reads.
     pub const PREVIEW: u32 = stops::PREVIEW;
 
+    /// It changes something, and nobody can tell what became of it when no answer comes: the user is told.
+    const fn can_be_lost(&self) -> bool {
+        matches!(
+            self,
+            Self::Apply(..)
+                | Self::Decide(..)
+                | Self::FreeUp(..)
+                | Self::SetKept(..)
+                | Self::ChangeFiles(..)
+                | Self::KeepEverythingIn(..)
+        )
+    }
+
     /// `SignOut`'s choice when the password store cannot be reached.
     #[must_use]
     pub const fn when_unreachable(defer: bool) -> WhenStoreUnreachable {
@@ -320,6 +372,8 @@ pub struct Shown {
 pub enum Reply {
     /// Nothing to say.
     Done,
+    /// It answered a call about files, and this version cannot read what.
+    Unreadable,
     /// The accounts.
     Accounts(Vec<AccountSummary>),
     /// The redirect address of a user's own client ID.
@@ -389,6 +443,10 @@ pub enum Reply {
     Page(RequestedPage),
     /// What accounts can be added of: each provider's name at the daemon, and what it is called.
     Providers(Vec<(String, String)>),
+    /// The package this version came in, and when it was released, if it was.
+    Installed(InstallKind, Option<i64>),
+    /// What a check for a newer version found, and when it said so.
+    NewVersion(Box<NewVersion>, i64),
     /// The client in a file, or of an account.
     Client(Box<ClientDraft>),
     /// What is wrong with a typed client, if anything.
@@ -403,6 +461,29 @@ pub enum Reply {
     GooglePage(GoogleAddress),
     /// A report for "Save diagnostics", to be read before it is saved.
     Diagnostics(Box<DiagnosticsPreview>),
+    /// How an account's files are kept.
+    FilesHere(Box<FilesHere>),
+    /// What came of changing that.
+    FilesChanged(Box<ChangeFilesAnswer>),
+    /// Some of what is always kept.
+    Kept(AlwaysKeptPage),
+    /// What came of a wish about files.
+    Files(Box<FilesAnswer>),
+    /// How freeing space ended.
+    Freed(Box<FreedUp>),
+    /// The files that could not be opened.
+    NotOpened(Box<FilesNotOpened>),
+}
+
+impl Reply {
+    /// The same answer, which came at `now`: where the window says later how old it is.
+    #[must_use]
+    pub fn at(self, now: i64) -> Self {
+        match self {
+            Self::NewVersion(answer, _) => Self::NewVersion(answer, now),
+            other => other,
+        }
+    }
 }
 
 /// Why a call has no answer.
@@ -418,22 +499,25 @@ pub enum CallError {
     Lost,
 }
 
-/// A page whose address is fixed in this program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A page of the project: its address is fixed in this program, or made by it of a version.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectPage {
     /// The source code.
     Source,
     /// Where problems are reported.
     Issues,
+    /// A version, or all of them.
+    Release(ReleaseAddress),
 }
 
 impl ProjectPage {
     /// The address.
     #[must_use]
-    pub const fn address(self) -> &'static str {
+    pub fn address(&self) -> &str {
         match self {
             Self::Source => "https://github.com/dogusp/asya-drive",
             Self::Issues => "https://github.com/dogusp/asya-drive/issues",
+            Self::Release(page) => page.as_str(),
         }
     }
 }
@@ -482,6 +566,8 @@ pub enum Timer {
     Overdue(String),
     /// Whether the answer to the safety stop on the page is carried out can be asked again.
     StopRest,
+    /// How freeing space of this account ends, with this change, can be asked again.
+    Freeing(String, String),
 }
 
 /// Something that happened.
@@ -514,6 +600,18 @@ pub enum Input {
     ActivityChanged(String),
     /// `SyncIssuesChanged`.
     IssuesChanged(String),
+    /// `FilesHereChanged`.
+    FilesHereChanged(String),
+    /// The file chooser of [`Effect::ChooseFiles`] closed.
+    FilesChosen(Chosen),
+    /// A button of the account with this id, in Settings.
+    ActOnAccount(String, Action),
+    /// What has this path is no longer to be always kept.
+    StopKeeping(String),
+    /// The download with this number is to stop: it runs because its file was opened.
+    StopFetch(String),
+    /// **Free up {size} now** was ticked or cleared.
+    FreeUpNow(bool),
     /// `SettingsChanged`.
     SettingsChanged,
     /// `PageRequested`: a notification or the tray asked for a page.
@@ -662,6 +760,13 @@ pub enum Effect {
     /// Open the desktop's folder chooser, in this folder if one is given; answer with
     /// [`Input::FolderChosen`].
     ChooseFolder(Option<String>),
+    /// Open it for several files, or folders, starting in this folder; answer with [`Input::FilesChosen`].
+    ChooseFiles {
+        /// Folders are chosen, not files.
+        folders: bool,
+        /// Where it starts.
+        from: Option<String>,
+    },
     /// Close the window.
     Quit,
 }
@@ -781,6 +886,8 @@ enum Page {
     Stop,
     /// Which of the selected account's folders sync; the machine's `choice`.
     Choose,
+    /// What of its files is on this computer; the machine's `files_page`.
+    Here,
     /// All the files of the stop; the machine's `listing`, and `stop` behind it.
     StopFiles,
     Settings,
@@ -928,6 +1035,14 @@ enum Chooses {
     Setup,
     /// **Locate folder…** of this account.
     Found(String),
+    /// Where the files of this account go, in the dialog that changes how they are kept.
+    Place(String),
+    /// What is to be done with files of this account, on their page.
+    Files {
+        account: String,
+        wish: Wish,
+        folders: bool,
+    },
 }
 
 /// What the button of a toast does.
@@ -945,6 +1060,8 @@ enum Offer {
     Conflicts(String),
     /// The page of the drive's trash, of this account.
     Trash(String),
+    /// **Why?**, the files whose space was not freed.
+    Stayed(Stayed),
 }
 
 /// Something to say in a toast.
@@ -970,6 +1087,10 @@ struct SigningOut {
     service: Service,
     /// The path of its sync folder in a sentence, when it has one.
     folder: Option<String>,
+    /// What becomes of its files that are online only; empty for an account that has none.
+    online: String,
+    /// They can be downloaded before.
+    first: bool,
     /// Its row, for the card that takes the focus afterwards.
     row: usize,
     /// **Remove anyway** was chosen.
@@ -988,6 +1109,8 @@ impl SigningOut {
             name,
             service,
             folder: None,
+            online: String::new(),
+            first: false,
             row,
             defer: false,
             stage: OutStage::Confirm,
@@ -995,6 +1118,11 @@ impl SigningOut {
             id: None,
             early: Vec::new(),
         }
+    }
+
+    /// **Download everything first…** shows.
+    fn can_download_first(&self) -> bool {
+        self.first && self.stage == OutStage::Confirm
     }
 }
 
@@ -1032,6 +1160,10 @@ enum Dialog {
     },
     /// The page with the folder tree would lose what was chosen on it.
     Discard(Goes),
+    /// How an account's files are kept is to be changed.
+    ChangeFiles(Box<Changing>),
+    /// The files that stayed when space was freed.
+    Stayed(Stayed),
 }
 
 /// The state machine. Feed it every [`Input`], carry out the [`Effect`]s, draw its
@@ -1101,6 +1233,17 @@ pub struct Machine {
     /// A name went unanswered: the others wait until the connection has started again.
     silent: bool,
     focus_card: Once<usize>,
+    /// The same, for the row "Files" of a card.
+    focus_files: Once<usize>,
+    /// The page "Files on this computer", while it shows.
+    files_page: Option<FilesPage>,
+    /// Calls that change something and got no answer: the connection is about to end.
+    lost: Vec<Call>,
+    /// Space that is being freed: of which account, and with which change.
+    freeing: Vec<(String, String)>,
+    /// Before the connection ended, an account's files downloaded when they were opened: its folder looks
+    /// empty now.
+    looks_empty: bool,
     /// The long list, while its page shows.
     listing: Option<Listing>,
     /// What is read out about it.
@@ -1109,6 +1252,8 @@ pub struct Machine {
     stop: Option<StopPage>,
     /// What holds for the whole of Asya Drive.
     preferences: Preferences,
+    /// Settings › About: a newer version.
+    version: Version,
     /// The page a notification or the tray asked for, until it can open.
     requested: Option<Requested>,
     effects: Vec<Effect>,
@@ -1155,10 +1300,16 @@ impl Machine {
             toast_serial: 0,
             silent: false,
             focus_card: Once::default(),
+            focus_files: Once::default(),
+            files_page: None,
+            lost: Vec::new(),
+            freeing: Vec::new(),
+            looks_empty: false,
             listing: None,
             list_news: Once::default(),
             stop: None,
             preferences: Preferences::default(),
+            version: Version::default(),
             requested: None,
             effects: Vec::new(),
         }
@@ -1200,6 +1351,12 @@ impl Machine {
             Input::ActivityChanged(id) => self.activity_changed(id),
             Input::ConflictsChanged(id) => self.conflicts_changed(id),
             Input::IssuesChanged(id) => self.issues_changed(id),
+            Input::FilesHereChanged(id) => self.files_changed(&id),
+            Input::FilesChosen(chosen) => self.files_chosen(chosen),
+            Input::ActOnAccount(id, action) => self.act_on_account(&id, action),
+            Input::StopKeeping(path) => self.stop_keeping(&path),
+            Input::StopFetch(fetch) => self.stop_fetch(&fetch),
+            Input::FreeUpNow(on) => self.set_free_up(on),
             Input::SettingsChanged => self.read(Call::Settings),
             Input::PageRequested => self.read(Call::TakePage),
             Input::Quitting => self.effects.push(Effect::Quit),
@@ -1260,21 +1417,25 @@ impl Machine {
             Input::CardShown(id) => self.load(&id),
             Input::Focused(focused) => self.focused = focused,
             Input::ToastHeld(serial, held) => self.toast_held(serial, held),
-            Input::ToastShown(serial) => {
-                // One about a change that waits stays until that has ended.
-                if self
-                    .toasts
-                    .front()
-                    .is_some_and(|said| said.serial == serial)
-                    && !self.is_waiting(serial)
-                {
-                    self.toasts.pop_front();
-                }
-            }
+            Input::ToastShown(serial) => self.toast_shown(serial),
         }
         self.tidy_client();
         self.settle();
+        self.settle_version();
         mem::take(&mut self.effects)
+    }
+
+    /// The toast with this number was up long enough.
+    fn toast_shown(&mut self, serial: u32) {
+        // One about a change that waits stays until that has ended.
+        if self
+            .toasts
+            .front()
+            .is_some_and(|said| said.serial == serial)
+            && !self.is_waiting(serial)
+        {
+            self.toasts.pop_front();
+        }
     }
 
     /// Whether the view changes as time passes ("Last updated 2 minutes ago").
@@ -1283,6 +1444,7 @@ impl Machine {
         self.list == List::Known
             && (self.list_tells_time()
                 || self.choice_tells_time()
+                || self.version_tells_time()
                 || self.accounts.iter().any(|account| {
                     account.storage.as_ref().is_some_and(|storage| {
                         storage.last_error.is_some() || account.storage_unread.is_some()
@@ -1334,6 +1496,10 @@ impl Machine {
             // What it read may already be old; the answer after it counts as well.
             self.read(call.clone());
         }
+        // The connection ends, and then it is said that nobody can tell what became of it (`lose_changes`).
+        if matches!(result, Err(CallError::Lost)) && call.can_be_lost() {
+            self.lost.push(call.clone());
+        }
         match (call, result) {
             (Call::Accounts, Ok(Reply::Accounts(accounts))) => self.accounts_read(accounts),
             (Call::Accounts, Err(error)) => self.accounts_failed(error),
@@ -1378,6 +1544,9 @@ impl Machine {
                 result,
             ) => self.sign_in_started(request, result),
             (Call::Providers, result) => self.providers_read(result),
+            (Call::Installed, result) => self.build_read(&result),
+            (Call::CheckNewVersion, result) => self.version_told(request, result),
+            (Call::CancelNewVersion, result) => self.version_cancelled(&result),
             (Call::ReadClientFile(_) | Call::UseClientOf(_), result) => {
                 self.client_read(request, result);
             }
@@ -1404,7 +1573,29 @@ impl Machine {
             (Call::SignOut(..), result) => self.sign_out_started(request, result),
             (Call::ProposedFolder(id), result) => self.folder_proposed(&id, result),
             (Call::CheckFolder(id, path), result) => self.folder_checked(&id, &path, result),
-            (Call::FinishSetup(id, ..), result) => self.setup_finished(&id, result),
+            (Call::FinishSetup(id, ..), result) => self.setup_finished(&id, None, result),
+            (Call::FinishSetupAs(id, _, _, files), result) => {
+                self.setup_finished(&id, Some(files), result);
+            }
+            (Call::FilesHere(id), result) => self.files_read(&id, result),
+            (Call::ChangeFiles(id, to, _), result) => self.files_mode_answered(&id, to, result),
+            (Call::KeepEverythingIn(id, _), result) => {
+                self.files_mode_answered(&id, FilesMode::Everything, result);
+            }
+            (Call::PlaceForFiles(id, within), result) => {
+                self.place_read(&id, within.as_deref(), result);
+            }
+            (Call::Kept(id, after, _), result) => {
+                self.kept_read(&id, after.as_deref(), result);
+            }
+            (Call::SetKept(id, named, kept), result) => {
+                self.kept_answered(&id, &named, kept, result);
+            }
+            (Call::FreeUp(id, named), result) => self.free_answered(&id, &named, result),
+            (Call::FreedUp(id, change), result) => self.freed_read(&id, &change, result),
+            (Call::StopFetch(id, _), result) => self.fetch_stopped(&id, &result),
+            (Call::NotOpened(id), result) => self.not_opened_read(&id, result),
+            (Call::DismissNotOpened(id), result) => self.not_opened_dismissed(&id, &result),
             (Call::Tree(id), Ok(Reply::Tree(tree))) => {
                 self.tree_read(&id, &tree);
                 self.tree_status(&id, Some(tree));
@@ -1489,6 +1680,7 @@ impl Machine {
         self.read(Call::Settings);
         self.read(Call::TakePage);
         self.read(Call::Providers);
+        self.read(Call::Installed);
         // Those the daemon still runs hold a place at it, and their pages are open.
         for id in self.abandoned.clone() {
             self.call(Call::CancelSignIn(id));
@@ -1500,6 +1692,7 @@ impl Machine {
     /// what is still to be said and the names it did not take. A sign-in may still run there, if
     /// only one call was not answered: it is abandoned.
     fn disconnected(&mut self) {
+        self.remember_files();
         self.online = false;
         // Its timers end with the connection.
         self.ticks = false;
@@ -1515,6 +1708,7 @@ impl Machine {
         self.restart_list();
         self.lose_stop();
         self.forget_settings();
+        self.version.disconnected();
         if let Some(step) = &mut self.folder {
             step.disconnected();
         }
@@ -1702,6 +1896,8 @@ impl Machine {
                 | Dialog::Documents { account, .. },
             ) => self.account(account).is_none(),
             Some(Dialog::Folder(repair)) => self.account(&repair.account).is_none(),
+            Some(Dialog::ChangeFiles(changing)) => self.account(&changing.account).is_none(),
+            Some(Dialog::Stayed(stayed)) => self.account(&stayed.account).is_none(),
             Some(Dialog::Discard(_)) => self.page != Page::Choose,
             Some(Dialog::SignOut(out)) => {
                 self.account(&out.account).is_none()
@@ -1992,7 +2188,11 @@ impl Machine {
             | Action::ShowDriveVersion
             | Action::ShowHereVersion
             | Action::KeepBoth
-            | Action::KeepAllBoth => {}
+            | Action::KeepAllBoth
+            // Which account they are of comes with them: `Input::ActOnAccount`.
+            | Action::ChangeFiles
+            | Action::StopEverything
+            | Action::ShowStillOnline => {}
             // The one of a toast: that of a row comes with its row.
             Action::SeeWebTrash => self.see_trash(),
             Action::ListMoved => self.toast(lists::MOVED.to_owned()),
@@ -2010,6 +2210,12 @@ impl Machine {
             Action::RetryLogin => self.retry_login(),
             Action::ReadSettings => self.read(Call::Settings),
             Action::SaveDiagnostics => self.open_diagnostics(),
+            Action::CheckVersion => self.check_version(),
+            Action::CancelVersion => {
+                self.cancel_version();
+            }
+            Action::OpenVersion => self.open_version(),
+            Action::CopyUpdateCommand => self.copy_update_command(),
             Action::PrepareReport => self.prepare_report(),
             Action::SaveReport => self.save_report(),
             Action::ShowSaved => self.show_saved(),
@@ -2044,6 +2250,24 @@ impl Machine {
             Action::ShowStoredFolders => self.show_stored(),
             Action::DiscardChoice => self.discard_choice(),
             Action::Undo => self.undo(),
+            Action::ManageFiles => self.manage_files(),
+            Action::ChangeHow => self.change_how(),
+            Action::ConfirmChangeFiles => self.confirm_change_files(),
+            Action::ChooseInstead => self.choose_instead(),
+            Action::ChoosePlace => self.choose_place(),
+            Action::DownloadFirst => self.download_first(),
+            Action::DownloadWhenOpened => self.keep_files_as(FilesMode::WhenOpened),
+            Action::KeepEverything => self.keep_files_as(FilesMode::Everything),
+            Action::ReadFiles => self.read_files_again(),
+            Action::KeepFolder => self.choose_files(Wish::Keep, true),
+            Action::KeepFiles => self.choose_files(Wish::Keep, false),
+            Action::MoreKept => self.more_kept(),
+            Action::FreeAll => self.free_all(),
+            Action::FreeFolder => self.choose_files(Wish::Free, true),
+            Action::FreeFiles => self.choose_files(Wish::Free, false),
+            Action::WhyStayed => self.why_stayed(),
+            Action::DismissNotOpened => self.dismiss_not_opened(),
+            Action::CopyFilesCommand => self.copy_files_command(),
             Action::GooglePage(page) => self.google_page(page, false),
             Action::CopyGooglePage(page) => self.google_page(page, true),
         }
@@ -2085,6 +2309,29 @@ impl Machine {
             Some(_) => None,
         };
         if let Some(command) = command.map(ToOwned::to_owned) {
+            self.effects.push(Effect::Copy(command));
+            self.toast("Command copied".to_owned());
+        }
+    }
+
+    /// **Copy** beside the command that installs what files on demand need: on the Folder step, in the dialog
+    /// that changes how files are kept, or on the account's page.
+    fn copy_files_command(&mut self) {
+        let command = match &self.dialog {
+            Some(Dialog::ChangeFiles(changing)) => Some(self.change_view(changing).command),
+            Some(_) => None,
+            None => match &self.folder {
+                Some(step) => step.files_command().map(from_outside),
+                None => self
+                    .current
+                    .as_deref()
+                    .and_then(|id| self.account(id))
+                    .and_then(|account| account.status.as_ref()?.files_command.as_deref())
+                    .map(from_outside),
+            },
+        };
+        // As it is shown: what a person reads is what they paste.
+        if let Some(command) = command.filter(|command| !command.is_empty()) {
             self.effects.push(Effect::Copy(command));
             self.toast("Command copied".to_owned());
         }
@@ -2154,6 +2401,10 @@ impl Machine {
             self.close_dialog();
             return;
         }
+        // Esc ends a check for a newer version first.
+        if self.cancel_version() {
+            return;
+        }
         match self.page {
             // Esc never throws away a sign-in that worked: it goes one step back at most.
             Page::Folder { .. } => {
@@ -2163,7 +2414,12 @@ impl Machine {
             }
             Page::Account => {}
             Page::Choose => self.leave_choice(),
-            Page::Settings | Page::Files | Page::Activity | Page::Conflicts | Page::Stop => {
+            Page::Settings
+            | Page::Files
+            | Page::Activity
+            | Page::Conflicts
+            | Page::Stop
+            | Page::Here => {
                 self.page = Page::Account;
             }
             Page::StopFiles => self.page = Page::Stop,
@@ -2286,7 +2542,10 @@ impl Machine {
                 | Dialog::Shortcuts
                 | Dialog::Refused
                 | Dialog::Documents { .. }
-                | Dialog::Folder(_),
+                | Dialog::Folder(_)
+                // Closing it doesn't stop a change that was asked for.
+                | Dialog::ChangeFiles(_)
+                | Dialog::Stayed(_),
             ) => {
                 self.dialog = None;
             }
@@ -2311,6 +2570,10 @@ impl Machine {
                 Some(Dialog::SignOut(out)) => out_details(&out.stage),
                 Some(Dialog::Folder(repair)) => self.repair_view(repair).details,
                 Some(Dialog::Diagnostics(report)) => report.details(),
+                Some(Dialog::ChangeFiles(changing)) => self.change_view(changing).details,
+                None if self.version_details().is_some() => {
+                    self.version_details().unwrap_or_default().to_owned()
+                }
                 None if self.needs_switch() => self.switch_on_view().details,
                 Some(Dialog::GoogleClient { .. }) | None
                     if !self.google_view().details.is_empty() =>
@@ -3028,13 +3291,18 @@ impl Machine {
         if self.dialog.is_some() || self.page != Page::Settings {
             return;
         }
+        let (online, first) = self.leaves_with(id);
         self.dialog = Some(Dialog::SignOut(SigningOut {
             folder: self
                 .account(id)
                 .filter(|account| account.summary.setup_finished)
                 .map(|account| account.place(self.home.as_deref())),
+            online,
+            first,
             ..SigningOut::new(id.to_owned(), self.name(id), row, self.service_of(id))
         }));
+        // What is known may be old.
+        self.read_files(id);
     }
 
     /// **Sign out**, **Try again** (with the choice made last) and **Remove anyway**.
@@ -3236,6 +3504,7 @@ impl Machine {
         }
         self.settle_folder_step();
         self.settle_choice();
+        self.settle_files();
         self.settle_stop();
         self.settle_list();
         if self.page != Page::Settings || self.tab != tabs::ACCOUNTS {
@@ -3265,6 +3534,7 @@ impl Machine {
                 Page::Stop | Page::StopFiles => ReportedPage::SafetyStop,
                 Page::Account if self.accounts.is_empty() => ReportedPage::Welcome,
                 Page::Account => ReportedPage::Account,
+                Page::Here => ReportedPage::FilesHere,
             },
             focused: self.focused,
         };
@@ -3312,6 +3582,7 @@ impl Machine {
             (List::Known, Page::Conflicts) => Screen::Conflicts,
             (List::Known, Page::Stop) => Screen::Stop,
             (List::Known, Page::StopFiles) => Screen::StopFiles,
+            (List::Known, Page::Here) => Screen::FilesHere,
             (List::Known, Page::Account) if self.accounts.is_empty() => Screen::Welcome,
             (List::Known, Page::Account | Page::Choose) => Screen::Account,
         }
@@ -3336,6 +3607,8 @@ impl Machine {
             list,
             list_rows: self.tree_rows(clock).unwrap_or_else(|| Arc::new(list_rows)),
             stop: self.stop_view(),
+            files: self.here_view(),
+            stopped_note: self.stopped_note(),
             rows: self
                 .accounts
                 .iter()
@@ -3371,6 +3644,8 @@ impl Machine {
             dialog: self.dialog_view(clock),
             tab: self.tab,
             settings: self.settings_view(),
+            installed: self.installed(),
+            new_version: self.version_view(clock),
             appearance: self.preferences.look(),
             service: self.service.as_ref().map_or_else(String::new, |version| {
                 format!(
@@ -3405,12 +3680,14 @@ impl Machine {
                             &format!("Open {}'s trash", self.service_of(id)),
                             Action::SeeWebTrash,
                         ),
+                        Some(Offer::Stayed(_)) => Button::new("Why?", Action::WhyStayed),
                         None => Button::default(),
                     },
                     stays: self.is_waiting(said.serial),
                 })
                 .unwrap_or_default(),
             focus_card: self.focus_card.clone(),
+            focus_files: self.focus_files.clone(),
         }
     }
 
@@ -3443,7 +3720,7 @@ impl Machine {
         let service = Service::of(&account.summary);
         let (state, dot) =
             states::sidebar(state, status, account.syncing.progress.as_ref(), service);
-        Row {
+        let row = Row {
             id: account.id().to_owned(),
             initial: words::initial(&name),
             accessible: words::accessible_row(&name, service, &state),
@@ -3468,7 +3745,9 @@ impl Machine {
             trashed: states::trashed(account.syncing.root.as_ref()),
             trash: service.trash,
             name,
-        }
+            ..Row::default()
+        };
+        self.with_files(account, row)
     }
 
     fn account_view(&self, account: &Account, clock: &dyn Clock) -> super::view::AccountView {
@@ -3489,6 +3768,7 @@ impl Machine {
                         path: path.as_deref(),
                         root: account.syncing.root.as_ref(),
                         progress: account.syncing.progress.as_ref(),
+                        files: account.files(),
                         clock,
                     }),
                 account.details.as_ref(),
@@ -3672,6 +3952,8 @@ impl Machine {
             Some(Dialog::LongerWay) => self.google_help_view(None),
             Some(Dialog::SignOut(out)) => sign_out_view(out),
             Some(Dialog::Folder(repair)) => self.repair_view(repair),
+            Some(Dialog::ChangeFiles(changing)) => self.change_view(changing),
+            Some(Dialog::Stayed(stayed)) => self.stayed_view(stayed),
             Some(Dialog::Diagnostics(report)) => report.view(),
             Some(Dialog::Documents {
                 account,
@@ -3962,6 +4244,9 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
                         )
                     },
                     |folder| {
+                        if !out.online.is_empty() {
+                            return format!("Asya Drive stops syncing {folder}. {}", out.online);
+                        }
                         format!(
                             "Asya Drive stops syncing {folder}. The files stay on this computer and \
                              on {}; nothing is deleted.",
@@ -3979,6 +4264,11 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
                     String::new()
                 },
                 connections: out.service.is_google,
+                other: if out.can_download_first() && !out.online.is_empty() {
+                    Button::new("Download everything first…", Action::DownloadFirst)
+                } else {
+                    Button::default()
+                },
                 cancel: cancel.busy(running),
                 primary: Button::new(
                     if running {
@@ -4011,6 +4301,7 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
                  password store the next time it can reach it.",
                 words::undeletable(*result, *reason).unwrap_or_default()
             ),
+            note: out.online.clone(),
             cancel,
             destructive: Button::new("Remove anyway", Action::RemoveAnyway),
             primary: again,

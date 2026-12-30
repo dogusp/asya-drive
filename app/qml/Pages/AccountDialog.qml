@@ -36,6 +36,8 @@ Dialog {
         switch (kind) {
         case "longerWay":
         case "diagnostics": return Theme.dialogWidthLarge
+        case "changeFiles":
+        case "stayed":
         case "signIn":
         case "clientId":
         case "clientIdHelp":
@@ -93,7 +95,7 @@ Dialog {
                                                      : clientFile.chooseButton
         else if (signingIn && signIn.addressFirst)
             target = body.copyButton
-        else if (primary.visible && !shown.danger && !shown.careful)
+        else if (primary.visible && !shown.danger && !shown.careful && !(shown.blocked ?? false))
             target = primary
         else if (cancel.visible && cancel.enabled)
             target = cancel
@@ -105,10 +107,16 @@ Dialog {
         ? title + ". " + signIn.title + ". " + signIn.body
         : [title + ".", reading ? shown.diagnostics.spoken : shown.body, shown.trouble]
             .filter(part => part).join(" ")
+    // What the dialog says and moves the focus for. The figures in the words of these two change by themselves
+    // while the user reads: that is neither said again nor any reason to move the keyboard.
+    readonly property bool steady: kind === "changeFiles" || kind === "signOut"
+    readonly property string situation: !steady ? words
+        : [kind, title, shown.trouble !== "", shown.blocked ?? false, shown.place ?? "",
+           kind === "changeFiles" && shown.primary.busy].join("|")
     property string said
     // The dialog the focus was placed in last.
     property string landedIn
-    onWordsChanged: Qt.callLater(dialog.follow)
+    onSituationChanged: Qt.callLater(dialog.follow)
     onVisibleChanged: {
         if (visible) {
             field.text = signIn.clientId
@@ -123,15 +131,29 @@ Dialog {
     onClientFormChanged: Qt.callLater(dialog.land)
 
     function follow() {
-        if (!opened || wanted.kind === "" || words === said)
+        if (!opened || wanted.kind === "" || situation === said)
             return
-        said = words
-        // Where the user reads or ticks the box, the focus stays.
-        if (!reading || landedIn !== kind)
+        said = situation
+        const opening = landedIn !== kind
+        // Where the user reads, and on every control of a change of files that can still be used, the focus
+        // stays: the action must never come under a key that was meant for **Cancel**.
+        const stays = reading || (kind === "changeFiles" && holdsFocus())
+        if (opening || !stays)
             land()
         landedIn = kind
-        heard.Accessible.announce(words)
-        announced(words)
+        // After its question a change of files only has to say what is in the way, and where the files go.
+        const text = kind === "changeFiles" && !opening
+            ? [shown.trouble, shown.place].filter(part => part).join(" ") : words
+        if (text === "")
+            return
+        heard.Accessible.announce(text)
+        announced(text)
+    }
+
+    // One of the controls of a change of files has the focus, and can be used.
+    function holdsFocus() {
+        return [cancel, primary, freeUpNow, link].some(
+            control => control.activeFocus && control.visible && control.enabled)
     }
 
     buttons: [
@@ -163,6 +185,13 @@ Dialog {
             onClicked: dialog.accounts.act("closeDialog")
         },
         ActionButton {
+            objectName: "downloadFirst"
+            variant: Button.Quiet
+            keysHeld: dialog.keysHeld
+            spec: dialog.shown.other ?? null
+            onRequested: action => dialog.accounts.act(action)
+        },
+        ActionButton {
             objectName: "dialogDestructive"
             variant: Button.Quiet
             danger: true
@@ -178,7 +207,7 @@ Dialog {
             danger: dialog.shown.danger
             keysHeld: dialog.keysHeld || dialog.guarded
             enabled: dialog.reading ? !dialog.shown.diagnostics.preparing
-                : !dialog.form || (field.error === "" && field.text.trim() !== "")
+                : dialog.shown.blocked ? false : !dialog.form || (field.error === "" && field.text.trim() !== "")
             spec: dialog.shown.primary
             onRequested: dialog.accept()
         }
@@ -195,6 +224,15 @@ Dialog {
         wrapMode: Text.Wrap
     }
 
+    // Where the files go when the system had chosen their folder (DESIGN §20.4).
+    Label {
+        objectName: "dialogPlace"
+        Layout.fillWidth: true
+        visible: text !== ""
+        words: dialog.shown.place ?? ""
+        wrapMode: Text.Wrap
+    }
+
     Spinner {
         visible: !dialog.signingIn && dialog.shown.spinner !== ""
         Accessible.ignored: false
@@ -206,7 +244,33 @@ Dialog {
         Layout.fillWidth: true
         visible: command !== ""
         command: dialog.shown.command
-        onCopyRequested: dialog.accounts.act("copyCommand")
+        onCopyRequested: dialog.accounts.act(dialog.kind === "changeFiles" ? "copyFilesCommand"
+                                                                          : "copyCommand")
+    }
+
+    // Freeing the space at once, when files are to download when they are opened (DESIGN §20.4).
+    CheckBox {
+        id: freeUpNow
+
+        objectName: "freeUpNow"
+        Layout.fillWidth: true
+        visible: text !== ""
+        enabled: !dialog.shown.primary.busy
+        text: dialog.shown.tick ?? ""
+        description: dialog.shown.tickText ?? ""
+        on: dialog.shown.ticked ?? false
+        onTurned: on => dialog.accounts.setFreeUp(on)
+    }
+
+    // Gone with the dialog, and its place in the list with it.
+    Loader {
+        objectName: "stayedLoader"
+        Layout.fillWidth: true
+        active: dialog.kind === "stayed" && dialog.visible
+        visible: active
+        sourceComponent: StayedList {
+            files: dialog.shown.stayed
+        }
     }
 
     EntraSettings {
@@ -290,6 +354,15 @@ Dialog {
         words: dialog.shown.trouble
         color: Theme.danger
         wrapMode: Text.Wrap
+    }
+
+    LinkButton {
+        id: link
+
+        objectName: "dialogLink"
+        visible: text !== ""
+        text: dialog.shown.link?.text ?? ""
+        onClicked: dialog.accounts.act(dialog.shown.link.action)
     }
 
     // How to make a client, to read (DESIGN §18.7).

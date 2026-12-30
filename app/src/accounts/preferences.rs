@@ -30,9 +30,6 @@ const NO_SYSTEMD: &str = "This system has no systemd for your user, which Asya D
                           start at login. Open Asya Drive after you log in, or start asya-drived \
                           from your desktop's autostart settings.";
 
-const NOT_INSTALLED: &str =
-    "This is a development build. Start at login works once Asya Drive is installed.";
-
 /// What went wrong is in the details.
 const NOT_CHANGED: &str = "This couldn't be changed.";
 
@@ -107,7 +104,7 @@ pub fn login(state: &StartAtLogin, request: Request<'_>) -> SwitchView {
         Some(LoginAnswer::OnForEveryone) => held(FOR_EVERYONE),
         Some(LoginAnswer::Masked) => held(MASKED),
         Some(LoginAnswer::NoSystemd) => held(NO_SYSTEMD),
-        Some(LoginAnswer::NotInstalled) => held(NOT_INSTALLED),
+        Some(LoginAnswer::NotInstalled) => held(HERE.not_installed),
         Some(LoginAnswer::NoEffect | LoginAnswer::Failed | LoginAnswer::Unknown) => {
             failed(state.details.as_deref())
         }
@@ -243,7 +240,7 @@ mod tests {
             (
                 Some(false),
                 Some(LoginAnswer::NotInstalled),
-                NOT_INSTALLED,
+                HERE.not_installed,
                 true,
                 false,
                 false,

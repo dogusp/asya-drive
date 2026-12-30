@@ -615,9 +615,6 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
-    #[cfg(unix)]
-    use rustix::fs::{FileType, Mode};
-
     use proptest::prelude::*;
 
     use super::*;
@@ -1007,14 +1004,10 @@ mod tests {
         assert_eq!(load(home.path()), WindowState::default());
         // A FIFO does not hang the start.
         std::fs::remove_dir(folder.join(FILE)).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            folder.join(FILE).as_path(),
-            FileType::Fifo,
-            Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(folder.join(FILE))
+            .status();
+        assert!(made.unwrap().success());
         assert_eq!(load(home.path()), WindowState::default());
     }
 

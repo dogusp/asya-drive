@@ -16,8 +16,8 @@ use std::{path::Path, time::Duration};
 use asya_drive_ipc::{
     DaemonError,
     types::{
-        AbsentFolder, AccountState, FolderCheck, FolderCheckResult, FolderRefusal,
-        FolderTreeStatus, SetupAnswer, SetupResult,
+        AbsentFolder, AccountState, FilesMode, FolderCheck, FolderCheckResult, FolderRefusal,
+        FolderTreeStatus, SetupAnswer, SetupResult, WhenOpened,
     },
 };
 
@@ -27,11 +27,12 @@ use super::{
 };
 use crate::{
     accounts::{
+        files,
         format::Clock,
         places,
         service::Service,
         states,
-        view::{Action, Button, FolderView, Line, Look, Once},
+        view::{Action, Button, ChoiceView, FolderView, Line, Look, Once},
         words,
     },
     text::isolated,
@@ -90,6 +91,14 @@ pub(super) struct FolderStep {
     pub(super) choosing: bool,
     /// Google's page for the API that is off was opened from the page before the step.
     pub(super) switched: bool,
+    /// How the user wants files to be kept; `None` while they didn't say.
+    wanted: Option<FilesMode>,
+    /// The background service has files on demand: its last check said whether they work there.
+    offered: bool,
+    /// It chooses the folder for files that download when they are opened (macOS).
+    by_system: bool,
+    /// Files were to download when they are opened, or not, as the next step was opened.
+    entered: bool,
 }
 
 impl FolderStep {
@@ -111,6 +120,10 @@ impl FolderStep {
             busy: false,
             choosing: false,
             switched: false,
+            wanted: None,
+            offered: false,
+            by_system: false,
+            entered: false,
         }
     }
 
@@ -131,7 +144,49 @@ impl FolderStep {
 
     /// The folder was checked and can be used.
     pub(super) fn can_go_on(&self) -> bool {
-        !self.starting && self.check().is_some_and(places::usable)
+        !self.starting && (self.system_folder() || self.check().is_some_and(places::usable))
+    }
+
+    /// Whether files can download when they are opened, in the folder that was checked.
+    fn answer(&self) -> Option<&WhenOpened> {
+        self.check()?.when_opened.as_ref()
+    }
+
+    /// How files are to be kept; `None` for a background service that keeps them all here.
+    ///
+    /// What the user chose holds wherever it can work, and comes back with a folder where it does.
+    fn mode(&self) -> Option<FilesMode> {
+        self.offered.then(|| {
+            if self.answer().is_none_or(files::possible) {
+                self.wanted.unwrap_or(FilesMode::WhenOpened)
+            } else {
+                FilesMode::Everything
+            }
+        })
+    }
+
+    /// The next step shows, for files that are kept as they are to be now.
+    pub(super) fn go_to_folders(&mut self) {
+        self.choosing = true;
+        self.entered = self.when_opened();
+    }
+
+    /// Files are to download when they are opened.
+    pub(super) fn when_opened(&self) -> bool {
+        self.mode() == Some(FilesMode::WhenOpened)
+    }
+
+    /// The system chooses the folder for them, so none has to be named.
+    fn system_folder(&self) -> bool {
+        self.by_system && self.when_opened()
+    }
+
+    /// The command that installs what files on demand need.
+    pub(super) fn files_command(&self) -> Option<&str> {
+        self.answer()
+            .filter(|answer| !files::possible(answer))?
+            .command
+            .as_deref()
     }
 
     /// What the check gave for a folder that can be used.
@@ -144,18 +199,23 @@ impl FolderStep {
 
     /// Something is in the folder already.
     pub(super) fn holds_files(&self) -> bool {
-        self.check().is_some_and(places::holds_files)
+        !self.system_folder() && self.check().is_some_and(places::holds_files)
     }
 
     /// The folder, as it was checked.
     pub(super) fn place(&self) -> Option<&str> {
-        self.check()?.path.as_deref()
+        self.check()
+            .filter(|_| !self.system_folder())?
+            .path
+            .as_deref()
     }
 
     /// The drive's folders that are not in it, and whether there may be more; `None` when that cannot be
     /// told.
     pub(super) fn absent(&self) -> Option<(&[AbsentFolder], bool)> {
-        let check = self.check().filter(|check| places::usable(check))?;
+        let check = self
+            .check()
+            .filter(|check| places::usable(check) && !self.system_folder())?;
         let folders = check.absent_folders.as_deref()?;
         Some((folders, check.absent_more.unwrap_or(false)))
     }
@@ -234,7 +294,17 @@ impl FolderStep {
 
     fn was_checked(&mut self, check: Box<FolderCheck>) {
         self.answers = self.answers.wrapping_add(1);
+        if let Some(answer) = &check.when_opened {
+            self.offered = true;
+            self.by_system = answer.folder_by_system == Some(true);
+        } else if places::usable(&check) {
+            self.offered = false;
+        }
         self.checked = Checked::Done(check);
+        // Files would be kept in another way than the next step says: this one shows it, with its reason.
+        if self.when_opened() != self.entered {
+            self.choosing = false;
+        }
     }
 
     /// The daemon went away: its check, its token and what it was asked went with it. The text
@@ -248,6 +318,8 @@ impl FolderStep {
         self.starting = false;
         self.failed = None;
         self.busy = false;
+        // It may be another version when it is back.
+        self.offered = false;
         if self.text.is_empty() {
             self.proposed = false;
         }
@@ -257,7 +329,16 @@ impl FolderStep {
     pub(super) fn details(&self) -> String {
         match (&self.failed, self.check()) {
             (Some(details), _) => places::failure_details(details),
-            (None, Some(check)) => places::check_details(check),
+            (None, Some(check)) if check.result == FolderCheckResult::Failed => {
+                places::check_details(check)
+            }
+            // Of the choice, whose own expander shows them.
+            (None, Some(_)) => self
+                .answer()
+                .filter(|answer| !files::possible(answer))
+                .and_then(|answer| answer.details.as_deref())
+                .map(crate::text::details_from_outside)
+                .unwrap_or_default(),
             (None, None) => String::new(),
         }
     }
@@ -311,6 +392,7 @@ impl Machine {
         }
         // A folder that cannot be used after all is chosen again; what was left out stays.
         if let Some(step) = &mut self.folder
+            && !step.system_folder()
             && step.check().is_some_and(|check| !places::usable(check))
         {
             step.choosing = false;
@@ -400,6 +482,21 @@ impl Machine {
             .is_some_and(|step| step.typed == typed && step.checked == Checked::Waiting);
         if waits {
             self.check_folder();
+        }
+    }
+
+    /// A click on one of the two ways to keep files.
+    pub(super) fn keep_files_as(&mut self, files: FilesMode) {
+        if self.dialog.is_some() || self.chooses() {
+            return;
+        }
+        if let Some(step) = &mut self.folder
+            && step.offered
+            && !step.starting
+            // The one that can't work stays unchosen.
+            && (files == FilesMode::Everything || step.answer().is_none_or(files::possible))
+        {
+            step.wanted = Some(files);
         }
     }
 
@@ -501,16 +598,20 @@ impl Machine {
 
     /// The desktop's folder chooser closed.
     pub(super) fn folder_chosen(&mut self, choice: Choice) {
+        // The chooser of several files answers with `FilesChosen`, and stays open.
+        if matches!(self.choosing, Some(Chooses::Files { .. })) {
+            return;
+        }
         let Some(purpose) = self.choosing.take() else {
             return;
         };
         match (purpose, choice) {
-            (_, Choice::Cancelled) => {}
+            (Chooses::Files { .. }, _) | (_, Choice::Cancelled) => {}
             (Chooses::Setup, Choice::Unavailable) => self.toast(
                 "Asya Drive couldn't open your desktop's folder chooser. Type the path instead."
                     .to_owned(),
             ),
-            (Chooses::Found(_), Choice::Unavailable) => {
+            (Chooses::Found(_) | Chooses::Place(_), Choice::Unavailable) => {
                 self.toast("Asya Drive couldn't open your desktop's folder chooser.".to_owned());
             }
             (Chooses::Setup, Choice::Folder(path)) => {
@@ -530,6 +631,8 @@ impl Machine {
                         Checked::Done(Box::new(FolderCheck::refused(FolderRefusal::UnusablePath)));
                 }
             }
+            (Chooses::Place(id), Choice::Folder(path)) => self.place_chosen(&id, Some(path)),
+            (Chooses::Place(id), Choice::NotText) => self.place_chosen(&id, None),
             (Chooses::Found(id), Choice::Folder(path)) => self.locate(id, path),
             (Chooses::Found(id), Choice::NotText) => {
                 self.show_check(&id, FolderCheck::refused(FolderRefusal::UnusablePath));
@@ -546,10 +649,16 @@ impl Machine {
             return;
         };
         let Some(step) = &self.folder else { return };
-        let Some(token) = step.token().map(ToOwned::to_owned) else {
-            return;
+        let id = step.account.clone();
+        let call = match (step.mode(), step.token().map(ToOwned::to_owned)) {
+            // The system chooses the folder: the one in the field is none of it.
+            (Some(files), _) if step.system_folder() => {
+                Call::FinishSetupAs(id, None, excluded, files)
+            }
+            (Some(files), Some(token)) => Call::FinishSetupAs(id, Some(token), excluded, files),
+            (None, Some(token)) => Call::FinishSetup(id, token, excluded),
+            (_, None) => return,
         };
-        let call = Call::FinishSetup(step.account.clone(), token, excluded);
         if self.call(call).is_some()
             && let Some(step) = &mut self.folder
         {
@@ -561,7 +670,13 @@ impl Machine {
         }
     }
 
-    pub(super) fn setup_finished(&mut self, id: &str, result: Result<Reply, CallError>) {
+    /// How finishing the setup went; `files` is how they are kept, when the user could choose.
+    pub(super) fn setup_finished(
+        &mut self,
+        id: &str,
+        files: Option<FilesMode>,
+        result: Result<Reply, CallError>,
+    ) {
         // Nothing is said of the folder then: it is looked at again, and only one that cannot be used any
         // more leads back to its page.
         let forgot = matches!(
@@ -604,7 +719,9 @@ impl Machine {
                     .and_then(|step| step.check())
                     .and_then(|check| check.path.clone());
                 let here = step.is_some();
-                self.set_up(id, path.as_deref(), here);
+                let by_system = step.as_ref().is_some_and(|step| step.system_folder());
+                let opened = files == Some(FilesMode::WhenOpened);
+                self.set_up(id, path.as_deref(), here, opened.then_some(by_system));
             }
             SetupResult::Changed => {
                 if let Some(step) = step {
@@ -644,8 +761,9 @@ impl Machine {
         }
     }
 
-    /// The account syncs from now on.
-    fn set_up(&mut self, id: &str, path: Option<&str>, here: bool) {
+    /// The account syncs from now on. `opened`: its files download when they are opened, and whether the system
+    /// chose their folder.
+    fn set_up(&mut self, id: &str, path: Option<&str>, here: bool, opened: Option<bool>) {
         if here {
             self.folder = None;
             self.page = Page::Account;
@@ -662,8 +780,9 @@ impl Machine {
             |path| places::place(path, self.home.as_deref()),
         );
         let name = self.name(id);
-        self.toast(format!(
-            "{name} is ready. Your files are downloading to {place}."
+        self.toast(opened.map_or_else(
+            || format!("{name} is ready. Your files are downloading to {place}."),
+            |by_system| files::set_up(&name, &place, by_system),
         ));
         self.read(Call::Accounts);
         self.read_all(id);
@@ -756,6 +875,8 @@ impl Machine {
         let failed = check.is_some_and(|check| check.result == FolderCheckResult::Failed);
         let command = step.command().map(crate::text::from_outside);
         let held = step.starting || leaving.is_some();
+        let opened = step.when_opened();
+        let system = step.system_folder();
         FolderView {
             step: step.number("Step 2 of 3"),
             initial: summary.map_or_else(String::new, |summary| {
@@ -779,12 +900,35 @@ impl Machine {
                 .and_then(|status| words::google::will_end(status, clock))
                 .unwrap_or_default(),
             result: match (&step.checked, check) {
-                (_, Some(check)) => places::result(check, home, service),
+                // The field is not there.
+                _ if system => Line::default(),
+                (_, Some(check)) => places::result(check, home, opened, service),
                 (Checked::Empty, _) => Line::default(),
                 _ => Line::new(Look::Checking, "Checking…"),
             },
             space: check
-                .map(|check| places::space(check, service))
+                .filter(|_| !system)
+                .map(|check| places::space(check, step.mode(), service))
+                .unwrap_or_default(),
+            files: step
+                .mode()
+                .map(|mode| {
+                    files::choice(
+                        step.answer(),
+                        mode,
+                        check.and_then(|check| check.needed_bytes),
+                        held,
+                    )
+                })
+                .map(|choice| ChoiceView {
+                    // Known from the check of before while another folder is looked at.
+                    system_folder: match (system, step.again) {
+                        (false, _) => "",
+                        (true, false) => files::SYSTEM_FOLDER,
+                        (true, true) => files::SYSTEM_FOLDER_AGAIN,
+                    },
+                    ..choice
+                })
                 .unwrap_or_default(),
             retry: if failed || command.is_some() {
                 Button::new("Try again", Action::CheckFolder)
@@ -793,8 +937,13 @@ impl Machine {
             },
             command: command.unwrap_or_default(),
             trouble: step.trouble(),
-            details: step.details(),
-            about: places::about(service),
+            // Those of the choice stand under it.
+            details: if failed || step.failed.is_some() {
+                step.details()
+            } else {
+                String::new()
+            },
+            about: places::about(service, opened),
             note: places::both_ways(service),
             choosing: self.choosing == Some(Chooses::Setup),
             held,
@@ -806,7 +955,7 @@ impl Machine {
                     .busy(matches!(leaving, Some(Leaves::Another { .. })))
             },
             start: Button::new("Continue", Action::ToFolders),
-            can_start: !held && check.is_some_and(places::usable),
+            can_start: !held && step.can_go_on(),
         }
     }
 }

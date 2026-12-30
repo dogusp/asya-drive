@@ -98,8 +98,9 @@ pub fn body(stop: &SafetyStop, service: Service) -> String {
     if looks_empty(stop) {
         return format!(
             "{} answered as if your files were gone. That is usually a passing fault there, \
-             so Asya Drive deleted nothing on this computer and checks again every few minutes.",
-            service.start
+             so Asya Drive deleted nothing on this computer and checks again every few minutes.{}",
+            service.start,
+            online(stop)
         );
     }
     let (from, spared) = match stop.side {
@@ -127,9 +128,23 @@ pub fn body(stop: &SafetyStop, service: Service) -> String {
     };
     format!(
         "{} disappeared {from}{most}. That is {share} of your synced files, far more than usual, so \
-         Asya Drive deleted {spared} and is waiting for you.",
-        files(stop.count)
+         Asya Drive deleted {spared} and is waiting for you.{}",
+        files(stop.count),
+        online(stop)
     )
+}
+
+/// How many of the files this computer has nothing of (DESIGN §20.7), after a space; empty for none, and
+/// when nobody can say.
+fn online(stop: &SafetyStop) -> String {
+    match stop.online_only.unwrap_or(0) {
+        0 => String::new(),
+        1 => " 1 of them is online only: nothing of it is on this computer.".to_owned(),
+        n => format!(
+            " {} of them are online only: nothing of them is on this computer.",
+            thousands(n)
+        ),
+    }
 }
 
 /// The title and what happened while the answer to the stop is carried out: nothing is asked any more.
@@ -342,7 +357,10 @@ pub fn file_row(file: &StopFile) -> ListRow {
     let figure = file
         .size
         .map(|bytes| size(bytes, Rounding::Nearest))
-        .unwrap_or_default();
+        .into_iter()
+        .chain((file.online_only == Some(true)).then(|| "online only".to_owned()))
+        .collect::<Vec<_>>()
+        .join(" · ");
     let mut spoken = format!("{}, {action}", isolated(&file.name));
     if !figure.is_empty() {
         spoken.push_str(", ");

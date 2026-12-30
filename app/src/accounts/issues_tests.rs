@@ -77,6 +77,7 @@ fn shown(root: &SyncRootStatus, issues: &SyncIssues) -> BannersView {
         0,
         None,
         Service::ONEDRIVE,
+        OnDemand::default(),
     )
 }
 
@@ -168,7 +169,10 @@ fn a_file_changed_in_the_trash_says_where_it_is_and_is_not_shown() {
         ONE_WAY,
         Service::ONEDRIVE,
     );
-    assert_eq!(row.reason, "It couldn't be looked at in the trash.");
+    assert_eq!(
+        row.reason,
+        as_here("It couldn't be looked at in the trash.")
+    );
     assert_eq!(row.path, "");
     // Google Drive has a trash too.
     let row = file_row(
@@ -177,7 +181,10 @@ fn a_file_changed_in_the_trash_says_where_it_is_and_is_not_shown() {
         ONE_WAY,
         Service::GOOGLE_DRIVE,
     );
-    assert!(row.reason.ends_with("in the trash on this computer."));
+    assert!(
+        row.reason
+            .ends_with(&as_here("in the trash on this computer."))
+    );
     assert_eq!(
         title(&count, Service::GOOGLE_DRIVE),
         as_here("2 files were changed as they went to the trash on this computer")
@@ -330,7 +337,15 @@ fn a_state_with_a_header_of_its_own_has_no_banners() {
         AccountState::DiskFull,
     ] {
         assert_eq!(
-            banners(state, None, Some(&issues), 0, None, Service::ONEDRIVE),
+            banners(
+                state,
+                None,
+                Some(&issues),
+                0,
+                None,
+                Service::ONEDRIVE,
+                OnDemand::default()
+            ),
             BannersView::default(),
             "{state:?}"
         );
@@ -342,7 +357,8 @@ fn a_state_with_a_header_of_its_own_has_no_banners() {
             Some(&issues),
             0,
             None,
-            Service::ONEDRIVE
+            Service::ONEDRIVE,
+            OnDemand::default()
         )
         .rows
         .len(),
@@ -376,6 +392,7 @@ fn a_full_google_storage_says_what_counts_in_it() {
         0,
         None,
         Service::GOOGLE_DRIVE,
+        OnDemand::default(),
     );
     assert_eq!(
         view.rows[0].text,
@@ -407,6 +424,7 @@ fn the_end_of_a_sign_in_stands_after_the_disk_and_before_the_files() {
         0,
         ends(),
         Service::GOOGLE_DRIVE,
+        OnDemand::default(),
     );
     assert_eq!(view.rows[0].button.action, Some(Action::SignIn));
     assert_eq!(view.rows[1].button.action, Some(Action::ReviewFiles));
@@ -428,6 +446,7 @@ fn the_end_of_a_sign_in_stands_after_the_disk_and_before_the_files() {
         0,
         ends(),
         Service::GOOGLE_DRIVE,
+        OnDemand::default(),
     );
     assert_eq!(view.also[0].text, "Your sign-in ends soon");
     assert_eq!(view.also[0].action, Some(Action::SignIn));
@@ -439,6 +458,7 @@ fn the_end_of_a_sign_in_stands_after_the_disk_and_before_the_files() {
         0,
         ends(),
         Service::GOOGLE_DRIVE,
+        OnDemand::default(),
     );
     assert_eq!(gone, BannersView::default());
 }
@@ -598,6 +618,7 @@ fn what_waits_for_nothing_has_a_banner_of_its_own_and_is_no_file_that_cannot_syn
         0,
         None,
         Service::GOOGLE_DRIVE,
+        OnDemand::default(),
     );
     let said: Vec<&str> = view
         .rows
@@ -631,6 +652,7 @@ fn the_first_links_to_documents_are_told_of_once() {
             0,
             None,
             Service::GOOGLE_DRIVE,
+            OnDemand::default(),
         )
         .rows
     };
@@ -641,4 +663,65 @@ fn the_first_links_to_documents_are_told_of_once() {
     );
     assert_eq!(banner.button.action, Some(Action::DismissDocuments));
     assert_eq!(told(false), [] as [crate::accounts::view::BannerView; 0]);
+}
+
+#[test]
+fn files_that_are_online_only_have_their_groups() {
+    for group in [IssueGroup::OnlineUnknown, IssueGroup::OnlineGone] {
+        let count = counted_in(group, IssueSection::Fix, 2);
+        assert!(title(&count, Service::ONEDRIVE).starts_with("2 online-only files "));
+        assert_ne!(sentence(&count, Service::ONEDRIVE, &clock()), "");
+        assert!(opens(&count));
+    }
+}
+
+/// A full disk offers to free space only where that brings something, and a file that couldn't be opened is
+/// said with the rest.
+#[test]
+fn the_banners_of_files_on_demand() {
+    let root = SyncRootStatus {
+        free_bytes: Some(1 << 30),
+        low_space: true,
+        ..SyncRootStatus::default()
+    };
+    let told = BannerView {
+        text: "Plan.odt needs the internet.".to_owned(),
+        button: Button::new("Dismiss", Action::DismissNotOpened),
+        ..BannerView::default()
+    };
+    let with = |worth_freeing, not_opened, has_page| {
+        banners(
+            AccountState::UpToDate,
+            Some(&root),
+            Some(&all(Vec::new())),
+            0,
+            None,
+            Service::ONEDRIVE,
+            OnDemand {
+                worth_freeing,
+                not_opened,
+                has_page,
+            },
+        )
+    };
+    let first = with(true, Some(told.clone()), false).rows.remove(0);
+    assert_eq!(
+        first.button.action,
+        Some(Action::DismissNotOpened),
+        "without its page it is never only a link"
+    );
+    let rows = with(true, Some(told), true).rows;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|row| row.button.action == Some(Action::ManageFiles))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.button.action == Some(Action::DismissNotOpened))
+    );
+    assert_eq!(
+        with(false, None, true).rows[0].button.action,
+        Some(Action::CheckNow)
+    );
 }

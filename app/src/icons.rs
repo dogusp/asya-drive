@@ -106,6 +106,7 @@ pub const ICONS: &[(&str, &str)] = &[
         "window-restore",
         include_str!("../resources/icons/window-restore.svg"),
     ),
+    ("x", include_str!("../resources/icons/x.svg")),
 ];
 
 /// Why an SVG file could not be turned into path data.

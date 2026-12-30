@@ -14,6 +14,7 @@ fn stop(side: StopSide, count: u64) -> SafetyStop {
         retention_days: Some(30),
         choices: vec![StopChoice::BringBack, StopChoice::ApplyDeletions],
         answered: false,
+        online_only: None,
     }
 }
 
@@ -193,6 +194,7 @@ fn the_rest_of_the_files_is_offered() {
         name: "a\u{202E}b".to_owned(),
         folder: String::new(),
         size: Some(2048),
+        online_only: Some(false),
     });
     assert_eq!(row.title, "a\\u{202E}b");
     assert_eq!(row.action, "Top level");
@@ -201,6 +203,7 @@ fn the_rest_of_the_files_is_offered() {
         name: "a".to_owned(),
         folder: "b".to_owned(),
         size: None,
+        online_only: None,
     });
     assert_eq!(row.figure, "");
     assert_eq!(row.key, "b/a");
@@ -223,4 +226,37 @@ fn both_sides_of_a_google_account_have_a_trash_with_its_place() {
         answered(&gone, StopChoice::ApplyDeletions, Service::GOOGLE_DRIVE)
             .ends_with(&as_here("to the trash on this computer"))
     );
+}
+
+/// Of files that are online only there is nothing on this computer to bring back from.
+#[test]
+fn files_that_are_online_only_are_counted() {
+    for (count, says) in [
+        (None, None),
+        (Some(0), None),
+        (Some(1), Some(" 1 of them is online only:")),
+        (Some(1204), Some(" 1,204 of them are online only:")),
+    ] {
+        let stop = SafetyStop {
+            online_only: count,
+            ..stop(StopSide::Remote, 2000)
+        };
+        let body = body(&stop, Service::ONEDRIVE);
+        match says {
+            Some(says) => assert!(body.contains(says), "{body}"),
+            None => assert!(!body.contains("online only"), "{body}"),
+        }
+    }
+    let row = |online_only| {
+        file_row(&StopFile {
+            name: "a.txt".to_owned(),
+            folder: String::new(),
+            size: Some(1 << 20),
+            online_only,
+        })
+        .figure
+    };
+    assert_eq!(row(Some(true)), "1 MB · online only");
+    assert_eq!(row(Some(false)), "1 MB");
+    assert_eq!(row(None), "1 MB");
 }

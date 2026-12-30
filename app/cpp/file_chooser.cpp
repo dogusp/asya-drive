@@ -66,7 +66,14 @@ public:
             const QList<QUrl> files = m_helper->selectedFiles();
             if (files.isEmpty())
                 return end(ChooserEnd::Failed);
-            end(ChooserEnd::Chosen, files.first().toEncoded(QUrl::FullyEncoded));
+            // One in each line: an encoded address has no line end in it.
+            QByteArray addresses;
+            for (const QUrl& file : files) {
+                if (!addresses.isEmpty())
+                    addresses.append('\n');
+                addresses.append(file.toEncoded(QUrl::FullyEncoded));
+            }
+            end(ChooserEnd::Chosen, addresses);
         });
         connect(m_helper.get(), &QPlatformDialogHelper::reject, this,
                 [this] { end(ChooserEnd::Closed); });
@@ -89,6 +96,12 @@ private:
             options->setAcceptMode(QFileDialogOptions::AcceptOpen);
             options->setFileMode(QFileDialogOptions::Directory);
             options->setOption(QFileDialogOptions::ShowDirsOnly);
+            if (!start.isEmpty())
+                options->setInitialDirectory(QUrl::fromLocalFile(start));
+            break;
+        case ChooserKind::Files:
+            options->setAcceptMode(QFileDialogOptions::AcceptOpen);
+            options->setFileMode(QFileDialogOptions::ExistingFiles);
             if (!start.isEmpty())
                 options->setInitialDirectory(QUrl::fromLocalFile(start));
             break;
@@ -117,12 +130,12 @@ private:
         return options;
     }
 
-    void end(ChooserEnd how, const QByteArray& address = {})
+    void end(ChooserEnd how, const QByteArray& addresses = {})
     {
         if (std::exchange(m_ended, true))
             return;
         chooser_ended(m_id, how,
-                      rust::Str(address.constData(), static_cast<std::size_t>(address.size())));
+                      rust::Str(addresses.constData(), static_cast<std::size_t>(addresses.size())));
         // It may be the helper that called.
         deleteLater();
     }

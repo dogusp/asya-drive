@@ -5,7 +5,7 @@
 //! - a page of Google's ([`GoogleAddress`]): the daemon gives the address, and only one this program
 //!   knows is taken. That is where the user makes a client, with the ID of a project or without, a
 //!   file on Google Drive, and the trash there;
-//! - the pages whose addresses are constants of this program ([`ProjectPage`]).
+//! - the pages of the project, whose addresses this program makes itself ([`ProjectPage`]).
 //!
 //! And showing a saved report in its folder, in the file manager.
 //!
@@ -131,7 +131,7 @@ pub(super) async fn sign_in(connection: Connection, address: &SignInAddress) -> 
 }
 
 /// Opens a page of the project; false when no browser could be opened.
-pub(super) async fn project(connection: &Connection, page: ProjectPage) -> bool {
+pub(super) async fn project(connection: &Connection, page: &ProjectPage) -> bool {
     sys::page(connection, page.address()).await
 }
 

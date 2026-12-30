@@ -15,32 +15,37 @@ use std::{
 };
 
 use asya_drive_ipc::{
-    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, Event, OwnedFile,
-    Registration,
+    About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, Event, NamedFiles,
+    OwnedFile, Registration,
     types::{
         AbsentFolder, AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus,
         AccountStorage, AccountSummary, ActivityEntry, ActivityKind, ActivityPage, AdoptResult,
-        Appearance, ChangeOutcome, ChangeResult, ChangeStep, ClientCheck, ClientDraft,
-        ClientFileProblem, ClientIdProblem, ClientSecretProblem, Conflict, ConflictAnswer,
-        ConflictPage, ConflictResult, ConflictTrouble, ConflictVersion, DiagnosticsFile,
-        DiagnosticsPreview, Direction, DriveAdoption, Expiry, FolderCheck, FolderCheckResult,
-        FolderProblem, FolderRefusal, FolderTreeStatus, FolderTreeSummary, GooglePage, IssueCount,
-        IssueGroup, IssueItem, IssuePage, IssueSection, KeptVersion, LeavingWait, LinkAnswer,
-        LoginAnswer, Page, Phase, RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage,
-        SafetyStop, SecretStoreAvailability, SecretStoreState, Selection, SelectionAnswer,
-        SelectionPreview, SelectionResult, Settings, SetupAnswer, SetupResult, ShowResult,
-        SignInError, SignInStep, SignOutResult, SignOutStep, Space, StartAtLogin, StatusReason,
-        StopAnswer, StopChoice, StopFile, StopFilePage, StopReason, StopSide, StopSort,
-        StorageError, StorageLevel, SyncIssues, SyncProgress, SyncRootStatus, Transfer,
-        TrashProblem, TreeNotice, TreeProblem, WhenStoreUnreachable,
+        AlwaysKeptPage, Appearance, ChangeFilesAnswer, ChangeOutcome, ChangeResult, ChangeStep,
+        ClientCheck, ClientDraft, ClientFileProblem, ClientIdProblem, ClientSecretProblem,
+        Conflict, ConflictAnswer, ConflictPage, ConflictResult, ConflictTrouble, ConflictVersion,
+        DiagnosticsFile, DiagnosticsPreview, Direction, DriveAdoption, Expiry, FilesAnswer,
+        FilesHere, FilesMode, FilesNotOpened, FilesResult, FilesUnavailable, FolderCheck,
+        FolderCheckResult, FolderProblem, FolderRefusal, FolderTreeStatus, FolderTreeSummary,
+        FreedUp, GooglePage, InstallKind, IssueCount, IssueGroup, IssueItem, IssuePage,
+        IssueSection, KeptVersion, LeavingWait, LinkAnswer, LoginAnswer, NewVersion,
+        NewVersionResult, Page, Phase, RemoteFolderPage, RemoteOtherPage, RenameResult,
+        RequestedPage, SafetyStop, SecretStoreAvailability, SecretStoreState, Selection,
+        SelectionAnswer, SelectionPreview, SelectionResult, Settings, SetupAnswer, SetupResult,
+        ShowResult, SignInError, SignInStep, SignOutResult, SignOutStep, Space, StartAtLogin,
+        StatusReason, StopAnswer, StopChoice, StopFile, StopFilePage, StopReason, StopSide,
+        StopSort, StorageError, StorageLevel, SyncIssues, SyncProgress, SyncRootStatus, TellBy,
+        Transfer, TrashProblem, TreeNotice, TreeProblem, WhenStoreUnreachable,
     },
 };
+use fake_files::{Files, FilesWish, OnDemand};
 use fake_tree::FakeTree;
 use tokio::sync::mpsc;
 #[cfg(target_os = "linux")]
 use zbus::Connection;
 use zbus::names::OwnedUniqueName;
 
+#[path = "fake_files.rs"]
+mod fake_files;
 #[path = "fake_tree.rs"]
 mod fake_tree;
 
@@ -83,6 +88,8 @@ struct Account {
     storage: AccountStorage,
     details: AccountDetails,
     problem: AccountProblem,
+    /// How its files are kept.
+    files: Files,
 }
 
 /// The files of one group: numbers `from` to `to`, each in it since `since` and as many seconds.
@@ -196,6 +203,7 @@ fn stop_file(number: u64) -> StopFile {
         name: format!("Photo {number:05}.jpg"),
         folder: "Photos/Summer".to_owned(),
         size: Some(3 * MIB + number),
+        online_only: Some(false),
     }
 }
 
@@ -289,6 +297,12 @@ struct State {
     listed: bool,
     /// Its folders.
     tree: FakeTree,
+    /// Files on demand of all accounts.
+    on_demand: OnDemand,
+    /// The package it came in, and when it was released.
+    build: (InstallKind, Option<i64>),
+    /// What a check for a newer version finds.
+    new_version: NewVersion,
     /// Members that never answer.
     hung: Vec<String>,
     /// Members that do what they are asked at once, but whose answers wait.
@@ -320,6 +334,10 @@ pub struct Served {
 impl Drop for Served {
     fn drop(&mut self) {
         self.sender.abort();
+        // A call that still waits would keep the connection, and with it the daemon's name.
+        let mut state = self.backend.state();
+        state.hung.clear();
+        state.delayed.clear();
     }
 }
 
@@ -328,6 +346,23 @@ impl Served {
     #[cfg(target_os = "linux")]
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// Ends the fake now, whatever calls still wait: the name is free for the next one as this returns.
+    ///
+    /// # Errors
+    ///
+    /// When the bus does not answer.
+    #[cfg(target_os = "linux")]
+    #[allow(
+        dead_code,
+        reason = "not every test program that includes this file ends it itself"
+    )]
+    pub async fn end(self) -> Result<(), zbus::Error> {
+        let connection = self.connection.clone();
+        connection.release_name(asya_drive_ipc::BUS_NAME).await?;
+        drop(self);
+        connection.close().await
     }
 }
 
@@ -427,6 +462,9 @@ fn made(
             page: RequestedPage::default(),
             listed: true,
             tree: FakeTree::new(),
+            on_demand: OnDemand::new(),
+            build: (InstallKind::Source, None),
+            new_version: NewVersion::new(NewVersionResult::None),
             hung: Vec::new(),
             delayed: Vec::new(),
             failing: Vec::new(),
@@ -497,10 +535,11 @@ fn named<T: wire_names::Named>(name: &str) -> Result<T, String> {
 /// The names of the interface's choices, as the bus writes them.
 mod wire_names {
     use super::{
-        AccountState, Appearance, ConflictResult, Expiry, FolderProblem, FolderRefusal, IssueGroup,
-        IssueSection, LoginAnswer, Page, Phase, SetupResult, ShowResult, SignOutResult,
-        StatusReason, StopReason, StopSide, StorageLevel, TreeNotice, TreeProblem,
+        AccountState, Appearance, ConflictResult, Expiry, FilesUnavailable, FolderProblem,
+        FolderRefusal, IssueGroup, IssueSection, LoginAnswer, Page, Phase, SetupResult, ShowResult,
+        SignOutResult, StatusReason, StopReason, StopSide, StorageLevel, TreeNotice, TreeProblem,
     };
+    use asya_drive_ipc::types::{FilesWait, NotOpenedReason, PathRefusal, WhenOpenedResult};
 
     pub(super) trait Named: Sized {
         fn from_name(name: &str) -> Option<Self>;
@@ -536,7 +575,55 @@ mod wire_names {
         "getting_ready" => GettingReady,
         "syncing" => Syncing,
         "up_to_date" => UpToDate,
+        "files_unavailable" => FilesUnavailable,
+        "moving_files" => MovingFiles,
         "unknown" => Unknown,
+    });
+    named!(FilesUnavailable {
+        "no_fuse" => NoFuse,
+        "not_allowed" => NotAllowed,
+        "place_taken" => PlaceTaken,
+        "turned_off" => TurnedOff,
+        "system" => System,
+    });
+    named!(WhenOpenedResult {
+        "possible" => Possible,
+        "flatpak" => Flatpak,
+        "no_fuse" => NoFuse,
+        "not_allowed" => NotAllowed,
+        "file_system" => FileSystem,
+        "not_ntfs" => NotNtfs,
+        "windows_too_old" => WindowsTooOld,
+        "mac_build" => MacBuild,
+        "folder_in_use" => FolderInUse,
+        "unknown" => Unknown,
+    });
+    named!(FilesWait {
+        "offline" => Offline,
+        "paused" => Paused,
+        "signed_out" => SignedOut,
+        "space" => Space,
+    });
+    named!(PathRefusal {
+        "outside" => Outside,
+        "not_synced" => NotSynced,
+        "covered_by" => CoveredBy,
+        "always_kept" => AlwaysKept,
+        "not_found" => NotFound,
+    });
+    named!(NotOpenedReason {
+        "offline" => Offline,
+        "no_space" => NoSpace,
+        "signed_out" => SignedOut,
+        "password_store" => PasswordStore,
+        "throttled" => Throttled,
+        "gone" => Gone,
+        "changed" => Changed,
+        "no_permission" => NoPermission,
+        "malware" => Malware,
+        "incomplete" => Incomplete,
+        "disk" => Disk,
+        "failed" => Failed,
     });
     named!(Expiry {
         "time_limit" => TimeLimit,
@@ -544,6 +631,8 @@ mod wire_names {
         "testing_or_taken_back" => TestingOrTakenBack,
     });
     named!(IssueGroup {
+        "online_unknown" => OnlineUnknown,
+        "online_gone" => OnlineGone,
         "rename_here" => RenameHere,
         "rename_there" => RenameThere,
         "name_taken_here" => NameTakenHere,
@@ -837,6 +926,8 @@ fn progress(count: u64, left: u64) -> SyncProgress {
                 done: if n < 2 { 12 * MIB } else { 0 },
                 size: Some(48 * MIB),
                 queued: n >= 2,
+                fetch: None,
+                opened_by: None,
             })
             .collect(),
         more_transfers: count - listed,
@@ -872,6 +963,7 @@ fn activity(count: u64) -> Vec<ActivityEntry> {
             moved_from: matches!(kind, ActivityKind::Moved | ActivityKind::MovedThere)
                 .then(|| "Inbox/Notes.txt".to_owned()),
             other_name: (kind == ActivityKind::KeptBoth).then(|| "Notes (kept).txt".to_owned()),
+            opened_by: None,
         })
         .collect()
 }
@@ -913,6 +1005,7 @@ fn example_activity() -> Vec<ActivityEntry> {
         at: now() - 60 * minutes,
         moved_from: None,
         other_name: None,
+        opened_by: None,
     })
     .collect()
 }
@@ -984,6 +1077,50 @@ fn conflict(number: u64) -> Conflict {
     }
 }
 
+/// The moment so many days ago, for a command that may leave it out.
+fn days_ago(days: &[&str]) -> Result<Option<i64>, String> {
+    let days = days.first().map(|days| number(days)).transpose()?;
+    Ok(days.map(|days| now().saturating_sub_unsigned(days.saturating_mul(86_400))))
+}
+
+/// What the command `new-version RESULT REST…` makes a check find.
+fn new_version(result: &str, rest: &[&str]) -> Result<NewVersion, String> {
+    let of = NewVersion::new;
+    let version = rest.first().map(|version| (*version).to_owned());
+    Ok(match result {
+        "newer" => NewVersion {
+            version,
+            released_at: days_ago(rest.get(1..).unwrap_or_default())?,
+            ..of(NewVersionResult::Newer)
+        },
+        "newest" => NewVersion {
+            version,
+            ..of(NewVersionResult::Newest)
+        },
+        "ahead" => NewVersion {
+            version,
+            ..of(NewVersionResult::Ahead)
+        },
+        "limited" => NewVersion {
+            retry_at: rest
+                .first()
+                .map(|minutes| number(minutes))
+                .transpose()?
+                .map(|minutes| now().saturating_add_unsigned(minutes.saturating_mul(60))),
+            ..of(NewVersionResult::Limited)
+        },
+        "failed" => NewVersion {
+            details: (!rest.is_empty()).then(|| rest.join(" ")),
+            ..of(NewVersionResult::Failed)
+        },
+        "none" => of(NewVersionResult::None),
+        "offline" => of(NewVersionResult::Offline),
+        "cancelled" => of(NewVersionResult::Cancelled),
+        "unknown" => of(NewVersionResult::Unknown),
+        _ => return Err(format!("no such result: {result}")),
+    })
+}
+
 fn waiting_for(wait: &str) -> Result<LeavingWait, String> {
     Ok(match wait {
         "offline" => LeavingWait::Offline,
@@ -1007,6 +1144,14 @@ impl Decision {
 }
 
 impl State {
+    /// The ids of the accounts.
+    fn ids(&self) -> Vec<String> {
+        self.accounts
+            .iter()
+            .map(|account| account.summary.id.clone())
+            .collect()
+    }
+
     fn id(&mut self) -> String {
         let id = format!("{:032x}", self.next_id);
         self.next_id += 1;
@@ -1078,6 +1223,7 @@ impl State {
                 path: None,
             },
             problem: AccountProblem::default(),
+            files: Files::default(),
         });
         id
     }
@@ -1088,6 +1234,14 @@ impl FakeAccounts {
     pub const FAILS: &[&str] = &[
         "AccountStatus",
         "AccountStorage",
+        "ChangeFiles",
+        "DismissFilesNotOpened",
+        "FilesHere",
+        "FreeUpSpace",
+        "FreedUp",
+        "ListAlwaysKept",
+        "SetAlwaysKept",
+        "StopFetch",
         "ApplySelection",
         "CancelPendingChange",
         "FolderTreeStatus",
@@ -1189,6 +1343,20 @@ impl FakeAccounts {
     ///   `remote`, for `limit` or `looks_empty`; what it asked before is asked no more. `stop N none`
     ///   ends it;
     /// - `stop-more N SIDE REASON COUNT`: it asks this as well;
+    /// - `files WHAT [PROGRAM…]`: whether files can download when they are opened, by the names on the bus
+    ///   (`folder_in_use` with the programs), `by_system` as on a Mac, or `unsupported` as a service of
+    ///   before, which it is until one of these lines;
+    /// - `files-of N opened|everything [HERE ONLINE COUNT FREEABLE FREE]`: how account N's files are kept, and
+    ///   how much is here, online only (and how many files), can be freed and is free, in GiB (`-`: not known);
+    /// - `files-going N everything|opened|nowhere [MIB [WAIT]]`: it changes to that, so much is left, and it
+    ///   waits for `offline`, `paused`, `signed_out` or `space`; `files-still N COUNT`: so many did not come;
+    /// - `kept N [PATH…]` / `kept-many N COUNT`: what is always kept (`_` is a space);
+    /// - `not-opened N REASON COUNT [NAME]`: so many files could not be opened;
+    /// - `fetch N NAME [PROGRAM]`: this one downloads, because this program opened it;
+    /// - `changes-files well|in_use|not_possible|no_space|uploads_waiting|failed [PROGRAM…]`: what changing how
+    ///   files are kept ends with; `takes-files well|no_space|everything_here|REASON`: the same for keeping
+    ///   and freeing them;
+    /// - `frees MIB STAYED [unreachable|failed]`: what freeing space does; `freeing goes-on|is-over`;
     /// - `both-ways N on|off`: whether account N syncs both ways or only downloads;
     /// - `trash N WAITING` / `trash N works`: whether its trash can be used, and what waits for it;
     /// - `space N low|enough`: whether little is left on its disk;
@@ -1230,6 +1398,11 @@ impl FakeAccounts {
     ///   `checking`, `offline`, `provider`, `throttled` or `needs_sign_in`;
     /// - `counted N DRIVE TRASH`: how many MiB of what account N uses are in its Drive and in the trash
     ///   there;
+    /// - `package KIND [DAYS]`: the package it came in (`flatpak`, `rpm_dnf`…, as on the bus), released so many
+    ///   days ago, for windows that open after this;
+    /// - `new-version newer VERSION [DAYS]`, `new-version newest|ahead VERSION`, `new-version limited
+    ///   [MINUTES]`, `new-version failed [WORDS…]`, `new-version none|offline|cancelled|unknown`: what a
+    ///   check for a newer version finds from now on;
     /// - `providers one|two|three`: what accounts can be added of, for windows that open after this;
     /// - `ends N DAYS EXPIRY` / `ends N never`: when the sign-in of account N will end, and why;
     /// - `expired N EXPIRY`: it has ended, for this;
@@ -1466,6 +1639,7 @@ impl FakeAccounts {
                         at: now(),
                         moved_from: None,
                         other_name: None,
+                        opened_by: None,
                     },
                 );
                 let id = account.summary.id.clone();
@@ -1500,6 +1674,14 @@ impl FakeAccounts {
                 };
             }
             ["setup", result] => state.setup = named(result)?,
+            ["package", kind, days @ ..] => {
+                let known = InstallKind::from_name(kind);
+                if known == InstallKind::Unknown && *kind != "unknown" {
+                    return Err(format!("no such package: {kind}"));
+                }
+                state.build = (known, days_ago(days)?);
+            }
+            ["new-version", result, rest @ ..] => state.new_version = new_version(result, rest)?,
             ["shows", result] => state.shows = named(result)?,
             ["log", lines] => {
                 state.log_lines = lines
@@ -1528,6 +1710,7 @@ impl FakeAccounts {
                     page: Some(named(page)?),
                     account,
                     sign_in: sign_in.then_some(true),
+                    files_here: None,
                 };
                 drop(state);
                 self.send(Event::PageRequested);
@@ -1717,19 +1900,56 @@ impl FakeAccounts {
                 state.failing.retain(|failing| failing != member);
                 state.busy.retain(|busy| busy != member);
             }
-            _ => return Err(format!("no such command: {line}")),
+            ["fetch", row, name, program @ ..] => {
+                let account = account_at(&mut state, row)?;
+                let fetch = u64::try_from(account.progress.transfers.len()).unwrap_or(0) + 1;
+                account.progress.transfers.insert(
+                    0,
+                    Transfer {
+                        name: name.replace('_', " "),
+                        folder: "Documents".to_owned(),
+                        direction: Direction::Download,
+                        done: 12 * MIB,
+                        size: Some(48 * MIB),
+                        queued: false,
+                        fetch: Some(fetch),
+                        opened_by: program.first().map(|name| name.replace('_', " ")),
+                    },
+                );
+                let id = account.summary.id.clone();
+                drop(state);
+                self.send(Event::SyncProgressChanged(id));
+            }
+            words => {
+                if let Some(done) = state.on_demand.command(words) {
+                    done?;
+                    let ids: Vec<String> = state.ids();
+                    drop(state);
+                    for id in ids {
+                        self.send(Event::FilesHereChanged(id));
+                    }
+                    return Ok(());
+                }
+                let [what, row, rest @ ..] = words else {
+                    return Err(format!("no such command: {line}"));
+                };
+                let account = account_at(&mut state, row)?;
+                account
+                    .files
+                    .command(what, rest)
+                    .ok_or_else(|| format!("no such command: {line}"))??;
+                let id = account.summary.id.clone();
+                state.on_demand.offer();
+                drop(state);
+                self.send(Event::FilesHereChanged(id));
+            }
         }
         Ok(())
     }
 
     /// The folders, or which of them sync, are others.
     fn tree_changed(&self) {
-        let ids: Vec<String> = self
-            .state()
-            .accounts
-            .iter()
-            .map(|account| account.summary.id.clone())
-            .collect();
+        let ids = self.state().ids();
         for id in ids {
             self.send(Event::FolderTreeChanged(id));
         }
@@ -1737,7 +1957,7 @@ impl FakeAccounts {
 
     /// Ends the choice that waits under `id`, or the oldest; false when there is none.
     fn end_change(&self, id: Option<&str>, result: ChangeResult) -> bool {
-        if self.end_decision(id, result) {
+        if self.end_decision(id, result) || self.end_files(id, result) {
             return true;
         }
         let Some(waiting) = self.state().tree.end(id, result) else {
@@ -1783,6 +2003,92 @@ impl FakeAccounts {
         });
         self.send(Event::ConflictsChanged(waiting.account));
         true
+    }
+
+    /// Ends the wish about files that waits under `id`, or the oldest; false when there is none.
+    fn end_files(&self, id: Option<&str>, result: ChangeResult) -> bool {
+        let Some((waiting, stopped)) = self.state().on_demand.end(id, result) else {
+            return false;
+        };
+        // One whose account has left meanwhile is nobody's.
+        let _ = self.account(&waiting.account, |known| {
+            fake_files::stop_keeping(&mut known.files, &stopped);
+        });
+        self.send(Event::PendingChangeFinished {
+            to: waiting.to,
+            id: waiting.id,
+            outcome: ChangeOutcome {
+                result,
+                details: None,
+            },
+        });
+        self.send(Event::FilesHereChanged(waiting.account));
+        true
+    }
+
+    /// The files of the account, for a member that needs them; the error of a service without files on demand.
+    fn files<T>(
+        &self,
+        member: &str,
+        id: &str,
+        pick: impl FnOnce(&OnDemand, &mut Account) -> Result<T, DaemonError>,
+    ) -> Result<T, DaemonError> {
+        self.works(member)?;
+        let mut state = self.state();
+        let State {
+            accounts,
+            on_demand,
+            ..
+        } = &mut *state;
+        on_demand.offered()?;
+        accounts
+            .iter_mut()
+            .find(|account| account.summary.id == id)
+            .ok_or_else(|| DaemonError::UnknownAccount("no account has this id".to_owned()))
+            .and_then(|account| pick(on_demand, account))
+    }
+
+    /// A wish about files is taken, waits, or is refused as the fake was told.
+    fn takes_files(
+        &self,
+        member: &str,
+        to: OwnedUniqueName,
+        files: &NamedFiles,
+        kept: Option<bool>,
+        grace: u32,
+    ) -> Result<FilesAnswer, DaemonError> {
+        let id = files.account.clone().unwrap_or_default();
+        let paths = self.files(member, &id, |_, known| {
+            Ok(fake_files::on_drive(
+                files.are,
+                &files.paths,
+                known.details.path.as_deref(),
+            ))
+        })?;
+        if let Some(refusal) = self.state().on_demand.refusal(paths.len()) {
+            return Ok(refusal);
+        }
+        let wish = match kept {
+            Some(true) => {
+                self.account(&id, |known| fake_files::keep(&mut known.files, paths))?;
+                self.send(Event::FilesHereChanged(id));
+                return Ok(FilesAnswer::new(FilesResult::Ok));
+            }
+            Some(false) => FilesWish::Stop(paths),
+            None => FilesWish::Free,
+        };
+        let mut state = self.state();
+        let change = state.id();
+        let answer = state.on_demand.wait(to, change.clone(), id, wish);
+        drop(state);
+        if grace == 0 {
+            self.end_files(Some(&change), ChangeResult::Applied);
+            return Ok(FilesAnswer {
+                result: FilesResult::Ok,
+                ..answer
+            });
+        }
+        Ok(answer)
     }
 
     /// Takes a choice about conflicts, which waits when it has a grace.
@@ -2080,6 +2386,7 @@ impl FakeAccounts {
         if check.reason != Some(FolderRefusal::NotFullPath) {
             check.path = Some(check.link_to.clone().unwrap_or(path));
         }
+        check.when_opened = state.on_demand.when_opened();
         check
     }
 
@@ -2271,6 +2578,7 @@ impl Account {
                 .then_some(30),
             choices,
             answered: false,
+            online_only: Some(0),
         });
         self.asks_about_stops();
     }
@@ -2361,6 +2669,11 @@ fn take_state(
         AccountState::GettingReady => status.phase = reason.map(named).transpose()?,
         AccountState::FolderProblem => status.folder_problem = reason.map(named).transpose()?,
         AccountState::SetupAgain => status.notice = reason.map(named).transpose()?,
+        AccountState::FilesUnavailable => {
+            status.files_unavailable = reason.map(named).transpose()?;
+            status.files_command = (status.files_unavailable == Some(FilesUnavailable::NoFuse))
+                .then(|| "sudo dnf install fuse3".to_owned());
+        }
         AccountState::Waiting => {
             status.problem = reason.map(named).transpose()?;
             status.retry_at = Some(now() + 3600);
@@ -2382,6 +2695,7 @@ fn take_state(
             | AccountState::DriveReplaced
             | AccountState::Database
             | AccountState::FolderProblem
+            | AccountState::FilesUnavailable
             | AccountState::Waiting
     );
     account.problem = AccountProblem {
@@ -2581,6 +2895,25 @@ impl Backend for FakeAccounts {
         self.answered("SetClientId", &arguments, move |fake| {
             fake.start_sign_in(caller, Some(account), None)
         })
+    }
+
+    fn install_kind(&self) -> InstallKind {
+        self.state().build.0
+    }
+
+    fn released_at(&self) -> Option<i64> {
+        self.state().build.1
+    }
+
+    fn check_new_version(&self) -> BoxFuture<'_, Result<NewVersion, DaemonError>> {
+        self.answered("CheckNewVersion", "", |fake| {
+            Ok(fake.state().new_version.clone())
+        })
+    }
+
+    /// A check that hangs goes on, as one does that the cancel has overtaken.
+    fn cancel_new_version(&self) {
+        self.called("CancelNewVersion", "");
     }
 
     fn providers(&self) -> Vec<(String, String)> {
@@ -2954,7 +3287,9 @@ impl Backend for FakeAccounts {
             let ended = match step {
                 ChangeStep::Hold | ChangeStep::Release => {
                     let state = fake.state();
-                    state.deciding.iter().any(|waiting| waiting.id == id) || state.tree.waits(&id)
+                    state.deciding.iter().any(|waiting| waiting.id == id)
+                        || state.on_demand.waits(&id)
+                        || state.tree.waits(&id)
                 }
                 ChangeStep::Commit => fake.end_change(Some(&id), ChangeResult::Applied),
                 ChangeStep::Cancel => fake.end_change(Some(&id), ChangeResult::Cancelled),
@@ -3007,6 +3342,177 @@ impl Backend for FakeAccounts {
                 fake.state().tree.store(excluded);
             }
             Ok(answer)
+        })
+    }
+
+    fn finish_setup_as(
+        &self,
+        _caller: OwnedUniqueName,
+        account: String,
+        check_token: Option<String>,
+        excluded: Vec<String>,
+        files: FilesMode,
+    ) -> BoxFuture<'_, Result<SetupAnswer, DaemonError>> {
+        let arguments = format!(
+            "{account}, {}, {}, {files:?}",
+            check_token.as_deref().unwrap_or("-"),
+            excluded.join(" ")
+        );
+        self.answered("FinishSetupAs", &arguments, move |fake| {
+            fake.state().on_demand.offered()?;
+            let answer = fake.takes_folder(&account, check_token.as_deref(), None)?;
+            if answer.result == SetupResult::Ok {
+                fake.account(&account, |known| known.files.become_kept(files))?;
+                fake.state().tree.store(excluded);
+                fake.send(Event::FilesHereChanged(account));
+            }
+            Ok(answer)
+        })
+    }
+
+    fn files_here(&self, account: String) -> BoxFuture<'_, Result<FilesHere, DaemonError>> {
+        self.answered("FilesHere", &account.clone(), move |fake| {
+            fake.files("FilesHere", &account, |all, known| all.here(&known.files))
+        })
+    }
+
+    fn place_for_files(
+        &self,
+        account: String,
+        folder: Option<String>,
+    ) -> BoxFuture<'_, Result<FolderCheck, DaemonError>> {
+        let arguments = format!("{account}, {}", folder.as_deref().unwrap_or("-"));
+        self.answered("PlaceForFiles", &arguments, move |_| {
+            Ok(fake_files::place(folder.as_deref()))
+        })
+    }
+
+    fn keep_everything_in(
+        &self,
+        account: String,
+        path: String,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        let arguments = format!("{account}, {path}");
+        self.answered("KeepEverythingIn", &arguments, move |fake| {
+            let answer = fake.files("KeepEverythingIn", &account, |all, known| {
+                all.change(&mut known.files, FilesMode::Everything)
+            })?;
+            fake.send(Event::FilesHereChanged(account));
+            Ok(answer)
+        })
+    }
+
+    fn change_files(
+        &self,
+        account: String,
+        files: FilesMode,
+        free_up: bool,
+    ) -> BoxFuture<'_, Result<ChangeFilesAnswer, DaemonError>> {
+        let arguments = format!("{account}, {files:?}, {free_up}");
+        self.answered("ChangeFiles", &arguments, move |fake| {
+            let answer = fake.files("ChangeFiles", &account, |all, known| {
+                all.change(&mut known.files, files)
+            })?;
+            fake.send(Event::FilesHereChanged(account));
+            Ok(answer)
+        })
+    }
+
+    fn list_always_kept(
+        &self,
+        account: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> BoxFuture<'_, Result<AlwaysKeptPage, DaemonError>> {
+        let arguments = format!("{account}, {}, {limit}", after.as_deref().unwrap_or("-"));
+        self.answered("ListAlwaysKept", &arguments, move |fake| {
+            fake.files("ListAlwaysKept", &account, |_, known| {
+                Ok(known.files.page(after.as_deref(), limit))
+            })
+        })
+    }
+
+    fn set_always_kept(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        kept: bool,
+        grace: u32,
+        _tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let arguments = format!(
+            "{}, {:?}, {}, {kept}, {grace}",
+            files.account.as_deref().unwrap_or("-"),
+            files.are,
+            fake_files::shown(&files.paths)
+        );
+        self.answered("SetAlwaysKept", &arguments, move |fake| {
+            fake.takes_files("SetAlwaysKept", caller, &files, Some(kept), grace)
+        })
+    }
+
+    fn free_up_space(
+        &self,
+        caller: OwnedUniqueName,
+        files: NamedFiles,
+        grace: u32,
+        _tell: TellBy,
+    ) -> BoxFuture<'_, Result<FilesAnswer, DaemonError>> {
+        let arguments = format!(
+            "{}, {:?}, {}, {grace}",
+            files.account.as_deref().unwrap_or("-"),
+            files.are,
+            fake_files::shown(&files.paths)
+        );
+        self.answered("FreeUpSpace", &arguments, move |fake| {
+            fake.takes_files("FreeUpSpace", caller, &files, None, grace)
+        })
+    }
+
+    fn freed_up(
+        &self,
+        _caller: OwnedUniqueName,
+        account: String,
+        change: String,
+    ) -> BoxFuture<'_, Result<FreedUp, DaemonError>> {
+        self.answered("FreedUp", &format!("{account}, {change}"), move |fake| {
+            fake.files("FreedUp", &account, |all, _| all.freed(&change))
+        })
+    }
+
+    fn stop_fetch(&self, account: String, fetch: u64) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.answered("StopFetch", &format!("{account}, {fetch}"), move |fake| {
+            fake.files("StopFetch", &account, |_, known| {
+                known
+                    .progress
+                    .transfers
+                    .retain(|transfer| transfer.fetch != Some(fetch));
+                Ok(())
+            })?;
+            fake.send(Event::SyncProgressChanged(account));
+            Ok(())
+        })
+    }
+
+    fn files_not_opened(
+        &self,
+        account: String,
+    ) -> BoxFuture<'_, Result<FilesNotOpened, DaemonError>> {
+        self.answered("FilesNotOpened", &account.clone(), move |fake| {
+            fake.files("FilesNotOpened", &account, |_, known| {
+                Ok(known.files.not_opened())
+            })
+        })
+    }
+
+    fn dismiss_files_not_opened(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        self.answered("DismissFilesNotOpened", &account.clone(), move |fake| {
+            fake.files("DismissFilesNotOpened", &account, |_, known| {
+                known.files.dismiss();
+                Ok(())
+            })?;
+            fake.send(Event::FilesHereChanged(account));
+            Ok(())
         })
     }
 

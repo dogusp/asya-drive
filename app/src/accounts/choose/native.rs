@@ -17,10 +17,18 @@ pub(super) async fn ask(
             .iter()
             .map(|(name, pattern)| format!("{name} ({pattern})"))
             .collect(),
-        Question::Folder(_) | Question::NewFile(_) => Vec::new(),
+        Question::Folder(_) | Question::Several { .. } | Question::NewFile(_) => Vec::new(),
     };
     let (kind, start) = match &question {
-        Question::Folder(from) => (Kind::Folder, from.as_deref()),
+        Question::Folder(from)
+        | Question::Several {
+            folders: true,
+            from,
+        } => (Kind::Folder, from.as_deref()),
+        Question::Several {
+            folders: false,
+            from,
+        } => (Kind::Files, from.as_deref()),
         Question::ClientFile => (Kind::File, None),
         Question::NewFile(name) => (Kind::NewFile, Some(name.as_str())),
     };
@@ -35,7 +43,7 @@ pub(super) async fn ask(
     tokio::select! {
         biased;
         shown = shown => match shown {
-            Shown::Chosen(address) => Asked::Chosen(address),
+            Shown::Chosen(addresses) => Asked::Chosen(addresses),
             Shown::Closed => Asked::Closed,
             Shown::Failed => {
                 info!("the system's file chooser did not open");

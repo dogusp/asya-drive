@@ -29,6 +29,7 @@
 //!
 //! The cxx-qt bridge, the only code that touches Qt, lives in a private module and turns these
 //! into `QObject`s for QML: `DaemonStatus`, `Accounts`, `Appearance`, `IconSet` and `WindowMemory`.
+//! [`own_qt`] keeps a packaged window to the Qt it came with;
 //! [`network_guard`] makes the QML engine refuse every network request (ARCHITECTURE §10);
 //! [`window_system`] carries out what single instance asks of the window system.
 
@@ -48,7 +49,7 @@ pub mod window_state;
 
 mod bridge;
 
-pub use bridge::{disk_caches, network_guard, qt_messages, window_system};
+pub use bridge::{disk_caches, network_guard, own_qt, qt_messages, window_system};
 
 /// The window's version, as in its `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

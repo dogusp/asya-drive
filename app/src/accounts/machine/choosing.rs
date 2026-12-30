@@ -8,19 +8,25 @@
 //! - **The daemon keeps the time.** The window says that somebody is at the toast, and takes it away when
 //!   the daemon says that the change was made, taken back or failed.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use asya_drive_ipc::{
     DaemonError,
     types::{
-        ChangeOutcome, ChangeResult, ChangeStep, FolderTreeStatus, FolderTreeSummary,
-        SelectionAnswer, SelectionResult, TreeProblem, UNDO_HOLD_LIMIT,
+        AlwaysKeptPage, ChangeOutcome, ChangeResult, ChangeStep, FolderTreeStatus,
+        FolderTreeSummary, PAGE_MAX, SelectionAnswer, SelectionResult, TreeProblem,
+        UNDO_HOLD_LIMIT,
     },
 };
 
 use super::{
     Call, CallError, Decided, Dialog, Effect, FolderStep, Machine, OTHER_VERSION, Offer, Page,
     Reply, Said, Timer, message,
+    on_demand::{FilesWish, LostFiles},
 };
 use crate::{
     accounts::{
@@ -119,6 +125,8 @@ pub(super) struct Choosing {
     rests: Option<bool>,
     /// The rows, made when something changed.
     rows: Arc<Vec<ListRow>>,
+    /// The paths of what is always kept, as far as they were read.
+    kept: BTreeSet<String>,
     stale: bool,
     news: Once<String>,
 }
@@ -151,6 +159,7 @@ impl Choosing {
             answer: 0,
             rests: None,
             rows: Arc::default(),
+            kept: BTreeSet::new(),
             stale: true,
             news: Once::default(),
         }
@@ -199,11 +208,13 @@ impl Choosing {
 
 /// What a choice is about.
 #[derive(Debug, Clone)]
-enum About {
+pub(super) enum About {
     /// Which folders are on this computer.
     Folders(Box<Tree>),
     /// The versions of files that changed in two places.
     Conflicts(Decided),
+    /// What of the files is on this computer.
+    Files(FilesWish),
 }
 
 /// A choice the daemon makes in a moment, unless it is taken back.
@@ -251,7 +262,7 @@ impl Machine {
         let Some(step) = self.folder.as_mut().filter(|step| step.can_go_on()) else {
             return;
         };
-        step.choosing = true;
+        step.go_to_folders();
         let account = step.account.clone();
         let place = step.place().map(ToOwned::to_owned);
         match &mut self.choice {
@@ -344,8 +355,10 @@ impl Machine {
             choice.tree = tree;
             choice.known = true;
         }
+        let account = choice.account.clone();
         self.choice = Some(choice);
         self.page = Page::Choose;
+        self.read_kept_marks(&account);
     }
 
     /// **Choose folders** in the toast on screen.
@@ -481,7 +494,9 @@ impl Machine {
         {
             choice.stale = false;
             choice.rows = if choice.known {
-                Arc::new(folders::rows(&choice.tree, service))
+                let mut rows = folders::rows(&choice.tree, service);
+                folders::mark_kept(&mut rows, &choice.tree, &choice.kept);
+                Arc::new(rows)
             } else {
                 Arc::default()
             };
@@ -493,6 +508,42 @@ impl Machine {
         if self.changes.quits && !self.sends_a_choice() {
             self.changes.quits = false;
             self.call(Call::Quit);
+        }
+    }
+
+    /// What is always kept of `id` is read, for the captions of its folders.
+    pub(super) fn read_kept_marks(&mut self, id: &str) {
+        let shows = self.page == Page::Choose
+            && self.choice.as_ref().is_some_and(|choice| {
+                choice.account == id && !choice.setup && self.shows_only(choice)
+            });
+        if shows {
+            self.read(Call::Kept(id.to_owned(), None, PAGE_MAX));
+        }
+    }
+
+    /// A page of it came. One that failed leaves the captions as they are: they only remind.
+    pub(super) fn kept_marks_read(&mut self, id: &str, after: Option<&str>, page: AlwaysKeptPage) {
+        let Some(choice) = self
+            .choice
+            .as_mut()
+            .filter(|choice| choice.account == id && !choice.setup)
+        else {
+            return;
+        };
+        if after.is_none() {
+            choice.kept.clear();
+        }
+        let last = page.kept.last().map(|kept| kept.path.clone());
+        choice
+            .kept
+            .extend(page.kept.into_iter().map(|kept| kept.path));
+        choice.stale = true;
+        // One that stays at the same place would go on for ever.
+        if page.more
+            && let Some(last) = last.filter(|last| after.is_none_or(|after| last.as_str() > after))
+        {
+            self.read(Call::Kept(id.to_owned(), Some(last), PAGE_MAX));
         }
     }
 
@@ -1084,7 +1135,18 @@ impl Machine {
             holds: choice.setup && self.folder.as_ref().is_some_and(FolderStep::holds_files),
             changed: choice.setup || self.is_touched(choice),
             weighed: &choice.weighed,
+            opened: self.shows_only(choice),
             summary: choice.summary.as_ref(),
+        }
+    }
+
+    /// The files of the account download when they are opened, so a checked folder is only shown.
+    fn shows_only(&self, choice: &Choosing) -> bool {
+        if choice.setup {
+            self.folder.as_ref().is_some_and(FolderStep::when_opened)
+        } else {
+            self.account(&choice.account)
+                .is_some_and(super::Account::downloads_when_opened)
         }
     }
 
@@ -1179,7 +1241,10 @@ impl Machine {
                 ..
             })) => {
                 self.drop_change(id);
-                self.toast(folders::applied(preview.as_ref()));
+                let opened = self
+                    .account(id)
+                    .is_some_and(super::Account::downloads_when_opened);
+                self.toast(folders::applied(preview.as_ref(), opened));
                 self.choice_went(id);
                 self.read_all(id);
                 return;
@@ -1190,7 +1255,10 @@ impl Machine {
             })) => {
                 self.drop_change(id);
                 self.choice_went(id);
-                let text = folders::removing(preview.as_ref());
+                let opened = self
+                    .account(id)
+                    .is_some_and(super::Account::downloads_when_opened);
+                let text = folders::removing(preview.as_ref(), opened);
                 self.now_waits(id, &change, About::Folders(Box::new(tree)), text);
                 return;
             }
@@ -1254,8 +1322,22 @@ impl Machine {
             .filter(move |waiting| waiting.account == id)
             .filter_map(|waiting| match &waiting.about {
                 About::Conflicts(decided) => Some(decided),
-                About::Folders(_) => None,
+                About::Folders(_) | About::Files(_) => None,
             })
+    }
+
+    /// Everything of `id` that waits.
+    pub(super) fn waiting_abouts(&self, id: &str) -> impl Iterator<Item = &About> {
+        self.changes
+            .waiting
+            .iter()
+            .filter(move |waiting| waiting.account == id)
+            .map(|waiting| &waiting.about)
+    }
+
+    /// The wish about files of `id` waits from now on, and the toast `text` says so.
+    pub(super) fn files_wait(&mut self, id: &str, change: &str, wish: FilesWish, text: String) {
+        self.now_waits(id, change, About::Files(wish), text);
     }
 
     /// The choice about conflicts of `id` waits from now on, and the toast `text` says so.
@@ -1341,8 +1423,7 @@ impl Machine {
             .waiting
             .iter_mut()
             .filter(|waiting| {
-                Some(waiting.account.as_str()) != but
-                    || matches!(waiting.about, About::Conflicts(_))
+                Some(waiting.account.as_str()) != but || !matches!(waiting.about, About::Folders(_))
             })
             .filter(|waiting| !waiting.undoing && !waiting.committed)
             .map(|waiting| {
@@ -1368,6 +1449,8 @@ impl Machine {
                 call,
                 Call::Apply(..)
                     | Call::Decide(..)
+                    | Call::SetKept(..)
+                    | Call::FreeUp(..)
                     | Call::Change(_, ChangeStep::Commit | ChangeStep::Cancel)
             )
         })
@@ -1480,10 +1563,12 @@ impl Machine {
     pub(super) fn change_finished(&mut self, change: &str, outcome: ChangeOutcome) {
         let Some(waiting) = self.take_change(change) else {
             // The answer that names it may still be on its way.
-            let sending = self
-                .calls
-                .values()
-                .any(|call| matches!(call, Call::Apply(..) | Call::Decide(..)));
+            let sending = self.calls.values().any(|call| {
+                matches!(
+                    call,
+                    Call::Apply(..) | Call::Decide(..) | Call::SetKept(..) | Call::FreeUp(..)
+                )
+            });
             if sending && self.changes.early.len() < EARLY {
                 self.changes.early.push((change.to_owned(), outcome));
             }
@@ -1494,6 +1579,9 @@ impl Machine {
             About::Folders(tree) => self.folders_ended(&id, &tree, waiting.undoing, outcome),
             About::Conflicts(decided) => {
                 self.decision_ended(&id, &decided, waiting.undoing, outcome.result);
+            }
+            About::Files(wish) => {
+                self.files_ended(&id, change, &wish, waiting.undoing, &outcome);
             }
         }
     }
@@ -1563,14 +1651,25 @@ impl Machine {
 
     /// The daemon went away with `calls` unanswered: nobody can tell what became of a choice that was on
     /// its way or waited.
+    ///
+    /// A call whose time was over is not among them any more: it is in `lost`.
     pub(super) fn lose_changes(&mut self, calls: &HashMap<u64, Call>) {
+        let lost = std::mem::take(&mut self.lost);
         let mut accounts: Vec<String> = Vec::new();
         // The same for the choices about conflicts.
         let mut conflicts: Vec<String> = Vec::new();
-        for call in calls.values() {
+        // And for what of the files is here.
+        let mut files = LostFiles::default();
+        for call in calls.values().chain(&lost) {
             match call {
                 Call::Apply(id, ..) => accounts.push(id.clone()),
                 Call::Decide(id, _) => conflicts.push(id.clone()),
+                Call::FreeUp(..) => files.freeing = true,
+                Call::SetKept(_, named, false) => files.stopped.extend(named.names()),
+                Call::SetKept(_, named, true) => files.kept.push(named.clone()),
+                Call::ChangeFiles(id, ..) | Call::KeepEverythingIn(id, _) => {
+                    files.changed.push(id.clone());
+                }
                 _ => {}
             }
         }
@@ -1583,6 +1682,8 @@ impl Machine {
             match waiting.about {
                 About::Folders(_) => accounts.push(waiting.account),
                 About::Conflicts(_) => conflicts.push(waiting.account),
+                About::Files(FilesWish::Free) => files.freeing = true,
+                About::Files(FilesWish::Stop { name, .. }) => files.stopped.push(name),
             }
         }
         accounts.sort_unstable();
@@ -1595,6 +1696,7 @@ impl Machine {
             );
         }
         self.lose_decisions(conflicts);
+        self.lose_files(files);
         if let Some(choice) = &mut self.choice {
             choice.disconnected();
         }
@@ -1665,16 +1767,22 @@ impl Machine {
         let status = choice.status.as_ref();
         let place = self.in_place(choice, clock);
         let (summary, weighed) = folders::summary(self.facts(choice));
+        let ends = if choice.kept.is_empty() || !choice.tree.is_changed() {
+            Vec::new()
+        } else {
+            folders::no_longer_kept(&choice.tree, &choice.excluded(), &choice.kept)
+        };
         let more = absent_lines(choice, service)
             .into_iter()
             .chain(weighed)
+            .chain(ends)
             .collect();
         let (note, note_button, details) = self.choice_note(choice, service);
         let held = self.choice_is_held(choice);
         let shows = place.title.is_empty();
         let step = self.folder.as_ref().filter(|_| choice.setup);
         let view = ChooseView {
-            body: folders::body(choice.setup, service),
+            body: folders::body(choice.setup, self.shows_only(choice), service),
             progress: if shows && choice.tree.is_clearing() {
                 Line::new(Look::Checking, "Loading all your folders to clear them…")
             } else if shows {
@@ -1699,7 +1807,11 @@ impl Machine {
         match step {
             Some(step) => ChooseView {
                 step: step.number("Step 3 of 3"),
-                title: "Choose what to download",
+                title: if step.when_opened() {
+                    "Choose which folders to show"
+                } else {
+                    "Choose what to download"
+                },
                 cancel: self.cancel_setup(step),
                 back: Button::new("Back", Action::Back),
                 primary: Button::new("Start syncing", Action::StartSyncing)

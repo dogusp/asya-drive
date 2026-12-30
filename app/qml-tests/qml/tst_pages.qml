@@ -68,10 +68,31 @@ TestCase {
         property string version: "0.1.0-dev"
         property string service: ""
         property string installed: "A development build"
+        // `NewVersionView` in app/src/accounts/view.rs.
+        property var newVersion: ({ shown: false })
+        property var acted: []
         property string sourceAddress: "https://example.com/source"
         property string issuesAddress: "https://example.com/issues"
 
-        function act(name) {}
+        function act(name) {
+            acted.push(name)
+        }
+    }
+
+    // A background service from before this window, which can't be put on a real bus here.
+    Versions {
+        id: olderVersions
+
+        installed: ""
+        newVersion: ({
+            shown: true, newer: false, urgent: false, icon: "", tone: "muted",
+            title: "The background service can't check",
+            line: "It is another version than this window. Log out and back in, then check again.",
+            command: "", details: "",
+            open: { text: "Open the page", action: "openVersion", busy: false },
+            check: { text: "", action: "", busy: false },
+            spoken: "", serial: 0, answers: 0
+        })
     }
 
     Versions {
@@ -287,6 +308,14 @@ TestCase {
                                              + "but stopped again right away.")
     }
 
+    function test_stopped_says_what_it_means_for_files_that_download_when_opened() {
+        const note = "Until it runs again, folders whose files download when you open them look empty. "
+            + "Nothing was deleted."
+        const page = createTemporaryObject(stoppedComponent, testCase, { note: note })
+        compare(page.Accessible.description, "The part of Asya Drive that syncs in the background "
+                                             + "isn't running, so nothing is syncing. " + note)
+    }
+
     // Announcements made as pages are created, before a SignalSpy could be attached to them.
     property var announcedOnShow: []
 
@@ -389,6 +418,101 @@ TestCase {
                                               { text: "0.1.0-dev", tabular: true })
         verify(tabular.implicitWidth > plain.implicitWidth,
                tabular.implicitWidth + " vs " + plain.implicitWidth)
+    }
+
+    // Only the way to the page is left, and no caption guesses the package.
+    function test_an_older_service_leaves_the_way_to_the_page() {
+        const page = createTemporaryObject(aboutComponent, testCase, {
+            accounts: olderVersions
+        })
+        waitForRendering(page)
+        verify(!findChild(page, "installed").visible)
+        verify(texts(page).includes("The background service can't check"))
+        verify(!findChild(page, "checkVersion").visible)
+        const button = findChild(page, "openVersion")
+        verify(button.visible)
+        button.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(olderVersions.acted, ["openVersion"])
+        for (const scale of [1, 1.5, 2]) {
+            Theme.textScale = scale
+            waitForRendering(page)
+            const card = findChild(page, "newVersion")
+            verify(button.mapToItem(card, button.width, 0).x <= card.width, "at " + scale)
+            compare(card.compact, scale > 1)
+            // Without an icon the texts start where the button under them does.
+            if (card.compact)
+                fuzzyCompare(findChild(page, "newVersionTitle").mapToItem(card, 0, 0).x,
+                             button.mapToItem(card, 0, 0).x, 1, "at " + scale)
+        }
+    }
+
+    Component {
+        id: changingComponent
+
+        Versions {
+            newVersion: testCase.card("cancelVersion", "")
+        }
+    }
+
+    // A card whose buttons ask for these.
+    function card(check, open) {
+        const button = action => ({ text: action, action: action, busy: false })
+        return {
+            shown: true, newer: false, urgent: false, icon: "", tone: "muted", title: "A title",
+            line: "A line", command: "", details: "", open: button(open), check: button(check),
+            spoken: "", serial: 0, answers: 0
+        }
+    }
+
+    // The answer to a check comes when it wants, and the buttons are others then.
+    function test_a_press_is_never_for_a_button_that_came_just_now() {
+        const accounts = createTemporaryObject(changingComponent, testCase)
+        const page = createTemporaryObject(aboutComponent, testCase, { accounts: accounts })
+        waitForRendering(page)
+        const check = findChild(page, "cancelVersion")
+        const open = findChild(page, "openVersion")
+
+        // Enter for **Cancel** meets **Open the page**.
+        check.forceActiveFocus(Qt.TabFocusReason)
+        accounts.newVersion = Object.assign(card("checkVersion", "openVersion"), { answers: 1 })
+        tryVerify(() => open.activeFocus)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Space)
+        waitForRendering(page)
+        mouseClick(check)
+        compare(accounts.acted, [])
+        // The click took the focus along.
+        open.forceActiveFocus(Qt.TabFocusReason)
+        wait(Theme.keyGuard + 50)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Space)
+        compare(accounts.acted, ["openVersion", "openVersion"])
+
+        // What was said at the press counts, however late the release is.
+        // No check has ended in between, so the focus stays.
+        const next = action => Object.assign(card(action, "openVersion"), { answers: 1 })
+        mousePress(check)
+        accounts.newVersion = next("cancelVersion")
+        wait(Theme.keyGuard + 50)
+        mouseRelease(check)
+        compare(accounts.acted, ["openVersion", "openVersion", "checkVersion"])
+        // And one that began too early counts for nothing.
+        accounts.newVersion = next("checkVersion")
+        mousePress(check)
+        wait(Theme.keyGuard + 50)
+        mouseRelease(check)
+        compare(accounts.acted.length, 3)
+        wait(0)
+        mouseClick(check)
+        compare(accounts.acted, ["openVersion", "openVersion", "checkVersion", "checkVersion"])
+    }
+
+    // Before the service said what it is, the card is not there.
+    function test_without_an_answer_there_is_no_card() {
+        const page = createTemporaryObject(aboutComponent, testCase, { accounts: versions })
+        waitForRendering(page)
+        verify(!findChild(page, "newVersion").visible)
     }
 
     // The daemon's own version, when it differs, however long: it wraps inside the page.

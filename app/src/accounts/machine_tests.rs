@@ -1,12 +1,13 @@
 use std::cell::Cell;
 
 use asya_drive_ipc::types::{
-    AccountKind, ActivityEntry, ActivityKind, ChangeResult, ClientFileProblem, ClientIdProblem,
-    ClientSecretProblem, Conflict, ConflictResult, DiagnosticsFile, DiagnosticsPreview, Direction,
-    FolderCheckResult, FolderProblem, FolderRefusal, IssueCount, IssueItem, KeptVersion,
-    LeavingWait, LoginAnswer, Phase, RemoteOther, RemoteSubfolder, SelectionResult, SetupResult,
-    ShowResult, Space, StopFile, StopReason, StopSide, StorageError, StorageLevel, Transfer,
-    TreeProblem,
+    AccountKind, ActivityEntry, ActivityKind, AlwaysKept, ChangeFilesResult, ChangeResult,
+    ClientFileProblem, ClientIdProblem, ClientSecretProblem, Conflict, ConflictResult,
+    DiagnosticsFile, DiagnosticsPreview, Direction, FilesResult, FolderCheckResult, FolderProblem,
+    FolderRefusal, FreedUpResult, IssueCount, IssueItem, KeptVersion, LeavingWait, LoginAnswer,
+    NewVersionResult, Phase, RemoteOther, RemoteSubfolder, SelectionResult, SetupResult,
+    ShowResult, Space, StayedFile, StayedReason, StopFile, StopReason, StopSide, StorageError,
+    StorageLevel, Transfer, TreeProblem,
 };
 use proptest::prelude::*;
 
@@ -28,6 +29,10 @@ mod choosing;
 mod conflicts;
 #[path = "machine/documents_tests.rs"]
 mod documents;
+#[path = "machine/on_demand_tests.rs"]
+mod on_demand;
+#[path = "machine/version_tests.rs"]
+mod version;
 
 const ADDRESS: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f&state=secret";
 const CLIENT: &str = "1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f";
@@ -135,14 +140,28 @@ struct Daemon {
     settings_error: Option<CallError>,
     /// What accounts can be added of.
     providers: Vec<(String, String)>,
+    /// What it says of its own package and release, or why it does not.
+    build: Result<(InstallKind, Option<i64>), CallError>,
     /// The page a notification asked for, until it is taken.
     page: Cell<RequestedPage>,
     /// What the pages of the long lists fail with.
     list_error: Option<CallError>,
+    /// What `ListAccounts` fails with.
+    accounts_error: Option<CallError>,
     /// What `AccountStatus` fails with.
     status_error: Option<CallError>,
     /// What `AccountStorage` fails with.
     storage_error: Option<CallError>,
+    /// How the files of every account are kept; `None` for a service without files on demand.
+    here: Option<FilesHere>,
+    /// What `FilesHere` answers in place of that.
+    here_answer: Option<Result<Reply, CallError>>,
+    /// `FilesHere` is left to the test.
+    here_waits: bool,
+    /// What is always kept.
+    kept: Vec<AlwaysKept>,
+    /// What could not be opened.
+    not_opened: FilesNotOpened,
     /// The calls it was asked and did not answer by itself.
     asked: Vec<(u64, Call)>,
     /// Every other effect.
@@ -207,10 +226,18 @@ impl Daemon {
             },
             settings_error: None,
             providers: vec![("onedrive".to_owned(), "OneDrive".to_owned())],
+            // 3 December.
+            build: Ok((InstallKind::Flatpak, Some(NOW - 19 * 86_400))),
             page: Cell::default(),
             list_error: None,
+            accounts_error: None,
             status_error: None,
             storage_error: None,
+            here: None,
+            here_answer: None,
+            here_waits: false,
+            kept: Vec::new(),
+            not_opened: FilesNotOpened::default(),
             asked: Vec::new(),
             effects: Vec::new(),
             calls: Vec::new(),
@@ -310,6 +337,7 @@ impl Daemon {
     #[allow(clippy::too_many_lines, reason = "one answer for each call")]
     fn reply(&self, call: &Call) -> Option<Result<Reply, CallError>> {
         let failure = match call {
+            Call::Accounts => self.accounts_error.clone(),
             Call::Status(_) => self.status_error.clone(),
             Call::Storage(_) => self.storage_error.clone(),
             Call::Settings => self.settings_error.clone(),
@@ -361,6 +389,10 @@ impl Daemon {
             Call::Settings => Ok(Reply::Settings(self.preferences.clone())),
             Call::TakePage => Ok(Reply::Page(self.page.take())),
             Call::Providers => Ok(Reply::Providers(self.providers.clone())),
+            Call::Installed => self
+                .build
+                .clone()
+                .map(|(kind, released_at)| Reply::Installed(kind, released_at)),
             Call::ProposedFolder(_) => Ok(Reply::Path(FOLDER.to_owned())),
             Call::CheckFolder(..) => Ok(Reply::Check(Box::new(self.check.clone()?))),
             Call::Tree(_) => Ok(Reply::Tree(FolderTreeStatus {
@@ -419,6 +451,26 @@ impl Daemon {
                     _ => true,
                 });
                 Ok(Reply::IssueItems(IssuePage { items, more }))
+            }
+            Call::FilesHere(_) if self.here_waits => return None,
+            Call::FilesHere(_) if self.here_answer.is_some() => return self.here_answer.clone(),
+            Call::FilesHere(_) => self
+                .here
+                .clone()
+                .map(|here| Reply::FilesHere(Box::new(here)))
+                .ok_or(CallError::Unsupported),
+            Call::NotOpened(_) => Ok(Reply::NotOpened(Box::new(self.not_opened.clone()))),
+            Call::Kept(_, after, limit) => {
+                let mut kept: Vec<AlwaysKept> = self
+                    .kept
+                    .iter()
+                    .filter(|kept| after.as_ref().is_none_or(|after| kept.path > *after))
+                    .cloned()
+                    .collect();
+                let limit = usize::try_from(*limit).unwrap();
+                let more = kept.len() > limit;
+                kept.truncate(limit);
+                Ok(Reply::Kept(AlwaysKeptPage { kept, more }))
             }
             Call::Stops(_) => Ok(Reply::Stops(self.stops.clone())),
             Call::StopPreview(..) => Ok(Reply::StopFiles(StopFilePage {
@@ -582,6 +634,7 @@ fn stop_file(n: u32) -> StopFile {
         name: format!("{n:05}.jpg"),
         folder: "Photos".to_owned(),
         size: Some(1024),
+        online_only: None,
     }
 }
 
@@ -607,7 +660,8 @@ fn nothing_shows_before_the_daemon_said_what_there_is() {
             Effect::Call(1, Call::RedirectUri),
             Effect::Call(2, Call::Settings),
             Effect::Call(3, Call::TakePage),
-            Effect::Call(4, Call::Providers)
+            Effect::Call(4, Call::Providers),
+            Effect::Call(5, Call::Installed)
         ]
     );
     assert_eq!(machine.view(&clock()).screen, Screen::Loading);
@@ -623,7 +677,7 @@ fn no_accounts_is_the_first_run() {
 
 /// Answers the other reads of a new connection: an older daemon, which knows none.
 fn say_what_it_opens_with(machine: &mut Machine) {
-    for request in [2, 3, 4] {
+    for request in [2, 3, 4, 5] {
         machine.handle(Input::Answered(request, Err(CallError::Unsupported)));
     }
 }
@@ -655,16 +709,16 @@ fn a_list_that_cannot_be_loaded_never_shows_welcome() {
 
     // Try again asks once, and says it is busy; a second failure ends that.
     let again = machine.handle(Input::Act(Action::LoadAccounts));
-    assert!(matches!(&again[..], [Effect::Call(5, Call::Accounts)]));
+    assert!(matches!(&again[..], [Effect::Call(6, Call::Accounts)]));
     assert!(machine.view(&clock()).unavailable.retrying);
     assert_eq!(machine.handle(Input::Act(Action::LoadAccounts)), []);
     machine.handle(Input::Answered(
-        5,
+        6,
         Err(CallError::Refused(DaemonError::Failed(String::new()))),
     ));
     assert!(!machine.view(&clock()).unavailable.retrying);
     machine.handle(Input::Act(Action::LoadAccounts));
-    machine.handle(Input::Answered(6, Ok(Reply::Accounts(Vec::new()))));
+    machine.handle(Input::Answered(7, Ok(Reply::Accounts(Vec::new()))));
     assert_eq!(
         machine.view(&clock()).screen,
         Screen::Loading,
@@ -2689,6 +2743,8 @@ fn moving() -> SyncProgress {
             done: 12 << 20,
             size: Some(48 << 20),
             queued: false,
+            fetch: None,
+            opened_by: None,
         }],
         more_transfers: 4,
         ..SyncProgress::default()
@@ -2825,6 +2881,7 @@ fn an_entry_of_the_activity_shows_its_file() {
         at: NOW - 60,
         moved_from: None,
         other_name: None,
+        opened_by: None,
     };
     let mut daemon = Daemon::syncing(AccountState::UpToDate);
     assert!(daemon.view().activity.shows, "that it is empty is said");
@@ -2871,6 +2928,7 @@ fn a_click_on_the_activity_of_the_account_before_shows_nothing_of_this_one() {
         at: NOW - 60,
         moved_from: None,
         other_name: None,
+        opened_by: None,
     }];
     daemon.connect();
     daemon.input(Input::Show(id(1)));
@@ -3549,6 +3607,7 @@ fn everything_that_was_done_is_listed_and_new_entries_join() {
         folder: String::new(),
         moved_from: None,
         other_name: None,
+        opened_by: None,
     };
     let mut daemon = Daemon::syncing(AccountState::UpToDate);
     daemon.activity = (1..=150).rev().map(entry).collect();
@@ -3617,6 +3676,7 @@ fn stop(n: u32, side: StopSide) -> SafetyStop {
         retention_days: Some(30),
         choices: vec![StopChoice::BringBack, StopChoice::ApplyDeletions],
         answered: false,
+        online_only: None,
     }
 }
 
@@ -4820,7 +4880,7 @@ fn wants(page: ReportedPage, n: u32) -> RequestedPage {
     RequestedPage {
         page: Some(page),
         account: Some(id(n)),
-        sign_in: None,
+        ..RequestedPage::default()
     }
 }
 
@@ -5901,6 +5961,8 @@ enum Event {
     Accounts(Vec<u32>, AccountState),
     /// This account is set up, and its page for the folders is asked for.
     Folders(String),
+    /// How the files of every account are kept changes, in one of a few ways, and this one is told of.
+    Here(String, u32),
     /// The stops of every account become these.
     Stops(Vec<SafetyStop>),
     /// So do the groups of files that can't sync.
@@ -5910,6 +5972,8 @@ enum Event {
     /// The first thing that is waited for is over.
     Elapsed,
     Reconnect,
+    /// The accounts are read, and from now on that is refused, or not any more.
+    Refused(bool),
     /// A notification asks for a page.
     Page(RequestedPage),
 }
@@ -6428,7 +6492,19 @@ fn fitting(call: &Call, n: u32) -> Reply {
             },
         }),
         Call::Change(..) => Reply::Done,
+        Call::CheckNewVersion => {
+            let answer = NewVersion {
+                version: Some("1.2.0".to_owned()),
+                ..NewVersion::new(match n % 3 {
+                    0 => NewVersionResult::Newer,
+                    1 => NewVersionResult::Newest,
+                    _ => NewVersionResult::Offline,
+                })
+            };
+            Reply::NewVersion(Box::new(answer), NOW)
+        }
         Call::FinishSetup(..)
+        | Call::FinishSetupAs(..)
         | Call::UseFolder(..)
         | Call::AdoptIn(..)
         | Call::DownloadAgain(_)
@@ -6481,6 +6557,38 @@ fn fitting(call: &Call, n: u32) -> Reply {
             };
             conflicts::decided(result, change, u64::from(n % 3))
         }
+        Call::PlaceForFiles(..) => Reply::Check(Box::new(check)),
+        Call::KeepEverythingIn(..) if n.is_multiple_of(5) => {
+            Reply::FilesChanged(Box::new(ChangeFilesAnswer {
+                place: Some(check),
+                ..ChangeFilesAnswer::new(ChangeFilesResult::PlaceRefused)
+            }))
+        }
+        Call::ChangeFiles(..) | Call::KeepEverythingIn(..) => {
+            Reply::FilesChanged(Box::new(ChangeFilesAnswer::new(match n % 4 {
+                0 => ChangeFilesResult::InUse,
+                1 => ChangeFilesResult::NoSpace,
+                _ => ChangeFilesResult::Ok,
+            })))
+        }
+        Call::SetKept(..) | Call::FreeUp(..) => Reply::Files(Box::new(match n % 3 {
+            0 => FilesAnswer::new(FilesResult::Ok),
+            1 => FilesAnswer {
+                change: Some(id(n)),
+                ..FilesAnswer::new(FilesResult::Waiting)
+            },
+            _ => FilesAnswer::new(FilesResult::Refused),
+        })),
+        Call::FreedUp(..) => Reply::Freed(Box::new(FreedUp {
+            freed_bytes: 1 << 20,
+            stayed: u64::from(n % 2),
+            files: (n % 2 == 1).then(stayed_file).into_iter().collect(),
+            ..FreedUp::new(match n % 3 {
+                0 => FreedUpResult::Done,
+                1 => FreedUpResult::UnderWay,
+                _ => FreedUpResult::Unreachable,
+            })
+        })),
         Call::PrepareDiagnostics(_) => report(n, &["version.txt", "log.txt"]),
         Call::AdoptDrive(..) => Reply::Adopted(AdoptResult::Ok),
         Call::OpenFolder(_) | Call::ShowFile(..) => Reply::Shown(ShowResult::Failed),
@@ -6528,6 +6636,24 @@ fn any_row() -> impl Strategy<Value = String> {
         Just("group LinkDeleted Fix".to_owned()),
         Just("group LinkInTrash Fix".to_owned()),
         (0u32..250).prop_map(|n| format!("file {}", id(n))),
+    ]
+}
+
+fn stayed_file() -> StayedFile {
+    StayedFile {
+        path: "Work/a.txt".to_owned(),
+        reason: StayedReason::Open,
+    }
+}
+
+fn any_files() -> impl Strategy<Value = Chosen> {
+    prop_oneof![
+        3 => (0usize..3, any::<bool>()).prop_map(|(count, elsewhere)| Chosen::Files {
+            paths: vec![b"/home/alex/OneDrive/Work".to_vec(); count],
+            elsewhere,
+        }),
+        1 => Just(Chosen::Cancelled),
+        1 => Just(Chosen::Unavailable),
     ]
 }
 
@@ -6603,6 +6729,19 @@ fn any_event() -> impl Strategy<Value = Event> {
         1 => (1u32..4).prop_map(|n| Event::input(Input::OpenFolder(id(n)))),
         2 => "[/ab ]{0,3}".prop_map(|text| Event::input(Input::TypeFolder(text))),
         2 => any_choice().prop_map(|choice| Event::input(Input::FolderChosen(choice))),
+        2 => any_files().prop_map(|chosen| Event::input(Input::FilesChosen(chosen))),
+        2 => (1u32..4, proptest::sample::select(vec![
+            Action::ChangeFiles,
+            Action::StopEverything,
+            Action::ShowStillOnline,
+        ]))
+            .prop_map(|(n, action)| Event::input(Input::ActOnAccount(id(n), action))),
+        2 => prop_oneof![Just("Work"), Just("gone")]
+            .prop_map(|path| Event::input(Input::StopKeeping(path.to_owned()))),
+        1 => prop_oneof![Just("7"), Just("none")]
+            .prop_map(|fetch| Event::input(Input::StopFetch(fetch.to_owned()))),
+        1 => any::<bool>().prop_map(|on| Event::input(Input::FreeUpNow(on))),
+        2 => (1u32..4, 0u32..5).prop_map(|(n, how)| Event::Here(id(n), how)),
         3 => any_row().prop_map(|key| Event::input(Input::OpenRow(key))),
         2 => any_row().prop_map(|key| Event::input(Input::PressRow(key))),
         3 => (any_row(), proptest::sample::select(vec![
@@ -6655,6 +6794,7 @@ fn any_event() -> impl Strategy<Value = Event> {
             1 => Just(Err(DaemonError::UnknownAccount(String::new()))),
         ].prop_map(Event::Answer),
         1 => Just(Event::Reconnect),
+        2 => any::<bool>().prop_map(Event::Refused),
         2 => any_requested_page().prop_map(Event::Page),
         1 => (0usize..5).prop_map(|tab| Event::input(Input::Tab(tab))),
         2 => (
@@ -6698,11 +6838,13 @@ fn any_requested_page() -> impl Strategy<Value = RequestedPage> {
         prop::option::of(page),
         prop::option::of((1u32..5).prop_map(id)),
         prop::option::of(any::<bool>()),
+        prop::option::of(any::<bool>()),
     )
-        .prop_map(|(page, account, sign_in)| RequestedPage {
+        .prop_map(|(page, account, sign_in, files_here)| RequestedPage {
             page,
             account,
             sign_in,
+            files_here,
         })
 }
 
@@ -6735,6 +6877,9 @@ proptest! {
         daemon.items = (0..250).map(document).collect();
         daemon.two_way = several;
         daemon.stop_files = 250;
+        // Sometimes the service has files on demand, and sometimes it is one of before.
+        daemon.here = several.then(on_demand::opened);
+        daemon.kept = vec![on_demand::kept("Work")];
         for event in events {
             match event {
                 Event::Input(input) => daemon.input(*input),
@@ -6760,6 +6905,10 @@ proptest! {
                     daemon.path = Some(FOLDER.to_owned());
                     daemon.input(Input::AccountsChanged);
                     daemon.input(Input::ChooseFolders(id));
+                }
+                Event::Here(id, how) => {
+                    daemon.here = on_demand::any_here(how);
+                    daemon.input(Input::FilesHereChanged(id));
                 }
                 Event::Stops(stops) => {
                     daemon.stops = stops;
@@ -6795,6 +6944,12 @@ proptest! {
                     daemon.page.set(page);
                     daemon.input(Input::PageRequested);
                 }
+                Event::Refused(refused) => {
+                    daemon.accounts_error = refused.then(|| {
+                        CallError::Refused(DaemonError::Failed(String::new()))
+                    });
+                    daemon.input(Input::AccountsChanged);
+                }
                 Event::Reconnect => {
                     daemon.input(Input::Disconnected);
                     daemon.asked.clear();
@@ -6804,8 +6959,8 @@ proptest! {
             let view = daemon.view();
             prop_assert_eq!(view.screen == Screen::Welcome,
                 view.rows.is_empty()
-                    && !matches!(view.screen, Screen::AddAccount | Screen::Folder | Screen::Choose
-                        | Screen::Services | Screen::GoogleClient | Screen::SwitchOn));
+                    && !matches!(view.screen, Screen::Unavailable | Screen::AddAccount | Screen::Folder
+                        | Screen::Choose | Screen::Services | Screen::GoogleClient | Screen::SwitchOn));
             prop_assert!(several || !matches!(view.screen, Screen::Services | Screen::GoogleClient));
             if view.screen == Screen::GoogleClient {
                 prop_assert_eq!(view.sign_in.primary.action, Some(Action::StartSignIn));
@@ -6856,9 +7011,27 @@ proptest! {
                 prop_assert!(!view.choose.cancel.text.is_empty());
                 prop_assert!(!view.choose.summary.text.is_empty());
                 prop_assert!(!view.choose.can_apply || !view.choose.held);
-            } else {
+            } else if view.screen != Screen::Unavailable {
+                // That page covers the others, which stay as they were.
                 prop_assert!(view.list_rows.is_empty());
             }
+            if view.screen == Screen::FilesHere {
+                // It always says something.
+                prop_assert!(!view.files.caption.is_empty());
+                prop_assert!(view.files.loading
+                    || !view.files.trouble.is_empty()
+                    || !view.files.keep_folder.text.is_empty());
+            }
+            if view.dialog.kind == DialogKind::ChangeFiles {
+                prop_assert!(!view.dialog.body.is_empty() && !view.dialog.cancel.text.is_empty());
+                prop_assert!(!view.dialog.blocked || !view.dialog.trouble.is_empty());
+            }
+            // GitHub is asked only while the card says so, and the card can always be used.
+            let card = &view.new_version;
+            let looking = card.check.action == Some(Action::CancelVersion);
+            prop_assert!(!looking || view.screen == Screen::Settings && view.tab == tabs::ABOUT);
+            prop_assert!(!card.shown || !card.title.is_empty() && !card.check.text.is_empty()
+                || !card.open.text.is_empty());
             if view.dialog.kind != DialogKind::None {
                 prop_assert!(!view.dialog.title.is_empty());
             }

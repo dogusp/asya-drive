@@ -57,6 +57,11 @@ ListView {
         cardAt(row, ListView.Contain)?.focusFirst(Qt.OtherFocusReason)
     }
 
+    // Its row about how files are kept.
+    function focusFiles(row) {
+        cardAt(row, ListView.Contain)?.focusFiles(Qt.OtherFocusReason)
+    }
+
     // Tab from the last control of a card, Shift+Tab from its first.
     function hand(row, step) {
         if (row + step >= count) {

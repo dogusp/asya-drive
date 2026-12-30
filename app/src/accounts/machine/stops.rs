@@ -127,6 +127,8 @@ impl Machine {
                 matches!(
                     account.summary.state,
                     AccountState::FolderProblem
+                        | AccountState::FilesUnavailable
+                        | AccountState::MovingFiles
                         | AccountState::Database
                         | AccountState::DatabaseNewer
                 )

@@ -13,6 +13,29 @@ Card {
     // The rows there can be. They stay while the files in them change, which they do twice a second.
     readonly property int most: 3
 
+    // The button beside a file that downloads because it was opened.
+    signal stopRequested(string fetch)
+    // The file whose button had the keyboard has left.
+    signal departed(int reason)
+
+    // The files change places twice a second: the keyboard goes with the file whose button has it, so that no key
+    // stops another one.
+    function seek(fetch, reason) {
+        let found = null
+        for (let row = 0; row < rows.count; ++row) {
+            const button = rows.itemAt(row).stopButton
+            button.mine = ""
+            if (button.wanted && button.fetch === fetch)
+                found = button
+        }
+        if (found) {
+            found.mine = fetch
+            found.forceActiveFocus(reason)
+        } else {
+            card.departed(reason)
+        }
+    }
+
     Accessible.role: Accessible.Grouping
     Accessible.name: "Transfers"
 
@@ -26,6 +49,8 @@ Card {
     }
 
     Repeater {
+        id: rows
+
         model: card.most
 
         ColumnLayout {
@@ -33,6 +58,7 @@ Card {
 
             required property int index
             readonly property var file: card.transfers.rows[index] ?? null
+            readonly property alias stopButton: stopButton
 
             objectName: "transfer" + index
             Layout.fillWidth: true
@@ -69,6 +95,58 @@ Card {
                     color: Theme.muted
                     Accessible.ignored: true
                 }
+
+                IconButton {
+                    id: stopButton
+
+                    // The number of the download beside it; empty for a file that can't be stopped.
+                    readonly property string fetch: transfer.file?.fetch ?? ""
+                    readonly property bool wanted: fetch !== ""
+                    // The one that had the keyboard, and the one that was pressed: by the time the button is let
+                    // go another file may stand here.
+                    property string mine
+                    property string meant
+
+                    objectName: "stopFetch"
+                    visible: wanted
+                    iconName: "x"
+                    text: transfer.file?.stop ?? ""
+
+                    // Not in the middle of a press, which would end without a click.
+                    function follow() {
+                        if (mine !== "" && fetch !== mine && !pressed)
+                            Qt.callLater(card.seek, mine, focusReason)
+                    }
+
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            mine = fetch
+                        else if (fetch === mine)
+                            mine = ""
+                        else
+                            follow()
+                    }
+                    onFetchChanged: follow()
+                    onPressedChanged: if (!pressed) follow()
+                    onPressed: meant = fetch
+                    onCanceled: meant = ""
+                    onClicked: {
+                        const file = meant !== "" ? meant : (mine !== "" ? mine : fetch)
+                        meant = ""
+                        if (file !== "")
+                            card.stopRequested(file)
+                    }
+                }
+            }
+
+            Label {
+                objectName: "openedBy"
+                Layout.fillWidth: true
+                visible: text !== ""
+                text: transfer.file?.by ?? ""
+                textStyle: Theme.Caption
+                color: Theme.muted
+                elide: Text.ElideRight
             }
 
             ProgressBar {

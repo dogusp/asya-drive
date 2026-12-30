@@ -52,6 +52,7 @@ contrast.
 | `triangle-exclamation-point.svg` | a warning, an almost full OneDrive (Lucide's alias: `triangle-alert`) | `4866f38b8560d410f21e3226413e0b77997b6dfbb6931fadfe0a0d5aef9ffeb4` |
 | `unplug.svg` | no session bus | `469819bc5dbdb54f9c1ccc06415f45c73b995b567016f07fb560af1eeeb0cf2e` |
 | `users.svg` | a shared folder among the folders | `eeed488a1ec95ba730dd69996536fb65061d6ea273afb2429ae47e65eebf401c` |
+| `x.svg` | taking something off a list, stopping a download | `4a9cdab38fbb96162e7dace28e33f4ca0e49d8963a6162abc3d4691b7d675117` |
 | `LICENSE` | | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` |
 
 `window-minimise.svg`, `window-maximise.svg`, `window-restore.svg` and `window-close.svg` are not

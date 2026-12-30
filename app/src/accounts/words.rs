@@ -190,6 +190,14 @@ pub fn account(
         view.detail = header.detail;
         view.secondary = header.secondary;
         view.primary = header.primary;
+        if facts.status.state == AccountState::FilesUnavailable {
+            view.command = facts
+                .status
+                .files_command
+                .as_deref()
+                .map(from_outside)
+                .unwrap_or_default();
+        }
     } else {
         let folder = summary
             .setup_finished
@@ -227,6 +235,7 @@ pub fn explains(state: AccountState) -> bool {
             | AccountState::DriveReplaced
             | AccountState::Database
             | AccountState::FolderProblem
+            | AccountState::FilesUnavailable
             | AccountState::Waiting
     )
 }
@@ -1359,6 +1368,7 @@ mod tests {
                 path: summary.setup_finished.then_some("~/OneDrive"),
                 root: None,
                 progress: None,
+                files: None,
                 clock: &clock(),
             }),
             Some(&AccountDetails {
@@ -1550,8 +1560,8 @@ mod tests {
             let case = format!("{state:?} {reason:?}");
             assert_eq!(view.icon, icon, "{case}");
             assert_eq!(view.tone, tone, "{case}");
-            // Only Linux has a store that is a program of its own, which may not be running.
-            let only_linux = reason == Some(Reason::NotRunning);
+            // Only Linux has a store that is a program of its own, which may not be running, and several keyrings.
+            let only_linux = reason == Some(Reason::NotRunning) || state == State::NoDefaultKeyring;
             let title = if only_linux {
                 title.to_owned()
             } else {
@@ -1923,6 +1933,7 @@ mod tests {
                 path: Some("~/Google Drive"),
                 root: None,
                 progress: None,
+                files: None,
                 clock: &clock(),
             }),
             None,
@@ -2301,8 +2312,8 @@ mod tests {
         ];
         for (code, title, icon, tone, secondary, report) in cases {
             let view = failed_sign_in(&failure(code), ADDING, &clock());
-            // Only Linux has several keyrings, of which none may be open.
-            let only_linux = code == "no_keyring_open";
+            // Only Linux has several keyrings, of which none may be open or the default.
+            let only_linux = matches!(code, "no_keyring_open" | "no_default_keyring");
             let title = if only_linux {
                 title.to_owned()
             } else {

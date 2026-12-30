@@ -487,6 +487,10 @@ FocusScope {
                         Accessible.description: page.list.body
                         Accessible.focusable: true
 
+                        // Tab doesn't stop here, and Qt would go on from the start of the window instead of from this place.
+                        Keys.onTabPressed: heading.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                        Keys.onBacktabPressed: heading.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+
                         FocusRing {
                             objectName: "headingRing"
                             target: heading

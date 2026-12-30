@@ -160,13 +160,17 @@ static DAEMON: Mutex<Option<fake_accounts::Served>> = Mutex::new(None);
 /// empty when nothing did.
 fn run_daemon(on: bool) -> String {
     let mut daemon = DAEMON.lock().unwrap_or_else(PoisonError::into_inner);
-    *daemon = None;
-    if !on {
-        return String::new();
-    }
     let Some((runtime, _)) = PORTAL.get() else {
         return "the runner has no runtime".to_owned();
     };
+    if let Some(before) = daemon.take()
+        && let Err(error) = runtime.block_on(before.end())
+    {
+        return error.to_string();
+    }
+    if !on {
+        return String::new();
+    }
     let served = runtime.block_on(async {
         let connection = zbus::Connection::session()
             .await

@@ -441,6 +441,7 @@ fn partly_removed() -> ActivityEntry {
         folder: "Work".to_owned(),
         moved_from: None,
         other_name: None,
+        opened_by: None,
     }
 }
 

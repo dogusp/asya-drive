@@ -50,9 +50,9 @@ pub fn make(path: &Path) -> Result<Folder, Error> {
     }
     let folder = open(path)?;
     let stat = rustix::fs::fstat(&folder.0).map_err(|error| io(error.into()))?;
-    if stat.st_mode & 0o7777 != PRIVATE {
-        rustix::fs::fchmod(&folder.0, Mode::from_raw_mode(PRIVATE))
-            .map_err(|error| io(error.into()))?;
+    // `PRIVATE`; the number has another size on a Mac.
+    if Mode::from_raw_mode(stat.st_mode & 0o7777) != Mode::RWXU {
+        rustix::fs::fchmod(&folder.0, Mode::RWXU).map_err(|error| io(error.into()))?;
     }
     Ok(folder)
 }

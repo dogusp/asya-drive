@@ -20,6 +20,8 @@ mod ffi {
         Folder,
         /// A file that is there.
         File,
+        /// Several of them.
+        Files,
         /// The place of a new file.
         NewFile,
     }
@@ -51,8 +53,8 @@ mod ffi {
     }
 
     extern "Rust" {
-        /// On the Qt thread: the chooser `id` ended, with the `file:` address that was chosen.
-        fn chooser_ended(id: u32, how: ChooserEnd, address: &str);
+        /// On the Qt thread: the chooser `id` ended, with the `file:` addresses that were chosen, one in each line.
+        fn chooser_ended(id: u32, how: ChooserEnd, addresses: &str);
     }
 
     unsafe extern "C++" {
@@ -70,8 +72,8 @@ pub(crate) use ffi::ChooserKind as Kind;
 /// How a chooser ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shown {
-    /// With this `file:` address.
-    Chosen(String),
+    /// With these `file:` addresses.
+    Chosen(Vec<String>),
     /// By the user.
     Closed,
     /// It did not open, or named nothing.
@@ -134,11 +136,14 @@ impl Drop for Open {
     }
 }
 
-fn chooser_ended(id: u32, how: ffi::ChooserEnd, address: &str) {
+fn chooser_ended(id: u32, how: ffi::ChooserEnd, addresses: &str) {
     let told = waiting().as_mut().and_then(|all| all.remove(&id));
     if let Some(told) = told {
         let shown = match how {
-            ffi::ChooserEnd::Chosen => Shown::Chosen(address.to_owned()),
+            ffi::ChooserEnd::Chosen => {
+                // An encoded address has no line end in it.
+                Shown::Chosen(addresses.lines().map(ToOwned::to_owned).collect())
+            }
             ffi::ChooserEnd::Closed => Shown::Closed,
             _ => Shown::Failed,
         };

@@ -3,7 +3,7 @@
 //! one (§5.2, §5.6). Pure functions, as [`super::words`].
 
 use asya_drive_ipc::types::{
-    DriveAdoption, FolderCheck, FolderCheckResult, FolderRefusal, Space, codes,
+    DriveAdoption, FilesMode, FolderCheck, FolderCheckResult, FolderRefusal, Space, codes,
 };
 
 use super::{
@@ -26,9 +26,12 @@ pub fn both_ways(service: Service) -> String {
     )
 }
 
-/// What the folder is for.
+/// What the folder is for; `opened`: files download when they are opened.
 #[must_use]
-pub fn about(service: Service) -> String {
+pub fn about(service: Service, opened: bool) -> String {
+    if opened {
+        return format!("Your {} shows up in this folder.", service.own);
+    }
     format!(
         "Asya Drive keeps a copy of your {} in this folder.",
         service.own
@@ -72,7 +75,7 @@ pub(super) fn holds_files(check: &FolderCheck) -> bool {
 
 /// The line under the field.
 #[must_use]
-pub fn result(check: &FolderCheck, home: Option<&str>, service: Service) -> Line {
+pub fn result(check: &FolderCheck, home: Option<&str>, opened: bool, service: Service) -> Line {
     let link = check
         .link_to
         .as_deref()
@@ -92,8 +95,13 @@ pub fn result(check: &FolderCheck, home: Option<&str>, service: Service) -> Line
             Look::Warning,
             format!(
                 "This folder already holds {}. They stay as they are: files that differ are both \
-                 kept, and nothing is overwritten. What is only here is uploaded to {service}.",
-                held(check)
+                 kept, and nothing is overwritten. What is only here is uploaded to {service}.{}",
+                held(check),
+                if opened {
+                    " Files that are in it already stay on this computer."
+                } else {
+                    ""
+                }
             ),
         ),
         FolderCheckResult::Holds | FolderCheckResult::Same => (
@@ -116,14 +124,31 @@ pub fn result(check: &FolderCheck, home: Option<&str>, service: Service) -> Line
     Line::new(look, format!("{link}{text}"))
 }
 
-/// The line about space; empty when the folder cannot be used or nothing is known of the disk.
+/// The line about space; empty when the folder cannot be used or nothing is known of the disk. `files` is how
+/// they are to be kept, where the user can choose.
 #[must_use]
-pub fn space(check: &FolderCheck, service: Service) -> Line {
+pub fn space(check: &FolderCheck, files: Option<FilesMode>, service: Service) -> Line {
     let own = service.own;
     let Some(free) = check.free_bytes.filter(|_| check.check_token.is_some()) else {
         return Line::default();
     };
     let free_text = size(free, Rounding::Down);
+    if files == Some(FilesMode::WhenOpened) {
+        return Line::new(
+            Look::Plain,
+            format!("Takes almost no space now · {free_text} free on this disk"),
+        );
+    }
+    // The other way is there and takes no space.
+    let instead = if check
+        .when_opened
+        .as_ref()
+        .is_some_and(super::files::possible)
+    {
+        " Or let files download when you open them."
+    } else {
+        ""
+    };
     let (Some(needed), Some(space)) = (check.needed_bytes, check.space) else {
         return Line::new(
             Look::Plain,
@@ -154,14 +179,14 @@ pub fn space(check: &FolderCheck, service: Service) -> Line {
             format!(
                 "Your {own} needs {needed_text} and only {free_text} is free on this disk. \
                  That is enough only if most of it is in this folder already. You can leave \
-                 folders out in the next step."
+                 folders out in the next step.{instead}"
             ),
         ),
         Space::TooSmall => Line::new(
             Look::Warning,
             format!(
                 "Your {own} needs {needed_text} and only {free_text} is free on this disk. \
-                 You can leave folders out in the next step."
+                 You can leave folders out in the next step.{instead}"
             ),
         ),
     }
@@ -282,6 +307,10 @@ pub fn refusal(check: &FolderCheck, service: Service) -> String {
                 system("a file system"),
                 HERE.good_disk
             );
+        }
+        Some(FolderRefusal::AnotherDisk) => {
+            "This folder is on another disk. The files are moved, not copied, so choose a folder on the \
+             same disk as your home folder."
         }
         Some(FolderRefusal::NotWritable) => "You can't write to this folder.",
         Some(FolderRefusal::AFile) => "This is a file, not a folder.",
@@ -421,7 +450,7 @@ pub fn refused_folder(check: &FolderCheck, home: Option<&str>, service: Service)
             .unwrap_or_default(),
         details: check_details(check),
         primary: Button::new("Choose another…", Action::LocateFolder),
-        ..dialog(&title, result(check, home, service).text)
+        ..dialog(&title, result(check, home, false, service).text)
     }
 }
 
@@ -605,7 +634,8 @@ mod tests {
 
     #[test]
     fn every_result_has_its_line() {
-        let line = |check: &FolderCheck| super::result(check, Some("/home/ada"), Service::ONEDRIVE);
+        let line =
+            |check: &FolderCheck| super::result(check, Some("/home/ada"), false, Service::ONEDRIVE);
         assert_eq!(line(&check(FolderCheckResult::New)).look, Look::Plain);
         assert_eq!(line(&check(FolderCheckResult::Empty)).look, Look::Good);
         let holds = line(&FolderCheck {
@@ -654,26 +684,26 @@ mod tests {
         use FolderCheckResult::{Empty, Holds};
         let unknown = sized(Empty, None, None);
         assert!(
-            super::space(&unknown, Service::ONEDRIVE)
+            super::space(&unknown, None, Service::ONEDRIVE)
                 .text
                 .contains("isn't known yet. 20 GB is free")
         );
         assert!(usable(&unknown));
         let fits = sized(Empty, Some(4 * GB), Some(Space::Fits));
         assert_eq!(
-            super::space(&fits, Service::ONEDRIVE),
+            super::space(&fits, None, Service::ONEDRIVE),
             Line::new(Look::Plain, "Downloads 4 GB · 20 GB free on this disk")
         );
         let tight = sized(Holds, Some(19 * GB), Some(Space::Tight));
         assert_eq!(
-            super::space(&tight, Service::ONEDRIVE),
+            super::space(&tight, None, Service::ONEDRIVE),
             Line::new(
                 Look::Warning,
                 "Downloads up to 19 GB, which leaves only 1 GB free on this disk."
             )
         );
         let small = sized(Empty, Some(30 * GB), Some(Space::TooSmall));
-        let line = super::space(&small, Service::ONEDRIVE);
+        let line = super::space(&small, None, Service::ONEDRIVE);
         assert_eq!(line.look, Look::Warning);
         assert!(
             line.text
@@ -682,13 +712,19 @@ mod tests {
         assert!(usable(&small), "folders can be left out");
         // Most of it may be there already.
         let small = sized(Holds, Some(30 * GB), Some(Space::TooSmall));
-        assert_eq!(super::space(&small, Service::ONEDRIVE).look, Look::Warning);
+        assert_eq!(
+            super::space(&small, None, Service::ONEDRIVE).look,
+            Look::Warning
+        );
         assert!(usable(&small));
         let refused = FolderCheck {
             free_bytes: Some(GB),
             ..FolderCheck::refused(FolderRefusal::Home)
         };
-        assert_eq!(super::space(&refused, Service::ONEDRIVE), Line::default());
+        assert_eq!(
+            super::space(&refused, None, Service::ONEDRIVE),
+            Line::default()
+        );
         assert!(!usable(&refused));
         assert!(!usable(&FolderCheck::new(Empty)), "nothing to send back");
     }
@@ -723,6 +759,7 @@ mod tests {
             FolderRefusal::TrashOutOfReach,
             FolderRefusal::DeadLink,
             FolderRefusal::ForeignMarker,
+            FolderRefusal::AnotherDisk,
             FolderRefusal::Unknown,
         ] {
             let text = refusal(&FolderCheck::refused(reason), Service::ONEDRIVE);
@@ -839,7 +876,7 @@ mod tests {
     fn a_service_without_a_name_reads_well() {
         let unknown = Service::UNKNOWN;
         assert_eq!(
-            about(unknown),
+            about(unknown, false),
             "Asya Drive keeps a copy of your cloud drive in this folder."
         );
         let view = adopt_drive(&adoption(3, 0), "~/Cloud", unknown, true);
@@ -861,5 +898,37 @@ mod tests {
         assert_eq!(view.title, "Asya Drive can't use \u{2068}/mnt/disk\u{2069}");
         assert_eq!(view.command, "sudo true");
         assert_eq!(view.primary.action, Some(Action::LocateFolder));
+    }
+
+    /// Files that download when they are opened need no space now, whatever the size of the drive; and that is
+    /// named where everything doesn't fit.
+    #[test]
+    fn files_that_download_when_opened_take_no_space() {
+        use asya_drive_ipc::types::{WhenOpened, WhenOpenedResult};
+
+        let small = FolderCheck {
+            when_opened: Some(WhenOpened::new(WhenOpenedResult::Possible)),
+            ..sized(
+                FolderCheckResult::Holds,
+                Some(300 * GB),
+                Some(Space::TooSmall),
+            )
+        };
+        let line = super::space(&small, Some(FilesMode::WhenOpened), Service::ONEDRIVE);
+        assert_eq!(line.look, Look::Plain);
+        assert_eq!(
+            line.text,
+            "Takes almost no space now · 20 GB free on this disk"
+        );
+        let instead = "Or let files download when you open them.";
+        let line = super::space(&small, Some(FilesMode::Everything), Service::ONEDRIVE);
+        assert!(line.text.ends_with(instead), "{}", line.text);
+        let stays = "Files that are in it already stay on this computer.";
+        let result = |opened| super::result(&small, None, opened, Service::ONEDRIVE).text;
+        assert!(result(true).ends_with(stays) && !result(false).contains(stays));
+        assert_eq!(
+            about(Service::ONEDRIVE, true),
+            "Your OneDrive shows up in this folder."
+        );
     }
 }

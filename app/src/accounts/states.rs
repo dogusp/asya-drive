@@ -5,12 +5,13 @@
 use std::path::Path;
 
 use asya_drive_ipc::types::{
-    AccountKind, AccountState, AccountStatus, ActivityEntry, ActivityKind, Direction,
-    FolderProblem, Phase, ShowResult, SyncIssues, SyncProgress, SyncRootStatus, Transfer,
-    TreeNotice, TreeProblem, is_relative_path,
+    AccountKind, AccountState, AccountStatus, ActivityEntry, ActivityKind, Direction, FilesHere,
+    FilesUnavailable, FolderProblem, Phase, ShowResult, SyncIssues, SyncProgress, SyncRootStatus,
+    Transfer, TreeNotice, TreeProblem, is_relative_path,
 };
 
 use super::{
+    files,
     format::{Clock, Rounding, ago, size, thousands, wait_end},
     issues,
     service::{Service, Words},
@@ -67,7 +68,7 @@ pub fn counted(count: u64, one: &str, many: &str) -> String {
     )
 }
 
-fn files(count: u64) -> String {
+fn n_files(count: u64) -> String {
     counted(count, "file", "files")
 }
 
@@ -99,6 +100,8 @@ pub struct Facts<'a> {
     pub root: Option<&'a SyncRootStatus>,
     /// What syncs.
     pub progress: Option<&'a SyncProgress>,
+    /// How its files are kept, when the background service can say.
+    pub files: Option<&'a FilesHere>,
     /// What time it is.
     pub clock: &'a dyn Clock,
 }
@@ -232,9 +235,26 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
             Tone::Warning,
             "Not enough disk space",
             disk_full(&path, facts.root, service),
-            Button::new("Choose folders…", Action::ChooseFolders),
+            // What brings space at once comes before what only asks for less.
+            if files::worth_freeing(facts.files) {
+                Button::new(files::FREE_UP, Action::ManageFiles)
+            } else {
+                Button::new("Choose folders…", Action::ChooseFolders)
+            },
             check_again(),
         ),
+        AccountState::FilesUnavailable => files_unavailable(status.files_unavailable, &path),
+        AccountState::MovingFiles => Header {
+            spinner: true,
+            ..row(
+                "",
+                Tone::Accent,
+                "Changing how files are kept",
+                format!("{path} is away for a moment. Nothing is deleted."),
+                Button::default(),
+                Button::default(),
+            )
+        },
         AccountState::DatabaseNewer => row(
             TRIANGLE,
             Tone::Warning,
@@ -258,7 +278,7 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
             "pause",
             Tone::Muted,
             "Paused",
-            "Nothing syncs until you resume.",
+            paused(facts.progress),
             open(),
             Button::new("Resume", Action::Resume),
         ),
@@ -274,7 +294,12 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
             CLOUD_OFF,
             Tone::Muted,
             "Offline",
-            "Changes will sync when you're back online.",
+            if files::when_opened(facts.files) {
+                "Changes will sync when you're back online. Files that are online only open when \
+                 you're back online."
+            } else {
+                "Changes will sync when you're back online."
+            },
             Button::default(),
             open(),
         ),
@@ -323,6 +348,52 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
         | AccountState::DriveReplaced
         | AccountState::Unknown => return None,
     })
+}
+
+/// The files of an account that downloads them when they are opened cannot be shown (DESIGN §20.7). In none
+/// of these was anything deleted, and each says so.
+fn files_unavailable(why: Option<FilesUnavailable>, path: &str) -> Header {
+    let again = || Button::new(TRY_AGAIN, Action::CheckNow);
+    let (title, detail) = match why {
+        Some(FilesUnavailable::NoFuse) => (
+            "Your files can't be shown",
+            format!(
+                "The package fuse3 is missing on this computer. Install it, and {path} is back. \
+                 Nothing was deleted."
+            ),
+        ),
+        Some(FilesUnavailable::NotAllowed) => (
+            "Your files can't be shown",
+            "This computer doesn't let Asya Drive show files that aren't downloaded. Nothing was \
+             deleted."
+                .to_owned(),
+        ),
+        Some(FilesUnavailable::PlaceTaken) => (
+            "Something is in the place of your folder",
+            format!(
+                "{path} holds files that Asya Drive didn't put there. Move them elsewhere, then try \
+                 again. Nothing was deleted."
+            ),
+        ),
+        Some(FilesUnavailable::TurnedOff) => (
+            "Asya Drive is turned off in Finder",
+            "Turn it on in System Settings, under Login Items & Extensions. Nothing was deleted."
+                .to_owned(),
+        ),
+        Some(FilesUnavailable::System) | None => (
+            "Your files can't be shown",
+            format!(
+                "{} reported an error. Syncing waits, and nothing was deleted.",
+                HERE.reports
+            ),
+        ),
+    };
+    let secondary = if why == Some(FilesUnavailable::PlaceTaken) {
+        open()
+    } else {
+        Button::default()
+    };
+    row(FOLDER_X, Tone::Warning, title, detail, secondary, again())
 }
 
 /// The folder on this computer (DESIGN §5.6). In none of these was anything deleted.
@@ -576,12 +647,74 @@ fn waiting(facts: Facts<'_>) -> Header {
     }
 }
 
+/// The downloads that run because their files were opened.
+fn opened(progress: Option<&SyncProgress>) -> impl Iterator<Item = &Transfer> {
+    progress
+        .into_iter()
+        .flat_map(|progress| &progress.transfers)
+        .filter(|transfer| transfer.fetch.is_some())
+}
+
+/// The detail of a paused account: a file the user opens is downloaded all the same (DESIGN §20.6).
+fn paused(progress: Option<&SyncProgress>) -> String {
+    const PAUSED: &str = "Nothing syncs until you resume.";
+    let mut opened = opened(progress);
+    match (opened.next(), opened.count()) {
+        (None, _) => PAUSED.to_owned(),
+        (Some(one), 0) => format!(
+            "{PAUSED} Downloading {}, because it was opened.",
+            isolated(&one.name)
+        ),
+        (Some(_), more) => format!(
+            "{PAUSED} Downloading {}, because they were opened.",
+            n_files(u64::try_from(more).unwrap_or(u64::MAX).saturating_add(1))
+        ),
+    }
+}
+
+/// The detail while files come because they were opened: the user waits for those.
+fn fetching(progress: &SyncProgress) -> Option<String> {
+    let all: Vec<&Transfer> = opened(Some(progress)).collect();
+    match all[..] {
+        [] => None,
+        [one] => Some(match &one.opened_by {
+            Some(program) => format!(
+                "Downloading {} for {}",
+                isolated(&one.name),
+                isolated(program)
+            ),
+            None => format!("Downloading {}, because it was opened", isolated(&one.name)),
+        }),
+        _ => {
+            // What is not known of one is not known of all.
+            let left = all
+                .iter()
+                .map(|file| file.size.map(|size| size.saturating_sub(file.done)))
+                .try_fold(0_u64, |sum, left| Some(sum.saturating_add(left?)))
+                .filter(|left| *left > 0)
+                .map(|left| format!(" · {} left", size(left, Rounding::Up)))
+                .unwrap_or_default();
+            Some(format!(
+                "Downloading {}{left}",
+                counted(
+                    u64::try_from(all.len()).unwrap_or(u64::MAX),
+                    "opened file",
+                    "opened files"
+                )
+            ))
+        }
+    }
+}
+
 /// The detail while files move (DESIGN §5.7). A figure the daemon gives as 0 is not written: it
 /// may only not know it.
 fn syncing(progress: Option<&SyncProgress>, service: Service) -> String {
     let Some(progress) = progress else {
         return "Bringing your files up to date.".to_owned();
     };
+    if let Some(fetching) = fetching(progress) {
+        return fetching;
+    }
     let left = if progress.bytes_left == 0 {
         String::new()
     } else {
@@ -599,8 +732,8 @@ fn syncing(progress: Option<&SyncProgress>, service: Service) -> String {
             )
         }
         (0, 0) => "Bringing your files up to date.".to_owned(),
-        (down, 0) => format!("{} downloading{left}", files(down)),
-        (0, up) => format!("{} uploading{left}", files(up)),
+        (down, 0) => format!("{} downloading{left}", n_files(down)),
+        (0, up) => format!("{} uploading{left}", n_files(up)),
         (down, up) => format!(
             "{} downloading, {} uploading{left}",
             thousands(down),
@@ -611,7 +744,7 @@ fn syncing(progress: Option<&SyncProgress>, service: Service) -> String {
 
 /// "2 files to review": they are looked at, though nothing of them is left to sync.
 fn to_review(count: u64) -> String {
-    format!("{} to review", files(count))
+    format!("{} to review", n_files(count))
 }
 
 fn up_to_date(status: &AccountStatus, clock: &dyn Clock, service: Service) -> String {
@@ -621,7 +754,7 @@ fn up_to_date(status: &AccountStatus, clock: &dyn Clock, service: Service) -> St
     let fix = status
         .files_to_fix
         .filter(|count| *count > 0)
-        .map(|count| format!("{} can't sync", files(count)));
+        .map(|count| format!("{} can't sync", n_files(count)));
     let review = status
         .files_to_review
         .filter(|count| *count > 0)
@@ -667,7 +800,9 @@ pub fn sidebar(
         | AccountState::DatabaseNewer
         | AccountState::Database
         | AccountState::SetupAgain
+        | AccountState::FilesUnavailable
         | AccountState::DiskFull => attention,
+        AccountState::MovingFiles => ("Changing…", Tone::Accent),
         AccountState::FolderProblem => match status.and_then(|status| status.folder_problem) {
             Some(FolderProblem::DiskNotConnected) => ("Disk not connected", Tone::Muted),
             _ => attention,
@@ -691,7 +826,7 @@ pub fn sidebar(
                 progress.downloading.saturating_add(progress.uploading)
             });
             if moving > 0 {
-                return (format!("Syncing {}", files(moving)), Tone::Accent);
+                return (format!("Syncing {}", n_files(moving)), Tone::Accent);
             }
             ("Syncing", Tone::Accent)
         }
@@ -699,7 +834,7 @@ pub fn sidebar(
             let fix = status.and_then(|status| status.files_to_fix).unwrap_or(0);
             if fix > 0 {
                 // A green dot would hide that a file never arrives.
-                return (format!("{} can't sync", files(fix)), Tone::Warning);
+                return (format!("{} can't sync", n_files(fix)), Tone::Warning);
             }
             let review = status
                 .and_then(|status| status.files_to_review)
@@ -788,9 +923,14 @@ pub fn trashed(root: Option<&SyncRootStatus>) -> String {
 #[must_use]
 pub fn transfers(progress: &SyncProgress) -> TransfersView {
     let listed = u64::try_from(progress.transfers.len()).unwrap_or(u64::MAX);
-    let rows: Vec<TransferRow> = progress
-        .transfers
-        .iter()
+    // Those the user waits for first; the daemon's order holds for the rest.
+    let rows: Vec<TransferRow> = opened(Some(progress))
+        .chain(
+            progress
+                .transfers
+                .iter()
+                .filter(|transfer| transfer.fetch.is_none()),
+        )
         .take(TRANSFER_ROWS)
         .map(transfer)
         .collect();
@@ -808,7 +948,26 @@ pub fn transfers(progress: &SyncProgress) -> TransfersView {
     }
 }
 
+/// A file on its way; one that was opened says by which program, and can be stopped (DESIGN §20.6).
 fn transfer(transfer: &Transfer) -> TransferRow {
+    let row = on_its_way(transfer);
+    let Some(fetch) = transfer.fetch else {
+        return row;
+    };
+    let by = transfer.opened_by.as_deref().map_or_else(
+        || "Opened just now".to_owned(),
+        |program| format!("Opened by {}", isolated(program)),
+    );
+    TransferRow {
+        fetch: fetch.to_string(),
+        stop: format!("Stop downloading {}", isolated(&transfer.name)),
+        spoken: format!("{}, {by}", row.spoken),
+        by,
+        ..row
+    }
+}
+
+fn on_its_way(transfer: &Transfer) -> TransferRow {
     let name = from_outside(&transfer.name);
     let icon = match transfer.direction {
         Direction::Upload => "arrow-up",
@@ -822,6 +981,7 @@ fn transfer(transfer: &Transfer) -> TransferRow {
             filled: 0.0,
             spoken: format!("{name}, queued"),
             name,
+            ..TransferRow::default()
         };
     }
     let done = size(transfer.done, Rounding::Down);
@@ -832,6 +992,7 @@ fn transfer(transfer: &Transfer) -> TransferRow {
             figure: done,
             filled: 0.0,
             name,
+            ..TransferRow::default()
         };
     };
     let share = u128::from(transfer.done.min(total)) * 1000 / u128::from(total);
@@ -849,6 +1010,7 @@ fn transfer(transfer: &Transfer) -> TransferRow {
             share / 10
         ),
         name,
+        ..TransferRow::default()
     }
 }
 
@@ -965,7 +1127,17 @@ const DONE: &[Done] = &[
         there: false,
         ..done(ActivityKind::Trashed, "trash", "{trashed}")
     },
+    Done {
+        there: false,
+        ..done(
+            ActivityKind::OnlineOnlyRemoved,
+            "trash",
+            "Deleted on {service}",
+        )
+    },
     done(ActivityKind::Kept, FOLDER, "Kept: something new was in it"),
+    done(ActivityKind::FreedUp, CLOUD, "Freed up"),
+    done(ActivityKind::AlwaysKept, "check", "Always kept"),
     Done {
         there: false,
         ..done(
@@ -995,7 +1167,7 @@ pub fn activity_row(entry: &ActivityEntry, service: Service, clock: &dyn Clock) 
     let icon = done.icon;
     let stayed = stayed(entry);
     let action = if stayed {
-        format!("Partly removed; {} stayed", files(entry.count))
+        format!("Partly removed; {} stayed", n_files(entry.count))
     } else {
         service.fill(done.words)
     };
@@ -1008,7 +1180,7 @@ pub fn activity_row(entry: &ActivityEntry, service: Service, clock: &dyn Clock) 
         {
             counted(entry.count, "folder", "folders")
         }
-        None => files(entry.count),
+        None => n_files(entry.count),
     };
     let folder = if entry.folder.is_empty() {
         "Top level".to_owned()
@@ -1022,6 +1194,11 @@ pub fn activity_row(entry: &ActivityEntry, service: Service, clock: &dyn Clock) 
         (ActivityKind::KeptBoth, _, Some(other)) => {
             format!("{} · also as {}", isolated(&folder), isolated(other))
         }
+        (ActivityKind::Downloaded, ..) if entry.opened_by.is_some() => format!(
+            "{} · opened by {}",
+            isolated(&folder),
+            isolated(entry.opened_by.as_deref().unwrap_or_default())
+        ),
         _ => folder,
     };
     let time = ago(entry.at, clock);

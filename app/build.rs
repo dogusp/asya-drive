@@ -39,6 +39,7 @@ const QML: &[&str] = &[
     "qml/Controls/Card.qml",
     "qml/Controls/CheckBox.qml",
     "qml/Controls/CheckMark.qml",
+    "qml/Controls/ChoiceRow.qml",
     "qml/Controls/ComboBox.qml",
     "qml/Controls/CommandBox.qml",
     "qml/Controls/DetailsBox.qml",
@@ -87,15 +88,19 @@ const QML: &[&str] = &[
     "qml/Pages/DetailsSection.qml",
     "qml/Pages/DiagnosticsContent.qml",
     "qml/Pages/EntraSettings.qml",
+    "qml/Pages/FilesChoice.qml",
+    "qml/Pages/FilesHerePage.qml",
     "qml/Pages/FolderPage.qml",
     "qml/Pages/FolderRow.qml",
     "qml/Pages/FoundLine.qml",
     "qml/Pages/GeneralTab.qml",
     "qml/Pages/GoogleClientPage.qml",
+    "qml/Pages/KeptList.qml",
     "qml/Pages/ListEntry.qml",
     "qml/Pages/ListPage.qml",
     "qml/Pages/LongerWayList.qml",
     "qml/Pages/MainMenu.qml",
+    "qml/Pages/NewVersionCard.qml",
     "qml/Pages/NoBusPage.qml",
     "qml/Pages/NotAnsweringPage.qml",
     "qml/Pages/NotOurServicePage.qml",
@@ -112,6 +117,7 @@ const QML: &[&str] = &[
     "qml/Pages/SignInContent.qml",
     "qml/Pages/SignInPage.qml",
     "qml/Pages/StatusPage.qml",
+    "qml/Pages/StayedList.qml",
     "qml/Pages/StoppedPage.qml",
     "qml/Pages/StorageContent.qml",
     "qml/Pages/SwitchOnPage.qml",
@@ -145,6 +151,7 @@ const BRIDGES: &[&str] = &[
     "src/bridge/disk_caches.rs",
     "src/bridge/icon_set.rs",
     "src/bridge/network_guard.rs",
+    "src/bridge/own_qt.rs",
     "src/bridge/qt_messages.rs",
     "src/bridge/row_list.rs",
     "src/bridge/test_objects.rs",
@@ -156,13 +163,14 @@ const BRIDGES: &[&str] = &[
 const BRIDGES_SYSTEM: &[&str] = &["src/bridge/file_chooser.rs"];
 
 /// Hand-written C++: the network guard (ARCHITECTURE §10), Qt's messages in the log
-/// (ARCHITECTURE §12), Qt's disk caches turned off, the clipboard and the clock, the window
+/// (ARCHITECTURE §12), Qt's disk caches turned off, no foreign places for Qt's libraries, the clipboard and the clock, the window
 /// system's part of single instance and of the remembered size (DESIGN §4.1), and the unit tests'
 /// maker of `QObject`s.
 const CPP: &[&str] = &[
     "cpp/desktop.cpp",
     "cpp/disk_caches.cpp",
     "cpp/network_guard.cpp",
+    "cpp/own_qt.cpp",
     "cpp/qt_messages.cpp",
     "cpp/test_objects.cpp",
     "cpp/window_system.cpp",
@@ -306,6 +314,7 @@ fn main() {
     println!("cargo::rerun-if-changed=cpp/file_chooser.h");
     println!("cargo::rerun-if-changed=cpp/network_guard.h");
     println!("cargo::rerun-if-changed=cpp/network_guard_platform.h");
+    println!("cargo::rerun-if-changed=cpp/own_qt.h");
     println!("cargo::rerun-if-changed=cpp/qt_messages.h");
     println!("cargo::rerun-if-changed=cpp/test_objects.h");
     println!("cargo::rerun-if-changed=cpp/window_platform.h");

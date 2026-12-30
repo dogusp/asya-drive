@@ -19,10 +19,11 @@ use asya_drive_ipc::{
 use super::{
     Account, Call, CallError, Chooses, Dialog, Effect, Machine, OTHER_VERSION, Offer, Page, Reply,
     Timer, message,
+    on_demand::OnDemand,
     setup::{answer, failed},
 };
 use crate::accounts::{
-    folders,
+    files, folders,
     format::Clock,
     issues, places,
     service::Service,
@@ -64,6 +65,8 @@ pub(super) struct Syncing {
     opened: u32,
     /// It is being opened, and the button is busy.
     opening: bool,
+    /// How its files are kept, and what could not be opened.
+    pub(super) on_demand: OnDemand,
 }
 
 /// A question about the folder of an account, or why it cannot be used.
@@ -193,6 +196,7 @@ impl Machine {
             self.read(Call::Activity(id.to_owned()));
             self.read(Call::Issues(id.to_owned()));
             self.follow_stops(id);
+            self.read_files(id);
         }
     }
 
@@ -305,6 +309,7 @@ impl Machine {
             Timer::Weigh(clicks) => self.weigh_now(clicks),
             Timer::Overdue(change) => self.change_overdue(&change),
             Timer::StopRest => self.look_at_answer(),
+            Timer::Freeing(id, change) => self.ask_freed(&id, &change),
         }
     }
 
@@ -956,6 +961,12 @@ impl Machine {
             Some(path) if account.summary.setup_finished => FolderCard {
                 leaving: folders::leaving(account.status.as_ref(), Service::of(&account.summary)),
                 choose: Button::new("Choose folders", Action::ChooseFolders),
+                here: files::card_line(account.files()),
+                manage: if account.downloads_when_opened() {
+                    Button::new("Manage", Action::ManageFiles)
+                } else {
+                    Button::default()
+                },
                 ..states::folder_card(
                     &tilde(path, self.home.as_deref()),
                     account.syncing.progress.as_ref(),
@@ -985,6 +996,11 @@ impl Machine {
                 .as_ref()
                 .and_then(|status| words::google::ends(status, clock)),
             Service::of(&account.summary),
+            issues::OnDemand {
+                worth_freeing: files::worth_freeing(account.files()),
+                not_opened: self.not_opened_view(account, clock),
+                has_page: account.downloads_when_opened(),
+            },
         );
         for banner in &mut view.rows {
             let id = || account.id().to_owned();
@@ -1011,7 +1027,15 @@ impl Machine {
             .syncing
             .progress
             .as_ref()
-            .filter(|_| account.syncing.transfers)
+            .filter(|progress| {
+                // A file that was opened downloads in every state, paused too.
+                account.syncing.transfers
+                    || account.shown_state() != AccountState::Syncing
+                        && progress
+                            .transfers
+                            .iter()
+                            .any(|transfer| transfer.fetch.is_some())
+            })
             .map(states::transfers)
             .unwrap_or_default()
     }

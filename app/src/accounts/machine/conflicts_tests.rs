@@ -616,6 +616,7 @@ fn what_was_done_leads_to_the_page() {
         folder: "Notes".to_owned(),
         moved_from: None,
         other_name: None,
+        opened_by: None,
     };
     let mut daemon = of_provider("google");
     daemon.activity = vec![kept(ActivityKind::KeptBoth)];

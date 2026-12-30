@@ -37,6 +37,18 @@ ScrollArea {
             setsSwitch: "login"
         }
 
+        // What it means for files that download when they are opened (DESIGN §20.2).
+        Label {
+            objectName: "loginFiles"
+            Layout.fillWidth: true
+            Layout.bottomMargin: Theme.space2
+            visible: text !== ""
+            words: tab.settings.loginFiles ?? ""
+            textStyle: Theme.Caption
+            color: Theme.muted
+            wrapMode: Text.Wrap
+        }
+
         Divider {}
 
         SwitchRow {
@@ -105,8 +117,8 @@ ScrollArea {
 
             accounts: tab.accounts
             label: "Quit Asya Drive"
-            description: "Stops syncing and closes this window until you open Asya Drive or log "
-                         + "in again."
+            description: ["Stops syncing and closes this window until you open Asya Drive or log in again.",
+                          tab.settings.quitFiles ?? ""].filter(part => part).join(" ")
 
             Button {
                 objectName: "quit"

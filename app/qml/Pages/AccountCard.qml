@@ -30,12 +30,23 @@ Item {
     // It is a client of the user's own at Google.
     required property bool googleClient
 
+    // How its files are kept, `{title, line, button}`; without a title nobody can say.
+    required property var files
+
     // Tab (1) or Shift+Tab (-1) went past the card's last or first control.
     signal passed(int step)
 
     function focusFirst(reason) {
         nameField.input.forceActiveFocus(reason)
         nameField.selectAll()
+    }
+
+    // The row that says how its files are kept (DESIGN §20.5).
+    function focusFiles(reason) {
+        if (filesButton.visible)
+            filesButton.forceActiveFocus(reason)
+        else
+            focusFirst(reason)
     }
 
     function focusLast(reason) {
@@ -272,6 +283,74 @@ Item {
 
             Divider {
                 visible: card.folderPath !== ""
+            }
+
+            SettingsRow {
+                objectName: "cardFiles"
+                visible: card.files.title !== ""
+                label: "Files"
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: width < Theme.scaled(Theme.flowWidth) / 2 ? 1 : 3
+                    columnSpacing: Theme.space3
+                    rowSpacing: Theme.space2
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+
+                        Label {
+                            objectName: "cardFilesTitle"
+                            Layout.fillWidth: true
+                            words: card.files.title
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            objectName: "cardFilesLine"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            words: card.files.line
+                            textStyle: Theme.Caption
+                            tabular: true
+                            color: Theme.muted
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    ActionButton {
+                        id: filesButton
+
+                        objectName: spec.action
+                        onWantedChanged: if (!wanted && activeFocus) card.focusFirst(Qt.OtherFocusReason)
+                        spec: card.files.button
+                        description: card.files.title + ". " + card.files.line
+                        Accessible.name: {
+                            switch (spec.action) {
+                            case "changeFiles": return "Change how files are kept"
+                            case "stopEverything": return "Stop downloading everything"
+                            case "showStillOnline": return "Show the files that are still online only"
+                            default: return text
+                            }
+                        }
+                        onRequested: action => card.accounts.actOnAccount(card.accountId, action)
+                    }
+
+                    // Beside **Show them**: some files could not come, and the rest can still be ended.
+                    ActionButton {
+                        objectName: "stopBeside"
+                        spec: card.files.stop
+                        description: filesButton.description
+                        Accessible.name: "Stop downloading everything"
+                        onWantedChanged: if (!wanted && activeFocus) card.focusFiles(Qt.OtherFocusReason)
+                        onRequested: action => card.accounts.actOnAccount(card.accountId, action)
+                    }
+                }
+            }
+
+            Divider {
+                visible: card.files.title !== ""
             }
 
             SettingsRow {

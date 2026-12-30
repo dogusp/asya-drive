@@ -21,6 +21,7 @@ use super::{
 };
 use crate::{
     accounts::{
+        files,
         preferences::{self, Request},
         view::{Action, Button, SettingsView, Switch, tabs},
     },
@@ -433,6 +434,16 @@ impl Machine {
                 preferences.appearance.chosen().unwrap_or(known.appearance),
             ),
             quit: self.quit_button(),
+            login_files: if known.start_at_login.on == Some(false) {
+                files::without_login(&self.opened_accounts())
+            } else {
+                String::new()
+            },
+            quit_files: if self.opened_accounts().is_empty() {
+                ""
+            } else {
+                files::QUITTING
+            },
             ..SettingsView::default()
         }
     }
@@ -584,16 +595,20 @@ impl Machine {
         match asked.page {
             Some(Wanted::AddAccount) => self.add_account(),
             Some(Wanted::Settings) => self.open_settings(tabs::GENERAL),
-            page => self.open_requested_account(page, asked.account, asked.sign_in),
+            page => {
+                let here = asked.files_here == Some(true);
+                self.open_requested_account(page, asked.account, asked.sign_in, here);
+            }
         }
     }
 
-    /// A page of the account with the id `account`, or of the one shown.
+    /// A page of the account with the id `account`, or of the one shown; with `here` that of its files on this computer.
     fn open_requested_account(
         &mut self,
         page: Option<Wanted>,
         account: Option<String>,
         sign_in: Option<bool>,
+        here: bool,
     ) {
         let Some(id) = account.or_else(|| self.current.clone()) else {
             return;
@@ -607,7 +622,7 @@ impl Machine {
             Some(Wanted::Files) => self.page == Page::Files,
             Some(Wanted::Activity) => self.page == Page::Activity,
             Some(Wanted::Conflicts) => self.page == Page::Conflicts,
-            _ => false,
+            _ => here && self.page == Page::Here,
         };
         // It is the page that shows: opened afresh, it would forget the answers under way and where
         // its list stands.
@@ -621,6 +636,8 @@ impl Machine {
             Some(Wanted::ChooseFolders) => self.choose_folders(),
             Some(Wanted::Activity) => self.show_activity(),
             Some(Wanted::Conflicts) => self.review_conflicts(),
+            // One whose files are all kept here by now has no such page.
+            _ if here => self.manage_files(),
             // Signed in meanwhile, it needs no dialog.
             _ if sign_in == Some(true)
                 && self

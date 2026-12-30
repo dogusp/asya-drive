@@ -230,7 +230,7 @@ TestCase {
         until(() => work().dialog.opened && plain(work().dialog.title) === title,
               () => "the dialog is: " + plain(work().dialog.title) + "\nwanted: " + title)
         // It has said its words and put the focus on the control of its state.
-        tryVerify(() => work().dialog.said === work().dialog.words)
+        tryVerify(() => work().dialog.said === work().dialog.situation)
         // A new question takes no answer for a moment.
         tryCompare(work().dialog, "guarded", false)
     }
@@ -775,6 +775,10 @@ TestCase {
              "Needs attention"],
             ["safety_stop", "Syncing stopped to keep your files safe", "Open folder", "Review",
              "Needs attention"],
+            ["files_unavailable no_fuse", "Your files can't be shown", "", "Try again",
+             "Needs attention"],
+            ["files_unavailable place_taken", "Something is in the place of your folder",
+             "Open folder", "Try again", "Needs attention"],
             ["database_newer", "This account needs a newer Asya Drive", "", "Open folder",
              "Needs attention"],
             ["database", "Asya Drive can't use its record of your files", "Open folder",
@@ -3620,8 +3624,8 @@ TestCase {
         nothingIsCut()
         compare(find("sourceCode").Accessible.description, "https://github.com/dogusp/asya-drive")
         compare(find("reportProblem").Accessible.role, Accessible.Link)
-        compare(stops(), ["tab3", "sourceCode", "reportProblem", "saveDiagnostics", "account0",
-                          "sidebarAdd", "sidebarSettings"])
+        compare(stops(), ["tab3", "checkVersion", "sourceCode", "reportProblem", "saveDiagnostics",
+                          "account0", "sidebarAdd", "sidebarSettings"])
         keyClick(Qt.Key_PageUp, Qt.ControlModifier)
         tryVerify(() => find("cards") !== null)
         for (const tab of ["sync", "general", "general"]) {
@@ -3641,6 +3645,250 @@ TestCase {
         keyClick(Qt.Key_Escape)
         keyClick(Qt.Key_Comma, Qt.ControlModifier)
         shows("general")
+    }
+
+    // Settings › About, of a window that was opened with `lines` said before.
+    function about(lines) {
+        for (const line of lines)
+            tell(line)
+        open("Personal")
+        toTab(3)
+        return shows("newVersion")
+    }
+
+    // Past the moment in which the card's buttons take no press, as they have just become others.
+    function buttonsRest() {
+        wait(Theme.keyGuard + 50)
+    }
+
+    // What was asked that has to do with GitHub.
+    function checks() {
+        return [calls("CheckNewVersion("), calls("CancelNewVersion(")]
+    }
+
+    // GitHub is asked by the button and by nothing else: not as the window starts, as the tab opens, or
+    // while it shows.
+    function test_opening_about_asks_nothing() {
+        const card = about(["package flatpak 10", "new-version newer 1.2.0 1"])
+        says("installed", "Installed as a Flatpak")
+        says("newVersionLine", "Asya Drive never looks for a newer version by itself.")
+        verify(plain(find("newVersionTitle").text).startsWith("Released on "))
+        compare(find("checkVersion").text, "Check for a new version")
+        compare(find("checkVersion").variant, Button.Secondary)
+        compare(find("openVersion"), null)
+        compare(find("newVersionCommand"), null)
+        compare(card.Accessible.role, Accessible.Grouping)
+        keyClick(Qt.Key_PageUp, Qt.ControlModifier)
+        shows("cards")
+        keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+        shows("newVersion")
+        app.width = 640
+        app.requestActivate()
+        wait(1500)
+        compare(checks(), [0, 0])
+    }
+
+    // The keyboard alone: the check, its end, the page and back.
+    function test_a_newer_version_is_found_with_the_keyboard() {
+        const card = about(["package flatpak 10", "new-version newer 1.2.0 1", "hang CheckNewVersion"])
+        const spoken = []
+        card.announced.connect(text => spoken.push(text))
+        keyClick(Qt.Key_Tab)
+        focused("checkVersion")
+        keyClick(Qt.Key_Return)
+        says("newVersionTitle", "Asking GitHub…")
+        says("newVersionLine", "It learns your internet address, and nothing about you or your files.")
+        focused("cancelVersion")
+        compare(find("cancelVersion").text, "Cancel")
+        verify(!find("cancelVersion").busy)
+        fitsEverywhere()
+        tell("answer CheckNewVersion")
+        until(() => plain(find("newVersionTitle").text).startsWith("Asya Drive 1.2.0 is out, released on "),
+              () => find("newVersionTitle").text)
+        // The first button has the focus, with its ring.
+        focused("openVersion")
+        verify(find("openVersion").visualFocus)
+        compare(find("openVersion").text, "Open its page")
+        compare(find("openVersion").variant, Button.Primary)
+        compare(find("checkVersion").text, "Check again")
+        compare(find("command").text, "flatpak update io.github.dogusp.AsyaDrive")
+        compare(card.color, Theme.accentTint)
+        compare(spoken.length, 2)
+        verify(spoken[0].startsWith("Asking GitHub… It learns"))
+        verify(spoken[1].includes("Your accounts and files stay as they are."))
+        fitsEverywhere()
+        find("copyCommand").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryCompare(work().toast, "text", "Command copied")
+        compare(checks(), [1, 0])
+        // It stays while the window is open.
+        keyClick(Qt.Key_PageUp, Qt.ControlModifier)
+        shows("cards")
+        keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+        verify(shows("newVersion").newer)
+        compare(checks(), [1, 0])
+    }
+
+    function test_escape_ends_a_check_and_then_leaves() {
+        about(["hang CheckNewVersion", "new-version newer 1.2.0"])
+        says("newVersionTitle", "A development build")
+        find("checkVersion").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        focused("cancelVersion")
+        tryVerify(() => checks()[0] === 1)
+        keyClick(Qt.Key_Escape)
+        // The service has not answered, and what it says later is dropped.
+        says("newVersionTitle", "A development build")
+        focused("checkVersion")
+        tryVerify(() => checks()[1] === 1)
+        tell("answer CheckNewVersion")
+        wait(300)
+        says("newVersionTitle", "A development build")
+        verify(find("about") !== null)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => find("about") === null)
+        compare(checks(), [1, 1])
+    }
+
+    function test_cancel_keeps_the_focus_and_a_new_check_counts() {
+        about(["hang CheckNewVersion", "new-version newer 1.2.0"])
+        click(find("checkVersion"))
+        tryVerify(() => checks()[0] === 1)
+        shows("cancelVersion")
+        buttonsRest()
+        click(find("cancelVersion"))
+        says("newVersionTitle", "A development build")
+        focused("checkVersion")
+        buttonsRest()
+        // The next one, while the first still runs in the service.
+        keyClick(Qt.Key_Space)
+        says("newVersionTitle", "Asking GitHub…")
+        tryVerify(() => checks()[0] === 2)
+        tell("new-version offline")
+        tell("answer CheckNewVersion")
+        says("newVersionTitle", "You're offline")
+        focused("checkVersion")
+        compare(find("checkVersion").text, "Check again")
+    }
+
+    // **Check for a new version** becomes **Cancel** under the pointer and the key.
+    function test_a_double_click_does_not_cancel() {
+        about(["hang CheckNewVersion"])
+        const button = find("checkVersion")
+        waitForPolish(app)
+        bringIntoView(button)
+        mouseDoubleClickSequence(button)
+        says("newVersionTitle", "Asking GitHub…")
+        buttonsRest()
+        says("newVersionTitle", "Asking GitHub…")
+        compare(checks(), [1, 0])
+    }
+
+    function test_enter_twice_does_not_cancel() {
+        about(["hang CheckNewVersion"])
+        find("checkVersion").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Return)
+        focused("cancelVersion")
+        keyClick(Qt.Key_Return)
+        buttonsRest()
+        says("newVersionTitle", "Asking GitHub…")
+        compare(checks(), [1, 0])
+        // Esc is meant for the check at any time, and so is a later Enter.
+        keyClick(Qt.Key_Return)
+        says("newVersionTitle", "A development build")
+        tryVerify(() => checks()[1] === 1)
+    }
+
+    // Held down as the answer comes: it was meant to end the check, not to ask once more.
+    function test_a_press_from_before_the_answer_asks_nothing() {
+        about(["hang CheckNewVersion", "new-version newest 1.0.0"])
+        click(find("checkVersion"))
+        const button = shows("cancelVersion")
+        buttonsRest()
+        bringIntoView(button)
+        mousePress(button)
+        tell("answer CheckNewVersion")
+        says("newVersionTitle", "1.0.0 is the newest version")
+        buttonsRest()
+        mouseRelease(button)
+        wait(300)
+        says("newVersionTitle", "1.0.0 is the newest version")
+        compare(checks(), [1, 0])
+    }
+
+    function test_leaving_the_tab_ends_a_check() {
+        const card = about(["hang CheckNewVersion", "new-version newer 1.2.0"])
+        const spoken = []
+        card.announced.connect(text => spoken.push(text))
+        click(find("checkVersion"))
+        tryVerify(() => checks()[0] === 1)
+        compare(spoken.length, 1)
+        keyClick(Qt.Key_PageUp, Qt.ControlModifier)
+        shows("cards")
+        tryVerify(() => checks()[1] === 1)
+        compare(spoken.length, 1)
+        tell("answer CheckNewVersion")
+        keyClick(Qt.Key_PageDown, Qt.ControlModifier)
+        shows("newVersion")
+        wait(300)
+        says("newVersionTitle", "A development build")
+        compare(checks(), [1, 1])
+    }
+
+    // The focus stays where the user has gone meanwhile.
+    function test_an_answer_takes_no_focus_from_elsewhere() {
+        about(["hang CheckNewVersion", "new-version newest 1.0.0"])
+        find("checkVersion").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        focused("cancelVersion")
+        keyClick(Qt.Key_Tab)
+        focused("sourceCode")
+        tell("answer CheckNewVersion")
+        says("newVersionTitle", "1.0.0 is the newest version")
+        wait(100)
+        focused("sourceCode")
+    }
+
+    // Every end of a check, on the smallest window, at every text size, light and dark.
+    function test_every_end_of_a_check_fits_data() {
+        return [
+            { tag: "newest", said: "newest 1.0.0", title: "1.0.0 is the newest version", first: "checkVersion" },
+            { tag: "ahead", said: "ahead 1.0.0", first: "checkVersion",
+              title: "This version is newer than the newest one, 1.0.0" },
+            { tag: "none", said: "none", title: "No version has been released yet", first: "checkVersion" },
+            { tag: "offline", said: "offline", title: "You're offline", first: "checkVersion" },
+            { tag: "limited", said: "limited 20", title: "GitHub asks you to wait", first: "openVersion" },
+            { tag: "limited, no time", said: "limited", title: "GitHub asks you to wait", first: "openVersion" },
+            { tag: "failed", said: "failed", title: "GitHub didn't answer", first: "openVersion" },
+            { tag: "unknown", said: "unknown", title: "GitHub didn't answer", first: "openVersion" }
+        ]
+    }
+
+    function test_every_end_of_a_check_fits(data) {
+        about(["package deb 100", "new-version " + data.said])
+        says("newVersionTitle", "This version is 3 months old")
+        compare(find("checkVersion").variant, Button.Primary)
+        fitsEverywhere()
+        find("checkVersion").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        says("newVersionTitle", data.title)
+        focused(data.first)
+        compare(find("checkVersion").text, "Check again")
+        compare(find("checkVersion").variant, Button.Secondary)
+        fitsEverywhere()
+    }
+
+    // They may carry what a foreign certificate says.
+    function test_the_details_of_a_check_are_plain_text() {
+        about(["new-version failed not valid for <b>evil</b>\u202e"])
+        click(find("checkVersion"))
+        says("newVersionTitle", "GitHub didn't answer")
+        click(shows("showDetails"))
+        const details = shows("detailsText")
+        compare(details.textFormat, TextEdit.PlainText)
+        compare(details.text, "Asya Drive error: new_version\nnot valid for <b>evil</b>\\u{202E}")
+        fitsEverywhere()
     }
 
     // "Save diagnostics", with its button reached by the keyboard.
@@ -5116,5 +5364,545 @@ TestCase {
         tryVerify(() => app.ownBar)
         verify(app.flags & Qt.FramelessWindowHint)
         tryVerify(() => find("close"))
+    }
+
+    // ---- Files on demand (DESIGN §20) ----------------------------------------------------------
+
+    // An account whose files download when they are opened, on its page.
+    function opened(kept) {
+        tell("accounts Personal")
+        tell("folder 1 /srv/example/OneDrive")
+        tell("files-of 1 opened 12 36 1200 3 40")
+        tell("kept 1 " + (kept ?? "Music Work/Plan.odt"))
+        open()
+        says("statusTitle", "Up to date")
+        says("filesLine", "12 GB on this computer · 36 GB online only")
+    }
+
+    // The same, on "Files on this computer".
+    function onFiles(kept) {
+        opened(kept)
+        find("manageFiles").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        focused("heading")
+        tryVerify(() => find("kept0") !== null)
+    }
+
+    function keptNames() {
+        const names = []
+        for (let row = 0; find("kept" + row); ++row)
+            names.push(item("keptName", find("kept" + row)).text)
+        return names
+    }
+
+    function stopButton(row) {
+        return item("stopKeeping", find("kept" + row))
+    }
+
+    function toastIs(text) {
+        until(() => work().toast.open && plain(work().toast.text) === text,
+              () => "the toast is: " + plain(work().toast.text) + "\nwanted: " + text)
+    }
+
+    function test_a_service_without_files_on_demand_shows_none_of_it() {
+        syncing()
+        compare(find("filesLine"), null)
+        compare(find("manageFiles"), null)
+        toCards()
+        compare(find("cardFiles"), null)
+        toTabFromAnywhere(0)
+        compare(find("loginFiles"), null)
+        keyClick(Qt.Key_Escape)
+        tell("accounts Work")
+        says("statusTitle", "Finish setting up")
+        click(find("primary"))
+        fieldFocused()
+        tryVerify(() => app.accounts.setup.canStart)
+        compare(find("filesChoice"), null)
+    }
+
+    function test_how_files_are_kept_is_chosen_with_the_keyboard_alone() {
+        tell("files possible")
+        choosing()
+        const whenOpened = shows("filesWhenOpened")
+        const everything = find("filesEverything")
+        says("folderAbout", "Your OneDrive shows up in this folder.")
+        verify(whenOpened.on && !everything.on)
+        // The group is one stop, on the way that holds.
+        compare(stops(), ["folder", "chooseFolder", "filesWhenOpened", "cancelSetup", "anotherAccount",
+                          "continue", "account0", "sidebarAdd", "sidebarSettings"])
+        compare(find("filesChoice").Accessible.role, Accessible.Grouping)
+        compare(find("filesChoice").Accessible.name, "How should files be kept?")
+        fitsEverywhere()
+
+        whenOpened.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Down)
+        focused("filesEverything")
+        tryVerify(() => everything.on && !whenOpened.on)
+        says("folderAbout", "Asya Drive keeps a copy of your OneDrive in this folder.")
+        keyClick(Qt.Key_Up)
+        focused("filesWhenOpened")
+        tryVerify(() => whenOpened.on)
+        startSyncing()
+        says("statusTitle", "Up to date")
+        compare(calls("FinishSetup("), 0)
+        verify(/FinishSetupAs\(.*, WhenOpened\)/.test(TestSupport.calls()), TestSupport.calls())
+        toastIs("Personal is ready. Files in /srv/example/OneDrive download when you open them.")
+        shows("manageFiles")
+    }
+
+    function test_why_files_cannot_download_when_they_are_opened() {
+        tell("files no_fuse")
+        choosing()
+        const whenOpened = shows("filesWhenOpened")
+        const everything = find("filesEverything")
+        verify(everything.on && !whenOpened.on)
+        says("filesReason", "Needs the package fuse3, which isn't on this computer. Install it with this "
+                            + "command, then try again:")
+        tryVerify(() => plain(work().pane.item.said).includes("Needs the package fuse3"))
+        // The keyboard comes to it and hears why; it can't be chosen.
+        everything.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Up)
+        focused("filesWhenOpened")
+        verify(whenOpened.Accessible.description.startsWith("Not available. "))
+        keyClick(Qt.Key_Space)
+        wait(50)
+        verify(everything.on && !whenOpened.on)
+        click(item("copyCommand", find("filesCommand")))
+        toastIs("Command copied")
+        compare(copied(), "sudo dnf install fuse3")
+        fitsEverywhere()
+
+        // Installed meanwhile: the first way is there, and preselected as it would have been.
+        tell("files possible")
+        find("filesRetry").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => find("filesWhenOpened").on)
+        compare(find("filesCommand"), null)
+        compare(find("filesReason"), null)
+        // The button went with its press, and the way that holds has the keyboard.
+        focused("filesWhenOpened")
+    }
+
+    // As on a Mac: no folder is named, and the keyboard is not lost with its field.
+    function test_where_the_system_chooses_the_folder() {
+        tell("files by_system")
+        open("Personal")
+        click(find("primary"))
+        says("systemFolder", "macOS keeps this folder. You find it in the sidebar of Finder.")
+        compare(find("folder"), null)
+        focused("filesWhenOpened")
+        keyClick(Qt.Key_Down)
+        shows("folder")
+        focused("filesEverything")
+        keyClick(Qt.Key_Up)
+        startSyncing()
+        tryVerify(() => /FinishSetupAs\(\w+, -, , WhenOpened\)/.test(TestSupport.calls()))
+    }
+
+    function test_files_on_this_computer_with_the_keyboard() {
+        onFiles()
+        says("filesHere", "12 GB on this computer")
+        says("filesOnline", "36 GB is online only. That saves this space on your disk.")
+        says("filesFree", "40 GB free on this disk")
+        says("freeable", "3 GB can be freed")
+        compare(find("filesBar").Accessible.description, "25 percent of 48 GB")
+        compare(keptNames(), ["Music", "Plan.odt"])
+        // However many rows there are, Tab stops at one of them.
+        const mine = ["changeHow", "stopKeeping", "keepFolder", "keepFiles", "freeAll", "freeFolder",
+                      "freeFiles"]
+        // The heading had the focus as the page opened; Tab goes on from it and never comes back to it.
+        keyClick(Qt.Key_Tab)
+        focused("changeHow")
+        compare(stops().filter(name => mine.includes(name)), mine)
+        fitsEverywhere()
+
+        stopButton(0).forceActiveFocus(Qt.TabFocusReason)
+        compare(plain(stopButton(0).Accessible.name), "Stop always keeping Music")
+        keyClick(Qt.Key_Down)
+        verify(stopButton(1).activeFocus)
+        keyClick(Qt.Key_Down)
+        verify(stopButton(1).activeFocus, "it is the last")
+        keyClick(Qt.Key_Home)
+        verify(stopButton(0).activeFocus)
+        keyClick(Qt.Key_End)
+        verify(stopButton(1).activeFocus)
+        keyClick(Qt.Key_Up)
+
+        // The row goes, and the next one has the keyboard.
+        keyClick(Qt.Key_Space)
+        tryVerify(() => keptNames().join() === "Plan.odt")
+        verify(stopButton(0).activeFocus)
+        toastIs("Music is no longer always kept")
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        tryVerify(() => keptNames().join() === "Music,Plan.odt")
+        compare(calls("CancelPendingChange("), 1)
+        toastIs("Nothing was changed.")
+        verify(stopButton(1).activeFocus, "the row with the keyboard stays the same one")
+
+        keyClick(Qt.Key_Escape)
+        says("statusTitle", "Up to date")
+    }
+
+    function test_the_last_row_leaves_the_keyboard_beside_the_list() {
+        onFiles("Music")
+        stopButton(0).forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        focused("keepFolder")
+        says("keptEmpty", "Nothing yet. Add what you need without the internet, for a journey for example.")
+        tell("change applied")
+        wait(50)
+        compare(find("kept0"), null)
+    }
+
+    function test_a_long_list_of_what_is_kept() {
+        tell("accounts Personal")
+        tell("folder 1 /srv/example/OneDrive")
+        tell("files-of 1 opened 12 36 1200 3 40")
+        tell("kept-many 1 150")
+        open()
+        click(shows("manageFiles"))
+        tryVerify(() => find("kept99") !== null)
+        compare(find("kept100"), null)
+        const first = find("kept0")
+        find("moreKept").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => find("kept149") !== null)
+        compare(find("kept0"), first, "the rows before stay")
+        compare(find("moreKept"), null)
+        focused("keepFolder")
+    }
+
+    function test_freeing_space_says_what_stayed() {
+        onFiles()
+        tell("frees 2048 600")
+        find("freeAll").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        toastIs("Freeing up 2 GB")
+        // It is at work, and keeps the keyboard.
+        tryVerify(() => find("freeAll").activeFocus)
+        verify(!find("freeFolder").enabled || (app.accounts.files.freeFolder.busy ?? false))
+        keyClick(Qt.Key_Return)
+        compare(calls("FreeUpSpace("), 1)
+        tell("change applied")
+        toastIs("Freed up 2 GB. 600 files stayed on this computer.")
+        compare(work().toast.action.Accessible.name, "Why?")
+        click(work().toast.action)
+        dialogIs("Files that stayed on this computer")
+        says("dialogBody", "These are the first 500 of 600.")
+        const list = find("stayedList")
+        compare(list.count, 500)
+        verify(find("stayed0").Accessible.name.endsWith(", Open in a program"))
+        list.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Down)
+        compare(list.currentIndex, 1)
+        nothingIsCut()
+        nothingLeaves(work().dialog.contentItem, work().dialog.contentItem)
+        keyClick(Qt.Key_Escape)
+        noDialog()
+    }
+
+    function test_the_page_when_its_figures_cannot_be_read() {
+        onFiles()
+        tell("fail ListAlwaysKept")
+        tell("files-of 1 opened 20 28 900 3 40")
+        says("filesHere", "20 GB on this computer")
+        says("keptTrouble", "Couldn't read what is always kept.")
+        compare(keptNames(), ["Music", "Plan.odt"], "what was read stays")
+        tell("mend ListAlwaysKept")
+        find("readKept").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => find("keptTrouble") === null)
+        // It keeps everything now: the page has nothing to say.
+        tell("files-of 1 everything")
+        says("statusTitle", "Up to date")
+    }
+
+    function test_the_way_from_the_page_to_the_settings_and_back_to_everything() {
+        onFiles()
+        find("changeHow").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        focused("changeFiles")
+        says("cardFilesTitle", "Download when you open them")
+        says("cardFilesLine", "12 GB on this computer · 36 GB online only")
+        fitsEverywhere()
+        find("changeFiles").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        dialogIs("Keep everything on this computer?")
+        says("dialogNote", "40 GB is free on this disk.")
+        nothingIsCut()
+        keyClick(Qt.Key_Escape)
+        noDialog()
+        focused("changeFiles")
+
+        tell("changes-files in_use Writer")
+        keyClick(Qt.Key_Return)
+        dialogIs("Keep everything on this computer?")
+        find("dialogPrimary").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        says("dialogTrouble", "Close these programs first, they have files of this folder open: Writer. "
+                              + "Nothing was changed.")
+        compare(find("dialogPrimary").text, "Try again")
+        tell("changes-files well")
+        find("dialogPrimary").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        noDialog()
+        says("cardFilesLine", "Downloading everything · 36 GB left")
+        shows("stopEverything").forceActiveFocus(Qt.TabFocusReason)
+        compare(find("stopEverything").Accessible.name, "Stop downloading everything")
+        keyClick(Qt.Key_Return)
+        toastIs("Stopped. Files that were downloaded stay here.")
+        shows("changeFiles")
+    }
+
+    // As on a Mac: the folder with the files is the system's, so where they go is said before.
+    function test_where_the_files_go_is_said_before_everything_is_kept() {
+        opened()
+        tell("files by_system")
+        tell("files-of 1 opened 12 36 1200 3 40")
+        toCards()
+        click(find("changeFiles"))
+        dialogIs("Keep everything on this computer?")
+        says("dialogPlace", "The files go to /srv/example/OneDrive.")
+        compare(find("dialogLink").text, "Choose folder…")
+        nothingIsCut()
+        tell("changes-files place_refused")
+        find("dialogPrimary").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        says("dialogPlace", "The files go to /srv/example/Taken/OneDrive.")
+        says("dialogTrouble", "The files can't go there any more. Look at the place and try again. "
+                              + "Nothing was changed.")
+        tell("changes-files well")
+        find("dialogPrimary").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        noDialog()
+        verify(/KeepEverythingIn\(\w+, \/srv\/example\/Taken\/OneDrive\)/.test(TestSupport.calls()),
+               TestSupport.calls())
+        compare(calls("ChangeFiles("), 0)
+        says("cardFilesLine", "Downloading everything · 36 GB left")
+    }
+
+    function test_changing_to_download_files_when_they_are_opened() {
+        tell("accounts Personal")
+        tell("folder 1 /srv/example/OneDrive")
+        tell("files-of 1 everything 12 0 0 3 40")
+        open()
+        toCards()
+        says("cardFilesTitle", "Everything on this computer")
+        click(find("changeFiles"))
+        dialogIs("Download files only when you open them?")
+        const tick = find("freeUpNow")
+        compare(tick.text, "Free up 3 GB now")
+        verify(!tick.on, "nothing leaves this computer unasked")
+        tick.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryVerify(() => tick.on)
+        verify(tick.activeFocus, "the answer of the Rust side leaves the keyboard here")
+        find("dialogPrimary").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        noDialog()
+        verify(/ChangeFiles\(.*, WhenOpened, true\)/.test(TestSupport.calls()), TestSupport.calls())
+        toastIs("Files of Personal now download when you open them")
+        says("cardFilesTitle", "Download when you open them")
+    }
+
+    function test_everything_that_does_not_fit_leads_to_the_folders() {
+        tell("accounts Personal")
+        tell("folder 1 /srv/example/OneDrive")
+        tell("files-of 1 opened 12 36 1200 3 10")
+        open()
+        toCards()
+        click(find("changeFiles"))
+        dialogIs("Keep everything on this computer?")
+        says("dialogTrouble", "Not enough space: 36 GB to download, 10 GB free.")
+        verify(!find("dialogPrimary").enabled)
+        find("dialogLink").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        noDialog()
+        says("title", "Choose folders")
+        compare(calls("ChangeFiles("), 0)
+    }
+
+    function test_signing_out_offers_to_download_everything_first() {
+        opened()
+        toCards()
+        askToSignOut(0)
+        verify(plain(find("dialogBody").text).includes("1,200 files (36 GB) are online only."),
+               find("dialogBody").text)
+        nothingIsCut()
+        click(find("downloadFirst"))
+        dialogIs("Keep everything on this computer?")
+        compare(calls("SignOut("), 0)
+    }
+
+    function test_a_file_that_was_opened_can_be_stopped() {
+        opened()
+        tell("fetch 1 A_plan.odt Writer")
+        shows("transfers")
+        const row = find("transfer0")
+        compare(plain(item("openedBy", row).text), "Opened by Writer")
+        const stop = item("stopFetch", row)
+        compare(plain(stop.Accessible.name), "Stop downloading A plan.odt")
+        fitsEverywhere()
+        stop.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Space)
+        tryVerify(() => find("transfers") === null)
+        compare(calls("StopFetch("), 1)
+        focused("primary")
+    }
+
+    // The newest stands first: the one below it moves down, and its button takes the keyboard with it.
+    function test_the_key_that_stops_a_file_stops_that_file() {
+        opened()
+        tell("fetch 1 A.odt Writer")
+        const stopOf = row => item("stopFetch", find("transfer" + row))
+        shows("transfers")
+        stopOf(0).forceActiveFocus(Qt.TabFocusReason)
+        const other = "Stop downloading B.odt"
+        // Pressed for A, and let go when B stands there.
+        const pressed = stopOf(0)
+        mousePress(pressed)
+        tell("fetch 1 B.odt Draw")
+        tryVerify(() => plain(stopOf(0).Accessible.name) === other)
+        mouseRelease(pressed)
+        tryVerify(() => calls("StopFetch(") === 1)
+        verify(/StopFetch\(\w+, 1\)/.test(TestSupport.calls()), TestSupport.calls())
+        tryVerify(() => find("transfer1") === null)
+        compare(plain(stopOf(0).Accessible.name), other)
+        focused("primary")
+    }
+
+    function test_the_keyboard_goes_with_the_file_it_can_stop() {
+        opened()
+        tell("fetch 1 A.odt Writer")
+        const stopOf = row => item("stopFetch", find("transfer" + row))
+        shows("transfers")
+        stopOf(0).forceActiveFocus(Qt.TabFocusReason)
+        tell("fetch 1 B.odt Draw")
+        tryVerify(() => stopOf(1)?.activeFocus ?? false)
+        compare(plain(stopOf(1).Accessible.name), "Stop downloading A.odt")
+        keyClick(Qt.Key_Return)
+        tryVerify(() => calls("StopFetch(") === 1)
+        verify(/StopFetch\(\w+, 1\)/.test(TestSupport.calls()), TestSupport.calls())
+    }
+
+    // Where some files could not come, the rest can still be ended.
+    function test_what_is_still_online_only_is_shown_and_can_be_ended() {
+        opened()
+        tell("files-still 1 3")
+        toCards()
+        says("cardFilesLine", "3 files are still online only")
+        shows("showStillOnline")
+        fitsEverywhere()
+        shows("stopBeside").forceActiveFocus(Qt.TabFocusReason)
+        compare(find("stopBeside").Accessible.name, "Stop downloading everything")
+        keyClick(Qt.Key_Return)
+        toastIs("Stopped. Files that were downloaded stay here.")
+        // It is gone, and the button beside it has the keyboard.
+        focused("changeFiles")
+        compare(find("stopBeside"), null)
+    }
+
+    // The keyboard is on **Cancel**: no figure that comes brings the action under it.
+    function test_figures_that_come_leave_the_question_alone() {
+        opened()
+        toCards()
+        click(find("changeFiles"))
+        dialogIs("Keep everything on this computer?")
+        focused("dialogPrimary")
+        const cancel = find("dialogCancel")
+        cancel.forceActiveFocus(Qt.TabFocusReason)
+        const spoken = []
+        work().dialog.announced.connect(text => spoken.push(text))
+        tell("files-of 1 opened 13 35 1100 3 39")
+        says("dialogNote", "39 GB is free on this disk.")
+        verify(plain(find("dialogBody").text).includes("1,100 files, 35 GB"))
+        wait(50)
+        verify(cancel.activeFocus)
+        compare(spoken.length, 0, spoken.join(" | "))
+        // It doesn't fit any more, which is said; and it fits again.
+        tell("files-of 1 opened 13 35 1100 3 10")
+        says("dialogTrouble", "Not enough space: 35 GB to download, 10 GB free.")
+        tryVerify(() => spoken.length === 1)
+        compare(plain(spoken[0]), "Not enough space: 35 GB to download, 10 GB free.")
+        tell("files-of 1 opened 13 35 1100 3 39")
+        tryVerify(() => find("dialogPrimary").enabled)
+        wait(50)
+        verify(cancel.activeFocus)
+        keyClick(Qt.Key_Return)
+        noDialog()
+        compare(calls("ChangeFiles("), 0)
+    }
+
+    function test_the_page_keeps_its_figures_and_the_keyboard_when_a_look_fails() {
+        onFiles()
+        find("freeFolder").forceActiveFocus(Qt.TabFocusReason)
+        tell("fail FilesHere")
+        tell("kept 1 Music")
+        shows("filesUnavailable")
+        verify(find("freeFolder").activeFocus)
+        says("filesHere", "12 GB on this computer")
+        fitsEverywhere()
+        tell("mend FilesHere")
+        find("readFiles").forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => find("filesUnavailable") === null)
+        focused("heading")
+    }
+
+    function test_a_file_that_could_not_be_opened_is_told_until_it_is_dismissed() {
+        opened()
+        tell("not-opened 1 offline 1 Plan.odt")
+        until(() => plain(find("bannerWords")?.text) === "Plan.odt needs the internet. It isn't on this "
+                        + "computer yet. It opens when you're back online.",
+              () => plain(find("bannerWords")?.text))
+        fitsEverywhere()
+        const dismiss = item("bannerButton", find("banner0"))
+        compare(dismiss.text, "Dismiss")
+        dismiss.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => find("banners") === null)
+        compare(calls("DismissFilesNotOpened("), 1)
+    }
+
+    function test_a_folder_that_cannot_be_shown_says_what_to_install() {
+        opened()
+        tell("state 1 files_unavailable no_fuse")
+        says("statusTitle", "Your files can't be shown")
+        click(item("copyCommand", shows("stateCommand")))
+        toastIs("Command copied")
+        compare(copied(), "sudo dnf install fuse3")
+        fitsEverywhere()
+        tell("state 1 moving_files")
+        says("statusTitle", "Changing how files are kept")
+        compare(find("stateCommand"), null)
+        nothingIsCut()
+    }
+
+    function test_the_settings_say_what_a_stopped_asya_drive_means_for_the_files() {
+        opened()
+        tell("settings login off")
+        toTab(0)
+        says("loginFiles", "The folder of Personal stays empty until you open Asya Drive.")
+        verify(everythingSaid(find("general"), []).some(
+                   text => text.includes("files that are online only can't be opened")))
+        fitsEverywhere()
+        tell("settings login on")
+        tell("settings read")
+        tryVerify(() => find("loginFiles") === null)
+    }
+
+    // A name the user did not choose is text, whatever is in it.
+    function test_names_of_files_and_programs_are_only_text() {
+        onFiles("<i>Music")
+        const name = item("keptName", find("kept0"))
+        compare(name.textFormat, Text.PlainText)
+        compare(name.text, "<i>Music")
+        keyClick(Qt.Key_Escape)
+        says("statusTitle", "Up to date")
+        tell("fetch 1 <b>a</b>.txt <img/src=x>")
+        const by = item("openedBy", shows("transfer0"))
+        compare(by.textFormat, Text.PlainText)
+        compare(plain(by.text), "Opened by <img/src=x>")
     }
 }

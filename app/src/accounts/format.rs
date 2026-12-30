@@ -103,6 +103,22 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+/// The same in full.
+const LONG_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 /// "Dec".
 fn month(day: LocalTime) -> &'static str {
     usize::try_from(day.month - 1)
@@ -200,7 +216,7 @@ pub fn day_month(time: i64, clock: &dyn Clock) -> String {
 /// minute: "10:24" today, "tomorrow at 10:24", "24 Dec at 10:24" on a later day.
 #[must_use]
 pub fn wait_end(end: i64, clock: &dyn Clock) -> String {
-    let end = end.saturating_add(59).div_euclid(60).saturating_mul(60);
+    let end = whole_minute(end);
     let (today, day) = (clock.local(clock.now()), clock.local(end));
     let time = time_of_day(day, clock.twelve_hour());
     match day_number(day) - day_number(today) {
@@ -208,6 +224,67 @@ pub fn wait_end(end: i64, clock: &dyn Clock) -> String {
         1 => format!("tomorrow at {time}"),
         _ => format!("{} {} at {time}", day.day, month(day)),
     }
+}
+
+/// `end` rounded up to the minute, so that nobody comes too early.
+fn whole_minute(end: i64) -> i64 {
+    end.saturating_add(59).div_euclid(60).saturating_mul(60)
+}
+
+/// The same after a verb, "Try again {when}" (DESIGN §21.2): "at 10:24", "tomorrow at 10:24", "on 24 Dec at
+/// 10:24".
+#[must_use]
+pub fn when_wait_ends(end: i64, clock: &dyn Clock) -> String {
+    let when = wait_end(end, clock);
+    let day = |time| day_number(clock.local(time));
+    match day(whole_minute(end)) - day(clock.now()) {
+        ..=0 => format!("at {when}"),
+        1 => when,
+        _ => format!("on {when}"),
+    }
+}
+
+/// `{d MMMM yyyy}` of the day a version was released (DESIGN §21.2): "3 December 2026".
+#[must_use]
+pub fn full_date(time: i64, clock: &dyn Clock) -> String {
+    let day = clock.local(time);
+    let month = usize::try_from(day.month - 1)
+        .ok()
+        .and_then(|index| LONG_MONTHS.get(index))
+        .copied()
+        .unwrap_or_default();
+    format!("{} {month} {}", day.day, day.year)
+}
+
+/// How many whole months of the calendar have passed since `then`, where the user is. A month is over on the
+/// same day of the next one, or on its last day where it has no such day: from 30 November to 28 February are
+/// three. Negative for a time ahead of the clock.
+#[must_use]
+pub fn months_since(then: i64, clock: &dyn Clock) -> i64 {
+    let (now, then) = (clock.local(clock.now()), clock.local(then));
+    let first = LocalTime {
+        day: 1,
+        hour: 0,
+        minute: 0,
+        ..now
+    };
+    let next = if now.month == 12 {
+        LocalTime {
+            year: now.year.saturating_add(1),
+            month: 1,
+            ..first
+        }
+    } else {
+        LocalTime {
+            month: now.month + 1,
+            ..first
+        }
+    };
+    let last_day = day_number(next) - day_number(first);
+    let months = (i64::from(now.year) - i64::from(then.year)) * 12 + i64::from(now.month)
+        - i64::from(then.month);
+    let is_whole = i64::from(now.day) >= i64::from(then.day).min(last_day);
+    months - i64::from(!is_whole)
 }
 
 /// The name proposed for a report (DESIGN §9.5): "asya-drive-diagnostics-2026-12-29.tar.gz".
@@ -387,6 +464,110 @@ pub(crate) mod tests {
         assert_eq!(wait_end(NOW + 3600, &clock), "11:25");
         assert_eq!(wait_end(NOW + 20 * 3600, &clock), "tomorrow at 06:25");
         assert_eq!(wait_end(NOW + 48 * 3600, &clock), "24 Dec at 10:25");
+    }
+
+    #[test]
+    fn a_wait_says_which_day_it_ends() {
+        let clock = clock();
+        assert_eq!(when_wait_ends(NOW - 3600, &clock), "at 09:25");
+        assert_eq!(when_wait_ends(NOW + 3600, &clock), "at 11:25");
+        assert_eq!(when_wait_ends(NOW + 20 * 3600, &clock), "tomorrow at 06:25");
+        assert_eq!(
+            when_wait_ends(NOW + 48 * 3600, &clock),
+            "on 24 Dec at 10:25"
+        );
+        let twelve = FixedClock {
+            twelve_hour: true,
+            ..clock
+        };
+        assert_eq!(when_wait_ends(NOW + 4 * 3600, &twelve), "at 2:25 PM");
+    }
+
+    #[test]
+    fn a_release_has_its_whole_date() {
+        assert_eq!(full_date(NOW, &clock()), "22 December 2026");
+        assert_eq!(full_date(NOW + 10 * 86_400, &clock()), "1 January 2027");
+    }
+
+    /// Noon of a day, in UTC.
+    fn noon(year: i32, month: i32, day: i32) -> i64 {
+        let of = |year, month, day| {
+            day_number(LocalTime {
+                year,
+                month,
+                day,
+                ..LocalTime::default()
+            })
+        };
+        (of(year, month, day) - of(1970, 1, 1)) * 86_400 + 43_200
+    }
+
+    #[test]
+    fn months_are_counted_by_the_calendar() {
+        for (then, now, months) in [
+            ((2026, 9, 22), (2026, 12, 21), 2),
+            ((2026, 9, 22), (2026, 12, 22), 3),
+            ((2026, 12, 22), (2026, 12, 22), 0),
+            ((2026, 12, 31), (2027, 1, 1), 0),
+            // A month without that day is over on its last one.
+            ((2026, 11, 30), (2027, 2, 27), 2),
+            ((2026, 11, 30), (2027, 2, 28), 3),
+            ((2027, 11, 30), (2028, 2, 28), 2),
+            ((2027, 11, 30), (2028, 2, 29), 3),
+            ((2026, 8, 31), (2026, 11, 29), 2),
+            ((2026, 8, 31), (2026, 11, 30), 3),
+            ((2026, 12, 31), (2027, 3, 30), 2),
+            ((2026, 12, 31), (2027, 3, 31), 3),
+            // The last day of a short month is not the last of a long one.
+            ((2027, 2, 28), (2027, 5, 27), 2),
+            ((2027, 2, 28), (2027, 5, 28), 3),
+            ((2025, 12, 1), (2027, 1, 1), 13),
+            // The clock was set back.
+            ((2027, 3, 1), (2026, 12, 22), -3),
+        ] {
+            let (year, month, day) = now;
+            let clock = FixedClock {
+                now: noon(year, month, day),
+                twelve_hour: false,
+            };
+            let (year, month, day) = then;
+            assert_eq!(
+                months_since(noon(year, month, day), &clock),
+                months,
+                "{then:?} to {now:?}"
+            );
+        }
+    }
+
+    /// A clock four hours behind UTC.
+    #[derive(Debug)]
+    struct West(FixedClock);
+
+    impl Clock for West {
+        fn now(&self) -> i64 {
+            self.0.now
+        }
+
+        fn local(&self, seconds: i64) -> LocalTime {
+            self.0.local(seconds - 4 * 3600)
+        }
+
+        fn twelve_hour(&self) -> bool {
+            self.0.twelve_hour
+        }
+    }
+
+    #[test]
+    fn the_day_is_the_one_where_the_user_is() {
+        // Two in the morning of 22 December in UTC.
+        let clock = FixedClock {
+            now: noon(2026, 12, 22) - 10 * 3600,
+            twelve_hour: false,
+        };
+        let released = noon(2026, 9, 22);
+        assert_eq!(months_since(released, &clock), 3);
+        assert_eq!(months_since(released, &West(clock)), 2);
+        assert_eq!(full_date(clock.now, &West(clock)), "21 December 2026");
     }
 
     proptest! {

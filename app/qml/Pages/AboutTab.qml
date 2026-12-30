@@ -25,8 +25,10 @@ ScrollArea {
         }
 
         Label {
+            objectName: "installed"
             Layout.fillWidth: true
-            text: tab.accounts.installed
+            visible: text !== ""
+            words: tab.accounts.installed
             textStyle: Theme.Caption
             color: Theme.muted
             wrapMode: Text.Wrap
@@ -41,6 +43,11 @@ ScrollArea {
             color: Theme.muted
             wrapMode: Text.Wrap
         }
+    }
+
+    NewVersionCard {
+        Layout.fillWidth: true
+        accounts: tab.accounts
     }
 
     Label {

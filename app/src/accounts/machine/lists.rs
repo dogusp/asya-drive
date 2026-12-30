@@ -355,6 +355,7 @@ impl Machine {
                 | Page::Stop
                 | Page::StopFiles
                 | Page::Choose
+                | Page::Here
         )
     }
 

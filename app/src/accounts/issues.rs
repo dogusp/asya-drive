@@ -11,6 +11,7 @@ use asya_drive_ipc::types::{
 };
 
 use super::{
+    files,
     format::{Clock, Rounding, size, wait_end},
     service::Service,
     states::{TRASH_WORTH_NAMING, counted},
@@ -123,6 +124,26 @@ const GROUPS: &[Group] = &[
         "They are in folders you chose not to sync. {Service} has a file of the same name but doesn't \
          say whether it is the same, so they weren't removed. Delete them yourself if you don't need \
          them.",
+    ),
+    group(
+        IssueGroup::OnlineUnknown,
+        [
+            "online-only file isn't known on {service}",
+            "online-only files aren't known on {service}",
+        ],
+        "They look like files that are online only, but Asya Drive doesn't know of which files on \
+         {service}, such as copies made by another program. They hold no content and aren't uploaded. \
+         Delete them if you don't need them.",
+    ),
+    group(
+        IssueGroup::OnlineGone,
+        [
+            "online-only file is no longer on {service}",
+            "online-only files are no longer on {service}",
+        ],
+        "What is in them can't be downloaded any more: they were deleted on {service}, or moved there \
+         into a folder you chose not to sync. Restore them there, or move them back, and they are whole \
+         again.",
     ),
     group(
         IssueGroup::TooLarge,
@@ -906,7 +927,7 @@ fn no_trash(root: &SyncRootStatus, problem: TrashProblem, service: Service) -> B
     }
 }
 
-fn little_space(root: &SyncRootStatus, service: Service) -> Option<BannerView> {
+fn little_space(root: &SyncRootStatus, service: Service, frees: bool) -> Option<BannerView> {
     let free = root.free_bytes.filter(|_| root.low_space)?;
     let trashed = root
         .trashed_bytes
@@ -927,7 +948,11 @@ fn little_space(root: &SyncRootStatus, service: Service) -> Option<BannerView> {
             size(free, Rounding::Down)
         ),
         command: String::new(),
-        button: Button::new("Check again", Action::CheckNow),
+        button: if frees {
+            Button::new(files::FREE_UP, Action::ManageFiles)
+        } else {
+            Button::new("Check again", Action::CheckNow)
+        },
         first: Button::default(),
     })
 }
@@ -1056,6 +1081,17 @@ fn news(issues: &SyncIssues, service: Service) -> Vec<(BannerView, String)> {
     all
 }
 
+/// What files on demand have to say among the banners.
+#[derive(Debug, Clone, Default)]
+pub struct OnDemand {
+    /// Freeing space would bring enough to be offered.
+    pub worth_freeing: bool,
+    /// The files that could not be opened.
+    pub not_opened: Option<BannerView>,
+    /// The account has the page "Files on this computer".
+    pub has_page: bool,
+}
+
 /// The banners of an account in `state` (DESIGN §5.3): only while syncing goes on, or will by
 /// itself. A state that stops it has the header to itself. `conflicts` files changed in two places and wait
 /// for a look; `ends` is the banner of a sign-in that will end (DESIGN §18.6).
@@ -1067,6 +1103,7 @@ pub fn banners(
     conflicts: u64,
     ends: Option<(BannerView, String)>,
     service: Service,
+    on_demand: OnDemand,
 ) -> BannersView {
     let goes_on = matches!(
         state,
@@ -1094,9 +1131,18 @@ pub fn banners(
                 .map(|problem| (no_trash(root, problem, service), String::new())),
         );
         all.extend(
-            little_space(root, service)
+            little_space(root, service, on_demand.worth_freeing)
                 .map(|banner| (banner, "Little space on this disk".to_owned())),
         );
+    }
+    if let Some(banner) = on_demand.not_opened {
+        let banner = (banner, "Files that couldn't be opened".to_owned());
+        // As a link it leads to the page of the account's files. Where there is none it is never one.
+        if on_demand.has_page {
+            all.push(banner);
+        } else {
+            all.insert(0, banner);
+        }
     }
     all.extend(ends);
     all.extend(
@@ -1118,9 +1164,14 @@ pub fn banners(
         .map(|(banner, link)| {
             // What the page does not say is looked at again from here.
             let action = match banner.button.action {
-                Some(action @ (Action::CheckNow | Action::SignIn | Action::ReviewConflicts)) => {
-                    action
-                }
+                Some(
+                    action @ (Action::CheckNow
+                    | Action::SignIn
+                    | Action::ReviewConflicts
+                    | Action::ManageFiles),
+                ) => action,
+                // Not dismissed before it was read.
+                Some(Action::DismissNotOpened) => Action::ManageFiles,
                 _ => Action::ReviewFiles,
             };
             Button::new(link, action)

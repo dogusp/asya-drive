@@ -275,6 +275,15 @@ FocusScope {
                     pane.item?.focusCard?.(row)
             })
         }
+
+        function onCardFilesFocused(row) {
+            // After Settings took its place, whose tab row has the focus first.
+            workspace.arrive()
+            Qt.callLater(() => {
+                if (!workspace.dialogOpen)
+                    pane.item?.focusFiles?.(row)
+            })
+        }
     }
 
     // ---- What shows -------------------------------------------------------------------------
@@ -311,6 +320,7 @@ FocusScope {
             case "settings": return settings
             case "account": return account
             case "files": return files
+            case "filesHere": return filesHere
             case "conflicts": return conflicts
             case "activity":
             case "stopFiles": return list
@@ -446,6 +456,15 @@ FocusScope {
         id: files
 
         ListPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
+        id: filesHere
+
+        FilesHerePage {
             accounts: workspace.accounts
             covered: workspace.covered
         }

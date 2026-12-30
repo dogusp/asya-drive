@@ -10,13 +10,17 @@ StatusPage {
     // **Start again** was pressed and the daemon is starting.
     property bool starting: false
 
+    // What it means for files that download when they are opened; empty for none.
+    property string note
+
     signal startRequested()
 
     busy: starting
     iconName: "cloud-off"
     tone: Theme.Warning
     title: "Asya Drive stopped"
-    body: "The part of Asya Drive that syncs in the background isn't running, so nothing is syncing."
+    body: ["The part of Asya Drive that syncs in the background isn't running, so nothing is syncing.", note]
+        .filter(part => part).join(" ")
 
     Button {
         id: startAgain

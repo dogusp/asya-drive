@@ -32,7 +32,15 @@ FocusScope {
         : [setup.trouble.text, setup.result.text, setup.space.text].filter(part => part).join(" ")
     property string said
 
-    onFoundChanged: Qt.callLater(page.announce)
+    // How files are to be kept can be chosen; a service of before has no such choice.
+    readonly property bool chooses: setup.files?.shows ?? false
+    // The system chooses the folder.
+    readonly property string systemFolder: setup.files?.systemFolder ?? ""
+    // What is said: also why files can't download when they are opened.
+    readonly property string heard: [found, chooses && !setup.files.whenOpened.enabled
+                                     ? setup.files.whenOpened.text : ""].filter(part => part).join(" ")
+
+    onHeardChanged: Qt.callLater(page.announce)
     Component.onCompleted: {
         takePath()
         Qt.callLater(page.open)
@@ -44,10 +52,10 @@ FocusScope {
     }
 
     function announce() {
-        if (!page.parent || found === "" || found === said)
+        if (!page.parent || heard === "" || heard === said)
             return
-        said = found
-        page.say(found)
+        said = heard
+        page.say(heard)
     }
 
     // The path the Rust side gives, once each: what the user types after it stays theirs.
@@ -63,6 +71,11 @@ FocusScope {
 
     // Gives the keyboard focus to the folder field, or to what can be pressed while it waits.
     function land(reason) {
+        // The field is not there where the system chooses the folder.
+        if (systemFolder !== "" && filesLoader.item && !held) {
+            filesLoader.item.land(reason)
+            return true
+        }
         for (const item of [field.input, start, cancel]) {
             if (item.visible && item.enabled) {
                 item.forceActiveFocus(reason)
@@ -79,6 +92,24 @@ FocusScope {
     function landAgain() {
         if (page.parent && accounts.dialog.kind === "")
             land(Qt.OtherFocusReason)
+    }
+
+    // The field goes with the keyboard in it where the system chooses the folder: the choice takes it.
+    onSystemFolderChanged: Qt.callLater(page.landIfLost)
+
+    function landIfLost() {
+        if (page.parent && accounts.dialog.kind === "" && lost())
+            land(Qt.OtherFocusReason)
+    }
+
+    // The keyboard is on nothing: on the page itself, or on what it is in.
+    function lost() {
+        const active = page.Window.activeFocusItem
+        for (let item = page; item; item = item.parent) {
+            if (item === active)
+                return true
+        }
+        return active !== null && !active.visible
     }
 
     function scrollPage(direction) {
@@ -184,8 +215,18 @@ FocusScope {
                 Accessible.ignored: true
             }
 
+            Label {
+                objectName: "systemFolder"
+                Layout.fillWidth: true
+                visible: text !== ""
+                words: page.systemFolder
+                color: Theme.textSoft
+                wrapMode: Text.Wrap
+            }
+
             GridLayout {
                 Layout.fillWidth: true
+                visible: page.systemFolder === ""
                 // Large text on a small window leaves no room beside the button.
                 columns: scroller.column.width < Theme.scaled(Theme.flowWidth) * 2 / 3 ? 1 : 2
                 columnSpacing: Theme.space2
@@ -251,6 +292,20 @@ FocusScope {
                 accounts: page.accounts
                 details: page.setup.details
                 report: page.setup.trouble.text !== ""
+            }
+        }
+
+        Loader {
+            id: filesLoader
+
+            objectName: "filesLoader"
+            Layout.fillWidth: true
+            Layout.topMargin: Theme.space5 - scroller.spacing
+            active: page.chooses
+            visible: active
+            sourceComponent: FilesChoice {
+                accounts: page.accounts
+                files: page.setup.files
             }
         }
     }
