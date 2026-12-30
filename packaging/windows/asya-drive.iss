@@ -685,7 +685,11 @@ begin
     end;
   end;
   if IsEmptyBut(Place, '') then
+  begin
+    { Setup makes it again. The uninstaller only removes a folder that Setup made. }
+    RemoveDir(Place);
     Exit;
+  end;
 
   if not EndPrograms then
   begin
@@ -916,8 +920,9 @@ begin
         if At = 0 then
           Continue;
         Result := False;
+        { The quotes are around the name only. With one before the slash cmdkey deletes nothing, and says 0. }
         if Turn = 1 then
-          Exec(ExpandConstant('{sys}\cmdkey.exe'), '"/delete:' + Trim(Copy(Line, At, Length(Line))) + '"', '', SW_HIDE,
+          Exec(ExpandConstant('{sys}\cmdkey.exe'), '/delete:"' + Trim(Copy(Line, At, Length(Line))) + '"', '', SW_HIDE,
             ewWaitUntilTerminated, Code);
       end;
     end;

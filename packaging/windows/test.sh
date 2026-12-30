@@ -290,6 +290,7 @@ cli accounts
 cli quit
 within 60 "the service has ended" ended asya-drived
 cmdkey.exe /generic:io.github.dogusp.AsyaDrive/test /user:test /pass:made-up > /dev/null
+cmdkey.exe /list | grep -F 'io.github.dogusp.AsyaDrive/' > /dev/null || fail "Windows didn't save the sign-in of the test"
 remove all /REMOVEDATA
 within 60 "the program's folder is gone" is_gone
 ended asya-drived || fail "the service still runs"
