@@ -147,7 +147,7 @@ has_window() {
     '(Get-Process -Name asya-drive -ErrorAction SilentlyContinue).MainWindowTitle' | tr -d '\r') == *'Asya Drive'* ]]
 }
 # Only the program's own resources have this name: with it Qt finds the icon for the window and the taskbar.
-tr -d '\0' < "$place/asya-drive.exe" | grep -a -q IDI_ICON1 || fail "the window has no icon"
+grep -a -q IDI_ICON1 < <(tr -d '\0' < "$place/asya-drive.exe") || fail "the window has no icon"
 start_window
 powershell.exe -NoProfile -Command '(Get-Process -Name asya-drive).Modules.FileName' | tr -d '\r' > "$kept/libraries.txt"
 grep -i 'qt6\|vcruntime\|msvcp' "$kept/libraries.txt"
