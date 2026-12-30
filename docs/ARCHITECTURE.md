@@ -2807,7 +2807,8 @@ a look, and whatever it is not sure of becomes a wider place, up to "scan everyt
   that `notify` hides, and it adds watches by path, following what is there. No new dependency.
 - **Watch, then list, the same open folder** (through `/proc/self/fd`), so nothing created in
   between is missed. Folders are opened below the root with `openat2` (`BENEATH`, `NO_SYMLINKS`,
-  `NO_XDEV`): links, loops and other mounts are not followed; Btrfs subvolumes are. Before a
+  `NO_XDEV`), or name by name where a filter forbids it, as our own unit's `RestrictSUIDSGID=`
+  does: links, loops and other mounts are not followed; Btrfs subvolumes are. Before a
   folder's content is trusted its watch number proves that the path still leads to it.
 - **The disk is asked, not the event**: a folder's event makes the watcher look at that name now. A
   moved folder keeps its watches and is reported whole at its new place; one that left the root

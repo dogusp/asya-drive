@@ -800,7 +800,7 @@ impl Worker {
     }
 
     /// The sync folder itself just let itself be opened by its path. If it cannot be used the way
-    /// everything below it is (`openat2` missing or forbidden), nothing can be watched.
+    /// everything below it is, nothing can be watched.
     fn refused_known(&self, folder: i32, error: Errno) -> Result<Opened, Fault> {
         match refused(error) {
             Opened::Busy => Ok(Opened::Busy),

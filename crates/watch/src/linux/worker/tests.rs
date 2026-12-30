@@ -1076,6 +1076,25 @@ fn a_deleted_folder_that_is_still_open_does_not_hold_anything_up() {
     rig.check();
 }
 
+/// systemd's `RestrictSUIDSGID=`, which the daemon's unit sets, forbids `openat2`.
+#[test]
+fn it_watches_where_a_filter_forbids_openat2() {
+    root::tests::FILTERED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut rig = Rig::ready(|root| {
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        symlink("a", root.join("link")).unwrap();
+    });
+    rig.write("a/b/file", "text");
+    assert_eq!(rig.places(), ["Entry a/b/file"]);
+    fs::rename(rig.path("a/b"), rig.path("moved")).unwrap();
+    fs::create_dir_all(rig.path("new/below")).unwrap();
+    rig.settle();
+    rig.write("moved/file", "more");
+    rig.write("new/below/file", "text");
+    rig.settle();
+    rig.check();
+}
+
 #[test]
 fn links_to_folders_are_not_followed() {
     let mut rig = Rig::ready(|root| symlink("../out", root.join("link")).unwrap());
