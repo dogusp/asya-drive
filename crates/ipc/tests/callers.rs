@@ -2,6 +2,7 @@
 //! program may make every call, another program of the user only the "any" calls, a program in
 //! a container none; and progress signals reach only the connection they are for.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

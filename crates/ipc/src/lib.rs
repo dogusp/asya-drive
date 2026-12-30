@@ -167,6 +167,12 @@
 //! call it does not understand (`UnknownMethod`, `UnknownProperty`, `InvalidArgs`…), which the
 //! client counts as the daemon's. The server's tests check every way the interface can fail.
 //!
+//! # Windows and macOS
+//!
+//! There is no bus there. The same messages go straight from a client to the daemon, through a named pipe or a
+//! socket (`Place`), and what the bus says here is asked of the system: which program is at the other end. A
+//! [`Route`] is the way to the daemon on each system, [`Registration`] what the daemon serves on.
+//!
 //! # Owning the name is the lock
 //!
 //! One daemon runs per user session: [`serve`] asks the bus for [`BUS_NAME`] without queueing and
@@ -175,15 +181,23 @@
 
 mod caller;
 mod client;
+#[cfg(not(target_os = "linux"))]
+mod direct;
 mod error;
 mod files;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod server;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod types;
+#[cfg(windows)]
+mod windows;
 
+#[cfg(not(target_os = "linux"))]
+use direct as sys;
 #[cfg(target_os = "linux")]
 use linux as sys;
 
@@ -191,6 +205,8 @@ pub use caller::{Admitted, OWN_PROGRAMS};
 pub use client::{
     Activation, CONNECT_TIMEOUT, DaemonClient, DaemonProxy, Signals, Started, connect, connect_on,
 };
+#[cfg(not(target_os = "linux"))]
+pub use direct::{DAEMON_PROGRAM, Place};
 pub use error::{DaemonError, Error};
 pub use files::{BorrowedFile, OwnedFile};
 pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, emit};

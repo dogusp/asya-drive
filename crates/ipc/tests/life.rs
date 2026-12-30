@@ -1,5 +1,6 @@
 //! The settings, the requested page and quitting over a private bus: what any program of the user may
 //! ask, what only our own may, and the signals that tell of them.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 
 use std::{io::Write as _, sync::Arc, time::Duration};

@@ -2,6 +2,7 @@
 //! and over a private session bus, activation asked for and not, the watch on the name, and the
 //! name as the one-daemon lock. The checks of the name's owner are in `owner.rs`.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

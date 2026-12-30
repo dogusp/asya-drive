@@ -2,6 +2,7 @@
 //! manager on a second bus that vouches for it: what passes, every way it fails closed, the
 //! pinning of calls to the checked unique name, and the re-check when the name changes owner.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

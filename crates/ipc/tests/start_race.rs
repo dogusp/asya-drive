@@ -2,6 +2,7 @@
 //! task of its own, which on a busy machine may not have begun by then, and drops what comes
 //! before it: here that task is held back, and the call must still be answered.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

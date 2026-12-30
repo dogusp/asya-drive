@@ -952,6 +952,8 @@ pub fn is_relative_path(path: &str) -> bool {
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
+        // Windows separates names with the first too, and the second begins a drive's name or a file's hidden part.
+        && !(cfg!(windows) && path.contains(['\\', ':']))
 }
 
 #[cfg(test)]
@@ -1161,6 +1163,10 @@ mod tests {
         }
         for bad in ["", "/", "/a", "a/", "a//b", "..", "a/../b", "./a", "a/."] {
             assert!(!is_relative_path(bad), "{bad:?}");
+        }
+        // No name on Windows has these; elsewhere they are letters like any other.
+        for name in ["\\", "a\\..\\..\\b", "C:", "C:a", "a:b"] {
+            assert_eq!(is_relative_path(name), !cfg!(windows), "{name:?}");
         }
         assert!(is_relative_path(&"a".repeat(FOLDER_PATH_MAX)));
         assert!(!is_relative_path(&"a".repeat(FOLDER_PATH_MAX + 1)));

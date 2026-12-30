@@ -1,6 +1,7 @@
 //! Choosing folders and changes that wait, over a real bus: the arguments' bounds, what the typed client
 //! sends and reads, and who hears how a change ended.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -3548,7 +3548,7 @@ nothing to do with what `crates/desktop` asks. `unsafe` stays inside those files
 | | Linux | Windows | macOS |
 | --- | --- | --- | --- |
 | Window and CLI to the daemon | D-Bus session bus | the same interface over a named pipe | the same interface over a socket |
-| Who the daemon is | systemd's unit | owner of the pipe, then the program of its process | the peer's user, then its program and signature |
+| Who the daemon is | systemd's unit | owner of the pipe, then the program of its process | the peer's user, then its program |
 | Refresh tokens | Secret Service | Credential Manager | login keychain |
 | Watching | inotify | `ReadDirectoryChangesW` | FSEvents |
 | Trash | freedesktop trash | Recycle Bin (`IFileOperation`) | Trash (`trashItemAtURL`) |
@@ -3661,9 +3661,27 @@ which macOS colours to fit the menu bar.
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
 name's owner by the pipe or the socket, of which there is one; the sender of a call, which such a connection
-does not have, by the process at its other end, asked once when it connects. The pipe carries the user's id and
-session in its name, only that user may open it, and clients check its owner before a word is said; the socket
-lies in a folder only the user can enter. The window starts the daemon when nobody answers.
+does not have, by the process at its other end, asked once when it connects. The window and the CLI start the
+daemon when nobody answers. Built 2026-12-30 (`crates/ipc/src/direct`, `windows`, `macos`):
+
+- **One daemon for a user**, not for a session as first planned: a user can be logged in twice, and the databases
+  and the folders are the user's. Windows: the pipe has the user's id in its name, and whoever makes the first of
+  that name has it until the last is closed. macOS: a lock on a file beside the socket.
+- **Who gets in.** Only the user may open the pipe, no other computer, and no program kept in a sandbox (an app
+  container or a low level of trust). The socket is in the folder macOS keeps for each user (`DARWIN_USER_DIR`), in
+  one of ours that nobody else can enter.
+- **Who is at the other end** the system says, and each side asks before a word is said: the process has to run as
+  the same user, and to be our program in the same folder as this one. As on Linux, any other program of the user's
+  may make only the calls that are open to all. macOS names the process by a token, not by its number, which could be
+  another's by then; Windows' process is held open so that its number is not given again. **A signature is not
+  asked for**: without a paid certificate every program can carry one like ours. What this does not stop is a program
+  of the same user that writes over ours or into it, which could read the files by itself.
+- **A file is handed over open**, as on Linux: a socket carries it. A pipe does not, so the message has the number of
+  the caller's handle, and the daemon has Windows copy it out of the caller's process, never out of its own. Only a
+  file or a pipe is taken.
+- **Nobody holds the others up.** Each client has a queue of its own for what the daemon tells. One that lets 4,096
+  events wait, or takes nothing for thirty seconds, is disconnected; it then connects again and reads everything anew.
+  When the daemon stops, each has a second to hear the last event and get its answers.
 
 **Keys.** Credential Manager takes at most 2,560 bytes for one entry, which a refresh token with its
 client secret can pass; a longer one goes into several entries, written so that a crash in between leaves

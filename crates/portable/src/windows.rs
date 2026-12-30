@@ -13,7 +13,7 @@ use std::{
     os::windows::{
         ffi::{OsStrExt as _, OsStringExt as _},
         fs::{MetadataExt as _, OpenOptionsExt as _},
-        io::AsRawHandle as _,
+        io::{AsRawHandle as _, BorrowedHandle},
     },
     path::{Component, Path, PathBuf, Prefix},
     ptr,
@@ -29,11 +29,11 @@ use windows_sys::Win32::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
         Authorization::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+            GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SetSecurityInfo,
         },
         DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorDacl, GetTokenInformation,
         OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -257,7 +257,22 @@ impl Drop for Given {
 }
 
 /// The user this program runs as, written `S-1-5-…`.
-fn user() -> io::Result<String> {
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn user() -> io::Result<String> {
+    // SAFETY: this names the program's own process and is always open; nobody has to close it.
+    user_of(unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) })
+}
+
+/// The user a process runs as, written the same way. The handle must allow asking about it
+/// (`PROCESS_QUERY_LIMITED_INFORMATION`).
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn user_of(process: BorrowedHandle<'_>) -> io::Result<String> {
     /// A handle that `CloseHandle` closes.
     struct Token(HANDLE);
     impl Drop for Token {
@@ -268,8 +283,8 @@ fn user() -> io::Result<String> {
     }
 
     let mut token = Token(ptr::null_mut());
-    // SAFETY: the process' own handle is always open, and `token` takes the new one.
-    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token.0) })?;
+    // SAFETY: the process' handle is open, and `token` takes the new one.
+    check(unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &raw mut token.0) })?;
     // A name of the longest kind (68 bytes) and the structure before it; in numbers of 64 bits, so
     // that the structure lies as it has to.
     let mut buffer = [0_u64; 16];
@@ -309,6 +324,95 @@ unsafe fn name(sid: PSID) -> io::Result<String> {
     }
     drop(given);
     Ok(String::from_utf16_lossy(&letters))
+}
+
+/// Who owns an object of the kernel's, such as a pipe; the handle must allow reading that.
+///
+/// # Errors
+///
+/// What Windows says.
+pub fn owner_of(object: BorrowedHandle<'_>) -> io::Result<String> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut whole: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the handle is open, and the two take what the call gives; the first points into the
+    // second, which is freed at the end.
+    check_code(unsafe {
+        GetSecurityInfo(
+            object.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &raw mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut whole,
+        )
+    })?;
+    let _given = Given(whole);
+    if owner.is_null() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // SAFETY: Windows wrote the owner's name, and it is still there.
+    unsafe { name(owner) }
+}
+
+/// What makes an object of the kernel's the user's alone: nobody else may open it, nor a program of the
+/// user's that is kept in a sandbox, whether by an app container or by a low level of trust.
+pub struct OnlyTheUser {
+    attributes: SECURITY_ATTRIBUTES,
+    _descriptor: Given,
+}
+
+impl std::fmt::Debug for OnlyTheUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnlyTheUser")
+    }
+}
+
+// SAFETY: the memory behind the pointer is this value's own, and is only read until it is freed.
+unsafe impl Send for OnlyTheUser {}
+
+impl OnlyTheUser {
+    /// For this program's user.
+    ///
+    /// # Errors
+    ///
+    /// What Windows says.
+    pub fn new() -> io::Result<Self> {
+        let user = user()?;
+        // The owner is named, as an administrator's program would else make the administrators it. The
+        // last part keeps programs of a lower level from reading, writing and running it.
+        let descriptor = descriptor(&format!("O:{user}D:P(A;;GA;;;{user})S:(ML;;NRNWNX;;;ME)"))?;
+        Ok(Self {
+            attributes: SECURITY_ATTRIBUTES {
+                nLength: size::<SECURITY_ATTRIBUTES>(),
+                lpSecurityDescriptor: descriptor.0,
+                bInheritHandle: 0,
+            },
+            _descriptor: descriptor,
+        })
+    }
+
+    /// For the call that makes the object, a `SECURITY_ATTRIBUTES`; good for as long as this value.
+    pub fn attributes(&mut self) -> *mut core::ffi::c_void {
+        (&raw mut self.attributes).cast()
+    }
+}
+
+/// Reads the text form of who may do what.
+fn descriptor(text: &str) -> io::Result<Given> {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut whole: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the text ends with a zero; `whole` takes what the call gives.
+    check(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut whole,
+            ptr::null_mut(),
+        )
+    })?;
+    Ok(Given(whole))
 }
 
 /// Whose the folder is, and whether nobody but `user` can enter it.
@@ -368,19 +472,10 @@ fn security(folder: &File, user: &str) -> io::Result<(String, bool)> {
 /// Lets only the user, Windows and the administrators into the folder and what is in it, and takes
 /// nothing over from the folder above.
 fn close(folder: &File, user: &str) -> io::Result<()> {
-    let text = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})");
-    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    let mut whole: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: the text ends with a zero; `whole` takes what the call gives.
-    check(unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            text.as_ptr(),
-            SDDL_REVISION_1,
-            &raw mut whole,
-            ptr::null_mut(),
-        )
-    })?;
-    let _given = Given(whole);
+    let given = descriptor(&format!(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})"
+    ))?;
+    let whole = given.0;
     let (mut there, mut by_default) = (0, 0);
     let mut list: *mut ACL = ptr::null_mut();
     // SAFETY: `whole` was made by the call before; `list` points into it.
@@ -403,6 +498,9 @@ fn close(folder: &File, user: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::io::{AsHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::System::Threading::CreateEventW;
+
     use std::fs;
 
     use super::*;
@@ -461,6 +559,22 @@ mod tests {
     fn a_disk_of_this_machine_is_not_remote() {
         let file = tempfile::tempfile().unwrap();
         assert!(!is_remote(&file));
+    }
+
+    #[test]
+    fn what_is_only_the_users_is_owned_by_the_user() {
+        let me = user().unwrap();
+        let mut access = OnlyTheUser::new().unwrap();
+        // SAFETY: the attributes are there for longer than the call, and the name is none.
+        let event = unsafe {
+            OwnedHandle::from_raw_handle(CreateEventW(
+                access.attributes().cast(),
+                1,
+                0,
+                ptr::null(),
+            ))
+        };
+        assert_eq!(owner_of(event.as_handle()).unwrap(), me);
     }
 
     #[test]

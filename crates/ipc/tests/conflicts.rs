@@ -1,6 +1,7 @@
 //! Files that changed in two places, over a real bus: the arguments' bounds, what the typed client sends
 //! and reads, and choices about them that wait.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

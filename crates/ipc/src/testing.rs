@@ -1650,7 +1650,7 @@ impl DaemonInterface {
     ///
     /// # Panics
     ///
-    /// When `/proc/self/exe` cannot be read.
+    /// When the test program cannot be found.
     #[must_use]
     pub fn for_tests(version: &str) -> Self {
         Self::with_fake(version, Arc::new(FakeBackend::default()))
@@ -1660,12 +1660,11 @@ impl DaemonInterface {
     ///
     /// # Panics
     ///
-    /// When `/proc/self/exe` cannot be read.
+    /// When the test program cannot be found.
     #[must_use]
     pub fn with_fake(version: &str, fake: Arc<FakeBackend>) -> Self {
         #[expect(clippy::expect_used, reason = "test support: a failure fails the test")]
-        let this_program =
-            std::fs::read_link("/proc/self/exe").expect("cannot read /proc/self/exe");
+        let this_program = std::env::current_exe().expect("cannot find the test program");
         Self::new(
             About {
                 version: version.to_owned(),

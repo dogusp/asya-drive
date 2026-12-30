@@ -925,6 +925,29 @@ impl Refusals {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+impl DaemonInterface {
+    /// The same object for the one caller of a connection of its own.
+    pub(crate) fn for_caller(&self, policy: CallerPolicy) -> Self {
+        Self {
+            about: self.about.clone(),
+            backend: Arc::clone(&self.backend),
+            policy,
+            refusals: Arc::clone(&self.refusals),
+        }
+    }
+
+    /// Who may call it.
+    pub(crate) fn policy(&self) -> &CallerPolicy {
+        &self.policy
+    }
+
+    /// Tells the core that `caller` is gone.
+    pub(crate) fn caller_left(&self, caller: &OwnedUniqueName) {
+        self.backend.caller_left(caller);
+    }
+}
+
 impl std::fmt::Debug for DaemonInterface {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DaemonInterface")
@@ -2880,6 +2903,19 @@ pub enum Event {
     },
 }
 
+#[cfg(not(target_os = "linux"))]
+impl Event {
+    /// The one caller it is for; `None`: everybody.
+    pub(crate) fn to(&self) -> Option<&OwnedUniqueName> {
+        match self {
+            Self::SignInProgress { to, .. }
+            | Self::SignOutProgress { to, .. }
+            | Self::PendingChangeFinished { to, .. } => Some(to),
+            _ => None,
+        }
+    }
+}
+
 /// Sends `event` on `connection` from the daemon's object.
 ///
 /// # Errors
@@ -2933,13 +2969,16 @@ mod tests {
         DaemonInterface, LogAs, REFUSALS_AT_INFO, REFUSALS_WINDOW, REFUSED_REMEMBERED, Refusals,
         choice,
     };
+    use crate::types::{Page, WhenStoreUnreachable};
+    #[cfg(unix)]
     use crate::{
         ERROR_PREFIX, INTERFACE, OBJECT_PATH,
         error::{SERVICE_ANSWERS, error_name},
-        types::{Page, WhenStoreUnreachable},
     };
     use std::time::{Duration, Instant};
-    use zbus::{Guid, Variant, connection::Builder, object_server::Interface};
+    use zbus::object_server::Interface;
+    #[cfg(unix)]
+    use zbus::{Guid, Variant, connection::Builder};
 
     /// A caller gone by the time its call returns is forgotten; one still there is not.
     #[cfg(target_os = "linux")]
@@ -3093,6 +3132,7 @@ mod tests {
     }
 
     /// The standard interface of property reads and writes.
+    #[cfg(unix)]
     const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 
     /// The `name` attributes of the `<kind …>` elements of introspection XML.
@@ -3238,6 +3278,7 @@ mod tests {
 
     /// The arguments each method is called with in the error test: the right types, so only
     /// the daemon's own checks can refuse them.
+    #[cfg(unix)]
     async fn call(client: &zbus::Connection, method: &str) -> zbus::Result<zbus::message::Message> {
         let id = "0123456789abcdef0123456789abcdef";
         let send = async |body: &(dyn erased::Body + Sync)| body.send(client, method).await;
@@ -3326,6 +3367,7 @@ mod tests {
     }
 
     /// Message bodies of different types behind one reference.
+    #[cfg(unix)]
     mod erased {
         use crate::{INTERFACE, OBJECT_PATH};
         use std::{future::Future, pin::Pin};
@@ -3353,6 +3395,8 @@ mod tests {
         }
     }
 
+    /// The names are the same on every system; this pair of sockets is not there on Windows.
+    #[cfg(unix)]
     #[tokio::test]
     async fn every_error_the_interface_returns_is_named_as_the_daemons_or_its_object_servers() {
         let (server_socket, client_socket) = std::os::unix::net::UnixStream::pair().unwrap();

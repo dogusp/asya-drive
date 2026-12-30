@@ -254,9 +254,11 @@ name = "asya-drive-ipc"
 version = "0.1.0-dev"
 dependencies = [
  "asya-drive-ipc",
+ "asya-drive-portable",
  "asya-drive-test-bus",
  "futures-core",
  "futures-util",
+ "libc",
  "proptest",
  "rustix",
  "serde",
@@ -264,6 +266,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 
