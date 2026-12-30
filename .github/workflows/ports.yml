@@ -47,7 +47,8 @@ jobs:
   crates:
     name: ${{ matrix.part == 'ENGINE' && 'Engine' || 'Crates' }} (${{ matrix.system }})
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 45
+    # The engine's simulations write very many small files, which is slow on these machines.
+    timeout-minutes: ${{ matrix.part == 'ENGINE' && 120 || 45 }}
     strategy:
       # What one system says is worth knowing whatever another one said.
       fail-fast: false
@@ -78,4 +79,5 @@ jobs:
           # A sync root is refused below a folder that others can write to: its tests get one in the home folder.
           export ASYA_DRIVE_LOCAL_TEST_DIR="$HOME/asya-drive-tests"
           mkdir -p "$ASYA_DRIVE_LOCAL_TEST_DIR"
-          cargo test "${crates[@]}" --locked --no-fail-fast
+          # What failed is said at once: a job that is cut off would otherwise not say why.
+          cargo test "${crates[@]}" --locked --no-fail-fast -- --nocapture
