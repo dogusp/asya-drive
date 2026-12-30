@@ -166,14 +166,23 @@ pub(super) fn long(path: &Path) -> PathBuf {
     let mut parts = path.components();
     match parts.next() {
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)) => {
+            // `..` means nothing in this form. Windows takes the name before it away, whatever that is.
+            let mut names = Vec::new();
+            for part in parts {
+                match part {
+                    Component::Normal(name) => names.push(name),
+                    Component::ParentDir => drop(names.pop()),
+                    _ => {}
+                }
+            }
             let mut long = std::ffi::OsString::from(r"\\?\");
             long.push(prefix.as_os_str());
-            for part in parts.filter(|part| *part != Component::RootDir) {
+            if names.is_empty() {
                 long.push(r"\");
-                long.push(part.as_os_str());
             }
-            if path.components().count() == 2 {
+            for name in names {
                 long.push(r"\");
+                long.push(name);
             }
             long.into()
         }
@@ -293,6 +302,8 @@ mod tests {
             (r"C:\a\b. ", r"\\?\C:\a\b. "),
             (r"C:/a/nul", r"\\?\C:\a\nul"),
             (r"C:\", r"\\?\C:\"),
+            (r"C:\a\.\b\..\c", r"\\?\C:\a\c"),
+            (r"C:\a\..\..", r"\\?\C:\"),
             (r"\\?\C:\a", r"\\?\C:\a"),
             (r"\\server\share\a", r"\\server\share\a"),
         ] {

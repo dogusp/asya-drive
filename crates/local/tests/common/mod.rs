@@ -15,9 +15,8 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
-    io::Write as _,
+    io::{self, Write as _},
     ops::ControlFlow,
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -38,11 +37,182 @@ pub fn base() -> PathBuf {
 
 pub fn folder_here() -> TempDir {
     let dir = TempDir::with_prefix_in("local-", base()).unwrap();
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(dir.path().join("home"))
-        .unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    #[cfg(unix)]
+    close(&home, Closed::No);
     dir
+}
+
+/// Makes a link at `path`. Windows has one kind for files and one for folders, and lets only an administrator make
+/// them, or everybody when it is set up for developers.
+pub fn symlink(target: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<()> {
+    let (target, path) = (target.as_ref(), path.as_ref());
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, path);
+    #[cfg(windows)]
+    {
+        // A link that is relative works with Windows' own separator only.
+        let target = PathBuf::from(target.to_str().unwrap().replace('/', r"\"));
+        if path.parent().unwrap().join(&target).is_dir() {
+            std::os::windows::fs::symlink_dir(target, path)
+        } else {
+            std::os::windows::fs::symlink_file(target, path)
+        }
+    }
+}
+
+/// Removes a link, wherever it leads.
+pub fn remove_link(path: &Path) {
+    if cfg!(windows) && path.is_dir() {
+        fs::remove_dir(path).unwrap();
+    } else {
+        fs::remove_file(path).unwrap();
+    }
+}
+
+/// The path without links, as the crate tells it.
+pub fn resolved(path: &Path) -> PathBuf {
+    let path = fs::canonicalize(path).unwrap();
+    #[cfg(windows)]
+    let path = asya_drive_portable::windows::plain(&path).unwrap();
+    path
+}
+
+/// A name that is no text; macOS' disks take none.
+#[cfg(unix)]
+pub fn odd_name() -> std::ffi::OsString {
+    std::os::unix::ffi::OsStringExt::from_vec(b"\xff".to_vec())
+}
+
+/// Half a letter.
+#[cfg(windows)]
+pub fn odd_name() -> std::ffi::OsString {
+    std::os::windows::ffi::OsStringExt::from_wide(&[0xD83D])
+}
+
+/// What the user may not do with a folder.
+#[derive(Debug, Clone, Copy)]
+pub enum Closed {
+    /// They may do everything again.
+    No,
+    /// Read the names in it.
+    ToReading,
+    /// Change anything in it.
+    ToWriting,
+    /// Get at anything in it; its names can be read where the system tells the two apart.
+    ToEntering,
+    ToAll,
+}
+
+#[cfg(unix)]
+pub fn close(folder: &Path, how: Closed) {
+    let mode = match how {
+        Closed::No => 0o700,
+        Closed::ToReading => 0o300,
+        Closed::ToWriting => 0o500,
+        Closed::ToEntering => 0o600,
+        Closed::ToAll => 0o000,
+    };
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    fs::set_permissions(folder, mode).unwrap();
+}
+
+/// What forbids something comes first in a list, whatever else allows it.
+#[cfg(windows)]
+pub fn close(folder: &Path, how: Closed) {
+    let user = asya_drive_portable::windows::user().unwrap();
+    let rights = match how {
+        Closed::No => return icacls(folder, &["/remove:d", &format!("*{user}")]),
+        Closed::ToReading => "(RD)",
+        // Whoever may delete a file may move it, whatever its folder says.
+        Closed::ToWriting => "(OI)(CI)(WD,AD,DC,DE)",
+        Closed::ToEntering | Closed::ToAll => "(RD,X,WD,AD,DC)",
+    };
+    icacls(folder, &["/deny", &format!("*{user}:{rights}")]);
+}
+
+#[cfg(windows)]
+fn icacls(path: &Path, change: &[&str]) {
+    let done = std::process::Command::new("icacls")
+        .arg(path)
+        .args(change)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// Lets everybody write to the folder.
+pub fn open_to_all(folder: &Path) {
+    #[cfg(unix)]
+    fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+    #[cfg(windows)]
+    icacls(folder, &["/grant", "*S-1-1-0:(OI)(CI)(M)"]);
+}
+
+/// Takes that back.
+pub fn open_to_the_user(folder: &Path) {
+    #[cfg(unix)]
+    close(folder, Closed::No);
+    #[cfg(windows)]
+    icacls(folder, &["/remove:g", "*S-1-1-0"]);
+}
+
+/// Checks that nobody but the user can do anything with it; Unix writes that as `mode`.
+pub fn expect_private(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        let found = fs::metadata(path).unwrap();
+        assert_eq!(std::os::unix::fs::MetadataExt::mode(&found) & 0o777, mode);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt as _, io::AsHandle as _};
+        let _ = mode;
+        // `READ_CONTROL`, with `FILE_FLAG_BACKUP_SEMANTICS`, for a folder.
+        let item = fs::OpenOptions::new()
+            .access_mode(0x2_0000)
+            .custom_flags(0x0200_0000)
+            .open(path)
+            .unwrap();
+        let access = asya_drive_portable::windows::access(item.as_handle()).unwrap();
+        let user = asya_drive_portable::windows::user().unwrap();
+        for entry in access.entries.unwrap() {
+            // Windows itself and the administrators can do everything anyway.
+            let is_usual = ["S-1-5-18", "S-1-5-32-544", &user].contains(&entry.who.as_str());
+            assert!(is_usual, "{entry:?}");
+        }
+    }
+}
+
+/// Why a step fails.
+#[derive(Debug, Clone, Copy)]
+pub enum Failure {
+    NoSpace,
+    Denied,
+    ReadOnly,
+    Broken,
+}
+
+impl From<Failure> for io::Error {
+    fn from(failure: Failure) -> Self {
+        #[cfg(unix)]
+        return match failure {
+            Failure::NoSpace => rustix::io::Errno::NOSPC,
+            Failure::Denied => rustix::io::Errno::ACCESS,
+            Failure::ReadOnly => rustix::io::Errno::ROFS,
+            Failure::Broken => rustix::io::Errno::IO,
+        }
+        .into();
+        // `winerror.h`
+        #[cfg(windows)]
+        Self::from_raw_os_error(match failure {
+            Failure::NoSpace => 112,
+            Failure::Denied => 5,
+            Failure::ReadOnly => 19,
+            Failure::Broken => 1117,
+        })
+    }
 }
 
 /// A trash in the test's own home folder. The one of the system is the user's own elsewhere.
@@ -145,6 +315,7 @@ impl World {
                     .unwrap()
                     .display()
                     .to_string()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
             })
             .filter(|name| name != ".asya-drive-root")
             .map(|name| {
@@ -356,14 +527,32 @@ pub fn contents_below(folder: &Path) -> Vec<String> {
 /// What an editor does that saves by renaming.
 pub fn save_by_rename(path: &Path, content: &str) {
     let temporary = path.with_extension("editor-swap");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(&temporary)
-        .unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+    let mut file = options.open(&temporary).unwrap();
     file.write_all(content.as_bytes()).unwrap();
-    fs::rename(temporary, path).unwrap();
+    // Windows renames nothing that is open without its leave.
+    drop(file);
+    try_again(|| fs::rename(&temporary, path)).unwrap();
+}
+
+/// Does what a program does until it is let: Windows makes nobody wait for a file that Asya Drive holds for a
+/// moment, or that has no name in the middle of a replacement; it refuses, and people try again.
+fn try_again(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    // `ERROR_FILE_NOT_FOUND`, `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`
+    let is_refused =
+        |error: &io::Error| cfg!(windows) && matches!(error.raw_os_error(), Some(2 | 5 | 32));
+    for _ in 0..1000 {
+        match action() {
+            Err(error) if is_refused(&error) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            result => return result,
+        }
+    }
+    action()
 }
 
 /// Runs `work` with `hook` called before each step, and forgets the hook after it. A panic of the
@@ -412,34 +601,49 @@ pub fn flag() -> (
     (std::rc::Rc::clone(&flag), flag)
 }
 
+/// Removes the file `path` and makes something else there; again when Asya Drive was between the two with a new
+/// version.
+fn in_its_place(path: &Path, mut make: impl FnMut() -> io::Result<()>) {
+    try_again(|| fs::remove_file(path)).unwrap();
+    loop {
+        match try_again(&mut make) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // The one that was there went only now, or it is a new one.
+                let _ = fs::remove_file(path);
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 /// What a program can do to the file `x` at any moment.
 pub const EDITS: [&str; 6] = ["write", "append", "save", "delete", "folder", "link"];
 
 pub fn edit(path: &Path, how: &str) {
     match how {
-        "write" => fs::write(path, "edit").unwrap(),
+        "write" => try_again(|| fs::write(path, "edit")).unwrap(),
         "append" => {
-            use std::io::Write as _;
             // Not created: that would be another file.
-            if let Ok(mut file) = fs::OpenOptions::new().append(true).open(path) {
+            let _ = try_again(|| {
+                let mut file = fs::OpenOptions::new().append(true).open(path)?;
                 file.write_all(b" edit").unwrap();
-            }
+                Ok(())
+            });
         }
         "save" => save_by_rename(path, "edit"),
-        "delete" => fs::remove_file(path).unwrap(),
+        "delete" => try_again(|| fs::remove_file(path)).unwrap(),
         "folder" => {
-            fs::remove_file(path).unwrap();
-            fs::create_dir(path).unwrap();
+            in_its_place(path, || fs::create_dir(path));
             fs::write(path.join("inside"), "edit").unwrap();
         }
         "link" => {
-            fs::remove_file(path).unwrap();
-            std::os::unix::fs::symlink("elsewhere", path).unwrap();
+            in_its_place(path, || symlink("elsewhere", path));
         }
         _ => unreachable!(),
     }
 }
 
+#[cfg(unix)]
 pub fn set_attribute(path: &Path, name: &str, value: &[u8]) {
     let flags = rustix::fs::XattrFlags::empty();
     rustix::fs::setxattr(path, name, value, flags).unwrap();
@@ -464,6 +668,7 @@ pub fn access_list(group: u16) -> Vec<u8> {
 }
 
 /// Makes a FIFO.
+#[cfg(unix)]
 pub fn make_fifo(path: &Path) {
     let made = std::process::Command::new("mkfifo").arg(path).status();
     assert!(made.unwrap().success());
@@ -549,6 +754,13 @@ pub fn write_forever(dir: &Path, mut placed: impl FnMut(u64)) {
 /// Checks that `x` of the root at `root` holds one whole version, and that every version before it
 /// is still somewhere below `dir`; the version.
 pub fn check_versions(dir: &Path, root: &Path) -> u64 {
+    if cfg!(windows) && !root.join("x").exists() {
+        // Stopped between the steps of a replacement. The record, which this test does not keep, would lead to
+        // the file that stepped aside, and it would get its name again (`SyncRoot::recover`).
+        let mut aside = walk(root).into_iter();
+        let aside = aside.find(|path| path.extension() == Some(OsStr::new("old")));
+        fs::rename(aside.expect("the old version"), root.join("x")).unwrap();
+    }
     let shown = fs::read(root.join("x")).unwrap();
     let shown = version(&String::from_utf8_lossy(&shown)).expect("a whole version");
     let mut versions: Vec<u64> = contents_below(dir)

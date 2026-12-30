@@ -3646,14 +3646,14 @@ while it was written:
   the question macOS asks before a program reads `Documents` or `Desktop`, and a folder in iCloud. CI's machines ask
   nothing.
 
-**The user's files on Windows** (`crates/local/src/windows`, 2026-12-30). What was decided while it was written; it
-has not run on a real disk of NTFS but for the tests of the library, and `tests/` are still to be ported:
+**The user's files on Windows** (`crates/local/src/windows`, 2026-12-30). What was decided while it was written:
 
 - **The creation time is no part of an identity.** Windows gives a new file the creation time of the one that had its
   name some seconds before, and any program can set it. NTFS' file number has a part that counts how often its place
   was used, so it says by itself that a file is another one.
 - **A replacement in three steps:** the old file is renamed to the temporary name with `.old`, the new one gets the
-  name, the old one the temporary name; none replaces anything. A scan takes a file with `.old` for the temporary one,
+  name, the old one the temporary name; none replaces anything. The tests stop at each of them, by a crash, a failure
+  and another program's edit. A scan takes a file with `.old` for the temporary one,
   so its record leads to it, and nothing removes or resumes that download while it is there.
 - **The marker** in the root is the exception: it is ours, a root without one stops, and so the new one replaces it
   in one step, after it was seen to be ours.
@@ -3669,6 +3669,8 @@ has not run on a real disk of NTFS but for the tests of the library, and `tests/
   refuses it.
 - **The PowerShell profile's folder is not forbidden**: it lies in `Documents`, which people want to sync.
   `OneDrive`'s own folders are refused as already synced.
+- **An old version on its way to the bin** (macOS too) gets a name with a note first, for the bin shows no other. After a
+  crash there it is found by that name and its identity, and gets its temporary name again.
 - **The Recycle Bin:** `IFileOperation`, which says before each item whether the bin takes it; when it would delete it
   for good we stop it, and the item stays. It knows no paths in the long form: what has one of 260 units or more, or a
   name that Windows would read as another, is refused the same way.

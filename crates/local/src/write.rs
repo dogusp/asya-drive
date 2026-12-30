@@ -573,6 +573,12 @@ impl SyncRoot {
             dir => dir?,
         };
         self.settle(&dir, record, name)?;
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(expected) = expected.filter(|_| record.sealed.is_some())
+            && self.item_at(&dir, record.name.as_name())?.is_none()
+        {
+            self.take_back(&dir, record.name.as_name(), name, expected)?;
+        }
         let temp = self
             .item_at(&dir, record.name.as_name())?
             .filter(|item| record.sealed.is_some() || item.identity() == record.identity);

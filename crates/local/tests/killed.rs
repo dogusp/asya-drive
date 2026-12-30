@@ -28,9 +28,11 @@ fn a_killed_writer_leaves_one_whole_version_and_loses_none() {
     let world = World::new();
     world.write("x", versioned(0));
     let mut last = 0;
-    let shown = || {
-        let text = std::fs::read_to_string(world.path("x")).unwrap();
-        version(&text).expect("a whole version")
+    let shown = |last| match std::fs::read_to_string(world.path("x")) {
+        Ok(text) => version(&text).expect("a whole version"),
+        // Windows has a moment in which nothing has the name.
+        Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::NotFound => last,
+        Err(error) => panic!("{error}"),
     };
     for round in 0..40_u64 {
         let mut writer = Command::new(std::env::current_exe().unwrap())
@@ -45,7 +47,7 @@ fn a_killed_writer_leaves_one_whole_version_and_loses_none() {
             .unwrap();
         // However long it takes to start here, it is killed while it writes.
         let started = Instant::now();
-        while shown() == last {
+        while shown(last) == last {
             assert!(started.elapsed() < Duration::from_secs(300), "no version");
             std::thread::sleep(Duration::from_millis(1));
         }

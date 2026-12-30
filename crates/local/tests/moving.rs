@@ -8,14 +8,10 @@
 
 mod common;
 
-use std::{
-    fs,
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt, symlink},
-};
+use std::fs;
 
 use asya_drive_local::*;
 use common::*;
-use rustix::io::Errno;
 
 /// What only its trash and its leases have is looked at on Linux only.
 const LINUX: bool = cfg!(target_os = "linux");
@@ -28,12 +24,9 @@ fn a_folder_is_created_once() {
         world.root.look(&rel("a")).unwrap(),
         Some(Item::Folder(state))
     );
-    fs::DirBuilder::new()
-        .mode(0o777)
-        .create(world.path("by the user"))
-        .unwrap();
-    let mode = fs::metadata(world.path("by the user")).unwrap().mode() & 0o777;
-    assert_eq!(state.mode, mode);
+    fs::create_dir(world.path("by the user")).unwrap();
+    let usual = world.root.look(&rel("by the user")).unwrap().unwrap();
+    assert!(matches!(usual, Item::Folder(usual) if usual.mode == state.mode));
     world.root.create_folder(&rel("a"), &name("b")).unwrap();
     for (folder, taken) in [("", "a"), ("a", "b")] {
         assert!(matches!(
@@ -206,10 +199,7 @@ fn a_file_goes_to_the_trash_only_as_it_was() {
     }
     let trash = world.dir.path().join("home/.local/share/Trash");
     for folder in ["", "files", "info"] {
-        assert_eq!(
-            fs::metadata(trash.join(folder)).unwrap().mode() & 0o777,
-            0o700
-        );
+        expect_private(&trash.join(folder), 0o700);
     }
     for file in ["info/x.txt.trashinfo", "info/x.2.txt.trashinfo"] {
         assert!(trash.join(file).is_file());
@@ -255,7 +245,7 @@ fn a_crash_or_failure_at_any_step_of_a_trashing_loses_nothing() {
                 if crashes {
                     crash()
                 }
-                Err(Errno::NOSPC.into())
+                Err(Failure::NoSpace.into())
             });
             let result = at_steps(hook, || {
                 world.root.trash_file(&world.trash, &rel("x"), &old)
@@ -304,15 +294,15 @@ fn a_trash_that_cannot_be_used_leaves_the_file() {
     fs::remove_dir(share.join("Trash")).unwrap();
     for inside in ["Trash/files", "Trash/info"] {
         fs::create_dir_all(share.join(inside)).unwrap();
-        fs::set_permissions(share.join("Trash"), PermissionsExt::from_mode(0o700)).unwrap();
-        fs::set_permissions(share.join(inside), PermissionsExt::from_mode(0o700)).unwrap();
+        close(&share.join("Trash"), Closed::No);
+        close(&share.join(inside), Closed::No);
         set_attribute(&share.join(inside), acl, &access_list(0));
         refused();
         fs::remove_dir_all(share.join("Trash")).unwrap();
     }
     // Open to everybody.
     fs::create_dir(share.join("Trash")).unwrap();
-    fs::set_permissions(share.join("Trash"), PermissionsExt::from_mode(0o777)).unwrap();
+    open_to_all(&share.join("Trash"));
     refused();
     fs::remove_dir(share.join("Trash")).unwrap();
     // A folder in it is a link.
@@ -358,7 +348,7 @@ fn a_folder_goes_to_the_trash_as_one_when_all_in_it_may() {
         .append(true)
         .open(world.path("a/b/y"))
         .unwrap();
-    if LINUX {
+    if LINUX || cfg!(windows) {
         assert!(matches!(trash(vec![x, y]), Err(Error::InUse)));
     }
     drop(writer);
@@ -377,9 +367,9 @@ fn a_folder_goes_to_the_trash_as_one_when_all_in_it_may() {
     assert_eq!(world.names(), ["a", "a/b", "a/b/new", "a/b/y", "a/x"]);
     fs::remove_file(world.path("a/b/new")).unwrap();
     // Something in it cannot be read.
-    fs::set_permissions(world.path("a/b"), PermissionsExt::from_mode(0o000)).unwrap();
+    close(&world.path("a/b"), Closed::ToAll);
     refused(trash(vec![x, y]));
-    fs::set_permissions(world.path("a/b"), PermissionsExt::from_mode(0o700)).unwrap();
+    close(&world.path("a/b"), Closed::No);
 
     let trashed = trash(vec![x, y]).unwrap();
     assert_eq!(trashed.item.identity(), a);
@@ -452,9 +442,9 @@ fn a_file_is_hashed_only_when_it_stayed_the_same() {
     let ways: [fn(&std::path::Path); 5] = [
         // The same size.
         |path| {
-            use std::os::unix::fs::FileExt as _;
-            let file = fs::File::options().write(true).open(path).unwrap();
-            file.write_all_at(b"X", 0).unwrap();
+            use std::io::Write as _;
+            let mut file = fs::File::options().write(true).open(path).unwrap();
+            file.write_all(b"X").unwrap();
         },
         |path| {
             use std::io::Write as _;
@@ -506,16 +496,24 @@ fn a_file_is_hashed_only_when_it_stayed_the_same() {
 #[test]
 fn only_regular_files_are_opened() {
     let world = World::new();
-    let fifo = world.path("fifo");
-    make_fifo(&fifo);
     symlink("/etc/passwd", world.path("link")).unwrap();
-    for path in ["fifo", "link", ""] {
+    for path in ["link", ""] {
         assert!(matches!(
             world.root.open_file(&rel(path), None),
             Err(Error::NotAFile)
         ));
     }
-    // A FIFO that takes the name of a file right before it is opened does not stop the reader.
+}
+
+/// Nor does a FIFO stop the reader that takes the name of a file right before it is opened.
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_not_opened() {
+    let world = World::new();
+    let fifo = world.path("fifo");
+    make_fifo(&fifo);
+    let open = world.root.open_file(&rel("fifo"), None);
+    assert!(matches!(open, Err(Error::NotAFile)));
     world.write("x", "x");
     let path = world.path("x");
     let result = at_steps(
@@ -585,7 +583,7 @@ fn a_sparse_file_reads_as_zeros() {
     assert!(read == vec![0; 300_000]);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_file_a_program_has_open_for_writing_is_not_trashed() {
     let world = World::new();

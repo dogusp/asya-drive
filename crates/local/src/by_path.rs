@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     error::{During as _, Error, TrashProblem, Unexpected},
-    item::Item,
+    item::{FileState, Item},
     name::{NAME_MAX, Name, RelPath, random_hex},
     root::SyncRoot,
     stat::Stat,
@@ -19,6 +19,8 @@ use crate::{
 
 /// How many numbered names are tried before a random one.
 const NUMBERED: u32 = 100;
+/// What the name of an old version gets in the trash.
+const OLDER: &str = " (older version)";
 
 /// Where the items go.
 #[derive(Debug)]
@@ -115,7 +117,8 @@ impl SyncRoot {
     /// and how many bytes it holds.
     ///
     /// An old version has a name of ours when it goes. In the Trash nobody would find it by that, so it gets
-    /// its own with a note first. A crash between the two leaves a copy the user sees, and loses nothing.
+    /// its own with a note first. A crash between the two leaves a copy the user sees, and loses nothing;
+    /// [`take_back`](Self::take_back) finds it.
     pub(crate) fn discard_item(
         &self,
         can: &Can,
@@ -169,6 +172,31 @@ impl SyncRoot {
             }
         };
         self.look_after(&leaving, &from, &now, goal, accept)
+    }
+
+    /// Gives the old version `expected` of `wanted` its temporary name `temp` again, which nothing has, when a crash
+    /// stopped it on its way to the trash.
+    pub(crate) fn take_back(
+        &self,
+        dir: &Open,
+        temp: &Name,
+        wanted: &Name,
+        expected: &FileState,
+    ) -> Result<(), Error> {
+        // It took the first name that was free.
+        for attempt in 0..NUMBERED {
+            let shown = numbered(wanted.as_os_str(), OLDER, attempt)?;
+            match self.item_at(dir, &shown)? {
+                None => break,
+                Some(item) if item.identity() == expected.identity => {
+                    step("take an old version back")?;
+                    return rename_new(dir, &shown, dir, temp.as_os_str())
+                        .during("take an old version back");
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
     }
 
     /// Looks whether what is in the trash now, at `now`, is what was to go there; if not, puts it back.
@@ -227,7 +255,7 @@ impl SyncRoot {
 fn rename_to_show(dir: &Open, name: &Name, wanted: &Name) -> Result<Name, Error> {
     step("give an old version its name")?;
     for attempt in 0..NUMBERED * 2 {
-        let shown = numbered(wanted.as_os_str(), " (older version)", attempt)?;
+        let shown = numbered(wanted.as_os_str(), OLDER, attempt)?;
         match rename_new(dir, name, dir, shown.as_os_str()) {
             Ok(()) => return Ok(shown),
             Err(Errno::EXIST) => {}
@@ -245,7 +273,7 @@ mod tests {
     #[test]
     fn an_old_version_keeps_its_name_and_its_extension() {
         let name = |name: &str, note, attempt| numbered(OsStr::new(name), note, attempt).unwrap();
-        let old = " (older version)";
+        let old = OLDER;
         assert_eq!(name("a.txt", old, 0).as_os_str(), "a (older version).txt");
         assert_eq!(name("a.txt", old, 1).as_os_str(), "a (older version) 2.txt");
         assert_eq!(name(".hidden", "", 1).as_os_str(), ".hidden 2");

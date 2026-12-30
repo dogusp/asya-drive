@@ -14,6 +14,7 @@ use std::{fs::File, path::Path};
 
 use asya_drive_local::*;
 use common::*;
+#[cfg(unix)]
 use rustix::mm::{MapFlags, ProtFlags};
 
 const LEN: usize = 8192;
@@ -26,6 +27,35 @@ struct Map(*mut u8);
 unsafe impl Send for Map {}
 
 impl Map {
+    #[cfg(windows)]
+    fn of(path: &Path) -> Self {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE},
+        };
+        let file = File::options().read(true).write(true).open(path).unwrap();
+        // SAFETY: a new map at an address the system chooses, of a file that keeps its length; the view keeps the
+        // map when its handle is closed.
+        let map = unsafe {
+            let map = CreateFileMappingW(
+                file.as_raw_handle(),
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                0,
+                std::ptr::null(),
+            );
+            assert!(!map.is_null(), "{}", std::io::Error::last_os_error());
+            let view = MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, LEN);
+            CloseHandle(map);
+            view.Value
+        };
+        assert!(!map.is_null(), "{}", std::io::Error::last_os_error());
+        Self(map.cast())
+    }
+
+    #[cfg(unix)]
     fn of(path: &Path) -> Self {
         let file = File::options().read(true).write(true).open(path).unwrap();
         // SAFETY: a new map at an address the system chooses, of a file that keeps its length.
@@ -52,7 +82,7 @@ impl Map {
 
 /// A file system in memory writes nothing to a disk, so there nothing can be done about this; no
 /// sync root is ever on one.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn in_memory(_world: &World) -> bool {
     false
 }
@@ -68,6 +98,7 @@ fn hash(world: &World, content: &mut Vec<u8>) -> Result<Synced, Error> {
     world.root.hash_file(&rel("x"), None, content)
 }
 
+#[cfg(unix)]
 #[test]
 fn a_write_through_a_memory_map_is_seen_after_the_file_was_read() {
     let world = World::new();
@@ -94,6 +125,7 @@ fn a_write_through_a_memory_map_is_seen_after_the_file_was_read() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_write_through_a_memory_map_at_any_moment_of_reading_is_read_or_noticed() {
     let mut noticed = 0;
@@ -131,7 +163,19 @@ fn a_write_through_a_memory_map_at_any_moment_of_reading_is_read_or_noticed() {
     assert!(noticed > 0);
 }
 
-#[cfg(target_os = "linux")]
+/// Windows knows of the map, also when the program has closed the file: it is not even read.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_mapped_for_writing_is_not_read() {
+    let world = World::new();
+    world.write("x", vec![b'.'; LEN]);
+    let map = Map::of(&world.path("x"));
+    map.write(0, b'1');
+    let result = hash(&world, &mut Vec::new());
+    assert!(matches!(result, Err(Error::InUse)), "{result:?}");
+}
+
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_file_that_is_mapped_for_writing_is_in_use() {
     let world = World::new();

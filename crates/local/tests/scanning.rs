@@ -8,25 +8,14 @@
 
 mod common;
 
-use std::{
-    collections::BTreeSet,
-    ffi::OsStr,
-    fs,
-    ops::ControlFlow,
-    os::unix::{
-        ffi::OsStrExt as _,
-        fs::{MetadataExt as _, PermissionsExt, symlink},
-        net::UnixListener,
-    },
-    path::Path,
-};
+use std::{collections::BTreeSet, fs, ops::ControlFlow, path::Path};
 
 use asya_drive_local::*;
 use common::*;
 use proptest::prelude::*;
 
-/// Its paths can be longer, and its names any bytes.
-const LINUX: bool = cfg!(target_os = "linux");
+/// Its paths are short, and its names only text.
+const MACOS: bool = cfg!(target_os = "macos");
 
 #[test]
 fn everything_is_told_once_with_what_it_is() {
@@ -37,48 +26,57 @@ fn everything_is_told_once_with_what_it_is() {
         fs::hard_link(world.path("a/b/x"), world.path("a/y")).unwrap();
         symlink("/etc/passwd", world.path("link")).unwrap();
         symlink("/etc", world.path("a/folder link")).unwrap();
-        let _socket = UnixListener::bind(world.path("s")).unwrap();
+        #[cfg(unix)]
+        let _socket = std::os::unix::net::UnixListener::bind(world.path("s")).unwrap();
         fs::write(world.path(".asya-drive-tmp-0"), "").unwrap();
-        let trash = if LINUX { ".Trash-1000" } else { ".Trashes" };
+        let trash = if cfg!(windows) {
+            "$RECYCLE.BIN"
+        } else if MACOS {
+            ".Trashes"
+        } else {
+            ".Trash-1000"
+        };
         fs::create_dir(world.path(trash)).unwrap();
         fs::write(world.path(trash).join("x"), "").unwrap();
         fs::write(world.path("a/.asya-drive-root"), "of a copied root").unwrap();
-        // APFS takes only names that are text.
-        let odd = if LINUX { &b"\xff"[..] } else { b"z" };
-        fs::write(world.path("a").join(OsStr::from_bytes(odd)), "").unwrap();
+        let odd = if MACOS { "z".into() } else { odd_name() };
+        fs::write(world.path("a").join(odd), "").unwrap();
         let (seen, summary) = world.scan("", ScanOptions::default());
         assert_eq!(
             seen.files.keys().collect::<Vec<_>>(),
-            ["a/b/x", "a/y", if LINUX { "a/\u{fffd}" } else { "a/z" }]
+            ["a/b/x", "a/y", if MACOS { "a/z" } else { "a/\u{fffd}" }]
         );
         assert_eq!(seen.folders.keys().collect::<Vec<_>>(), ["", "a", "a/b"]);
-        assert_eq!(
-            seen.skipped
-                .iter()
-                .map(|(k, v)| (k.as_str(), *v))
-                .collect::<Vec<_>>(),
-            [
-                (trash, SkipReason::System),
-                (".asya-drive-tmp-0", SkipReason::Temporary),
-                ("a/.asya-drive-root", SkipReason::Marker),
-                ("a/folder link", SkipReason::Link),
-                ("link", SkipReason::Link),
-                ("s", SkipReason::Special),
-            ]
-        );
+        let mut skipped = vec![
+            (trash, SkipReason::System),
+            (".asya-drive-tmp-0", SkipReason::Temporary),
+            ("a/.asya-drive-root", SkipReason::Marker),
+            ("a/folder link", SkipReason::Link),
+            ("link", SkipReason::Link),
+        ];
+        // The socket.
+        if cfg!(unix) {
+            skipped.push(("s", SkipReason::Special));
+        }
+        let told = seen.skipped.iter().map(|(path, why)| (path.as_str(), *why));
+        assert_eq!(told.collect::<Vec<_>>(), skipped);
         assert!(seen.ends.values().all(|end| *end == Reading::Complete));
         assert_eq!(seen.ends.len(), 3);
         assert!(summary.is_complete());
-        assert_eq!((summary.files, summary.folders, summary.skipped), (3, 2, 6));
+        assert_eq!((summary.files, summary.folders), (3, 2));
+        assert_eq!(summary.skipped, skipped.len() as u64);
 
         let (x, y) = (seen.files["a/b/x"], seen.files["a/y"]);
         assert_eq!(x, y, "one inode, two names");
         assert_eq!((x.size, x.links), (7, 2));
         let real = fs::metadata(world.path("a/y")).unwrap();
-        assert_eq!(x.identity.inode, real.ino());
+        #[cfg(unix)]
+        assert_eq!(x.identity.inode, std::os::unix::fs::MetadataExt::ino(&real));
+        let modified = real.modified().unwrap();
+        let modified = modified.duration_since(std::time::UNIX_EPOCH).unwrap();
         assert_eq!(
-            (x.mtime.sec(), i64::from(x.mtime.nsec())),
-            (real.mtime(), real.mtime_nsec())
+            (x.mtime.sec().unsigned_abs(), x.mtime.nsec()),
+            (modified.as_secs(), modified.subsec_nanos())
         );
         assert_eq!(x.identity.fs_id, world.root.record().identity.fs_id);
 
@@ -102,15 +100,13 @@ fn what_cannot_be_read_is_told_as_unreadable() {
         fs::write(world.path(folder).join("x"), "").unwrap();
         fs::create_dir(world.path(folder).join("sub")).unwrap();
     }
-    let mode = |path: &str, mode| {
-        fs::set_permissions(world.path(path), PermissionsExt::from_mode(mode)).unwrap();
-    };
-    mode("no names", 0o300);
+    let close = |path: &str, how| close(&world.path(path), how);
+    close("no names", Closed::ToReading);
     // Nothing in it can be reached.
-    mode("no entry", 0o600);
+    close("no entry", Closed::ToEntering);
     let (seen, summary) = world.scan("", ScanOptions::default());
-    mode("no names", 0o700);
-    mode("no entry", 0o700);
+    close("no names", Closed::No);
+    close("no entry", Closed::No);
     let denied = Reading::Unreadable(Unreadable::Denied);
     assert!(seen.folders.contains_key("no names"));
     assert_eq!(seen.ends["no names"], denied);
@@ -312,19 +308,17 @@ fn only_what_is_certainly_gone_is_absent() {
         });
         world.root.absent(scanned, base)
     };
-    let mode = |mode| {
-        fs::set_permissions(world.path("closed"), PermissionsExt::from_mode(mode)).unwrap();
-    };
-    mode(0o300);
+    let close = |how| close(&world.path("closed"), how);
+    close(Closed::ToReading);
     let (_, scanned) = world.scanned("");
     // What is missing may be in the folder that could not be read.
     let absent = ask(&scanned);
-    mode(0o700);
+    close(Closed::No);
     assert!(matches!(absent, Err(NoAbsence::Unread)), "{absent:?}");
     let (_, scanned) = world.scanned("");
-    mode(0o000);
+    close(Closed::ToAll);
     let absent = ask(&scanned);
-    mode(0o700);
+    close(Closed::No);
     // One that can only not be looked into now proves nothing about what was in it.
     let absent = absent.unwrap();
     assert_eq!(
@@ -409,9 +403,9 @@ fn what_was_moved_is_never_absent_and_what_has_other_links_can_be() {
 fn a_link_with_the_number_of_a_file_is_not_that_file() {
     let world = World::new();
     symlink("nowhere", world.path("link")).unwrap();
-    let stat = fs::symlink_metadata(world.path("link")).unwrap();
+    let link = world.root.look(&rel("link")).unwrap().unwrap();
     let number = Identity {
-        inode: stat.ino(),
+        inode: link.identity().inode,
         ..NOBODY
     };
     let (_, scanned) = world.scanned("");
@@ -723,19 +717,31 @@ fn a_tree_deeper_than_a_path_can_be_is_no_danger() {
         let world = World::with(openat2);
         // Made step by step, as only a program that means it can.
         let name = "d".repeat(200);
-        let mut folder = fs::File::open(world.root.path()).unwrap();
-        for _ in 0..30 {
+        #[cfg(unix)]
+        {
             use rustix::fs::{Mode, OFlags};
-            rustix::fs::mkdirat(&folder, name.as_str(), Mode::RWXU).unwrap();
-            let flags = OFlags::RDONLY | OFlags::DIRECTORY;
-            folder = rustix::fs::openat(&folder, name.as_str(), flags, Mode::empty())
-                .unwrap()
-                .into();
+            let mut folder = fs::File::open(world.root.path()).unwrap();
+            for _ in 0..30 {
+                rustix::fs::mkdirat(&folder, name.as_str(), Mode::RWXU).unwrap();
+                let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+                folder = rustix::fs::openat(&folder, name.as_str(), flags, Mode::empty())
+                    .unwrap()
+                    .into();
+            }
+        }
+        // In the long form, which `canonicalize` gives, Windows takes 32,767 units, a little more than we do.
+        #[cfg(windows)]
+        {
+            let mut folder = fs::canonicalize(world.root.path()).unwrap();
+            while folder.as_os_str().len() + name.len() < 32_700 {
+                folder.push(&name);
+                fs::create_dir(&folder).unwrap();
+            }
         }
         let (seen, summary) = world.scan("", ScanOptions::default());
         assert_eq!(seen.skipped.len(), 1);
         assert_eq!(seen.skipped.values().next(), Some(&SkipReason::PathTooLong));
-        assert!(summary.folders > if LINUX { 10 } else { 2 });
+        assert!(summary.folders > if MACOS { 2 } else { 10 });
         // What was moved into it is told by nobody.
         assert_eq!(summary.too_deep, 1);
         assert!(!summary.is_complete());
@@ -789,14 +795,19 @@ proptest! {
     ) {
         let world = World::with(openat2);
         for (number, path) in paths.iter().enumerate() {
-            let path = world.path(path);
+            // Windows drops a space at the end of a name.
+            let path = if cfg!(windows) {
+                world.path(&path.replace(' ', "_"))
+            } else {
+                world.path(path)
+            };
             if fs::create_dir_all(path.parent().unwrap()).is_err() {
                 continue;
             }
             match number % 4 {
                 0 => drop(fs::create_dir(&path)),
                 1 => drop(symlink("..", &path)),
-                _ if !path.exists() => drop(fs::write(&path, path.as_os_str().as_bytes())),
+                _ if !path.exists() => drop(fs::write(&path, path.as_os_str().as_encoded_bytes())),
                 _ => {}
             }
         }
@@ -814,7 +825,12 @@ proptest! {
         for (path, state) in &seen.files {
             let real = world.path(path).symlink_metadata().unwrap();
             prop_assert!(real.is_file());
-            prop_assert_eq!((real.ino(), real.len()), (state.identity.inode, state.size));
+            prop_assert_eq!(real.len(), state.size);
+            #[cfg(unix)]
+            prop_assert_eq!(
+                std::os::unix::fs::MetadataExt::ino(&real),
+                state.identity.inode
+            );
         }
         prop_assert!(seen.skipped.keys().all(|path| world.path(path).is_symlink()));
     }

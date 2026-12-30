@@ -8,13 +8,7 @@
 
 mod common;
 
-use std::{
-    cell::Cell,
-    fs,
-    io::Error as IoError,
-    os::unix::fs::{MetadataExt as _, PermissionsExt, symlink},
-    path::Path,
-};
+use std::{cell::Cell, fs, io::Error as IoError};
 
 use asya_drive_local::*;
 use common::*;
@@ -23,6 +17,7 @@ use common::*;
 const LINUX: bool = cfg!(target_os = "linux");
 
 /// What the shell says it got from this program.
+#[cfg(unix)]
 fn umask() -> u32 {
     let shell = std::process::Command::new("/bin/sh")
         .args(["-c", "umask"])
@@ -40,21 +35,20 @@ fn a_new_file_is_whole_with_its_time_and_the_users_permissions() {
         let temp = world
             .path("a/b")
             .join(ready.record().name.as_name().as_os_str());
-        assert_eq!(fs::metadata(&temp).unwrap().mode() & 0o777, 0o600);
+        expect_private(&temp, 0o600);
         let placed = world.root.place(&ready, &name("x.txt")).unwrap();
         assert!(!placed.touched);
         let state = *placed.synced.state();
         assert_eq!(world.read("a/b/x.txt"), "new");
         assert_eq!(state, world.state("a/b/x.txt"));
         assert_eq!(state.mtime, TIME);
+        #[cfg(unix)]
         assert_eq!(state.mode, 0o666 & !umask());
         assert_eq!(state.identity, ready.record().identity);
         assert!(!temp.exists());
         // It is placed once.
-        assert!(matches!(
-            world.root.place(&ready, &name("y.txt")),
-            Err(Error::Changed(_))
-        ));
+        let again = world.root.place(&ready, &name("y.txt"));
+        assert!(matches!(again, Err(Error::Changed(_))), "{again:?}");
         assert_eq!(world.names(), ["a", "a/b", "a/b/x.txt"]);
     }
 }
@@ -101,7 +95,8 @@ fn a_replaced_file_keeps_its_permissions_and_goes_to_the_trash() {
     let world = World::new();
     let path = world.path("x.sh");
     fs::write(&path, "old").unwrap();
-    fs::set_permissions(&path, PermissionsExt::from_mode(0o4751)).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o4751)).unwrap();
     fs::hard_link(&path, world.path("other name")).unwrap();
     let ready = world.ready("", "new");
     let done = world
@@ -111,6 +106,7 @@ fn a_replaced_file_keeps_its_permissions_and_goes_to_the_trash() {
     assert_eq!(world.read("x.sh"), "new");
     let new = *done.new.synced.state();
     assert_eq!(new, world.state("x.sh"));
+    #[cfg(unix)]
     assert_eq!(new.mode, 0o751, "no setuid");
     assert_eq!(new.mtime, TIME);
     assert_eq!(done.previous.as_expected, AsExpected::Yes);
@@ -142,7 +138,7 @@ fn a_replaced_file_keeps_its_permissions_and_goes_to_the_trash() {
 }
 
 #[cfg(target_os = "linux")]
-fn attribute(path: &Path, name: &str) -> Option<Vec<u8>> {
+fn attribute(path: &std::path::Path, name: &str) -> Option<Vec<u8>> {
     let mut value = vec![0; 4096];
     let len = rustix::fs::getxattr(path, name, &mut value).ok()?;
     value.truncate(len);
@@ -193,7 +189,7 @@ fn a_new_file_follows_the_folders_default_access_list() {
     let path = world.path("private");
     fs::write(&path, "old").unwrap();
     rustix::fs::removexattr(&path, "system.posix_acl_access").unwrap();
-    fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     world
         .root
         .replace(
@@ -367,7 +363,20 @@ fn only_our_own_temporary_files_are_removed() {
 /// The whole of a replacement as the engine does it; whether it was done.
 fn replace_x(world: &World, expected: &FileState) -> Result<Replaced, Error> {
     let ready = world.try_ready("", "new")?;
-    let done = world.root.replace(&ready, &name("x"), expected)?;
+    let done = match world.root.replace(&ready, &name("x"), expected) {
+        Err(error @ Error::Io { .. }) if cfg!(windows) => {
+            // Another program was in the way between the steps of the replacement. The next cycle finishes it.
+            let found = world.root.recover(ready.record(), &name("x"), None)?;
+            if let Recovered::Exchanged { new, previous } = found {
+                assert!(new.is_none_or(|new| new.touched), "{error:?}");
+                world
+                    .root
+                    .keep_displaced(&previous, &name("x (conflict)"))?;
+            }
+            return Err(Error::Changed(Unexpected::Other));
+        }
+        done => done?,
+    };
     if done.previous.as_expected == AsExpected::Yes {
         world
             .root
@@ -504,7 +513,13 @@ fn a_file_of_the_same_size_and_time_is_not_taken_for_the_placed_one() {
 /// trash without a word.
 #[test]
 fn only_what_is_certainly_as_expected_goes_to_the_trash() {
-    for how in ["save", "write", "append"] {
+    // Windows keeps a program out that would write into the old file; it finds the new one then.
+    let ways = if cfg!(windows) {
+        &["save"][..]
+    } else {
+        &["save", "write", "append"]
+    };
+    for &how in ways {
         let world = World::new();
         let old = world.write("x", "old");
         let ready = world.ready("", "new");
@@ -573,7 +588,7 @@ fn a_file_just_placed_can_be_trashed_and_replaced() {
     assert_eq!(trashed, ["first", "second"]);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_file_a_program_has_open_for_writing_is_not_replaced() {
     use std::io::Write as _;
@@ -593,6 +608,8 @@ fn a_file_a_program_has_open_for_writing_is_not_replaced() {
     assert_eq!(world.trashed(), ["old and more"]);
 }
 
+/// On Windows it is kept out until the new file is there (`an_edit_at_any_moment_of_a_replacement_is_never_lost`).
+#[cfg(unix)]
 #[test]
 fn a_program_that_opens_the_file_at_the_last_moment_keeps_its_version() {
     use std::io::Write as _;
@@ -622,14 +639,15 @@ fn a_program_that_opens_the_file_at_the_last_moment_keeps_its_version() {
 }
 
 /// Where no lease can be had, a program that has the file open is not noticed: what it saves is in
-/// the trash.
+/// the trash. Windows always tells of it.
+#[cfg(unix)]
 #[test]
 fn without_a_lease_what_is_saved_late_is_in_the_trash() {
     use std::io::Write as _;
     let world = World::new();
     world.write("x", "old");
-    let mode = |path: &Path, mode| {
-        fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    let mode = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
     };
     let mut writer = fs::OpenOptions::new()
         .append(true)
@@ -684,11 +702,19 @@ fn steps_of_replacing() -> usize {
 #[test]
 fn a_crash_at_any_step_leaves_the_old_or_the_new_file_and_can_be_finished() {
     let mut outcomes = [0; 4];
+    let mut betweens = 0;
     for at in 0..steps_of_replacing() {
         let world = World::new();
         let old = world.write("x", "old");
         let journal = crash_while_replacing(&world, &old, at);
-        let shown = world.read("x");
+        // Windows has a moment in which nothing has the name; the next start ends it.
+        let between = cfg!(windows) && !world.path("x").exists();
+        let shown = if between {
+            betweens += 1;
+            "old".to_owned()
+        } else {
+            world.read("x")
+        };
         assert!(shown == "old" || shown == "new", "step {at}: {shown}");
         assert!(
             world.all_contents().contains(&"old".to_owned()),
@@ -729,11 +755,13 @@ fn a_crash_at_any_step_leaves_the_old_or_the_new_file_and_can_be_finished() {
             },
         }
         assert_eq!(world.names(), ["x"], "step {at}");
+        assert_eq!(world.read("x"), shown, "step {at}");
         if shown == "new" {
             assert_eq!(world.trashed(), ["old"], "step {at}");
         }
     }
     assert!(outcomes.iter().all(|count| *count > 0), "{outcomes:?}");
+    assert_eq!(betweens, usize::from(cfg!(windows)));
 }
 
 /// The computer stops, starts again, and the user edits the file before Asya Drive gets to it.
@@ -748,7 +776,19 @@ fn an_edit_between_a_crash_and_the_next_start_is_never_lost() {
                 continue;
             };
             tick();
-            edit(&world.path("x"), how);
+            let path = world.path("x");
+            let is_there = path.exists();
+            assert!(is_there || cfg!(windows), "{how} at {at}");
+            match how {
+                _ if is_there => edit(&path, how),
+                // Between two steps of Windows' there is nothing to edit, and only something new can come.
+                "append" | "delete" => continue,
+                "folder" => fs::create_dir(&path)
+                    .and_then(|()| fs::write(path.join("inside"), "edit"))
+                    .unwrap(),
+                "link" => symlink("elsewhere", &path).unwrap(),
+                _ => fs::write(&path, "edit").unwrap(),
+            }
             let place = format!("{how} at {at}");
             let root = SyncRoot::open(world.root.path(), world.root.record()).unwrap();
             match root.recover(&record, &name("x"), Some(&old)).unwrap() {
@@ -831,14 +871,18 @@ fn what_was_not_sealed_was_never_exchanged() {
 
 #[test]
 fn a_failure_at_any_step_keeps_its_promise() {
-    use rustix::io::Errno;
-    for errno in [Errno::NOSPC, Errno::ACCESS, Errno::ROFS, Errno::IO] {
+    for failure in [
+        Failure::NoSpace,
+        Failure::Denied,
+        Failure::ReadOnly,
+        Failure::Broken,
+    ] {
         let mut at = 0;
         loop {
             let world = World::new();
             let old = world.write("x", "old");
             let ready = world.ready("", "new");
-            let result = at_steps(once_at(at, move || Err(IoError::from(errno))), || {
+            let result = at_steps(once_at(at, move || Err(IoError::from(failure))), || {
                 world.root.replace(&ready, &name("x"), &old)
             });
             match result.unwrap() {
@@ -857,7 +901,7 @@ fn a_failure_at_any_step_keeps_its_promise() {
                     assert_eq!(world.read("x"), expected);
                 }
                 Err(_) => {
-                    assert_eq!(world.read("x"), "old", "{errno:?} at {at}");
+                    assert_eq!(world.read("x"), "old", "{failure:?} at {at}");
                     assert_eq!(world.state("x"), old);
                     // And it can be tried again.
                     world.root.replace(&ready, &name("x"), &old).unwrap();
@@ -1042,10 +1086,8 @@ fn a_folder_that_cannot_be_written_to_is_reported() {
     fs::create_dir(world.path("a")).unwrap();
     let old = world.write("a/x", "old");
     let ready = world.ready("a", "new");
-    let mode = |mode| {
-        fs::set_permissions(world.path("a"), PermissionsExt::from_mode(mode)).unwrap();
-    };
-    mode(0o500);
+    let close = |how| close(&world.path("a"), how);
+    close(Closed::ToWriting);
     let denied = |error| assert!(matches!(error, Error::Denied { .. }), "{error:?}");
     denied(world.root.replace(&ready, &name("x"), &old).unwrap_err());
     denied(world.root.place(&ready, &name("y")).unwrap_err());
@@ -1067,10 +1109,11 @@ fn a_folder_that_cannot_be_written_to_is_reported() {
     let info = world.dir.path().join("home/.local/share/Trash/info");
     assert!(!info.exists() || walk(&info).is_empty());
     // Writable but not readable: everything works all the same.
-    mode(0o300);
+    close(Closed::No);
+    close(Closed::ToReading);
     let old = world.state("a/x");
     world.root.replace(&ready, &name("x"), &old).unwrap();
-    mode(0o700);
+    close(Closed::No);
     assert_eq!(world.read("a/x"), "new");
 }
 

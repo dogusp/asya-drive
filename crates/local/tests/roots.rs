@@ -8,18 +8,13 @@
 
 mod common;
 
-use std::{
-    ffi::OsStr,
-    fs,
-    os::unix::{
-        ffi::OsStrExt as _,
-        fs::{MetadataExt as _, PermissionsExt, symlink},
-    },
-    path::Path,
-};
+use std::{ffi::OsStr, fs, path::Path};
 
 use asya_drive_local::*;
 use common::*;
+
+/// Where programs keep the user's settings.
+const SETTINGS: &str = if cfg!(windows) { "AppData" } else { ".config" };
 
 fn refusal(path: impl AsRef<Path>, places: &Places) -> Refusal {
     match check(path.as_ref(), places, &[]) {
@@ -107,6 +102,40 @@ fn folders_that_hold_something_else_are_refused_on_a_mac() {
     check(&home.join("OneDrive"), &places, &[]).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn folders_that_hold_something_else_are_refused_on_windows() {
+    let dir = folder_here();
+    let home = dir.path().join("home");
+    let mut places = places(dir.path());
+    fs::create_dir_all(home.join("AppData")).unwrap();
+    for (path, expected) in [
+        ("", Refusal::Home),
+        ("..", Refusal::ContainsHome),
+        ("AppData", Refusal::Settings),
+        ("appdata/Roaming/x", Refusal::Settings),
+        ("AppData/Local/Asya Drive/state", Refusal::OwnData),
+        (".ssh/new", Refusal::Keys),
+        ("Documents/$Recycle.Bin", Refusal::Trash),
+        (".vscode/x", Refusal::Hidden),
+        ("../temporary/x", Refusal::Temporary),
+    ] {
+        assert_eq!(refusal(home.join(path), &places), expected, "{path:?}");
+    }
+    check(&home.join("Documents"), &places, &[]).unwrap();
+    // Another program's.
+    places.clouds.push(OtherRoot {
+        account: "OneDrive".into(),
+        path: home.join("OneDrive - Work"),
+    });
+    fs::create_dir(home.join("OneDrive - Work")).unwrap();
+    let account = || "OneDrive".to_owned();
+    let synced = Refusal::AlreadySynced { account: account() };
+    assert_eq!(refusal(home.join("onedrive - work"), &places), synced);
+    let inside = Refusal::InsideOther { account: account() };
+    assert_eq!(refusal(home.join("OneDrive - Work/x"), &places), inside);
+}
+
 #[test]
 fn a_link_to_a_refused_folder_is_refused() {
     let dir = folder_here();
@@ -115,8 +144,8 @@ fn a_link_to_a_refused_folder_is_refused() {
     // Settings kept elsewhere and linked, and a harmless name that leads to them.
     let elsewhere = dir.path().join("dotfiles/config");
     fs::create_dir_all(&elsewhere).unwrap();
-    symlink(&elsewhere, home.join(".config")).unwrap();
-    symlink(home.join(".config"), home.join("Harmless")).unwrap();
+    symlink(&elsewhere, home.join(SETTINGS)).unwrap();
+    symlink(home.join(SETTINGS), home.join("Harmless")).unwrap();
     symlink("..", home.join("up")).unwrap();
     assert_eq!(refusal(&elsewhere, &places), Refusal::Settings);
     assert_eq!(
@@ -141,10 +170,10 @@ fn what_a_hidden_name_leads_to_is_refused() {
         fs::create_dir_all(elsewhere.join(folder)).unwrap();
     }
     fs::write(elsewhere.join("dotfiles/bashrc"), "").unwrap();
-    fs::create_dir_all(home.join(".config")).unwrap();
+    fs::create_dir_all(home.join(SETTINGS)).unwrap();
     symlink(elsewhere.join("mozilla"), home.join(".mozilla")).unwrap();
     symlink(elsewhere.join("dotfiles/bashrc"), home.join(".bashrc")).unwrap();
-    symlink(elsewhere.join("app"), home.join(".config/app")).unwrap();
+    symlink(elsewhere.join("app"), home.join(SETTINGS).join("app")).unwrap();
     // On a disk that is not mounted now.
     symlink("../elsewhere/away/x", home.join(".thunderbird")).unwrap();
     // These say nothing about other folders.
@@ -180,19 +209,24 @@ fn a_folder_others_can_write_to_is_refused_and_stops_being_a_root() {
     let places = places(world.dir.path());
     let folder = world.dir.path().join("home/shared");
     fs::create_dir(&folder).unwrap();
+    #[cfg(unix)]
     let mode = |path: &Path, mode| {
-        fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
     };
-    let acl = "system.posix_acl_access";
-    let open = |path: &Path| mode(path, 0o777);
+    #[cfg(unix)]
     let sticky = |path: &Path| mode(path, 0o1777);
-    // Somebody the access list names. (Those of macOS are looked at in its own part.)
+    // Somebody the access list names. (Those of macOS and Windows are looked at in their own parts.)
+    #[cfg(target_os = "linux")]
+    let acl = "system.posix_acl_access";
+    #[cfg(target_os = "linux")]
     let listed = |path: &Path| set_attribute(path, acl, &access_list(0));
-    let make: &[&dyn Fn(&Path)] = if cfg!(target_os = "linux") {
-        &[&open, &sticky, &listed]
-    } else {
-        &[&open, &sticky]
-    };
+    let make: &[&dyn Fn(&Path)] = &[
+        &open_to_all,
+        #[cfg(unix)]
+        &sticky,
+        #[cfg(target_os = "linux")]
+        &listed,
+    ];
     for others in make {
         others(&folder);
         assert_eq!(refusal(&folder, &places), Refusal::OthersWrite);
@@ -200,12 +234,14 @@ fn a_folder_others_can_write_to_is_refused_and_stops_being_a_root() {
         let open = SyncRoot::open(world.root.path(), world.root.record());
         assert!(matches!(open, Err(RootProblem::OthersWrite)), "{open:?}");
         assert!(world.root.still_there().is_err());
-        mode(world.root.path(), 0o700);
-        mode(&folder, 0o700);
+        open_to_the_user(world.root.path());
+        open_to_the_user(&folder);
     }
+    #[cfg(target_os = "linux")]
     let _ = rustix::fs::removexattr(world.root.path(), acl);
     world.root.still_there().unwrap();
     // Readable for others is the user's choice.
+    #[cfg(unix)]
     mode(world.root.path(), 0o755);
     world.root.still_there().unwrap();
 }
@@ -216,9 +252,15 @@ fn paths_that_cannot_be_used_are_refused() {
     let home = dir.path().join("home");
     let places = places(dir.path());
     assert_eq!(refusal("OneDrive", &places), Refusal::NotFullPath);
-    assert_eq!(refusal(home.join("x/../y"), &places), Refusal::NotFullPath);
+    // Nobody knows where `x` will lead. Windows does not ask, and takes both away.
+    if cfg!(windows) {
+        let checked = check(&home.join("x/../y"), &places, &[]).unwrap();
+        assert_eq!(checked.token.path(), resolved(&home).join("y"));
+    } else {
+        assert_eq!(refusal(home.join("x/../y"), &places), Refusal::NotFullPath);
+    }
     assert_eq!(
-        refusal(home.join(OsStr::from_bytes(b"\xff")), &places),
+        refusal(home.join(odd_name()), &places),
         Refusal::UnusablePath
     );
     assert_eq!(
@@ -226,7 +268,10 @@ fn paths_that_cannot_be_used_are_refused() {
         Refusal::UnusablePath
     );
     assert_eq!(
-        refusal(home.join("x/".repeat(2048)), &places),
+        refusal(
+            home.join("x/".repeat(if cfg!(windows) { 16_384 } else { 2048 })),
+            &places
+        ),
         Refusal::UnusablePath
     );
     fs::write(home.join("file"), "").unwrap();
@@ -239,6 +284,25 @@ fn paths_that_cannot_be_used_are_refused() {
     ));
 }
 
+#[cfg(windows)]
+#[test]
+fn system_and_other_peoples_folders_are_refused_on_windows() {
+    let dir = folder_here();
+    let home = dir.path().join("home");
+    let places = places(dir.path());
+    // The installer's of Windows.
+    assert_eq!(refusal(r"C:\Windows", &places), Refusal::NotYours);
+    let folder = home.join("closed");
+    fs::create_dir(&folder).unwrap();
+    close(&folder, Closed::ToWriting);
+    for path in [folder.clone(), folder.join("new")] {
+        assert_eq!(refusal(path, &places), Refusal::NotWritable);
+    }
+    close(&folder, Closed::No);
+    check(&folder, &places, &[]).unwrap();
+}
+
+#[cfg(unix)]
 #[test]
 fn system_and_other_peoples_folders_are_refused() {
     let dir = folder_here();
@@ -265,7 +329,8 @@ fn system_and_other_peoples_folders_are_refused() {
 
     fs::create_dir_all(home.join("open/inside")).unwrap();
     let mode = |path: &str, mode| {
-        fs::set_permissions(home.join(path), PermissionsExt::from_mode(mode)).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(home.join(path), mode).unwrap();
     };
     mode("open", 0o777);
     assert_eq!(
@@ -367,10 +432,7 @@ fn a_check_says_what_is_there() {
     let found = |path: &str| check(&home.join(path), &places, &[]).unwrap();
     let new = found("a/b");
     assert_eq!(new.found, Found::New);
-    assert_eq!(
-        new.token.path(),
-        fs::canonicalize(&home).unwrap().join("a/b")
-    );
+    assert_eq!(new.token.path(), resolved(&home).join("a/b"));
     assert_eq!(new.link_to, None);
     assert!(!home.join("a").exists(), "a check changes nothing");
     fs::create_dir(home.join("a")).unwrap();
@@ -434,7 +496,7 @@ fn a_new_root_is_only_the_users() {
     let path = dir.path().join("home/a/b");
     bind_at(dir.path(), &path);
     for folder in [path.as_path(), path.parent().unwrap()] {
-        assert_eq!(fs::metadata(folder).unwrap().mode() & 0o777, 0o700);
+        expect_private(folder, 0o700);
     }
     assert_eq!(
         fs::read_dir(&path).unwrap().count(),
@@ -470,7 +532,7 @@ fn a_root_is_known_again_and_nothing_else_is_taken_for_it() {
     fs::remove_dir_all(&path).unwrap();
     symlink(&moved, &path).unwrap();
     check(|problem| matches!(problem, RootProblem::NotAFolder));
-    fs::remove_file(&path).unwrap();
+    remove_link(&path);
     fs::write(&path, "").unwrap();
     check(|problem| matches!(problem, RootProblem::NotAFolder));
     fs::remove_file(&path).unwrap();
@@ -695,7 +757,7 @@ fn a_crash_or_failure_while_counting_a_round_leaves_a_root_that_opens() {
                 if crashes {
                     crash()
                 }
-                Err(rustix::io::Errno::NOSPC.into())
+                Err(Failure::NoSpace.into())
             });
             let result = at_steps(hook, || world.root.begin_cycle());
             assert!(!matches!(result, Some(Ok(_))));
@@ -808,6 +870,8 @@ fn names_that_cannot_be_used_in_a_folder_are_refused() {
     assert!(name("", "x").is_ok());
     let systems = if cfg!(target_os = "linux") {
         [".Trash-1000", "lost+found"]
+    } else if cfg!(windows) {
+        ["$RECYCLE.BIN", "System Volume Information"]
     } else {
         [".Trashes", ".fseventsd"]
     };
@@ -816,6 +880,6 @@ fn names_that_cannot_be_used_in_a_folder_are_refused() {
     }
     assert!(name("a", ".Trash-1000").is_ok());
     assert!(name("", ".Trash-old").is_ok());
-    let deep = vec!["x".repeat(250); 16].join("/");
+    let deep = vec!["x".repeat(250); if cfg!(windows) { 130 } else { 16 }].join("/");
     assert_eq!(name(&deep, "x"), Err(NameProblem::PathTooLong));
 }
