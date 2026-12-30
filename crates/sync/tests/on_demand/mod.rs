@@ -419,6 +419,33 @@ fn an_online_only_file_of_no_item_is_neither_sent_nor_taken_away() {
     );
 }
 
+/// The drive lists everything anew and lost the item, and a new file has its name there. What stands for the old one has no content that
+/// could go up beside the new one, whether it has its mark or not, and wherever it is.
+#[test]
+fn after_a_resync_what_stands_for_a_file_never_goes_up() {
+    let options = with(|options| {
+        options.on_demand.on = true;
+        options.resync = Some(asya_drive_sync::Resync::UploadDifferences);
+    });
+    for here in [
+        "1 a=x !bare",
+        "1 a=x !online",
+        "1 b=x !bare",
+        "1 b=x !online",
+    ] {
+        for there in [
+            "1 a=x !deleted | 2 a=y",
+            "1 a=x !notfound | 2 a=y",
+            "1 a=x !deleted | 2 a=y | 3 b=z",
+            "1 a=x !notfound | 2 a=y | 3 b=z",
+        ] {
+            let plan = planned("1 a=x !online", there, here, &options);
+            let sends = |line: &&String| line.contains("upload") || line.contains("both");
+            assert_eq!(plan.iter().find(sends), None, "{here} | {there}: {plan:?}");
+        }
+    }
+}
+
 #[test]
 fn without_a_base_the_marks_are_enough_to_find_the_items() {
     check(

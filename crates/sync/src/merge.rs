@@ -438,7 +438,12 @@ impl Links {
                     let equal = known.hash.is_some()
                         && known.hash == now.hash
                         && !remote_edited(known, now);
-                    if !equal && state == Seen::Gone && resync == Some(Resync::UploadDifferences) {
+                    // One that is online only has no content here that could be a version beside the new one.
+                    if !equal
+                        && state == Seen::Gone
+                        && resync == Some(Resync::UploadDifferences)
+                        && known.online.is_none()
+                    {
                         self.dropped[item] = true;
                     }
                     // What Asya Drive deleted there itself was not replaced by anybody.
