@@ -123,7 +123,9 @@ fn wrong(problem: ClientFileProblem) -> ClientDraft {
     }
 }
 
-/// Reads the client file behind `file`. **This blocks**, as long as the file system does.
+/// Reads the client file behind `file`: an ordinary file, or a pipe, which a pasted one comes through where the
+/// system has no file that is only in memory. **This blocks**, as long as the file system does, and for
+/// [`PIPE_LIMIT`] at most when it is a pipe.
 pub(crate) fn read_file(file: OwnedFile) -> FromFile {
     let file = File::from(file);
     let unreadable = |error: &io::Error| {
@@ -133,10 +135,14 @@ pub(crate) fn read_file(file: OwnedFile) -> FromFile {
             ..wrong(ClientFileProblem::Unreadable)
         })
     };
-    if !is_ordinary(&file).map_err(|error| unreadable(&error))? {
-        return Err(Box::new(wrong(ClientFileProblem::NotAClient)));
-    }
-    let bytes = from_start(&file, CLIENT_FILE_MAX).map_err(|error| unreadable(&error))?;
+    let bytes = is_ordinary(&file).and_then(|ordinary| {
+        if ordinary {
+            from_start(&file, CLIENT_FILE_MAX)
+        } else {
+            from_pipe(&file, CLIENT_FILE_MAX, Instant::now() + PIPE_LIMIT)
+        }
+    });
+    let bytes = bytes.map_err(|error| unreadable(&error))?;
     bytes.map_or_else(
         || Err(Box::new(wrong(ClientFileProblem::NotAClient))),
         |bytes| parse_file(&bytes).map_err(|problem| Box::new(wrong(problem))),
@@ -479,9 +485,15 @@ mod tests {
             assert_eq!(said.problem, Some(problem), "{text:.80}");
             assert_eq!((said.draft, said.details), (None, None));
         }
+        // Pasted, it comes through a pipe.
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(file_of("installed").as_bytes()).unwrap();
+        drop(writer);
+        assert!(read_file(reader.into()).is_ok());
+        // One that nobody ends is not waited for.
         let (reader, _writer) = io::pipe().unwrap();
         let said = read_file(reader.into()).unwrap_err();
-        assert_eq!(said.problem, Some(ClientFileProblem::NotAClient));
+        assert_eq!(said.problem, Some(ClientFileProblem::Unreadable));
     }
 
     #[test]
