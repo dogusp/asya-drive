@@ -25,7 +25,9 @@ fn changes_arrive_and_everything_ends_cleanly() {
 
     // Stopped with a report nobody took.
     fs::write(dir.path().join("b"), "x").unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    // Until the watcher surely has it: a Mac with much to do tells of a change later.
+    let told = if cfg!(target_os = "macos") { 3000 } else { 200 };
+    std::thread::sleep(Duration::from_millis(told));
     watcher.stop();
     let mut places = next_places(&mut updates);
     // A Mac may tell of the same change twice, that the file was made and that it was written to: in the same

@@ -1917,6 +1917,31 @@ impl Rig {
     }
 }
 
+/// An empty folder is gone when another one is moved over it. It says so itself only once nobody has a file open that
+/// was in it, and until then there are two for one path.
+#[test]
+fn a_folder_that_another_was_moved_over_is_forgotten() {
+    let mut rig = Rig::new(|_| {});
+    rig.perform(&Op::Folder("a".into()));
+    rig.settle();
+    for op in [
+        Op::Folder("c/b".into()),
+        Op::Trash("a".into(), false),
+        Op::Move("c/b".into(), "a".into()),
+        Op::Hold("a/b".into()),
+        Op::Remove("a/b".into()),
+        Op::Turn,
+        Op::Undo("a".into()),
+    ] {
+        rig.perform(&op);
+    }
+    rig.settle();
+    rig.check();
+    rig.write("a/x", "x");
+    rig.settle();
+    rig.check();
+}
+
 proptest! {
     /// Whatever is done, and whenever the watcher looks: once it is quiet, everything that
     /// changed was in a report, and exactly the folders on the disk are watched. Every report

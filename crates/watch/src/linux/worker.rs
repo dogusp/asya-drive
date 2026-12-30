@@ -667,9 +667,11 @@ impl Worker {
             // Its own watch says the rest of a move.
             self.tell_unreadable |= self.unreadable.remove(&(parent, Box::from(name)));
         }
-        if flags.contains(ReadFlags::DELETE) || !self.unverified.is_empty() {
+        if flags.intersects(ReadFlags::DELETE | ReadFlags::MOVED_TO) || !self.unverified.is_empty()
+        {
             // A deleted folder says so itself only once nobody has a file open that was in it,
             // and until then its files would be told under a path that may be another's by now.
+            // So does an empty one that another was moved over, of which nothing else is told.
             // And one that could not be verified may be now.
             self.doubted.entry(parent).or_default().insert(name.into());
             self.doubted_count += 1;
@@ -1121,8 +1123,8 @@ impl Worker {
         Ok(())
     }
 
-    /// Checks the known folders at names where one was deleted. Most have said so themselves by
-    /// now. The folders beside them are gone through once for all names, not for each.
+    /// Checks the known folders at names where one was deleted or replaced. Most have said so
+    /// themselves by now. The folders beside them are gone through once for all names, not for each.
     fn verify_doubted(&mut self, now: Instant) -> Result<(), Fault> {
         self.doubted_count = 0;
         for (parent, names) in std::mem::take(&mut self.doubted) {
