@@ -504,6 +504,6 @@ impl Here {
             names.push(place.name.as_os_str());
             at = place.folder;
         }
-        names.iter().rev().collect()
+        convert::below(names)
     }
 }

@@ -28,6 +28,7 @@ use std::{
 use asya_drive_local::{
     Absent, FileState, Identity, Item, LocalFile, Missing, NoAbsence, SyncRoot,
 };
+use asya_drive_portable::join_below;
 use asya_drive_state::{
     BaseFacts, BaseKind, BaseUpdate, DeltaItem, Error as StateError, Interim, ItemId, ItemKind,
     OwnChange, RemoteEntry, RemoteItem, Side, Tombstone,
@@ -357,8 +358,8 @@ fn path_there(run: &Run<'_>, folder: &RemoteFolder, name: &str) -> PathBuf {
             }
         }
     }
-    top.extend(names.iter().rev());
-    top.join(name)
+    let names = names.iter().rev().chain([&name]);
+    names.fold(top, |path, name| join_below(&path, name.as_ref()))
 }
 
 impl<D: Drive> Worker<D> {

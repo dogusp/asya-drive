@@ -53,6 +53,10 @@ mod worker;
 #[cfg(test)]
 mod simulation;
 
+#[cfg(test)]
+#[path = "../tests/by_system/mod.rs"]
+mod by_system;
+
 use std::{
     path::PathBuf,
     sync::Arc,

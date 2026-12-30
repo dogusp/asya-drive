@@ -2028,7 +2028,7 @@ pub(crate) fn remote_path(there: &There, item: RemoteRef) -> PathBuf {
         names.push(name);
         at = above.as_ref();
     }
-    names.iter().rev().collect()
+    convert::below(names)
 }
 
 impl From<Why> for StopReason {

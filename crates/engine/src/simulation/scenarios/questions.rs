@@ -258,7 +258,7 @@ fn an_answer_that_is_carried_out_in_part_stays_open() {
     let mut is_first = true;
     asya_drive_local::on_step(move |what| {
         if what == "move to the trash" && std::mem::take(&mut is_first) {
-            return Err(std::io::Error::from_raw_os_error(13));
+            return Err(std::io::Error::from_raw_os_error(crate::by_system::DENIED));
         }
         Ok(())
     });
@@ -460,7 +460,9 @@ fn an_answer_ends_with_a_file_that_came_back() {
     cycle(&mut world, &mut worker);
     accept(&world, &asked(&worker), Verdict::Delete);
     asya_drive_local::on_step(|what| match what {
-        "open a subfolder" | "move to the trash" => Err(std::io::Error::from_raw_os_error(13)),
+        "open a subfolder" | "move to the trash" => {
+            Err(std::io::Error::from_raw_os_error(crate::by_system::DENIED))
+        }
         _ => Ok(()),
     });
     world.sync_with(&mut worker);
@@ -501,7 +503,7 @@ fn a_question_stays_while_nobody_can_tell_what_is_missing_here() {
     let new = world.put(ROOT, "new").1;
     asya_drive_local::on_step(|what| {
         if what == "open a subfolder" {
-            return Err(std::io::Error::from_raw_os_error(13));
+            return Err(std::io::Error::from_raw_os_error(crate::by_system::DENIED));
         }
         Ok(())
     });
@@ -555,7 +557,7 @@ fn a_folder_stays_while_one_in_it_cannot_be_read() {
             met += usize::from(what == "open a subfolder");
             // The first one is "p", which can be read, and the second one "p/d".
             if what == "open a subfolder" && met % 2 == 0 {
-                return Err(std::io::Error::from_raw_os_error(13));
+                return Err(std::io::Error::from_raw_os_error(crate::by_system::DENIED));
             }
             Ok(())
         }

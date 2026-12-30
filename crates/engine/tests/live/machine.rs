@@ -6,15 +6,14 @@ use std::{
     ffi::OsStr,
     fmt::Write as _,
     fs, io,
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use asya_drive_engine::{
-    Conflict, Database, Done, Engine, Group, Issue, KeepAnswer, Limits, Settings, State, Trash,
-    View, conflicts, keep_version,
+    Conflict, Database, Done, Engine, Group, Issue, KeepAnswer, Limits, Settings, State, View,
+    conflicts, keep_version,
 };
 use asya_drive_local::Places;
 use asya_drive_state::{
@@ -25,6 +24,7 @@ use tempfile::TempDir;
 
 use crate::{
     bench::{Bench, Node, Tree},
+    by_system,
     cloud::{Cloud, Live, ensure, told},
 };
 
@@ -101,10 +101,7 @@ impl<'b, C: Cloud> Machine<'b, C> {
         let dir = bench.desk().computer()?;
         let home = dir.path().join("home");
         let path = home.join("Drive");
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&home)
-            .map_err(disk("a home folder"))?;
+        by_system::private_folder(&home).map_err(disk("a home folder"))?;
         for (name, content) in files {
             put_file(&path.join(bench.path()).join(name), content)?;
         }
@@ -239,7 +236,7 @@ impl<'b, C: Cloud> Machine<'b, C> {
         ensure(is_there, || {
             "the run's folder is gone from the drive: nothing is synced".to_owned()
         })?;
-        let trash = Trash::new(&self.home().join(".local/share"));
+        let trash = by_system::trash(&self.home());
         let journal = self.dir.path().join("journal.db");
         let mut settings = Settings::new(journal, trash, self.device.to_owned());
         settings.two_way = true;
@@ -624,14 +621,13 @@ impl<'b, C: Cloud> Machine<'b, C> {
     }
 
     pub(crate) fn inode(&self, path: &str) -> Live<u64> {
-        let found = fs::metadata(self.at(path)).map_err(disk(path))?;
-        Ok(found.ino())
+        by_system::number(&self.at(path)).map_err(disk(path))
     }
 
     /// The content of every file in this computer's trash.
     pub(crate) fn trashed(&self) -> Live<Vec<Vec<u8>>> {
         let mut found = Vec::new();
-        let mut folders = vec![self.home().join(".local/share/Trash/files")];
+        let mut folders = vec![by_system::trash_files(&self.home())];
         while let Some(folder) = folders.pop() {
             let entries = match fs::read_dir(&folder) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -756,7 +752,8 @@ impl<'b, C: Cloud> Machine<'b, C> {
                 .starts_with(b".asya-drive-tmp")
             {
                 let part = entry.metadata().map_err(disk("a part"))?;
-                parts.push((part.ino(), part.len()));
+                let number = by_system::number(&entry.path()).map_err(disk("a part"))?;
+                parts.push((number, part.len()));
             }
         }
         Ok(parts)

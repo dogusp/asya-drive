@@ -770,7 +770,7 @@ fn a_version_that_came_back_is_not_under_an_earlier_answer() {
     assert_eq!(answered, Answered::Accepted);
     asya_drive_local::on_step(|what| {
         if what == "move to the trash" {
-            return Err(std::io::Error::from_raw_os_error(13));
+            return Err(std::io::Error::from_raw_os_error(crate::by_system::DENIED));
         }
         Ok(())
     });

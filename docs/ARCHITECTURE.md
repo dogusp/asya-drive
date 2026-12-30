@@ -2506,7 +2506,8 @@ user's files was taken.
   (`Engine::dismiss_group`), and reading them covers no notice that comes later, whatever number the caller gives.
 - **Several items may have one name in a folder.** One that was synced already goes on. Of several new ones none is
   chosen: all are reported (`NameReason`, same name) and not touched. An item that is missing here is never taken to be
-  another one of the same name: its deletion says nothing of the other, which is downloaded as new.
+  another one of the same name: its deletion says nothing of the other, which is downloaded as new. On a disk
+  that takes `a` and `A` for one name, those are one here too (§8, "Windows and macOS", Names).
 - **An item in several folders** is shown in one of them, the one it was in before if it still is there; that is a remark
   (`Group::SeveralFolders`), as are documents and encrypted files (`Group::is_synced`), and no problem.
 - **What was synced and is no longer in the user's drive** is reported (`Group::LeftDrive`), only when there was something of
@@ -3583,7 +3584,10 @@ concluded from an absence that is not proven.
   as a root. macOS has flags for whole paths (`O_NOFOLLOW_ANY`, `O_RESOLVE_BENEATH`); from which version is to
   be tried, and the walk works without them.
 - **Identity**: on Windows the volume's serial number and the 128-bit file id (`FILE_ID_INFO`); on macOS the
-  volume's UUID, the inode and the birth time.
+  volume's UUID, the inode and the birth time. Windows' birth times say nothing (a new file gets the one of the
+  file that had its name a moment ago), and are not needed: NTFS counts in the id how often its place was used, so
+  no other file ever has it. In place of a birth time every item has the same constant, for the planner takes one
+  with none as a number that may be another file's by now, and would never see a move.
 - **Where a root may be**: NTFS on a fixed disk, and APFS. FAT, exFAT, network drives and, at first, ReFS and
   HFS+ are refused. The forbidden places are each system's own: `AppData`, `ProgramData`, `Program Files`,
   `Windows`; `~/Library`, `/Applications`, `/System`, `/Volumes` itself; and hidden
@@ -3602,10 +3606,15 @@ concluded from an absence that is not proven.
   names (`CON`, `NUL`…). A file of the drive with such a name is reported and left where it is; it is never
   renamed. Both systems take upper and lower case for one name by default, and APFS takes composed and
   decomposed letters for one: two files of the drive that would be one here are reported, and neither
-  overwrites the other. Paths are opened in the long form (`\\?\`). A Windows name that is no valid UTF-16 is
-  reported. In the database a name stays what it is now, bytes in UTF-8. A path below the root has `/` between
-  its names on every system, in the databases, the messages and the window; and it is only ever put together from
-  checked names, for Windows would read `x:y` as a file on another disk.
+  overwrites the other. The open root says what its disk takes for one name (`SyncRoot::same_name_key`; a Mac's disk
+  is asked, for it can be made to tell upper and lower case apart), and the planner gets that key beside the
+  drive's own (`NameRules::here_key`), so it never plans two such names into one folder. The single
+  folders in which Windows can be told to mind case count as the rest of the disk: a name taken for one with
+  another there is reported or gets a conflict name, and nothing is overwritten. Paths are opened in the long
+  form (`\\?\`). A Windows name that is no valid UTF-16 is reported. In the database a name stays what it is
+  now, bytes in UTF-8. A path below the root has `/` between its names on every system, in the databases, the
+  messages and the window; and it is only ever put together from checked names, for Windows would read `x:y` as
+  a file on another disk.
 - **Permissions**: a new file gets what its folder hands down. A replacement keeps the old one's access list,
   named streams (Windows) or extended attributes (macOS). What comes from a drive is marked as from the
   internet (`Zone.Identifier`, `com.apple.quarantine`), so that the system warns before a program is run.

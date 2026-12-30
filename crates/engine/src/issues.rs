@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use asya_drive_local::{Identity, Item, RelPath, RootId, SyncRoot};
+use asya_drive_local::{Identity, Item, Name, NameProblem, RelPath, RootId, SyncRoot};
 use asya_drive_sync::Reason;
 use serde::{Deserialize, Serialize};
 
@@ -184,7 +184,9 @@ pub enum NameReason {
     Nul,
     /// It is longer than a name can be here.
     TooLong,
-    /// Several items of the folder have it.
+    /// The system takes no such name (on Windows one with a `?`, or `NUL`), or Asya Drive has it for its own files.
+    Refused,
+    /// Several items of the folder have it, or one that is the same name on this disk.
     SameName {
         /// How many, this one included.
         count: usize,
@@ -194,15 +196,16 @@ pub enum NameReason {
 }
 
 impl NameReason {
-    /// Why `name` can be no name here.
+    /// Why `name` can be no name here, wherever it is.
     pub(crate) fn of(name: &str) -> Option<Self> {
-        Some(match name {
-            "" => Self::Empty,
-            "." | ".." => Self::Dots,
-            name if name.contains('/') => Self::Slash,
-            name if name.contains('\0') => Self::Nul,
-            name if name.len() > asya_drive_local::NAME_MAX => Self::TooLong,
-            _ => return None,
+        Some(match Name::from_remote(name).err()? {
+            NameProblem::Empty => Self::Empty,
+            NameProblem::Dots => Self::Dots,
+            // On Windows other characters separate the parts of a path too.
+            NameProblem::Slash if name.contains('/') => Self::Slash,
+            NameProblem::Nul => Self::Nul,
+            NameProblem::TooLong => Self::TooLong,
+            _ => Self::Refused,
         })
     }
 }
@@ -763,13 +766,8 @@ mod tests {
     }
 
     fn sync_root(dir: &Path) -> SyncRoot {
-        use std::os::unix::fs::DirBuilderExt as _;
-
         let home = dir.join("home");
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&home)
-            .unwrap();
+        crate::by_system::private_folder(&home).unwrap();
         let none = std::ffi::OsStr::new("");
         let mut places = asya_drive_local::Places::new(&home, |_| None, none);
         places.temporary = vec![dir.join("temporary")];
@@ -1021,7 +1019,10 @@ mod tests {
             ("a/b", Some(NameReason::Slash)),
             ("a\0b", Some(NameReason::Nul)),
             (&long, Some(NameReason::TooLong)),
-            ("...", None),
+            (".asya-drive-root", Some(NameReason::Refused)),
+            ("a?b", cfg!(windows).then_some(NameReason::Refused)),
+            ("a:b", cfg!(windows).then_some(NameReason::Refused)),
+            ("...", cfg!(windows).then_some(NameReason::Refused)),
             ("Plan", None),
         ] {
             assert_eq!(NameReason::of(name), reason, "{name:?}");

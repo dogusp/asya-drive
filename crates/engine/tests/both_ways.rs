@@ -11,18 +11,16 @@
     reason = "test helpers: a panic is how a test fails, and test files are small"
 )]
 
+mod by_system;
 #[path = "../../onedrive/tests/common/mod.rs"]
 mod common;
 #[allow(dead_code, reason = "these tests use part of it")]
 #[path = "../../onedrive/tests/fake_drive/mod.rs"]
 mod fake_drive;
 
-use std::{
-    collections::BTreeMap, ffi::OsStr, fs, os::unix::fs::DirBuilderExt as _, path::PathBuf,
-    sync::Arc, time::Duration,
-};
+use std::{collections::BTreeMap, ffi::OsStr, fs, path::PathBuf, sync::Arc, time::Duration};
 
-use asya_drive_engine::{Database, Engine, Limits, OneDrive, Settings, State, Trash, View};
+use asya_drive_engine::{Database, Engine, Limits, OneDrive, Settings, State, View};
 use asya_drive_local::Places;
 use asya_drive_onedrive::QuickXorHash;
 use asya_drive_state::{
@@ -44,10 +42,7 @@ struct Machine {
 impl Machine {
     fn new() -> Self {
         let dir = TempDir::with_prefix("engine-").unwrap();
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir.path().join("home"))
-            .unwrap();
+        by_system::private_folder(&dir.path().join("home")).unwrap();
         let mut places = Places::new(&dir.path().join("home"), |_| None, OsStr::new(""));
         places.temporary = vec![dir.path().join("temporary")];
         places.refuse_memory = false;
@@ -101,7 +96,7 @@ impl Machine {
     fn start(&self, fake: &FakeDrive) -> Engine {
         let mut settings = Settings::new(
             self.dir.path().join("journal.db"),
-            Trash::new(&self.dir.path().join("home/.local/share")).home_only(),
+            by_system::trash(&self.dir.path().join("home")),
             "laptop".to_owned(),
         );
         settings.open_quiet = Duration::ZERO;

@@ -15,6 +15,7 @@ use std::{
 use asya_drive_local::{
     Error as DiskError, Expected, FileState, Identity, Item, RelPath, SyncRoot,
 };
+use asya_drive_portable::join_below;
 use asya_drive_state::{
     ConflictFile, ConflictKey, ConflictNote, ConflictOrder, ConflictRecord, ConflictStage, Decided,
     DriveKey, ItemId, ItemState, Keep, LocalIdentity, NewConflict, Reader, RemoteItem, RootKey,
@@ -1040,7 +1041,7 @@ impl<D: Drive> Worker<D> {
             let mut path = PathBuf::from(&item.name);
             let mut above = store.base_item(self.root, &item.parent)?;
             while let Some(folder) = above {
-                path = Path::new(&folder.name).join(path);
+                path = join_below(Path::new(&folder.name), path.as_os_str());
                 above = store.base_item(self.root, &folder.parent)?;
             }
             if let Some(path) = convert::rel_path(&path)

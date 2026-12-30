@@ -1,10 +1,13 @@
 //! The same things in the words of the three crates the engine joins: `asya-drive-state` keeps them,
 //! `asya-drive-local` finds them on the disk, `asya-drive-sync` compares them.
 
-use std::path::Path;
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 use asya_drive_local as local;
-use asya_drive_portable::os_name;
+use asya_drive_portable::{join_below, os_name};
 use asya_drive_state as state;
 use asya_drive_sync as sync;
 
@@ -294,6 +297,14 @@ pub(crate) fn root_record(root: &state::SyncRoot) -> local::RootRecord {
     }
 }
 
+/// The path below the sync folder that `names` make, the last of them first.
+pub(crate) fn below(names: Vec<impl AsRef<OsStr>>) -> PathBuf {
+    let names = names.into_iter().rev();
+    names.fold(PathBuf::new(), |path, name| {
+        join_below(&path, name.as_ref())
+    })
+}
+
 /// The names both sides can hold.
 pub(crate) struct Rules<'a, D> {
     /// The open root: how long its names may be, and what the system keeps at the top of a disk.
@@ -316,8 +327,16 @@ impl<D: Drive> sync::NameRules for Rules<'_, D> {
         }
     }
 
+    /// The drive's key, of the disk's: names either takes for one share it.
     fn clash_key(&self, name: &str) -> String {
-        self.drive.name_key(name)
+        match self.root.same_name_key(name) {
+            Some(here) => self.drive.name_key(&here),
+            None => self.drive.name_key(name),
+        }
+    }
+
+    fn here_key(&self, name: &str) -> Option<String> {
+        self.root.same_name_key(name)
     }
 
     fn names_repeat(&self) -> bool {
@@ -350,6 +369,13 @@ pub(crate) fn numbered(name: &str, number: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_below_the_folder_has_the_same_separator_everywhere() {
+        let path = below(vec!["c", "b", "a"]);
+        assert_eq!(path.to_str(), Some("a/b/c"));
+        assert_eq!(below(Vec::<&str>::new()), PathBuf::new());
+    }
 
     #[test]
     fn numbers_go_before_the_extension_and_the_name_still_fits() {

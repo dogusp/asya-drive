@@ -8,6 +8,7 @@
     reason = "test helpers: a panic is how a test fails, and test files are small"
 )]
 
+mod by_system;
 #[path = "../../onedrive/tests/common/mod.rs"]
 mod common;
 #[allow(dead_code, reason = "these tests use part of it")]
@@ -17,15 +18,14 @@ mod content_host;
 use std::{
     ffi::OsStr,
     fs,
-    os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use asya_drive_engine::{
-    Answered, Database, Done, Engine, Group, Limits, OneDrive, Settings, State, Trash, Verdict,
-    View, Waiting,
+    Answered, Database, Done, Engine, Group, Limits, OneDrive, Settings, State, Verdict, View,
+    Waiting,
 };
 use asya_drive_local::Places;
 use asya_drive_onedrive::{FileHash, FileVersion, QuickXorHash};
@@ -53,10 +53,7 @@ struct Machine {
 impl Machine {
     fn new() -> Self {
         let dir = TempDir::with_prefix("engine-").unwrap();
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir.path().join("home"))
-            .unwrap();
+        by_system::private_folder(&dir.path().join("home")).unwrap();
         let mut places = Places::new(&dir.path().join("home"), |_| None, OsStr::new(""));
         places.temporary = vec![dir.path().join("temporary")];
         places.refuse_memory = false;
@@ -109,7 +106,7 @@ impl Machine {
     fn settings(&self) -> Settings {
         let mut settings = Settings::new(
             self.dir.path().join("journal.db"),
-            Trash::new(&self.dir.path().join("home/.local/share")).home_only(),
+            by_system::trash(&self.dir.path().join("home")),
             "laptop".to_owned(),
         );
         settings.open_quiet = Duration::ZERO;
@@ -296,7 +293,7 @@ async fn a_file_arrives_and_goes_as_the_drive_says() {
 async fn the_first_view_after_a_start_has_what_did_not_sync() {
     let setup = Setup::new(&bytes(10)).await;
     let mut machine = Machine::new();
-    std::os::unix::fs::symlink("/nowhere", machine.file()).unwrap();
+    by_system::broken_link(&machine.file()).unwrap();
     machine.feed(vec![listed(&setup)]);
     let engine = machine.start(&setup, machine.settings());
     let first = engine.view().borrow().clone();
@@ -393,7 +390,7 @@ async fn a_busy_drive_is_waited_for_as_long_as_it_asks() {
 async fn a_change_in_the_folder_is_seen_without_being_told() {
     let setup = Setup::new(&bytes(10)).await;
     let mut machine = Machine::new();
-    std::os::unix::fs::symlink("/nowhere", machine.file()).unwrap();
+    by_system::broken_link(&machine.file()).unwrap();
     machine.feed(vec![listed(&setup)]);
     let engine = machine.start(&setup, machine.settings());
     let view = until(&engine, is_up_to_date).await;
@@ -575,7 +572,7 @@ async fn a_file_the_drive_confirms_gone_goes_to_the_trash() {
     .await;
     assert!(view.stop.is_none() && view.issues.is_empty());
     assert_eq!(files(&machine), [keep]);
-    let trash = machine.dir.path().join("home/.local/share/Trash/files");
+    let trash = by_system::trash_files(&machine.dir.path().join("home"));
     let trashed: Vec<_> = fs::read_dir(trash)
         .unwrap()
         .map(|entry| fs::read(entry.unwrap().path()).unwrap())

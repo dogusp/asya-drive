@@ -38,7 +38,6 @@ use std::{
     ffi::OsStr,
     fs,
     io::{Read as _, Write as _},
-    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     path::{Path, PathBuf},
     rc::Rc,
@@ -47,7 +46,7 @@ use std::{
 };
 
 use asya_drive_gdrive as google;
-use asya_drive_local::{Places, Trash};
+use asya_drive_local::Places;
 use asya_drive_onedrive::{Partial, QuickXorHash, QuickXorHasher};
 use asya_drive_state::{
     AccountKey, Answer, BaseKind, ConflictKey, ConflictRecord, ConflictStage, Cursor, Decided,
@@ -66,7 +65,7 @@ use tokio::{
 };
 
 use crate::{
-    Database, KeepAnswer, Settings, Verdict,
+    Database, KeepAnswer, Settings, Verdict, by_system,
     conflicts::{conflicts, keep_version},
     convert,
     drive::{
@@ -81,7 +80,7 @@ use crate::{
     worker::{Halt, Next, Parts, Worker},
 };
 
-const EIO: i32 = 5;
+const EIO: i32 = by_system::FAULT;
 /// No such file, not allowed, busy, there already, no space, read only.
 const REFUSALS: [i32; 6] = [2, 13, 16, 17, 28, 30];
 
@@ -1528,8 +1527,7 @@ impl LeftOut {
             return Vec::new();
         }
         let is_one = |inodes: &BTreeSet<u64>, path: &Path| {
-            let meta = path.symlink_metadata();
-            meta.is_ok_and(|meta| inodes.contains(&meta.ino()))
+            by_system::number(path).is_ok_and(|number| inodes.contains(&number))
         };
         let mut paths = vec![path.to_owned()];
         below(path, &mut paths);
@@ -1640,11 +1638,7 @@ fn is_ours(path: &Path) -> bool {
 /// Without waiting for the engine, which may hold a lease on it.
 fn read(path: &Path) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(0x800)
-        .open(path)
-        .ok()?;
+    let mut file = by_system::open_at_once(fs::OpenOptions::new().read(true), path).ok()?;
     file.read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
@@ -1856,11 +1850,10 @@ impl User {
             }
             (2, Some(path)) if path.is_file() => {
                 let Some(before) = read(&path) else { return };
-                let file = fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .custom_flags(0x800)
-                    .open(&path);
+                let file = by_system::open_at_once(
+                    fs::OpenOptions::new().write(true).truncate(true),
+                    &path,
+                );
                 let Ok(mut file) = file else { return };
                 let number = self.new_content();
                 file.write_all(&content(number)).unwrap();
@@ -1922,7 +1915,7 @@ impl User {
                     .push(format!("user: move {} to {}", path.display(), to.display()));
             }
             (7, _) if is_free => {
-                let _ = std::os::unix::fs::symlink("/nowhere", &to);
+                let _ = by_system::broken_link(&to);
                 self.reported.push((to.clone(), Depth::Entry));
                 self.log.push(format!("user: link {}", to.display()));
             }
@@ -2200,10 +2193,7 @@ impl World {
 
     fn with(seed: u64, fake: Fake) -> Self {
         let dir = TempDir::with_prefix("engine-").unwrap();
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir.path().join("home"))
-            .unwrap();
+        by_system::private_folder(&dir.path().join("home")).unwrap();
         let path = dir.path().join("home/OneDrive");
         let places = places(dir.path());
         let checked = asya_drive_local::check(&path, &places, &[]).unwrap();
@@ -2277,7 +2267,7 @@ impl World {
         let now = Arc::clone(&self.now);
         let mut settings = Settings::new(
             self.dir.path().join("journal.db"),
-            Trash::new(&self.dir.path().join("home/.local/share")).home_only(),
+            by_system::trash(&self.dir.path().join("home")),
             self.device.to_owned(),
         );
         settings.limits = self.limits;
@@ -2520,7 +2510,7 @@ impl World {
         let user = self.user.borrow();
         user.all()
             .iter()
-            .map(|path| path.strip_prefix(&user.root).unwrap().display().to_string())
+            .map(|path| by_system::below(&user.root, path).display().to_string())
             .collect()
     }
 
@@ -2535,7 +2525,7 @@ impl World {
     }
 
     fn trashed(&self) -> BTreeSet<usize> {
-        Self::numbers_in(&self.dir.path().join("home/.local/share/Trash/files"))
+        Self::numbers_in(&by_system::trash_files(&self.dir.path().join("home")))
     }
 
     /// The drive has everything listed again, for the reason `kind`.
@@ -2613,7 +2603,10 @@ impl World {
         let mut user = self.user.borrow_mut();
         let mut paths = Vec::new();
         below(&user.root, &mut paths);
-        paths.retain(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()));
+        // A download that has no name of its own yet has not come back to anybody.
+        paths.retain(|path| {
+            !is_ours(path) && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        });
         let here: Vec<usize> = paths
             .iter()
             .filter_map(|path| number_of(&fs::read(path).ok()?))
@@ -2762,12 +2755,9 @@ impl World {
         let item = self.database.store().base_item(self.root, &item_id(id));
         let inode = item.unwrap()?.local.identity.inode;
         let user = self.user.borrow();
-        let is_it = |path: &PathBuf| {
-            path.symlink_metadata()
-                .is_ok_and(|meta| meta.ino() == inode)
-        };
+        let is_it = |path: &PathBuf| by_system::number(path).is_ok_and(|number| number == inode);
         let path = user.all().into_iter().find(is_it)?;
-        Some(path.strip_prefix(&user.root).unwrap().to_owned())
+        Some(by_system::below(&user.root, &path))
     }
 
     /// The links in the sync folder.
@@ -2775,7 +2765,7 @@ impl World {
         let user = self.user.borrow();
         let mut paths = user.all();
         paths.retain(|path| path.is_symlink());
-        let relative = |path: &PathBuf| path.strip_prefix(&user.root).unwrap().to_owned();
+        let relative = |path: &PathBuf| by_system::below(&user.root, path);
         paths.iter().map(relative).collect()
     }
 
@@ -2789,7 +2779,7 @@ impl World {
                 let number = kind
                     .is_file()
                     .then(|| number_of(&fs::read(&path).unwrap()).unwrap());
-                let name = path.strip_prefix(&user.root).unwrap().to_owned();
+                let name = by_system::below(&user.root, &path);
                 map.insert(name, number);
             }
         }
@@ -2883,7 +2873,7 @@ impl World {
         let mut places: Vec<Watched> = std::mem::take(&mut user.reported)
             .into_iter()
             .map(|(path, depth)| Watched {
-                path: path.strip_prefix(&user.root).unwrap().to_owned(),
+                path: by_system::below(&user.root, &path),
                 depth,
                 own: false,
             })
@@ -3409,10 +3399,7 @@ impl World {
             if !is_in_trash && !self.two_way {
                 continue;
             }
-            let relative = path
-                .strip_prefix(&self.user.borrow().root)
-                .unwrap()
-                .to_owned();
+            let relative = by_system::below(&self.user.borrow().root, path);
             // One in a folder that is left out does not sync, whatever it opens.
             let is_out = issues.iter().any(|issue| {
                 matches!(

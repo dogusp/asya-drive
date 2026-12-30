@@ -47,8 +47,8 @@ pub(crate) struct There {
     pub(crate) returned: Vec<(ItemId, u64)>,
     /// The folder and the name of each of the drive's folders.
     pub(crate) folders: Folders,
-    /// How many items have each name of a folder, where several can.
-    twins: HashMap<(RemoteId, String), Twins>,
+    /// Where several items of a folder can have one name: each that shares its own, with how many do.
+    twins: HashMap<RemoteId, Twins>,
     /// The files the drive lists without a hash, each with its folder.
     hashless: Vec<(RemoteId, RemoteId)>,
 }
@@ -61,6 +61,12 @@ type Folders = HashMap<RemoteId, (Option<RemoteId>, String)>;
 struct Twins {
     documents: usize,
     others: usize,
+}
+
+impl Twins {
+    fn count(self) -> usize {
+        self.documents + self.others
+    }
 }
 
 impl There {
@@ -111,13 +117,8 @@ impl There {
     pub(crate) fn name_reason(&self, item: RemoteRef, is_shared: bool) -> Option<NameReason> {
         let item = self.tree.get(item);
         if is_shared {
-            let twins = self
-                .twins
-                .get(&(item.parent.clone()?, item.name.clone()))
-                .copied()?;
-            let count = twins.documents + twins.others;
-            return (count > 1).then_some(NameReason::SameName {
-                count,
+            return self.twins.get(&item.id).map(|twins| NameReason::SameName {
+                count: twins.count(),
                 with_document: twins.documents > 0 && twins.others > 0,
             });
         }
@@ -242,7 +243,7 @@ pub(crate) fn read(
     odd.extend(served_otherwise(&base));
     odd.extend(left_out(&items, &base, asked, service));
     let twins = if rules.names_repeat() {
-        count_twins(&items)
+        count_twins(&items, rules)
     } else {
         HashMap::new()
     };
@@ -271,22 +272,30 @@ pub(crate) fn read(
     })
 }
 
-fn count_twins(items: &[RemoteItem]) -> HashMap<(RemoteId, String), Twins> {
-    let mut all: HashMap<(RemoteId, String), Twins> = HashMap::new();
+/// The items that share their name with another one of their folder.
+fn count_twins(items: &[RemoteItem], rules: &dyn NameRules) -> HashMap<RemoteId, Twins> {
+    let mut all: HashMap<(&RemoteId, String), Twins> = HashMap::new();
+    let mut named = Vec::new();
     for item in items {
         if item.existence != Existence::Present {
             continue;
         }
         if let Some(parent) = &item.parent {
-            let twins = all.entry((parent.clone(), item.name.clone())).or_default();
+            let key = (parent, rules.clash_key(&item.name));
+            let twins = all.entry(key.clone()).or_default();
             if item.link {
                 twins.documents += 1;
             } else {
                 twins.others += 1;
             }
+            named.push((&item.id, key));
         }
     }
-    all
+    named
+        .into_iter()
+        .filter_map(|(id, key)| Some((id.clone(), *all.get(&key)?)))
+        .filter(|(_, twins)| twins.count() > 1)
+        .collect()
 }
 
 /// The items, and those of them the user may have to know something of.
@@ -376,7 +385,7 @@ impl Above<'_> {
             && names.len() <= self.folders.len() + 1
         {
             if id == self.top {
-                return At::Synced(names.iter().rev().collect());
+                return At::Synced(convert::below(names));
             }
             if self.excluded.contains(&id) {
                 return At::Excluded;
@@ -562,5 +571,5 @@ pub(crate) fn base_path(base: &Base, id: &RemoteId) -> PathBuf {
             break;
         }
     }
-    names.iter().rev().collect()
+    convert::below(names)
 }

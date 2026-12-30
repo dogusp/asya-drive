@@ -3,11 +3,10 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
-    os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use asya_drive_engine::{
@@ -17,6 +16,7 @@ use asya_drive_state::ItemId;
 
 use crate::{
     bench::{Bench, Node, Tree},
+    by_system,
     cloud::{Cloud, Live, MODIFIED, Restored, Seen, ensure},
     machine::{FEED, FOR_HASHES, LIMIT, Machine, exactly, in_step, tree},
 };
@@ -130,8 +130,10 @@ pub(crate) async fn first_download<C: Cloud>(bench: &Bench<C>) -> Live {
     ];
     let machine = synced(bench, files).await?;
     let found = fs::metadata(machine.at("letter.txt")).map_err(|error| error.to_string())?;
-    ensure(found.mtime() == MODIFIED / 1000, || {
-        format!("a file came with another time: {}", found.mtime())
+    let modified = found.modified().map_err(|error| error.to_string())?;
+    let expected = UNIX_EPOCH + Duration::from_millis(MODIFIED.unsigned_abs());
+    ensure(modified == expected, || {
+        format!("a file came with another time: {modified:?}")
     })?;
     let issues = machine.issues()?;
     ensure(issues.is_empty(), || format!("{issues:#?}"))
@@ -697,18 +699,21 @@ async fn answer<C: Cloud>(
 
 pub(crate) async fn refused_names<C: Cloud>(bench: &Bench<C>) -> Live {
     let mut laptop = synced(bench, &[("Case.txt", b"with a capital")]).await?;
-    let mut names: Vec<&OsStr> = C::REFUSED.iter().map(OsStr::new).collect();
-    // Not UTF-8.
-    names.push(OsStr::from_bytes(b"caf\xe9.txt"));
+    // Windows takes the names itself that a drive refuses.
+    let refused = if cfg!(windows) { &[] } else { C::REFUSED };
+    let mut names: Vec<OsString> = refused.iter().map(OsString::from).collect();
+    names.extend(by_system::odd_name());
+    // Elsewhere it is the file that is there already.
+    let is_another = cfg!(target_os = "linux");
     let mut expected = tree::<C>(&[("Case.txt", b"with a capital")]);
-    if C::NAMES_REPEAT {
+    if C::NAMES_REPEAT && is_another {
         // Another name there as here.
         let content = b"without a capital";
         laptop.write("case.txt", content)?;
         expected.insert("case.txt".to_owned(), Node::file::<C>(content));
-    } else {
+    } else if is_another {
         // The drive takes it for the one it has.
-        names.push(OsStr::new("case.txt"));
+        names.push(OsString::from("case.txt"));
     }
     let failed = |error: std::io::Error| format!("a file with an odd name: {error}");
     for (n, name) in names.iter().enumerate() {

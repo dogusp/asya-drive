@@ -11,6 +11,7 @@ mod questions;
 
 use super::*;
 use crate::{
+    by_system,
     execute::Off,
     fetch::{self, Fetch, Trouble},
     issues::Issue,
@@ -498,7 +499,7 @@ fn what_did_not_sync_is_known_from_the_start() {
     let mut world = World::new(165);
     let (id, _) = world.put(ROOT, "a");
     world.put(ROOT, "b");
-    std::os::unix::fs::symlink("/nowhere", world.path("b")).unwrap();
+    by_system::broken_link(&world.path("b")).unwrap();
     let mut worker = world.sync();
     world.edit_there(&id);
     world.sync_with(&mut worker);
@@ -542,7 +543,7 @@ fn what_did_not_sync_is_known_from_the_start() {
 fn what_cannot_be_read_from_the_journal_is_not_known() {
     let mut world = World::new(166);
     world.put(ROOT, "b");
-    std::os::unix::fs::symlink("/nowhere", world.path("b")).unwrap();
+    by_system::broken_link(&world.path("b")).unwrap();
     world.sync();
     let mut worker = world.worker();
     let journal = rusqlite::Connection::open(world.settings().journal).unwrap();
@@ -739,7 +740,7 @@ fn without_a_trash_nothing_is_replaced_or_deleted_and_the_rest_goes_on() {
     let (gone, _) = world.put(ROOT, "gone");
     world.sync();
     // A file where the trash would be.
-    let trash = world.dir.path().join("home/.local/share");
+    let trash = by_system::trash_place(&world.dir.path().join("home"));
     fs::remove_dir_all(&trash).ok();
     fs::create_dir_all(trash.parent().unwrap()).unwrap();
     fs::write(&trash, "").unwrap();
@@ -831,7 +832,7 @@ fn after_a_crash_one_look_is_enough_and_deleting_works_again() {
 #[test]
 fn a_name_taken_by_a_link_is_told_and_the_link_stays() {
     let mut world = World::new(19);
-    std::os::unix::fs::symlink("/nowhere", world.path("a")).unwrap();
+    by_system::broken_link(&world.path("a")).unwrap();
     let (id, number) = world.put(ROOT, "a");
     let mut worker = world.sync();
     assert_eq!(worker.view.issues[0].group, Group::NameTakenHere);
@@ -924,7 +925,7 @@ fn a_whole_folder_deleted_there_goes_to_the_trash_as_one() {
         (vec!["keep".to_owned()], Some(keep))
     );
     assert_eq!(world.trashed(), [one, two].into());
-    let trash = world.dir.path().join("home/.local/share/Trash/files");
+    let trash = trash_files(&world);
     assert_eq!(
         fs::read_dir(trash).unwrap().count(),
         1,
@@ -1394,7 +1395,7 @@ fn known(world: &World, id: &str) -> Option<asya_drive_state::BaseItem> {
 fn refuse(whats: &'static [&'static str]) {
     asya_drive_local::on_step(move |what| {
         if whats.contains(&what) {
-            Err(std::io::Error::from_raw_os_error(13))
+            Err(std::io::Error::from_raw_os_error(by_system::DENIED))
         } else {
             Ok(())
         }
@@ -1730,7 +1731,7 @@ fn what_was_moved_out_of_a_folder_no_longer_chosen_stays_for_good() {
 
 /// Where the trash has what was moved to it.
 fn trash_files(world: &World) -> PathBuf {
-    world.dir.path().join("home/.local/share/Trash/files")
+    by_system::trash_files(&world.dir.path().join("home"))
 }
 
 /// What the trash has, when that is one item.
@@ -2028,7 +2029,7 @@ fn an_answer_holds_until_its_files_are_gone_and_no_longer() {
     let is_first = Cell::new(true);
     asya_drive_local::on_step(move |what| {
         if what == "move to the trash" && is_first.replace(false) {
-            return Err(std::io::Error::from_raw_os_error(13));
+            return Err(std::io::Error::from_raw_os_error(by_system::DENIED));
         }
         Ok(())
     });

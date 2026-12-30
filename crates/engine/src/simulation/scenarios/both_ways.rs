@@ -729,7 +729,7 @@ fn a_full_disk_here_does_not_keep_changes_from_the_drive() {
     world.feed();
     let full = |what: &str| {
         if what == "create a temporary file" {
-            Err(28)
+            Err(by_system::DISK_FULL)
         } else {
             Ok(())
         }
