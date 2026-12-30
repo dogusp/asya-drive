@@ -127,6 +127,8 @@ fn a_replaced_file_keeps_its_permissions_and_goes_to_the_trash() {
         "x (older version).sh"
     };
     assert_eq!(trashed.name, shown);
+    assert_eq!(trashed.path.file_name(), Some(trashed.name.as_os_str()));
+    assert!(trashed.path.exists());
     assert_eq!(trashed.bytes, 3);
     assert_eq!(world.trashed(), ["old"]);
     if LINUX {
@@ -663,12 +665,7 @@ fn without_a_lease_what_is_saved_late_is_in_the_trash() {
         .trash_displaced(&world.trash, &done.previous, &name("x"))
         .unwrap();
     writer.write_all(b" and more").unwrap();
-    let now = if LINUX {
-        trashed.trash.join("files")
-    } else {
-        trashed.trash
-    };
-    mode(&now.join(&trashed.name), 0o600);
+    mode(&trashed.path, 0o600);
     assert_eq!(world.trashed(), ["old and more"]);
 }
 

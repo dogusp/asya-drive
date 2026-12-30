@@ -254,8 +254,7 @@ impl<D: Drive> Worker<D> {
 
     /// Counts what went to the trash.
     pub(crate) fn note_trashed(&mut self, trashed: &Trashed) -> Result<(), Halt> {
-        self.journal
-            .note_trashed(&place_in_trash(trashed), trashed.bytes)?;
+        self.journal.note_trashed(&trashed.path, trashed.bytes)?;
         self.view.trashed_bytes = self.view.trashed_bytes.saturating_add(trashed.bytes);
         Ok(())
     }
@@ -421,12 +420,8 @@ pub(crate) fn left_as(trashed: &Trashed) -> Left {
     if trashed.as_expected {
         Left::Well
     } else {
-        Left::Changed(place_in_trash(trashed))
+        Left::Changed(trashed.path.clone())
     }
-}
-
-fn place_in_trash(trashed: &Trashed) -> PathBuf {
-    trashed.trash.join("files").join(&trashed.name)
 }
 
 /// Where what had the name went.

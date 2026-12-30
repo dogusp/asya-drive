@@ -30,10 +30,12 @@ pub struct Trash {
 /// An item in the trash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trashed {
-    /// The trash folder it is in.
+    /// The trash it is in.
     pub trash: PathBuf,
-    /// Its name in that folder's `files`.
+    /// Its name there.
     pub name: OsString,
+    /// Where it is now: on Linux in the `files` of the trash, elsewhere in the trash itself.
+    pub path: PathBuf,
     /// What it is.
     pub item: Item,
     /// How many bytes its files hold. Asya Drive puts every replaced version in the trash and never
@@ -271,5 +273,22 @@ impl SyncRoot {
             &goal,
             &mut || Ok(bytes),
         )
+    }
+
+    /// Whether the item `identity`, an old version of `path`, stopped on its way to the trash: a crash can leave it
+    /// beside `path` under the name it was to have there. [`recover`](Self::recover) takes it back. Only where
+    /// the trash shows no other name than the item's own.
+    ///
+    /// # Errors
+    ///
+    /// As for [`look`](Self::look).
+    pub fn is_on_its_way(&self, path: &RelPath, identity: Identity) -> Result<bool, Error> {
+        #[cfg(any(target_os = "macos", windows))]
+        return self.has_a_note(path, identity);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (path, identity);
+            Ok(false)
+        }
     }
 }

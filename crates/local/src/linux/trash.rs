@@ -255,6 +255,7 @@ impl SyncRoot {
         self.sync_folder(dir)?;
         Ok(Trashed {
             trash: can.path.clone(),
+            path: can.path.join("files").join(&target),
             name: target,
             item,
             bytes,

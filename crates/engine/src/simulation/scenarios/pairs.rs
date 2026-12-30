@@ -1437,7 +1437,9 @@ fn a_version_is_kept_while_its_folder_leaves() {
     }
 }
 
-/// A program that has the file open is no refusing trash.
+/// A program that has the file open is no refusing trash. A Mac does not say that one has: what it saves then goes
+/// to the Trash with the file (ARCHITECTURE §8).
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_version_that_is_open_in_a_program_is_waited_for() {
     for keep in [Keep::Drive, Keep::Here] {
@@ -1473,6 +1475,7 @@ fn a_version_that_is_open_in_a_program_is_waited_for() {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn both_there(world: &World, keep: Keep) {
     assert_eq!(world.names().len(), 2);
     let left = only(world);

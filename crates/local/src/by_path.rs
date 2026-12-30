@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     error::{During as _, Error, TrashProblem, Unexpected},
-    item::{FileState, Item},
+    item::{FileState, Identity, Item},
     name::{NAME_MAX, Name, RelPath, random_hex},
     root::SyncRoot,
     stat::Stat,
@@ -183,20 +183,37 @@ impl SyncRoot {
         wanted: &Name,
         expected: &FileState,
     ) -> Result<(), Error> {
+        let Some(shown) = self.with_a_note(dir, wanted, expected.identity)? else {
+            return Ok(());
+        };
+        step("take an old version back")?;
+        rename_new(dir, &shown, dir, temp.as_os_str()).during("take an old version back")
+    }
+
+    /// The name the item `identity` has in `dir` when it is an old version of `wanted` that has its note already and
+    /// is not in the trash yet.
+    fn with_a_note(
+        &self,
+        dir: &Open,
+        wanted: &Name,
+        identity: Identity,
+    ) -> Result<Option<Name>, Error> {
         // It took the first name that was free.
         for attempt in 0..NUMBERED {
             let shown = numbered(wanted.as_os_str(), OLDER, attempt)?;
             match self.item_at(dir, &shown)? {
                 None => break,
-                Some(item) if item.identity() == expected.identity => {
-                    step("take an old version back")?;
-                    return rename_new(dir, &shown, dir, temp.as_os_str())
-                        .during("take an old version back");
-                }
+                Some(item) if item.identity() == identity => return Ok(Some(shown)),
                 Some(_) => {}
             }
         }
-        Ok(())
+        Ok(None)
+    }
+
+    pub(crate) fn has_a_note(&self, path: &RelPath, identity: Identity) -> Result<bool, Error> {
+        let (folder, wanted) = path.split().ok_or(Error::Name)?;
+        let dir = self.folder(&folder)?;
+        Ok(self.with_a_note(&dir, &wanted, identity)?.is_some())
     }
 
     /// Looks whether what is in the trash now, at `now`, is what was to go there; if not, puts it back.
@@ -244,6 +261,7 @@ impl SyncRoot {
         Ok(Trashed {
             trash: now.parent().unwrap_or(now).to_owned(),
             name: now.file_name().unwrap_or_default().to_owned(),
+            path: now.to_owned(),
             item,
             bytes,
             as_expected,

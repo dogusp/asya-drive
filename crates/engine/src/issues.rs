@@ -754,7 +754,12 @@ fn is_back(root: &SyncRoot, issue: &Issue) -> bool {
         let found = path.map(|path| root.look(&path));
         matches!(found, Some(Ok(Some(item))) if Item::identity(&item) == identity)
     };
-    is_at(&leaving.from) || is_at(&issue.path)
+    // Or stopped on its way.
+    let is_beside = || {
+        let path: Option<RelPath> = convert::rel_path(&issue.path);
+        path.is_some_and(|path| root.is_on_its_way(&path, identity).unwrap_or(false))
+    };
+    is_at(&leaving.from) || is_at(&issue.path) || is_beside()
 }
 
 #[cfg(test)]
