@@ -76,8 +76,8 @@ ACCENT = {"light": (0x24, 0x57, 0xD6), "dark": (0x7E, 0xA2, 0xFF)}
 # How many pixels of the surface colour a screenshot must hold for the window to count as drawn
 # in that scheme: the 820×600 window has about 490,000 pixels, nearly all surface.
 MIN_SURFACE_PIXELS = 250_000
-# The least contrast between title and title bar of an active window (see `title_contrast`).
-ACTIVE_TITLE_CONTRAST = 7.0
+# The least contrast between the title and its bar (see `title_contrast`): WCAG AA.
+TITLE_CONTRAST = 4.5
 # How many more accent pixels the focus ring adds around the 38 px high button: its outline is
 # 2 px wide and about 400 px long.
 MIN_RING_PIXELS = 300
@@ -198,16 +198,14 @@ def count_close(image: Image.Image, colour, tolerance: int) -> int:
 
 
 def title_contrast(image: Image.Image) -> float:
-    """The WCAG contrast between the title in a frame's title bar and the bar behind it. Qt's
-    decorations draw the title of a window without the focus in a faint grey: with `adwaita`,
-    2.8:1 instead of 12.6:1 or more."""
+    """The WCAG contrast between the title at the left of the window's own title bar and the bar
+    behind it."""
     def luminance(colour):
         linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
                   for v in (channel / 255 for channel in colour)]
         return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
 
-    middle = image.width // 2
-    title = image.crop((middle - 100, 14, middle + 100, 38))
+    title = image.crop((12, 14, 112, 34))
     colours = title.getcolors(title.width * title.height)
     bar = luminance(max(colours)[1])
     others = [luminance(colour) for _, colour in colours]
@@ -348,13 +346,35 @@ class Gnome(Desktop):
                 pipewire = Path(os.environ["XDG_RUNTIME_DIR"]) / "pipewire-0"
                 wait_for(pipewire.exists, "PipeWire's socket")
 
+    def monitor_size(self) -> list[int]:
+        return json.loads(self.eval(
+            "(() => { const r = global.display.get_monitor_geometry(0);"
+            " return JSON.stringify([r.width, r.height]); })()"))
+
+    def draw_unscaled(self) -> None:
+        """Sets the one monitor to a scale of 1, as the Shell's own settings would."""
+        config = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                  "org.gnome.Mutter.DisplayConfig")
+        serial, monitors, _, _ = call(
+            *config, "GetCurrentState", None,
+            "(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})")
+        (connector, *_), modes, _ = monitors[0]
+        mode = next(mode[0] for mode in modes if mode[6].get("is-current"))
+        once = 1
+        call(*config, "ApplyMonitorsConfig",
+             GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})",
+                          (serial, once, [(0, 0, 1.0, 0, True, [(connector, mode, {})])], {})),
+             "()")
+
     def wait_for_viewer(self) -> None:
         """Until the viewer has made its monitor: before that the Shell has none."""
         wait_for(lambda: self.try_eval("global.display.get_n_monitors()") == "1",
                  "the viewer to show GNOME Shell's monitor (see gnome-shell.log)", timeout=60)
-        size = json.loads(self.eval(
-            "(() => { const r = global.display.get_monitor_geometry(0);"
-            " return JSON.stringify([r.width, r.height]); })()"))
+        size = self.monitor_size()
+        if size != [screen.WIDTH, screen.HEIGHT]:
+            # The viewer asks for the scale of the desktop it is on, 150% for one.
+            self.draw_unscaled()
+            size = self.monitor_size()
         if size != [screen.WIDTH, screen.HEIGHT]:
             raise HarnessError(f"GNOME Shell's monitor is {size[0]}×{size[1]}, not "
                                f"{screen.WIDTH}×{screen.HEIGHT}: was its window resized?")
@@ -1160,8 +1180,10 @@ class Run:
         before = self.shot(f"{tag}-stopped")
         self.surface_check(before, scheme, f"[{tag}] stopped page")
 
-        # Tab reaches Start again and the focus ring shows.
-        self.desktop.keys("tab")
+        # The page opens with the focus on Start again. Tab goes over the window's three buttons and
+        # back to it, and the focus ring shows.
+        for _ in range(4):
+            self.desktop.keys("tab")
         self.settle()
         after = self.shot(f"{tag}-stopped-focus-ring")
         ring = count_close(after, ACCENT[scheme], 24) - count_close(before, ACCENT[scheme], 24)
@@ -1181,7 +1203,8 @@ class Run:
         # Enter presses it too.
         os.kill(new_pid, signal.SIGTERM)
         window.wait_phase("Stopped")
-        self.desktop.keys("tab", "enter")
+        self.settle()
+        self.desktop.keys("enter")
         window.wait_phase("Running")
         third_pid = wait_for(self.daemon_pid, "the daemon to start again")
         self.check(f"[{tag}] Enter on Start again starts the daemon", third_pid != new_pid,
@@ -1267,6 +1290,10 @@ class Run:
             shot(f"sign-in-{plan.split()[0]}")
         fake.tell("sign-in ok")
         called("Enter tries again and signs in", "BeginSignIn(onedrive", "enter")
+        # Next comes its folder, still a part of adding it; left for later, the account's own page is there.
+        shot("folder")
+        # To the accounts beside it, and the one there.
+        self.desktop.keys("f6", "enter")
         fake.wait_view("Account")
         shot("account")
 
@@ -1337,7 +1364,7 @@ class Run:
     def not_our_service(self, tag: str, scheme: str) -> None:
         """DESIGN §4.5's "Not our service" page, drawn on this desktop: a window that checks the
         daemon's owner, in a session without a systemd user manager, refuses it; **Try again**
-        (Tab, Space) checks again and starts nothing."""
+        (Space: the page opens with the focus on it) checks again and starts nothing."""
         with open(self.out / f"daemon-unchecked-{tag}.log", "w") as log:
             by_hand = subprocess.Popen([DAEMON], stdout=log, stderr=subprocess.STDOUT)
         self.hand_started.append(by_hand)
@@ -1356,7 +1383,7 @@ class Run:
         before = self.shot(f"{tag}-not-our-service")
         self.surface_check(before, scheme, f"[{tag}] not our service page")
         # Try again: the state machine reports retrying, then the new refusal.
-        self.desktop.keys("tab", "space")
+        self.desktop.keys("space")
         window.wait_phase("NotOurService")
         window.wait_phase("NotOurService")
         self.check(f"[{tag}] Try again checks again and starts nothing",
@@ -1707,57 +1734,34 @@ class Run:
         window.process.wait(TIMEOUT)
         self.desktop.set_appearance(scheme, 1.0)
 
-    def decoration_shot(self, scheme: str, decoration: str | None) -> Image.Image:
-        """A screenshot of the frame Qt draws with one decoration plugin (None: with the one Qt
-        picks), taken once the window has the focus and its frame is drawn that way: only such
-        frames can be compared."""
+    def frame_shot(self, scheme: str, decoration: str | None) -> Image.Image:
+        """A screenshot of the window, once it has the focus, where Qt would draw its frame with one
+        decoration plugin (None: with the one Qt picks)."""
         window = self.start_window({"QT_WAYLAND_DECORATION": decoration} if decoration else None)
         window.wait_phase("Running")
         self.desktop.park_pointer()
         self.settle()
         name = f"{scheme}-frame-{decoration or 'default'}"
-        probe = self.out / f"{name}-probe.png"
-
-        def drawn_active():
-            if not (self.desktop.window_state() or {}).get("focused"):
-                return None
-            self.desktop.window_screenshot(probe)
-            image = Image.open(probe).convert("RGB")
-            return image if title_contrast(image) >= ACTIVE_TITLE_CONTRAST else None
-
-        try:
-            image = wait_for(drawn_active, f"the {name} window to be active and drawn so")
-        except CheckFailed as failure:
-            self.shot(name, window=False)
-            self.check(f"[{scheme}] the {decoration or 'default'} frame is drawn active", False,
-                       str(failure))
-        self.shot(name, window=False)
-        probe.rename(self.out / f"{self.shots:02d}-{name}.png")
+        wait_for(lambda: (self.desktop.window_state() or {}).get("focused"),
+                 f"the {name} window to have the focus")
+        image = self.shot(name).convert("RGB")
         self.desktop.keys("ctrl+q")
         window.process.wait(TIMEOUT)
         return image
 
-    def default_decoration(self, scheme: str) -> None:
-        """Which decoration plugin Qt picks by itself on GNOME: the frames are compared."""
-        default = self.decoration_shot(scheme, None)
-        frames = {name: self.decoration_shot(scheme, name) for name in ("adwaita", "bradient")}
-
-        def same_frame(image: Image.Image) -> bool:
-            if image.size != default.size:
-                return False
-            # The frame's title bar: the top 40 rows without the title in the middle, which Qt
-            # centres one pixel to either side; at most 1 % of the pixels may differ.
-            side = (image.width - 200) // 2
-            differing = 0
-            for box in ((0, 0, side, 40), (image.width - side, 0, image.width, 40)):
-                difference = ImageChops.difference(image.crop(box), default.crop(box)).convert("L")
-                differing += difference.point(lambda v: 255 if v > 8 else 0).histogram()[255]
-            return differing <= 0.01 * 2 * side * 40
-
-        picked = [name for name, image in frames.items() if same_frame(image)]
-        self.check(f"[{scheme}] Qt picks the adwaita frame on GNOME by itself",
-                   picked == ["adwaita"], f"default frame matches: {picked or 'none'}",
-                   fatal=False)
+    def own_frame(self, scheme: str) -> None:
+        """The window draws its title bar itself (DESIGN §4.6): whichever decoration Qt would add on
+        GNOME, nothing of it is there."""
+        default = self.frame_shot(scheme, None)
+        contrast = title_contrast(default)
+        self.check(f"[{scheme}] the title in the window's own title bar is readable",
+                   contrast >= TITLE_CONTRAST, f"{contrast:.1f}:1", fatal=False)
+        for decoration in ("adwaita", "bradient"):
+            other = self.frame_shot(scheme, decoration)
+            bars = [image.crop((0, 0, image.width, 44)) for image in (default, other)]
+            same = default.size == other.size and ImageChops.difference(*bars).getbbox() is None
+            self.check(f"[{scheme}] Qt's {decoration} frame does not take the place of ours", same,
+                       f"{default.size} and {other.size}", fatal=False)
 
     def cleanup(self) -> None:
         for window in self.opened:
@@ -1810,7 +1814,7 @@ def main() -> int:
                         help="QT_WAYLAND_DECORATION for the window (GNOME); unset: Qt's choice")
     parser.add_argument("--qt-logging", default=None,
                         help="QT_LOGGING_RULES for the window, to see what Qt does with the keys")
-    parser.add_argument("--only", default=None, choices=["accounts", "default_decoration"],
+    parser.add_argument("--only", default=None, choices=["accounts", "own_frame"],
                         help="only this scenario, while working on it; a milestone needs them all")
     args = parser.parse_args()
     try:
@@ -1869,12 +1873,12 @@ def main() -> int:
                 status = 1
                 run.cleanup()
         if args.desktop == "gnome" and args.only is None:
-            # With --only default_decoration it ran above, as the one scenario.
+            # With --only own_frame it ran above, as the one scenario.
             for scheme in schemes:
                 desktop.set_appearance(scheme, 1.0)
                 time.sleep(1.0)
                 try:
-                    run.default_decoration(scheme)
+                    run.own_frame(scheme)
                 except CheckFailed as failure:
                     print(f"frames in {scheme} stopped: {failure}", flush=True)
                     status = 1

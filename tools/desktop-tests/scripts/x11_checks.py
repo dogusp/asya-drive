@@ -574,7 +574,8 @@ def size_memory(session: Session) -> None:
 def press(session: Session, *chords: str) -> None:
     """Types chords ("tab", "ctrl+comma") through XTEST, as a keyboard would."""
     names = {"tab": XK.XK_Tab, "enter": XK.XK_Return, "escape": XK.XK_Escape,
-             "ctrl": XK.XK_Control_L, "comma": XK.XK_comma, "f6": XK.XK_F6}
+             "ctrl": XK.XK_Control_L, "comma": XK.XK_comma, "f6": XK.XK_F6,
+             "right": XK.XK_Right}
     for chord in chords:
         codes = [session.x.keysym_to_keycode(names[name]) for name in chord.split("+")]
         for code in codes:
@@ -632,11 +633,17 @@ def accounts(session: Session) -> None:
         session.screenshot(managed, "accounts-sign-in-offline.ppm")
         ask("sign-in ok")
         called("Enter tries again", "BeginSignIn(onedrive", "enter")
+        # Its folder comes next; the account beside it has a page of its own.
+        time.sleep(1)
+        press(session, "f6", "enter")
         view("Account")
         time.sleep(1)
         session.screenshot(managed, "accounts-account.ppm")
         press(session, "ctrl+comma")
         view("Settings")
+        time.sleep(0.5)
+        # General, Sync, Accounts; there the account's name, Advanced, Sign out.
+        press(session, "right", "right")
         time.sleep(0.5)
         press(session, "tab", "tab", "tab", "enter")
         time.sleep(1)

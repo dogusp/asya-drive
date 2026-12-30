@@ -32,14 +32,14 @@ tools/desktop-tests/run.sh --desktop gnome        # one of gnome, kde, x11, syst
 tools/desktop-tests/run.sh --out /some/folder     # a chosen output folder
 tools/desktop-tests/run.sh --build                # rebuild the images from scratch
 tools/desktop-tests/run.sh --desktop gnome -- --schemes light --qt-logging 'qt.quick.focus=true'
-tools/desktop-tests/run.sh --desktop gnome -- --only default_decoration   # one scenario alone
+tools/desktop-tests/run.sh --desktop gnome -- --only own_frame   # one scenario alone
 ASYA_DRIVE_TEST_SCREEN=visible tools/desktop-tests/run.sh    # the displays as windows on your desktop
 ```
 
 Options after `--` go to `drive.py` on GNOME and KDE; `--schemes` takes `light,dark` (the
 default), `dark,light`, `light` or `dark`. `--only` runs one scenario alone, while working on it (a
-milestone needs every one): `accounts`, the account screens, or `default_decoration`, GNOME's check
-of the frame Qt picks; with `--decoration bradient` as well, that check must fail. The X11 and systemd checks take no options and refuse
+milestone needs every one): `accounts`, the account screens, or `own_frame`, GNOME's check
+that the window draws its title bar itself. The X11 and systemd checks take no options and refuse
 any (exit status 2).
 
 ### On your screen
@@ -234,8 +234,8 @@ log says "App info not found".
 
 Then, per scheme: text scale 1.5 (GNOME `text-scaling-factor`; Plasma's general font at 15 pt)
 reaches the window at start, and on GNOME a change back to 1.0 and a switch of light/dark are
-followed while the window is open. On GNOME, the frame Qt draws with its `adwaita` and its
-`bradient` decoration plugins, and which of the two Qt picks by itself.
+followed while the window is open. On GNOME, the window's own title bar: its title is
+readable, and neither of Qt's decoration plugins, `adwaita` and `bradient`, adds a frame of its own.
 
 On KDE, last, the compositor restarts under an open window (DESIGN §4.1): a window started with
 `QT_WAYLAND_RECONNECT=1` is running when KWin crashes (`SIGKILL`) and `kwin_wayland_wrapper`, which
