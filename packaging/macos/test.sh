@@ -50,8 +50,9 @@ put() {
 }
 files_of_the_user() { find "$HOME/OneDrive - Test" "$HOME/Documents/asya-drive-test" -type f -exec shasum -a 256 {} + | sort; }
 untouched() { files_of_the_user | diff "$kept/files.txt" - || fail "a file of the user's is not as it was"; }
+# The service may run by now, and macOS takes the app for running then: it only tells the service, which has to open the window.
 start_window() {
-  open -a "$app"
+  open -a "$app" 2>&1 | tee -a "$kept/open.txt"
   within 60 "the window" runs asya-drive
   # One that can't load Qt or its page ends at once.
   sleep 10

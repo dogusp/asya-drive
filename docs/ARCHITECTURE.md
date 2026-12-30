@@ -4218,6 +4218,14 @@ shown and a thread of its own. What the menu holds and what its numbers mean is 
 Windows draws it. The icon comes back when the Explorer starts again. It is drawn in the middle grey that stands out
 on a light and a dark taskbar alike.
 
+**Opening the app on a Mac while the daemon runs** (`crates/desktop`, 2026-12-30): the daemon is a program of the app
+and has an icon in the menu bar, so for macOS the app runs as soon as the daemon does. A click in the Finder then starts
+nothing: macOS only tells the running program (`applicationShouldHandleReopen`), and the daemon opens the window. For
+the same reason it does so with `open -n`: without it, the menu bar's **Open Asya Drive** and a click on a notification
+would open nothing either. A window that is open is found by the new one, which hands over to it. A bundle of its own
+for the daemon would avoid this, but the file provider belongs to the app that holds it, and the daemon has to be a
+program of that app. Found by the test of the package, where the daemon runs first.
+
 **The menu bar on a Mac** (`crates/desktop`, 2026-12-30): macOS lets only a program's first thread draw. The daemon's
 own work therefore goes to another one (`main_thread::on_a_thread_beside`), and the first is there for AppKit, as a
 program without a place in the Dock. When the user logs out macOS would end such a program on the spot; it is told to

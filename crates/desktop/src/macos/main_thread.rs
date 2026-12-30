@@ -17,6 +17,18 @@ use objc2_app_kit::{
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
 };
 use objc2_foundation::NSPoint;
+use tokio::sync::Notify;
+
+/// The user opened the app while this program ran, and nobody took that up yet.
+static OPENED: Notify = Notify::const_new();
+
+/// Waits until the user opens the app, in the Finder or anywhere else, and macOS asks this program to do it.
+///
+/// This program is in the app and has an icon in the menu bar, so for macOS the app runs as soon as it does. Then macOS
+/// starts nothing, and only says this.
+pub(super) async fn app_opened() {
+    OPENED.notified().await;
+}
 
 thread_local! {
     /// Whether macOS asked for the end, and waits for the answer; only the first thread is asked.
@@ -42,6 +54,13 @@ define_class!(
             WAITS.set(true);
             (self.ivars())();
             NSApplicationTerminateReply::TerminateLater
+        }
+
+        // The user opened the app. `false`: AppKit has nothing to do for it.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _: &NSApplication, _: bool) -> bool {
+            OPENED.notify_one();
+            false
         }
     }
 );

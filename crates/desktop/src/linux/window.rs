@@ -101,6 +101,11 @@ impl Window {
         Ok(Raised::Started)
     }
 
+    /// Waits until the system asks this program for the window: only macOS does.
+    pub async fn asked_for(&self) {
+        std::future::pending::<()>().await;
+    }
+
     async fn start(&self, token: Option<&ActivationToken>) -> Result<(), FallbackFailure> {
         let program = resolve(&self.program).ok_or(FallbackFailure::NotInstalled)?;
         let token = token.map_or_else(Vec::new, |token| {

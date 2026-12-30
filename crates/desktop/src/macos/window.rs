@@ -1,5 +1,7 @@
-//! On a Mac `open` brings an app to the front or starts it, whichever it needs. A program that is in no app, as a
-//! developer builds it, is started like any other.
+//! On a Mac `open` starts the app. It has to be told to start it once more: the daemon is in the app and has an icon in
+//! the menu bar, so for macOS the app runs already, and without that word nothing would come up. A window that is open is
+//! found by the new one, which hands over to it and ends (`single_instance` in the app). A program that is in no app, as
+//! a developer builds it, is started like any other.
 
 use std::{
     ffi::OsStr,
@@ -10,7 +12,10 @@ use std::{
 
 use tokio::process::Command;
 
-use super::opener::{NotTaken, Opener, Unasked};
+use super::{
+    main_thread,
+    opener::{NotTaken, Opener, Unasked},
+};
 use crate::{
     ActivationToken,
     child::{GRACE, NotStarted, watch},
@@ -57,7 +62,7 @@ impl Window {
     /// [`NoWindow`].
     pub async fn raise(&self, _: Option<&ActivationToken>) -> Result<(), NoWindow> {
         if let Some(app) = app_of(&self.program) {
-            let done = self.opener.run(&[app]).await;
+            let done = self.opener.run(&[OsStr::new("-n"), app.as_os_str()]).await;
             return done.map_err(|unasked| match unasked {
                 Unasked::TimedOut => NoWindow::TimedOut,
                 Unasked::Failed(reason) => NoWindow::NotOpened(reason),
@@ -73,6 +78,12 @@ impl Window {
             started.map_err(|error| NoWindow::NotStarted(NotStarted::Refused(error)))?;
         let ended = async move { child.wait().await };
         watch(ended, self.grace).await.map_err(NoWindow::NotStarted)
+    }
+
+    /// Waits until the user opens the app and macOS leaves it to this program, as it runs already. The window is then
+    /// to be [raised](Self::raise).
+    pub async fn asked_for(&self) {
+        main_thread::app_opened().await;
     }
 }
 
@@ -99,7 +110,7 @@ mod tests {
         let mut window = Window::new(app.join("Contents/MacOS/asya-drive"));
         window.opener = tests::fake(dir.path(), "");
         window.raise(None).await.unwrap();
-        assert_eq!(tests::said(dir.path()), format!("{}\n", app.display()));
+        assert_eq!(tests::said(dir.path()), format!("-n\n{}\n", app.display()));
         window.opener = tests::fake(dir.path(), "exit 1");
         let failed = window.raise(None).await;
         assert!(matches!(failed, Err(NoWindow::NotOpened(_))), "{failed:?}");

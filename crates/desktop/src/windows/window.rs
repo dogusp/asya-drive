@@ -58,6 +58,11 @@ impl Window {
         };
         watch(ended, self.grace).await
     }
+
+    /// Waits until the system asks this program for the window: only macOS does.
+    pub async fn asked_for(&self) {
+        std::future::pending::<()>().await;
+    }
 }
 
 #[cfg(test)]

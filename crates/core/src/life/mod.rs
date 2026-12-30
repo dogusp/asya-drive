@@ -238,8 +238,21 @@ pub(crate) fn start(shared: &Arc<Shared>) {
             .with(|inner| inner.login.use_desktop(autostart.clone()));
         shared.spawn(login::run(Arc::clone(shared), autostart));
         shared.spawn(tray::run(Arc::clone(shared), tray, Arc::clone(&window)));
+        shared.spawn(opened(Arc::clone(shared), Arc::clone(&window)));
         let notices = notices::run(Arc::clone(shared), notifications, answers, window);
         shared.spawn(notices);
+    }
+}
+
+/// Opens the window whenever the user opened the app and the system left it to this program.
+async fn opened(shared: Arc<Shared>, window: Arc<Window>) {
+    loop {
+        tokio::select! {
+            () = window.asked_for() => {
+                open_window(&shared, &window, RequestedPage::default(), None);
+            }
+            () = shared.stop.cancelled() => return,
+        }
     }
 }
 
