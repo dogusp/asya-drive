@@ -846,11 +846,13 @@ impl Links {
                 })
                 .map(|entry| (entry, &local.item(entry).facts.identity)),
         );
+        let mut without_mark = HashSet::new();
         for known in base.iter().filter(|known| known.online.is_some()) {
             let itself = empty.of(&known.local.identity);
             let mut itself = itself.filter(|entry| local.item(*entry).facts == known.local);
             if let Some(entry) = itself.next() {
                 marked.entry(&known.id).or_default().push(entry);
+                without_mark.insert(entry);
             }
         }
         if marked.is_empty() {
@@ -891,9 +893,12 @@ impl Links {
                 continue;
             }
             let is_itself = |entry: &&u32| local.item(**entry).facts.identity == *identity;
+            // One without its mark goes before every copy that has it: only the base says that it is no
+            // content, and once a copy stands for the item nothing does, and the empty file would be sent.
             let entry = found
                 .iter()
-                .find(|entry| **entry == place)
+                .find(|entry| without_mark.contains(*entry))
+                .or_else(|| found.iter().find(|entry| **entry == place))
                 .or_else(|| found.iter().find(is_itself))
                 .or_else(|| found.first());
             if let Some(entry) = entry.copied() {

@@ -372,6 +372,17 @@ fn a_lost_mark_makes_no_empty_file_of_it() {
                 &["tell OnlineUnknown a"],
             ),
             (
+                "its mark is lost, and a copy that has it lies in the item's place",
+                "1 b=x !online",
+                "=",
+                "1 a=x !bare | 51 b=x !online !of:1",
+                &[
+                    "move there 1 to ./a",
+                    "renew a as 1",
+                    "tell OnlineUnknown b",
+                ],
+            ),
+            (
                 "it shows its size, is untouched, has no mark and reads as something else",
                 "1 a=x !online !full",
                 "=",
