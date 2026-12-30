@@ -112,8 +112,11 @@ pub(super) fn files(count: u64) -> String {
     }
 }
 
-/// `path` with the home folder as `~`.
+/// `path` with the home folder as `~`. On Windows, where nobody writes that, it stays whole.
 pub(super) fn short(path: &str, home: &str) -> String {
+    if cfg!(windows) {
+        return path.to_owned();
+    }
     match path.strip_prefix(home.trim_end_matches('/')) {
         Some("") => "~".to_owned(),
         Some(rest) if rest.starts_with('/') => format!("~{rest}"),
@@ -1151,6 +1154,11 @@ pub(super) mod tests {
 
     #[test]
     fn a_path_begins_at_home() {
+        if cfg!(windows) {
+            let path = r"C:\Users\ada\OneDrive";
+            assert_eq!(short(path, r"C:\Users\ada"), path);
+            return;
+        }
         assert_eq!(short("/home/ada/OneDrive", "/home/ada"), "~/OneDrive");
         assert_eq!(short("/home/ada", "/home/ada/"), "~");
         assert_eq!(short("/home/adam/x", "/home/ada"), "/home/adam/x");

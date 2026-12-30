@@ -357,9 +357,8 @@ fn store_outcome(error: &StoreError) -> Outcome {
 mod tests {
     use std::time::Duration;
 
-    use asya_drive_test_bus::TestBus;
-
     use super::*;
+    use crate::testing::Session;
     use crate::{
         databases::tests::shared,
         file::tests::record,
@@ -381,9 +380,9 @@ mod tests {
     /// ended, nobody else has its folder.
     #[tokio::test]
     async fn a_folder_is_free_only_once_its_engine_ended() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let shared = shared(&bus, dir.path()).await;
+        let shared = shared(&session, dir.path()).await;
         let (one, two) = add_accounts(&shared);
         let taken = || {
             let (others, marks) = shared.with(|state| others(state, &two, false)).unwrap();
@@ -417,11 +416,11 @@ mod tests {
     /// ended.
     #[tokio::test]
     async fn an_account_that_comes_back_has_its_folder_and_no_engine() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
-        let shared = shared(&bus, &file.join("state")).await;
+        let shared = shared(&session, &file.join("state")).await;
         let (one, two) = add_accounts(&shared);
         let attempt = Attempt {
             id: "x".to_owned(),

@@ -510,10 +510,10 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
-    use asya_drive_test_bus::TestBus;
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::testing::Session;
     use crate::{Timing, file::tests::record, shared::Live};
 
     /// Long enough that no test ever sees it end.
@@ -524,26 +524,26 @@ mod tests {
     }
 
     /// A core with two accounts, whose changes are held for `hold` at the most.
-    async fn core(bus: &TestBus, folder: &Path, hold: Duration) -> Running {
+    async fn core(session: &Session, folder: &Path, hold: Duration) -> Running {
         let timing = Timing {
             undo_hold: hold,
             ..Timing::default()
         };
-        core_with(bus, folder, &timing).await
+        core_with(session, folder, &timing).await
     }
 
-    async fn core_with(bus: &TestBus, folder: &Path, timing: &Timing) -> Running {
-        core_and_events(bus, folder, timing).await.0
+    async fn core_with(session: &Session, folder: &Path, timing: &Timing) -> Running {
+        core_and_events(session, folder, timing).await.0
     }
 
     /// The same, with the events it sends.
     async fn core_and_events(
-        bus: &TestBus,
+        session: &Session,
         folder: &Path,
         timing: &Timing,
     ) -> (Running, mpsc::UnboundedReceiver<Event>) {
         let machine = crate::Machine::new(folder);
-        let shared = crate::databases::tests::shared_with_events(bus, folder, machine, timing);
+        let shared = crate::databases::tests::shared_with_events(session, folder, machine, timing);
         let (shared, events) = shared.await;
         shared.with(|state| {
             state.accounts.push(Live::new(record(1)));
@@ -600,9 +600,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_is_made_when_its_time_is_over_and_never_before() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let made = Arc::new(AtomicUsize::new(0));
         let me = caller(1);
         let began = Instant::now();
@@ -625,9 +625,9 @@ mod tests {
 
     #[tokio::test]
     async fn what_is_taken_back_is_never_made() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let made = Arc::new(AtomicUsize::new(0));
         let me = caller(1);
         let id = start(
@@ -658,10 +658,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_held_change_waits_until_it_is_let_go_or_the_limit_is_there() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
         let limit = Duration::from_millis(500);
-        let running = core(&bus, folder.path(), limit).await;
+        let running = core(&session, folder.path(), limit).await;
         let made = Arc::new(AtomicUsize::new(0));
         let me = caller(1);
         let began = Instant::now();
@@ -677,7 +677,7 @@ mod tests {
         ended(&running, &id).await;
         assert!(began.elapsed() >= limit);
 
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let id = start(
             &running.shared,
             selection(&me, 1, "A"),
@@ -701,9 +701,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_answers_when_the_change_is_made_or_with_why_it_is_not() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let made = Arc::new(AtomicUsize::new(0));
         let me = caller(1);
         let id = start(
@@ -769,9 +769,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_newer_choice_takes_the_place_of_the_same_callers_older_one() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let older = Arc::new(AtomicUsize::new(0));
         let me = caller(1);
         let (shared, account) = (&running.shared, record(1).id);
@@ -811,9 +811,9 @@ mod tests {
     /// Made while the newer one is being made, the older one would have the last word.
     #[tokio::test]
     async fn an_older_change_is_not_made_while_the_newer_one_is() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let shared = &running.shared;
         let me = caller(1);
         for is_refused in [true, false] {
@@ -860,9 +860,9 @@ mod tests {
     /// It is not among those that wait any more, so nothing can set it aside.
     #[tokio::test]
     async fn a_newer_change_has_the_last_word_also_after_one_that_is_being_made() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let shared = &running.shared;
         let me = caller(1);
         let written = Arc::default();
@@ -890,14 +890,14 @@ mod tests {
 
     #[tokio::test]
     async fn nobody_waits_without_end_for_a_change_that_hangs() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
         let timing = Timing {
             engine_end: Duration::from_millis(50),
             undo_hold: LONG,
             ..Timing::default()
         };
-        let (running, mut events) = core_and_events(&bus, folder.path(), &timing).await;
+        let (running, mut events) = core_and_events(&session, folder.path(), &timing).await;
         let shared = &running.shared;
         let me = caller(1);
         let written = Arc::default();
@@ -931,9 +931,9 @@ mod tests {
 
     #[tokio::test]
     async fn what_stands_aside_is_cancelled_when_the_daemon_stops() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let shared = &running.shared;
         let made = Arc::new(AtomicUsize::new(0));
         let change = selection(&caller(1), 1, "A");
@@ -957,9 +957,9 @@ mod tests {
 
     #[tokio::test]
     async fn what_is_held_while_it_stands_aside_waits_on() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let shared = &running.shared;
         let made = Arc::new(AtomicUsize::new(0));
         let me = caller(1);
@@ -984,9 +984,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_that_is_one_too_many_cancels_nothing() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let shared = &running.shared;
         let made = Arc::new(AtomicUsize::new(0));
         let me = caller(1);
@@ -1028,9 +1028,9 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_waits_for_who_left_nor_for_an_account_that_goes() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let made = Arc::new(AtomicUsize::new(0));
         let (me, other) = (caller(1), caller(2));
         let shared = &running.shared;
@@ -1064,9 +1064,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_daemon_that_stops_makes_nothing_of_what_waits() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let running = core(&bus, folder.path(), LONG).await;
+        let running = core(&session, folder.path(), LONG).await;
         let made = Arc::new(AtomicUsize::new(0));
         let change = selection(&caller(1), 1, "A");
         start(&running.shared, change, LONG, counting(&made)).unwrap();

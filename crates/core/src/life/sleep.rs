@@ -100,18 +100,18 @@ async fn sleep<D>(shared: &Shared, departure: D, events: &mut mpsc::Receiver<Sle
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
-    use asya_drive_test_bus::TestBus;
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::testing::Session;
     use crate::{databases::tests::shared_at, file::tests::record, shared::Live};
 
     #[tokio::test]
     async fn no_engine_runs_while_the_computer_sleeps() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
         let machine = crate::Machine::new(dir.path());
-        let shared = shared_at(&bus, dir.path(), machine, &crate::Timing::default()).await;
+        let shared = shared_at(&session, dir.path(), machine, &crate::Timing::default()).await;
         let sync = shared.with(|state| {
             state.accounts.push(Live::new(record(1)));
             Arc::clone(&state.accounts[0].sync)

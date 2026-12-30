@@ -13,7 +13,6 @@ use std::{
     collections::HashMap,
     fs,
     io::Write as _,
-    os::fd::OwnedFd,
     path::Path,
     process::{Command, Stdio},
     sync::Once,
@@ -21,12 +20,11 @@ use std::{
 };
 
 use asya_drive_ipc::{
-    Backend as _, DaemonError,
+    Backend as _, DaemonError, OwnedFile,
     types::{AccountState, DiagnosticsPreview, SetupResult},
 };
 use asya_drive_log::Options;
-use asya_drive_test_bus::keyring::KeyringState;
-use common::{Account, Daemon, DeltaReply, World, caller, root};
+use common::{Account, Daemon, DeltaReply, KeyringState, World, caller, root};
 use serde_json::{Value, json};
 
 /// Names of the user's, each of them found nowhere else.
@@ -252,6 +250,15 @@ async fn a_report_names_nobody() {
     daemon.stop().await;
 }
 
+/// The text with every path written as on Linux.
+fn alike(text: &str) -> String {
+    if cfg!(windows) {
+        text.replace(r"\\", "/").replace('\\', "/")
+    } else {
+        text.to_owned()
+    }
+}
+
 /// With the names, names are there, and still nothing else of the user's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_report_with_names_holds_no_ids_and_no_secrets() {
@@ -264,7 +271,7 @@ async fn a_report_with_names_holds_no_ids_and_no_secrets() {
     for text in texts.values() {
         assert_without(text, &never);
     }
-    let accounts = texts["accounts.txt"];
+    let accounts = &alike(texts["accounts.txt"]);
     for fact in [
         "  Name: Pumpernickel\n",
         "  E-mail address: person@example.com\n",
@@ -273,7 +280,7 @@ async fn a_report_with_names_holds_no_ids_and_no_secrets() {
     ] {
         assert!(accounts.contains(fact), "{fact:?} is not in {accounts}");
     }
-    let log = texts["log.txt"];
+    let log = &alike(texts["log.txt"]);
     let error = " error=\"cannot read ~/Quokka/Zanzibar.xlsx on [computer]: [removed] said";
     assert!(log.contains(error), "{log}");
     assert!(log.contains(" path=\"~/Marzipan\""), "{log}");
@@ -281,7 +288,7 @@ async fn a_report_with_names_holds_no_ids_and_no_secrets() {
     daemon.stop().await;
 }
 
-fn fd(file: &fs::File) -> OwnedFd {
+fn fd(file: &fs::File) -> OwnedFile {
     file.try_clone().unwrap().into()
 }
 
@@ -299,8 +306,9 @@ async fn a_report_is_saved_as_it_was_shown() {
     fs::write(&path, vec![b'x'; 2 * 1024 * 1024]).unwrap();
     let file = fs::File::options().write(true).open(&path).unwrap();
 
-    let save =
-        |who: u32, id: &str, file: OwnedFd| core.save_diagnostics(caller(who), id.to_owned(), file);
+    let save = |who: u32, id: &str, file: OwnedFile| {
+        core.save_diagnostics(caller(who), id.to_owned(), file)
+    };
     let unknown = save(2, &preview.id, fd(&file)).await;
     assert!(matches!(unknown, Err(DaemonError::UnknownCheck(_))));
     let unknown = save(1, &"0".repeat(32), fd(&file)).await;

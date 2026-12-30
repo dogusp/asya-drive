@@ -35,11 +35,10 @@ use asya_drive_ipc::{
         ConflictAnswer, ConflictResult, KeptVersion, SetupResult,
     },
 };
-use asya_drive_test_bus::keyring::KeyringState;
 use common::ROOT;
 use fake_drive::FakeDrive;
 use world::{
-    Daemon, World, caller,
+    Daemon, KeyringState, World, caller,
     google::{FakeGoogle, add},
 };
 
@@ -94,7 +93,7 @@ impl Setting {
 
     /// The contents of what is in the trash of this computer.
     fn trashed_here(&self) -> Vec<Vec<u8>> {
-        contents(&self.world.home().join(".local/share/Trash/files"))
+        contents(&self.world.trash())
     }
 
     /// The names of what is in the trash at Google.

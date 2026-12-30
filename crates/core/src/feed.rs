@@ -767,10 +767,10 @@ mod tests {
     /// the trouble, tries again and does not stop; nor does it forget what the provider asked for.
     #[tokio::test]
     async fn a_database_left_closed_is_shown_and_opened_again() {
-        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+        let session = crate::testing::Session::start();
         let folder = tempfile::tempdir().unwrap();
         let env = crate::Environment {
-            store: asya_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
+            store: session.store().await,
             browser: Arc::new(NoBrowser),
             microsoft: Arc::new(crate::MicrosoftOnline),
             state_folder: folder.path().to_owned(),

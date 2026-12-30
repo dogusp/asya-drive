@@ -13,6 +13,7 @@
 //! systemd or without a system bus simply has none of them, and syncs all the same. The tasks look at the
 //! accounts whenever an event is sent ([`Life::changed`]); none of them decides about files.
 
+mod desktop;
 mod login;
 pub(crate) mod network;
 mod notices;
@@ -21,15 +22,9 @@ mod sleep;
 mod tray;
 mod words;
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use asya_drive_desktop::{
-    ActivationToken, Surroundings, autostart::Autostart, network::NetworkMonitor,
-    notifications::Notifications, sleep::SleepMonitor, tray::TrayBus, window::Window,
-};
+use asya_drive_desktop::{ActivationToken, window::Window};
 use asya_drive_ipc::{
     DaemonError, Event,
     types::{Appearance, DiagnosticsFile, RequestedPage, Settings, StartAtLogin},
@@ -37,7 +32,7 @@ use asya_drive_ipc::{
 use asya_drive_log::chain;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
-use zbus::{Connection, names::OwnedUniqueName};
+use zbus::names::OwnedUniqueName;
 
 use crate::{
     Running,
@@ -46,30 +41,13 @@ use crate::{
     shared::{Live, Shared},
     unknown_account,
 };
+pub use desktop::Desktop;
+#[cfg(not(target_os = "linux"))]
+pub use desktop::Session;
+#[cfg(target_os = "linux")]
+pub use desktop::SessionBus;
+use desktop::{Parts, SessionParts};
 use settings::Kept;
-
-/// What the core may use of the desktop. Everything is absent by default.
-#[derive(Debug, Clone, Default)]
-pub struct Desktop {
-    /// What is reached over the session bus: starting at login, the notifications, the tray and the
-    /// window.
-    pub session: Option<SessionBus>,
-    /// The system bus, for the network and for sleep.
-    pub system: Option<Connection>,
-}
-
-/// The user's session.
-#[derive(Debug, Clone)]
-pub struct SessionBus {
-    /// Its bus.
-    pub connection: Connection,
-    /// Where the tray icon connects to, with a connection of its own.
-    pub tray: TrayBus,
-    /// Whether the daemon runs in the Flatpak.
-    pub surroundings: Surroundings,
-    /// The window's program.
-    pub window: PathBuf,
-}
 
 /// The settings and what is known of the desktop.
 pub(crate) struct Life {
@@ -236,33 +214,30 @@ impl Life {
 
 /// Starts what this desktop has.
 pub(crate) fn start(shared: &Arc<Shared>) {
-    let Desktop { session, system } = shared.env.machine.desktop.clone();
-    let surroundings = session
-        .as_ref()
-        .map_or(Surroundings::Native, |session| session.surroundings);
-    let network = match (&session, surroundings) {
-        (Some(session), Surroundings::Flatpak) => Some(session.connection.clone()),
-        _ => system.clone(),
-    };
-    if let Some(bus) = network {
-        let monitor = NetworkMonitor::start(bus, surroundings);
+    let Parts {
+        network,
+        sleep,
+        session,
+    } = shared.env.machine.desktop.parts();
+    if let Some(monitor) = network {
         shared.spawn(network::run(Arc::clone(shared), monitor));
     }
-    if let Some(system) = system {
-        let (monitor, events) = SleepMonitor::start(system);
+    if let Some((monitor, events)) = sleep {
         shared.spawn(sleep::run(Arc::clone(shared), monitor, events));
     }
     if let Some(session) = session {
-        let bus = session.connection;
-        let window = Arc::new(Window::new(bus.clone(), session.window, surroundings));
-        let autostart = Autostart::new(bus.clone(), surroundings);
+        let SessionParts {
+            window,
+            autostart,
+            tray,
+            notifications: (notifications, answers),
+        } = session;
+        let window = Arc::new(window);
         shared
             .life
             .with(|inner| inner.login.use_desktop(autostart.clone()));
         shared.spawn(login::run(Arc::clone(shared), autostart));
-        let tray = tray::run(Arc::clone(shared), session.tray, Arc::clone(&window));
-        shared.spawn(tray);
-        let (notifications, answers) = Notifications::start(bus, surroundings);
+        shared.spawn(tray::run(Arc::clone(shared), tray, Arc::clone(&window)));
         let notices = notices::run(Arc::clone(shared), notifications, answers, window);
         shared.spawn(notices);
     }
@@ -394,14 +369,14 @@ impl Running {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
-    use asya_drive_test_bus::TestBus;
 
     use super::*;
     use crate::databases::tests::shared_at;
+    use crate::testing::Session;
 
-    async fn running(bus: &TestBus, dir: &std::path::Path) -> Running {
+    async fn running(session: &Session, dir: &std::path::Path) -> Running {
         let shared = shared_at(
-            bus,
+            session,
             dir,
             crate::Machine::new(dir),
             &crate::Timing::default(),
@@ -413,9 +388,9 @@ mod tests {
 
     #[tokio::test]
     async fn settings_are_kept_over_a_restart() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let first = running(&bus, dir.path()).await;
+        let first = running(&session, dir.path()).await;
         let settings = first.settings().await;
         assert!(settings.show_tray && settings.pause_on_metered);
         assert_eq!((settings.tray_available, settings.metered), (None, None));
@@ -423,16 +398,16 @@ mod tests {
         first.set_appearance(Appearance::Light).await.unwrap();
         first.set_pause_on_metered(false).await.unwrap();
 
-        let settings = running(&bus, dir.path()).await.settings().await;
+        let settings = running(&session, dir.path()).await.settings().await;
         assert!(!settings.show_tray && !settings.pause_on_metered);
         assert_eq!(settings.appearance, Appearance::Light);
     }
 
     #[tokio::test]
     async fn an_answered_safety_stop_is_to_be_told_again_after_a_restart() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let life = &running(&bus, dir.path()).await.shared.life;
+        let life = &running(&session, dir.path()).await.shared.life;
         life.with(|inner| {
             for account in ["a", "b"] {
                 let told = inner.kept.told.entry(account.to_owned()).or_default();
@@ -442,7 +417,7 @@ mod tests {
         life.save_or_log().await;
         life.stop_is_answered("a").await;
         life.stop_is_answered("nobody").await;
-        let next = running(&bus, dir.path()).await;
+        let next = running(&session, dir.path()).await;
         let kept = |account: &str| {
             let told = next
                 .shared
@@ -456,10 +431,10 @@ mod tests {
     /// The settings of a newer Asya Drive are neither read as something else nor overwritten.
     #[tokio::test]
     async fn a_newer_file_stays_as_it_is() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
         let shared = shared_at(
-            &bus,
+            &session,
             dir.path(),
             crate::Machine::new(dir.path()),
             &crate::Timing::default(),
@@ -480,7 +455,7 @@ mod tests {
     /// have turned it off.
     #[tokio::test]
     async fn a_file_that_cannot_be_read_offers_nothing_again() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         for (text, offered) in [
             (None, false),
             (Some(r#"{"version": 1}"#), false),
@@ -492,7 +467,7 @@ mod tests {
             if let Some(text) = text {
                 std::fs::write(dir.path().join(settings::FILE), text).unwrap();
             }
-            let running = running(&bus, dir.path()).await;
+            let running = running(&session, dir.path()).await;
             let life = &running.shared.life;
             assert_eq!(
                 life.with(|inner| (inner.kept.login.offered, inner.kept.login.lost)),
@@ -505,15 +480,11 @@ mod tests {
     /// A page is for the window the click was to open, not for one the user opens hours later.
     #[tokio::test]
     async fn a_page_is_dropped_when_no_window_comes_up() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let shared = running(&bus, dir.path()).await.shared;
+        let shared = running(&session, dir.path()).await.shared;
         let nowhere = dir.path().join("no-window");
-        let window = Arc::new(Window::new(
-            bus.connect().await.unwrap(),
-            nowhere,
-            Surroundings::Native,
-        ));
+        let window = Arc::new(session.window(&nowhere).await);
         let page = RequestedPage {
             sign_in: Some(true),
             ..RequestedPage::default()
@@ -533,9 +504,9 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_desktop_nothing_starts_at_login() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let running = running(&bus, dir.path()).await;
+        let running = running(&session, dir.path()).await;
         let answer = running.set_start_at_login(true).await;
         assert_eq!(answer.on, Some(false));
         assert_eq!(
@@ -546,9 +517,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_is_given_once() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let running = running(&bus, dir.path()).await;
+        let running = running(&session, dir.path()).await;
         assert_eq!(running.take_requested_page(), RequestedPage::default());
         let page = RequestedPage {
             sign_in: Some(true),

@@ -25,8 +25,10 @@ use asya_drive_ipc::{
         StopSide, StopSort, TreeNotice, WhenStoreUnreachable,
     },
 };
-use asya_drive_test_bus::keyring::KeyringState;
-use common::{Account, Daemon, DeltaReply, Script, Unwritable, World, caller, deleted, root};
+use common::{
+    Account, Daemon, DeltaReply, KeyringState, Script, Unwritable, World, caller, deleted,
+    private_folder, root,
+};
 
 /// The window whose calls these are.
 const WINDOW: u32 = 1;
@@ -345,9 +347,7 @@ async fn a_folder_with_files_is_merged_and_nothing_is_overwritten() {
     let mut daemon = world.core().await;
     let id = add(&world, &mut daemon, Account::Personal).await;
     let folder = world.home().join("Mine");
-    let mut private = fs::DirBuilder::new();
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(&folder).unwrap();
+    private_folder(&folder);
     fs::write(folder.join("c.txt"), "my own").unwrap();
     fs::write(folder.join("only here.txt"), "stays").unwrap();
     let checked = check(&daemon.core, &id, &folder).await;
@@ -357,7 +357,7 @@ async fn a_folder_with_files_is_merged_and_nothing_is_overwritten() {
     // Someone makes another folder of it before it is confirmed: that is shown first.
     let token = checked.check_token.unwrap();
     fs::rename(&folder, world.home().join("Moved")).unwrap();
-    private.create(&folder).unwrap();
+    private_folder(&folder);
     let answer = daemon
         .core
         .finish_setup(caller(WINDOW), id.clone(), token, Vec::new())
@@ -620,10 +620,8 @@ async fn setting_up_again_tells_which_folders_are_not_there() {
     let other = world.home().join("Other");
     let new = check(core, &id, &other).await;
     assert_eq!((new.absent_folders, new.absent_more), (None, None));
-    let mut private = fs::DirBuilder::new();
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(&other).unwrap();
-    private.create(other.join("Documents")).unwrap();
+    private_folder(&other);
+    private_folder(&other.join("Documents"));
     let foreign = check(core, &id, &other).await;
     assert_eq!(foreign.result, FolderCheckResult::Holds);
     assert_eq!(foreign.absent_folders, None);
@@ -1458,12 +1456,18 @@ async fn accounts_do_not_share_folders() {
     let inside = folder.join("Documents/inside");
     assert_eq!(refused(&inside).await, Some(FolderRefusal::InsideOther));
     assert_eq!(refused(&world.home()).await, Some(FolderRefusal::Home));
-    let hidden = world.home().join(".config/x");
+    let hidden = world.home().join(if cfg!(windows) {
+        "AppData/x"
+    } else if cfg!(target_os = "macos") {
+        "Library/x"
+    } else {
+        ".config/x"
+    });
     assert_eq!(refused(&hidden).await, Some(FolderRefusal::Settings));
     let relative = refused(Path::new("OneDrive")).await;
     assert_eq!(relative, Some(FolderRefusal::NotFullPath));
     let link = world.home().join("link");
-    std::os::unix::fs::symlink(world.home().join("nowhere"), &link).unwrap();
+    common::link(&world.home().join("nowhere"), &link);
     assert_eq!(refused(&link).await, Some(FolderRefusal::DeadLink));
     let proposed = core.proposed_sync_root(id.clone()).await.unwrap();
     assert_eq!(Path::new(&proposed), world.home().join("OneDrive (2)"));
@@ -1479,7 +1483,7 @@ async fn only_what_is_in_the_folder_is_shown() {
     let opened = core.open_sync_root(id.clone(), token.clone()).await;
     assert_eq!(opened.unwrap(), ShowResult::Shown);
     fs::write(world.home().join("secret.txt"), "x").unwrap();
-    std::os::unix::fs::symlink(world.home(), folder.join("out")).unwrap();
+    common::link(&world.home(), &folder.join("out"));
     let show = async |path: &str| {
         let shown = core.show_in_folder(id.clone(), path.to_owned(), None);
         shown.await.unwrap()
@@ -1494,7 +1498,7 @@ async fn only_what_is_in_the_folder_is_shown() {
     ] {
         assert_eq!(show(outside).await, ShowResult::Gone, "{outside}");
     }
-    let real = fs::canonicalize(&folder).unwrap();
+    let real = common::resolved(&folder);
     assert_eq!(
         world.files.shown(),
         [(real.clone(), token), (real.join("Documents/a.txt"), None)]
@@ -1712,12 +1716,6 @@ async fn two_setups_at_once_do_not_take_one_folder() {
     daemon.stop().await;
 }
 
-fn private_folder(path: &Path) {
-    let mut private = fs::DirBuilder::new();
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(path).unwrap();
-}
-
 /// Copies a folder with everything in it, as `cp -a` does.
 fn copy(from: &Path, to: &Path) {
     private_folder(to);
@@ -1844,7 +1842,7 @@ async fn the_deletions_of_a_safety_stop_go_to_the_trash() {
     assert!(!folder.join("Documents/a.txt").exists());
     assert!(!folder.join("c.txt").exists());
     assert_eq!(read(&folder.join("Pictures/b.txt")), "beta");
-    let trash = world.home().join(".local/share/Trash/files");
+    let trash = world.trash();
     assert_eq!(read(&trash.join("a.txt")), "alpha");
     assert_eq!(read(&trash.join("c.txt")), "gamma");
     assert_eq!(core.safety_stops(id.clone()).await.unwrap().len(), 0);
@@ -2013,7 +2011,7 @@ const NOTICE_SINCE: i64 = 1_700_000_000;
 /// Puts a changed file into the trash and the line the engine writes for it into its journal, which no
 /// engine has open; returns where the file is.
 fn put_notice(world: &World, id: &str, folder: &Path) -> PathBuf {
-    let trash = world.home().join(".local/share/Trash/files");
+    let trash = world.trash();
     fs::create_dir_all(&trash).unwrap();
     let trashed = trash.join("report.txt");
     fs::write(&trashed, "the last change").unwrap();

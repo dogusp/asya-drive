@@ -367,11 +367,11 @@ pub(crate) mod tests {
 
     /// A daemon's shared state over an empty folder.
     pub(crate) async fn shared(
-        bus: &asya_drive_test_bus::TestBus,
+        session: &crate::testing::Session,
         folder: &std::path::Path,
     ) -> Arc<Shared> {
         shared_at(
-            bus,
+            session,
             folder,
             crate::Machine::new(folder),
             &crate::Timing::default(),
@@ -381,17 +381,17 @@ pub(crate) mod tests {
 
     /// The same on `machine`.
     pub(crate) async fn shared_at(
-        bus: &asya_drive_test_bus::TestBus,
+        session: &crate::testing::Session,
         folder: &std::path::Path,
         machine: crate::Machine,
         timing: &crate::Timing,
     ) -> Arc<Shared> {
-        shared_with_events(bus, folder, machine, timing).await.0
+        shared_with_events(session, folder, machine, timing).await.0
     }
 
     /// The same, with the events it sends.
     pub(crate) async fn shared_with_events(
-        bus: &asya_drive_test_bus::TestBus,
+        session: &crate::testing::Session,
         folder: &std::path::Path,
         machine: crate::Machine,
         timing: &crate::Timing,
@@ -400,7 +400,7 @@ pub(crate) mod tests {
         tokio::sync::mpsc::UnboundedReceiver<asya_drive_ipc::Event>,
     ) {
         let env = crate::Environment {
-            store: asya_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
+            store: session.store().await,
             browser: Arc::new(NoBrowser),
             microsoft: Arc::new(crate::MicrosoftOnline),
             state_folder: folder.to_owned(),
@@ -422,9 +422,9 @@ pub(crate) mod tests {
     /// even when the worker comes by for another entry.
     #[tokio::test]
     async fn a_database_is_deleted_only_once_it_is_let_go() {
-        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+        let session = crate::testing::Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let shared = shared(&bus, folder.path()).await;
+        let shared = shared(&session, folder.path()).await;
         let id = crate::file::tests::record(1).id;
         let key = AccountKey::new(&id).unwrap();
         let databases = tree::folder(&shared);
@@ -462,7 +462,7 @@ pub(crate) mod tests {
 
     /// Databases and journals in a daemon's state folder, all of them older than a month.
     struct Left {
-        _bus: asya_drive_test_bus::TestBus,
+        _session: crate::testing::Session,
         folder: tempfile::TempDir,
         shared: Arc<Shared>,
         /// The time of the first look.
@@ -471,11 +471,11 @@ pub(crate) mod tests {
 
     impl Left {
         async fn of(ids: &[&str]) -> Self {
-            let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+            let session = crate::testing::Session::start();
             let folder = tempfile::tempdir().unwrap();
-            let shared = shared(&bus, folder.path()).await;
+            let shared = shared(&session, folder.path()).await;
             let left = Self {
-                _bus: bus,
+                _session: session,
                 folder,
                 shared,
                 start: crate::unix_now(),
@@ -645,9 +645,9 @@ pub(crate) mod tests {
     /// without it.
     #[tokio::test]
     async fn a_file_that_is_not_the_accounts_is_let_go() {
-        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+        let session = crate::testing::Session::start();
         let folder = tempfile::tempdir().unwrap();
-        let shared = shared(&bus, folder.path()).await;
+        let shared = shared(&session, folder.path()).await;
         let databases = tree::folder(&shared);
         let [other, renamed, foreign] = [1, 2, 3].map(|n| crate::file::tests::record(n).id);
         let file = |id: &str| databases.join(format!("{id}.sqlite3"));

@@ -12,14 +12,14 @@ mod clean;
 mod facts;
 mod log;
 
-use std::{fs::File, io, os::fd::OwnedFd, sync::Arc};
+use std::{fs::File, io, sync::Arc};
 
 use asya_drive_ipc::{
-    DaemonError,
+    DaemonError, OwnedFile,
     types::{DiagnosticsFile, DiagnosticsPreview},
 };
 use asya_drive_log::{Entry, chain};
-use rustix::fs::FileType;
+use asya_drive_portable::{is_ordinary, write_all_at};
 use tracing::{info, warn};
 use zbus::names::OwnedUniqueName;
 
@@ -161,7 +161,7 @@ impl Running {
         &self,
         caller: &OwnedUniqueName,
         id: &str,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> Result<(), DaemonError> {
         let files = self.shared.life.preview(caller, id).ok_or_else(|| {
             DaemonError::UnknownCheck("no report was prepared under this id".to_owned())
@@ -191,16 +191,13 @@ impl Running {
 
 /// Writes `bytes` as the whole content of `file`, which has to be a regular one: a pipe or a device would
 /// take a part and hold the daemon up.
-fn write(file: OwnedFd, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::FileExt as _;
-
-    let kind = FileType::from_raw_mode(rustix::fs::fstat(&file)?.st_mode);
-    if kind != FileType::RegularFile {
+fn write(file: OwnedFile, bytes: &[u8]) -> io::Result<()> {
+    let file = File::from(file);
+    if !is_ordinary(&file)? {
         return Err(io::Error::other("it is not a regular file"));
     }
-    let file = File::from(file);
     file.set_len(0)?;
-    let written = file.write_all_at(bytes, 0).and_then(|()| file.sync_all());
+    let written = write_all_at(&file, bytes, 0).and_then(|()| file.sync_all());
     if written.is_err() {
         // Half an archive is none.
         let _ = file.set_len(0);

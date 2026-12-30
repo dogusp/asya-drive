@@ -109,9 +109,9 @@ pub(crate) mod tests {
         BaseItem, BaseKind, DeltaItem, DeltaLink, DeltaPage, ItemId, ItemKind, LocalIdentity,
         LocalState, PageLink, RemoteEntry, RootMark, Timestamp,
     };
-    use asya_drive_test_bus::TestBus;
 
     use super::*;
+    use crate::testing::Session;
     use crate::{
         databases::tests::{shared, shared_at},
         file::tests::record,
@@ -128,7 +128,7 @@ pub(crate) mod tests {
         pub(crate) drive: DriveId,
         pub(crate) tree: Arc<AccountTree>,
         pub(crate) sync: Arc<AccountSync>,
-        _bus: TestBus,
+        _session: Session,
         _dir: tempfile::TempDir,
     }
 
@@ -140,7 +140,7 @@ pub(crate) mod tests {
 
         /// The same, where a disk is waited for no longer than `limit`.
         pub(crate) async fn with_limit(excluded: &[&str], limit: Duration) -> Self {
-            let bus = TestBus::builder().start_or_fail();
+            let session = Session::start();
             let dir = tempfile::tempdir().unwrap();
             let timing = crate::Timing {
                 retry_min: Duration::from_millis(5),
@@ -149,7 +149,7 @@ pub(crate) mod tests {
                 ..crate::Timing::default()
             };
             let machine = crate::Machine::new(dir.path());
-            let shared = shared_at(&bus, dir.path(), machine, &timing).await;
+            let shared = shared_at(&session, dir.path(), machine, &timing).await;
             let mut live = Live::new(record(1));
             live.record.folder = Some(folder("/home/ada/OneDrive"));
             live.record.paused = true;
@@ -162,9 +162,12 @@ pub(crate) mod tests {
             let write = move |store: &mut asya_drive_state::Store, key| {
                 let cursor = store.cursor(key)?;
                 store.apply_delta_page(key, &cursor, &page())?;
-                let (path, mark) = (Path::new("/home/ada/OneDrive"), mark());
+                let (path, mark) = (
+                    Path::new(&crate::testing::place("/home/ada/OneDrive")).to_owned(),
+                    mark(),
+                );
                 let top = ItemId::new("ROOT").unwrap();
-                let root = store.add_sync_root(key, &top, path, local(1).identity, &mark)?;
+                let root = store.add_sync_root(key, &top, &path, local(1).identity, &mark)?;
                 store.record_base(root, &documents())?;
                 store.set_exclusions(key, &excluded)?;
                 Ok(())
@@ -176,7 +179,7 @@ pub(crate) mod tests {
                 drive,
                 tree,
                 sync,
-                _bus: bus,
+                _session: session,
                 _dir: dir,
             }
         }
@@ -335,9 +338,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn what_leaves_is_known_until_the_folder_is_set_up_anew() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let shared = shared(&bus, dir.path()).await;
+        let shared = shared(&session, dir.path()).await;
         let id = record(1).id;
         shared.with(|state| {
             let mut live = Live::new(record(1));

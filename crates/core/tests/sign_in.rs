@@ -11,14 +11,13 @@ mod common;
 
 use asya_drive_ipc::{
     Backend as _, DaemonError, Event,
-    types::{
-        AccountKind, AccountState, AccountSummary, SignInStep, StatusReason, StorageLevel, codes,
-    },
+    types::{AccountKind, AccountState, AccountSummary, SignInStep, StorageLevel, codes},
 };
-use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+#[cfg(target_os = "linux")]
+use asya_drive_test_bus::keyring::{FakePrompter, PromptAnswer};
 use common::{
-    Account, BrowserBehaviour, CodeAnswer, DEVICE_MESSAGE, OWN_CLIENT_ID, USER_CODE, World, caller,
-    eventually, stored_sign_ins,
+    Account, BrowserBehaviour, CodeAnswer, DEVICE_MESSAGE, KeyringState, OWN_CLIENT_ID, USER_CODE,
+    World, caller, eventually, stored_sign_ins,
 };
 
 const ONEDRIVE: &str = "onedrive";
@@ -82,7 +81,7 @@ async fn a_new_account_is_stored_in_the_keyring_then_in_the_file_then_checked() 
     assert!(!summary.setup_finished);
 
     // The refresh token is in the keyring, under the label DESIGN names, and nowhere on disk.
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert_eq!(
         stored.get(&account),
         Some(&(
@@ -168,16 +167,17 @@ async fn the_same_account_twice_is_already_added_and_its_tokens_are_dropped() {
     );
 
     assert_eq!(daemon.core.list_accounts().await.unwrap().len(), 1);
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[&first].1, "fake-refresh-token-1");
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_locked_keyring_is_unlocked_before_the_browser_opens() {
     let world = World::new(Some(KeyringState::Locked)).await;
-    let prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::keyring_password())
+    let prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::keyring_password())
         .await
         .unwrap();
     let mut daemon = world.core().await;
@@ -195,10 +195,11 @@ async fn a_locked_keyring_is_unlocked_before_the_browser_opens() {
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_keyring_left_locked_ends_the_sign_in_before_any_browser() {
     let world = World::new(Some(KeyringState::Locked)).await;
-    let _prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::Dismiss)
+    let _prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::Dismiss)
         .await
         .unwrap();
     let mut daemon = world.core().await;
@@ -219,10 +220,11 @@ async fn a_keyring_left_locked_ends_the_sign_in_before_any_browser() {
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn with_no_keyring_one_is_created_first() {
     let world = World::new(Some(KeyringState::Empty)).await;
-    let _prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::keyring_password())
+    let _prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::keyring_password())
         .await
         .unwrap();
     let mut daemon = world.core().await;
@@ -234,18 +236,15 @@ async fn with_no_keyring_one_is_created_first() {
     let (steps, end) = daemon.events.sign_in(&id).await;
     let account = end.unwrap();
     assert!(steps.contains(&SignInStep::CreatingKeyring), "{steps:?}");
-    assert!(
-        stored_sign_ins(world.keyring())
-            .await
-            .contains_key(&account)
-    );
+    assert!(stored_sign_ins(&world).await.contains_key(&account));
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_keyring_creation_turned_down_is_no_keyring_open() {
     let world = World::new(Some(KeyringState::Empty)).await;
-    let _prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::Dismiss)
+    let _prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::Dismiss)
         .await
         .unwrap();
     let mut daemon = world.core().await;
@@ -260,6 +259,7 @@ async fn a_keyring_creation_turned_down_is_no_keyring_open() {
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn without_a_secret_service_nothing_is_signed_in() {
     let world = World::new(None).await;
@@ -269,7 +269,10 @@ async fn without_a_secret_service_nothing_is_signed_in() {
         state.state,
         asya_drive_ipc::types::SecretStoreAvailability::Missing
     );
-    assert_eq!(state.reason, Some(StatusReason::NotRunning));
+    assert_eq!(
+        state.reason,
+        Some(asya_drive_ipc::types::StatusReason::NotRunning)
+    );
     let id = daemon
         .core
         .begin_sign_in(caller(1), ONEDRIVE.to_owned(), None)
@@ -278,7 +281,10 @@ async fn without_a_secret_service_nothing_is_signed_in() {
     let (_, end) = daemon.events.sign_in(&id).await;
     let error = end.unwrap_err();
     assert_eq!(error.code, codes::NO_SECRET_STORE);
-    assert_eq!(error.reason, Some(StatusReason::NotRunning));
+    assert_eq!(
+        error.reason,
+        Some(asya_drive_ipc::types::StatusReason::NotRunning)
+    );
     assert!(
         error
             .details
@@ -323,6 +329,7 @@ async fn when_no_browser_opens_the_address_can_be_copied_and_used() {
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_desktop_browser_opens_only_microsofts_sign_in_page() {
     // The production browser, on the private bus without a portal: it refuses an address that
@@ -332,7 +339,7 @@ async fn the_desktop_browser_opens_only_microsofts_sign_in_page() {
     let env = asya_drive_core::Environment {
         store: world.store().await,
         browser: std::sync::Arc::new(asya_drive_core::DesktopBrowser::new(
-            asya_drive_desktop::Browser::new(world.bus.connect().await.unwrap()),
+            asya_drive_desktop::Browser::new(world.bus().connect().await.unwrap()),
         )),
         microsoft: std::sync::Arc::new(world.microsoft.clone()),
         state_folder: world.state_folder(),
@@ -399,7 +406,7 @@ async fn cancelling_ends_the_sign_in_and_stores_nothing() {
         daemon.core.list_accounts().await.unwrap(),
         Vec::<AccountSummary>::new()
     );
-    assert!(stored_sign_ins(world.keyring()).await.is_empty());
+    assert!(stored_sign_ins(&world).await.is_empty());
     // The id is gone with it.
     assert!(matches!(
         daemon.core.cancel_sign_in(caller(1), id).await,
@@ -752,7 +759,7 @@ async fn a_device_code_adds_an_account_without_any_browser() {
     assert_eq!(given, [OWN_CLIENT_ID]);
     let details = daemon.core.account_details(account.clone()).await.unwrap();
     assert_eq!(details.client_id, OWN_CLIENT_ID);
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert_eq!(stored[&account].1, "fake-refresh-token-1");
     daemon.stop().await;
 }
@@ -779,7 +786,7 @@ async fn a_device_code_that_leads_nowhere_says_why_and_stores_nothing() {
         daemon.core.list_accounts().await.unwrap(),
         [] as [asya_drive_ipc::types::AccountSummary; 0]
     );
-    assert!(stored_sign_ins(world.keyring()).await.is_empty());
+    assert!(stored_sign_ins(&world).await.is_empty());
     daemon.stop().await;
 }
 
@@ -859,7 +866,7 @@ async fn a_device_code_is_given_up_with_the_daemon() {
     // Longer than the time between two questions.
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     assert_eq!(asked(&world), before);
-    assert!(stored_sign_ins(world.keyring()).await.is_empty());
+    assert!(stored_sign_ins(&world).await.is_empty());
     let daemon = world.core().await;
     assert_eq!(
         daemon.core.list_accounts().await.unwrap(),
@@ -881,7 +888,7 @@ async fn a_device_code_of_an_account_that_is_there_adds_nothing() {
     assert_eq!(error.account_id.as_deref(), Some(first.as_str()));
     assert_eq!(daemon.core.list_accounts().await.unwrap().len(), 1);
     // The account keeps the sign-in it has: nothing of the new one is stored.
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert_eq!(stored.keys().collect::<Vec<_>>(), [&first]);
     daemon.stop().await;
 }
@@ -891,7 +898,7 @@ async fn a_device_code_signs_in_again_only_as_the_same_account() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
     let mut daemon = world.core().await;
     let account = sign_in(&world, &mut daemon).await;
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
 
     world
         .microsoft
@@ -904,7 +911,7 @@ async fn a_device_code_signs_in_again_only_as_the_same_account() {
     let error = end.unwrap_err();
     assert_eq!(error.code, codes::DIFFERENT_ACCOUNT);
     assert_eq!(error.other_email.as_deref(), Some("user@contoso.example"));
-    assert_eq!(stored_sign_ins(world.keyring()).await, stored);
+    assert_eq!(stored_sign_ins(&world).await, stored);
 
     // As the same one it goes on, with another client when one was given.
     world

@@ -1,6 +1,7 @@
 //! The daemon's life on the desktop, against fake services on a private bus: what a metered network and
 //! a notification do to an account with a real folder, a real engine and a fake Graph.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -32,9 +33,9 @@ use asya_drive_ipc::{
         AccountState, AccountStatus, FolderProblem, Page, RequestedPage, SetupResult, StatusReason,
     },
 };
-use asya_drive_test_bus::{TestBus, keyring::KeyringState};
+use asya_drive_test_bus::TestBus;
 use common::{
-    Account, Daemon, DeltaReply, World, caller,
+    Account, Daemon, DeltaReply, KeyringState, World, caller,
     google::{FakeGoogle, add, edit_account},
     root,
 };
@@ -159,8 +160,8 @@ async fn set_up(world: &World, daemon: &mut Daemon) -> (String, PathBuf) {
 async fn session(world: &World) -> Desktop {
     Desktop {
         session: Some(SessionBus {
-            connection: world.bus.connect().await.unwrap(),
-            tray: TrayBus::Address(world.bus.address().to_owned()),
+            connection: world.bus().connect().await.unwrap(),
+            tray: TrayBus::Address(world.bus().address().to_owned()),
             surroundings: Surroundings::Native,
             window: "/nowhere/asya-drive".into(),
         }),
@@ -209,7 +210,7 @@ async fn until_login(core: &Core, on: bool) {
 async fn starting_at_login_is_turned_on_once() {
     let mut world = world().await;
     let unit = Arc::new(Mutex::new("disabled".to_owned()));
-    let systemd = systemd(&world.bus, &unit).await;
+    let systemd = systemd(world.bus(), &unit).await;
     world.desktop = session(&world).await;
     let mut daemon = world.core().await;
     // Not without an account.
@@ -248,7 +249,7 @@ async fn starting_at_login_is_turned_on_once() {
 async fn a_no_before_the_first_account_holds() {
     let mut world = world().await;
     let unit = Arc::new(Mutex::new("disabled".to_owned()));
-    let systemd = systemd(&world.bus, &unit).await;
+    let systemd = systemd(world.bus(), &unit).await;
     world.desktop = session(&world).await;
     let mut daemon = world.core().await;
     daemon.core.set_start_at_login(false).await.unwrap();
@@ -265,7 +266,7 @@ async fn a_no_before_the_first_account_holds() {
 async fn the_last_wish_about_starting_at_login_counts() {
     let mut world = world().await;
     let unit = Arc::new(Mutex::new("disabled".to_owned()));
-    let _systemd = systemd(&world.bus, &unit).await;
+    let _systemd = systemd(world.bus(), &unit).await;
     world.desktop = session(&world).await;
     let daemon = world.core().await;
     let core = &daemon.core;
@@ -305,8 +306,8 @@ async fn large_files_wait_for_an_unmetered_network() {
         script.delta.insert("", DeltaReply::Last(files, "first"));
     });
     let metered = Arc::new(AtomicU32::new(1));
-    let network = network_manager(&world.bus, &metered).await;
-    world.desktop.system = Some(world.bus.connect().await.unwrap());
+    let network = network_manager(world.bus(), &metered).await;
+    world.desktop.system = Some(world.bus().connect().await.unwrap());
     let mut daemon = world.core().await;
     let core = daemon.core.clone();
     common::eventually(|| async { core.settings().await.unwrap().metered == Some(true) }).await;
@@ -377,8 +378,8 @@ async fn sync_anyway_does_not_reach_the_next_metered_network() {
         script.delta.insert("", DeltaReply::Last(files, "first"));
     });
     let metered = Arc::new(AtomicU32::new(1));
-    let network = network_manager(&world.bus, &metered).await;
-    world.desktop.system = Some(world.bus.connect().await.unwrap());
+    let network = network_manager(world.bus(), &metered).await;
+    world.desktop.system = Some(world.bus().connect().await.unwrap());
     let mut daemon = world.core().await;
     let core = daemon.core.clone();
     until_metered(&core, Some(true)).await;
@@ -460,8 +461,8 @@ async fn transferring(world: &World, before: usize) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_transfer_ends_before_the_computer_sleeps() {
     let mut world = world_with_a_slow_file().await;
-    let (logind, locks) = logind(&world.bus).await;
-    world.desktop.system = Some(world.bus.connect().await.unwrap());
+    let (logind, locks) = logind(world.bus()).await;
+    world.desktop.system = Some(world.bus().connect().await.unwrap());
     let mut daemon = world.core().await;
     let core = daemon.core.clone();
     let (id, folder) = set_up(&world, &mut daemon).await;
@@ -525,8 +526,8 @@ async fn large_files_go_when_the_user_does_not_mind() {
         script.delta.insert("", DeltaReply::Last(files, "first"));
     });
     let metered = Arc::new(AtomicU32::new(1));
-    let _network = network_manager(&world.bus, &metered).await;
-    world.desktop.system = Some(world.bus.connect().await.unwrap());
+    let _network = network_manager(world.bus(), &metered).await;
+    world.desktop.system = Some(world.bus().connect().await.unwrap());
     let mut daemon = world.core().await;
     let core = daemon.core.clone();
     common::eventually(|| async { core.settings().await.unwrap().metered == Some(true) }).await;
@@ -551,8 +552,8 @@ async fn a_folder_that_is_gone_is_told_and_opens_the_window() {
         let files = vec![root(), script.put("F1", "ROOT", "a.txt", "alpha")];
         script.delta.insert("", DeltaReply::Last(files, "first"));
     });
-    let server = notification_server(&world.bus).await;
-    let window = Fake::start(&world.bus, APPLICATION_ID, |call| reply(call, &())).await;
+    let server = notification_server(world.bus()).await;
+    let window = Fake::start(world.bus(), APPLICATION_ID, |call| reply(call, &())).await;
     world.desktop = session(&world).await;
     let mut daemon = world.core().await;
     let core = daemon.core.clone();
@@ -631,8 +632,8 @@ async fn a_google_sign_in_whose_time_is_over_is_told_and_leads_to_a_new_one() {
     });
     google.script(|script| script.ended = script.sign_ins);
 
-    let server = notification_server(&world.bus).await;
-    let _window = Fake::start(&world.bus, APPLICATION_ID, |call| reply(call, &())).await;
+    let server = notification_server(world.bus()).await;
+    let _window = Fake::start(world.bus(), APPLICATION_ID, |call| reply(call, &())).await;
     world.desktop = session(&world).await;
     let mut daemon = google.core(&world).await;
     let core = daemon.core.clone();

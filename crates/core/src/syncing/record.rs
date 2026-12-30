@@ -223,11 +223,12 @@ fn bytes(hex: &str) -> Option<[u8; 16]> {
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 pub(crate) mod tests {
     use super::*;
+    use crate::testing::place;
     use proptest::prelude::*;
 
-    /// A bound folder at `path`.
+    /// A bound folder at `path`, which is written as on Unix.
     pub(crate) fn folder(path: &str) -> FolderRecord {
-        let mut record = FolderRecord::binding(Path::new(path), &root(7), None).unwrap();
+        let mut record = FolderRecord::binding(Path::new(&place(path)), &root(7), None).unwrap();
         record.state = FolderState::Bound;
         record.merge = false;
         record
@@ -257,7 +258,7 @@ pub(crate) mod tests {
         let mut plain = root(8);
         plain.identity.birth = None;
         plain.disk = None;
-        let record = FolderRecord::binding(Path::new("/srv/x"), &plain, None).unwrap();
+        let record = FolderRecord::binding(Path::new(&place("/srv/x")), &plain, None).unwrap();
         assert_eq!(record.root(), Some(plain));
     }
 
@@ -276,16 +277,18 @@ pub(crate) mod tests {
 
     #[test]
     fn what_the_daemon_never_writes_is_refused() {
-        use std::os::unix::ffi::OsStrExt as _;
         for path in ["", "x", "/a/../b", "/a//b", "/a/", "/a/./b", "/a\0b"] {
             assert_eq!(
-                FolderRecord::binding(Path::new(path), &root(1), None),
+                FolderRecord::binding(Path::new(&place(path)), &root(1), None),
                 None,
                 "{path:?}"
             );
         }
-        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/home/\xff"));
-        assert_eq!(FolderRecord::binding(odd, &root(1), None), None);
+        #[cfg(unix)]
+        {
+            let odd = asya_drive_portable::os_name(b"/home/\xff");
+            assert_eq!(FolderRecord::binding(Path::new(&odd), &root(1), None), None);
+        }
         for break_it in [
             (|record| record.marker = "x".to_owned()) as fn(&mut FolderRecord),
             |record| record.disk = Some("0".repeat(31)),
@@ -329,7 +332,7 @@ pub(crate) mod tests {
                 disk: disk.map(DiskId::from_bytes),
                 round,
             };
-            let record = FolderRecord::binding(Path::new("/a"), &root, None).unwrap();
+            let record = FolderRecord::binding(Path::new(&place("/a")), &root, None).unwrap();
             prop_assert_eq!(record.root(), Some(root));
         }
     }

@@ -37,6 +37,7 @@ mod folders;
 mod ids;
 mod life;
 mod names;
+mod own_folder;
 mod pending;
 mod provider;
 mod remote;
@@ -46,13 +47,15 @@ mod signin;
 mod signout;
 mod status;
 mod syncing;
+#[cfg(test)]
+mod testing;
 mod tree;
 mod waiting;
 
-use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use asya_drive_ipc::{
-    Backend, BoxFuture, DaemonError, Event,
+    Backend, BoxFuture, DaemonError, Event, OwnedFile,
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
         ActivityPage, AdoptResult, Appearance, ChangeStep, ClientCheck, ClientDraft,
@@ -104,11 +107,15 @@ pub mod fuzzing {
 }
 
 pub use env::{
-    DesktopBrowser, DesktopFiles, Disks, Environment, Google, GoogleOnline, Machine, Microsoft,
+    DesktopBrowser, DesktopFiles, Environment, Google, GoogleOnline, Machine, Microsoft,
     MicrosoftOnline, NoFiles, OpenBrowser, ShowFiles, Timing, state_folder,
 };
 pub use file::FileError;
-pub use life::{Desktop, SessionBus};
+pub use life::Desktop;
+#[cfg(not(target_os = "linux"))]
+pub use life::Session;
+#[cfg(target_os = "linux")]
+pub use life::SessionBus;
 
 use crate::{
     cancel::Cancel,
@@ -736,7 +743,7 @@ impl Running {
     async fn read_client_file(
         &self,
         caller: &OwnedUniqueName,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> Result<ClientDraft, DaemonError> {
         self.google()?;
         match blocking(move || clients::read_file(file)).await? {
@@ -763,7 +770,7 @@ impl Running {
         &self,
         caller: &OwnedUniqueName,
         client_id: String,
-        secret: OwnedFd,
+        secret: OwnedFile,
     ) -> Result<ClientCheck, DaemonError> {
         self.google()?;
         let checked = blocking(move || clients::check_typed(&client_id, secret)).await?;
@@ -1146,7 +1153,7 @@ impl Backend for Core {
     fn read_client_file(
         &self,
         caller: OwnedUniqueName,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
         Box::pin(async move { self.ready().await?.read_client_file(&caller, file).await })
     }
@@ -1155,7 +1162,7 @@ impl Backend for Core {
         &self,
         caller: OwnedUniqueName,
         client_id: String,
-        secret: OwnedFd,
+        secret: OwnedFile,
     ) -> BoxFuture<'_, Result<ClientCheck, DaemonError>> {
         Box::pin(async move {
             let running = self.ready().await?;
@@ -1782,7 +1789,7 @@ impl Backend for Core {
         &self,
         caller: OwnedUniqueName,
         id: String,
-        file: OwnedFd,
+        file: OwnedFile,
     ) -> BoxFuture<'_, Result<(), DaemonError>> {
         Box::pin(async move {
             let running = self.ready().await?;

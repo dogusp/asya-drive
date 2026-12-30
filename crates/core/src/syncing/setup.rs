@@ -516,7 +516,11 @@ fn proposed_name(identity: &Identity) -> String {
         .organisation()
         .unwrap_or_default()
         .chars()
-        .filter(|letter| !(*letter == '/' || letter.is_control() || turns_text(*letter)))
+        .filter(|letter| {
+            // What some system takes in no name.
+            let is_refused = matches!(letter, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+            !(is_refused || letter.is_control() || turns_text(*letter))
+        })
         .collect();
     let organisation = organisation.trim();
     if organisation.is_empty() {
@@ -528,7 +532,9 @@ fn proposed_name(identity: &Identity) -> String {
         end -= 1;
     }
     name.truncate(end);
-    name.trim_end().to_owned()
+    // Windows drops the dots a name ends with.
+    let ends = |letter: char| letter.is_whitespace() || (cfg!(windows) && letter == '.');
+    name.trim_end_matches(ends).to_owned()
 }
 
 impl Running {
@@ -629,7 +635,7 @@ impl Running {
         blocking(move || {
             let name = proposed_name(&identity);
             let is_free = |path: &Path| {
-                let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+                let real = asya_drive_local::real_path(path).unwrap_or_else(|_| path.to_owned());
                 !around.others.iter().any(|other| other.path == real)
             };
             let first = home.join(&name);
@@ -716,7 +722,7 @@ impl Running {
             let disks = &shared.env.machine.disks;
             silent
                 .into_iter()
-                .partition(|silent| disk::is_apart(disks, &path, silent))
+                .partition(|silent| disks.is_apart(&path, silent))
         })
         .await?;
         // Its own folder is not compared with it.
@@ -1372,10 +1378,14 @@ impl Live {
 mod tests {
     use asya_drive_engine::{FolderProblem as Problem, State as EngineState};
     use asya_drive_onedrive::{AccountIdentity, IdentityParts};
-    use asya_drive_test_bus::TestBus;
 
     use super::*;
-    use crate::{databases::tests::shared_at, file::tests::record, syncing::shown::tests::view};
+    use crate::{
+        databases::tests::shared_at,
+        file::tests::record,
+        syncing::shown::tests::view,
+        testing::{Session, private_folder},
+    };
 
     fn caller(n: u32) -> OwnedUniqueName {
         OwnedUniqueName::try_from(format!(":1.{n}")).unwrap()
@@ -1453,28 +1463,23 @@ mod tests {
     const LONG: Duration = Duration::from_secs(60);
 
     /// A core without tasks, whose accounts are 1 and 2, and the home folder of its user.
-    async fn core(bus: &TestBus, outer: &Path, limit: Duration) -> (Running, PathBuf) {
+    async fn core(session: &Session, outer: &Path, limit: Duration) -> (Running, PathBuf) {
         let home = outer.join("home");
         private_folder(&home);
         let mut machine = crate::Machine::new(&home);
         machine.places.temporary = Vec::new();
         machine.places.refuse_memory = false;
-        machine.disks.mounts = outer.join("mounts");
+        // Until a test says otherwise, the system says nothing of its disks.
+        machine.disks = local::Disks::pretended(&Arc::default());
         let timing = crate::Timing {
             engine_end: limit,
             ..crate::Timing::default()
         };
-        let shared = shared_at(bus, &outer.join("state"), machine, &timing).await;
+        let shared = shared_at(session, &outer.join("state"), machine, &timing).await;
         shared.with(|state| {
             state.accounts = vec![Live::new(record(1)), Live::new(record(2))];
         });
         (Running { shared }, home)
-    }
-
-    fn private_folder(path: &Path) {
-        let mut folder = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-        folder.create(path).unwrap();
     }
 
     /// Makes `path` a sync folder.
@@ -1523,9 +1528,9 @@ mod tests {
     /// `Busy`, changes nothing and uses no check up.
     #[tokio::test]
     async fn every_step_waits_for_the_engine() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let outer = tempfile::tempdir().unwrap();
-        let (running, home) = core(&bus, outer.path(), SHORT).await;
+        let (running, home) = core(&session, outer.path(), SHORT).await;
         let (one, two) = (record(1).id, record(2).id);
         let me = caller(1);
         let path = home.join("OneDrive");
@@ -1587,16 +1592,19 @@ mod tests {
         assert!(is_two_way(&one));
     }
 
-    /// Has the mount table say that the folder `Disk` of the home folder is another disk.
+    /// Has the system say that the folder `Disk` of the home folder is another disk.
     fn mount_a_disk(running: &Running, home: &Path) -> PathBuf {
         let disk = home.join("Disk");
         private_folder(&disk);
-        let real = std::fs::canonicalize(&disk).unwrap();
-        let table = format!(
-            "22 1 8:1 / / rw - ext4 /dev/a rw\n40 22 8:2 / {} rw - ext4 /dev/b rw\n",
-            real.display()
-        );
-        std::fs::write(&running.shared.env.machine.disks.mounts, table).unwrap();
+        let real = crate::testing::resolved(&disk);
+        let top = real.ancestors().last().unwrap().to_owned();
+        let tops = Some(vec![top, real.clone()]);
+        running
+            .shared
+            .env
+            .machine
+            .disks
+            .pretend(|says| says.tops = tops);
         real
     }
 
@@ -1604,9 +1612,9 @@ mod tests {
     /// where the two folders may overlap.
     #[tokio::test]
     async fn a_disk_that_does_not_answer_holds_up_its_own_account_only() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let outer = tempfile::tempdir().unwrap();
-        let (running, home) = core(&bus, outer.path(), SHORT).await;
+        let (running, home) = core(&session, outer.path(), SHORT).await;
         let (one, two) = (record(1).id, record(2).id);
         let me = caller(1);
         let path = mount_a_disk(&running, &home).join("OneDrive");
@@ -1627,12 +1635,12 @@ mod tests {
         // Nobody else waits for a turn meanwhile.
         assert!(running.shared.setups.try_lock().is_ok());
         let other = checked(&elsewhere).await.check_token.unwrap();
-        // While the mount table says nothing, nothing is known.
-        let mounts = &running.shared.env.machine.disks.mounts;
-        let table = std::fs::read(mounts).unwrap();
-        std::fs::remove_file(mounts).unwrap();
+        // While the system says nothing of its disks, nothing is known.
+        let disks = &running.shared.env.machine.disks;
+        let mut tops = None;
+        disks.pretend(|says| tops = says.tops.take());
         assert_busy(&running.finish_setup(&me, &two, &other, Vec::new()).await);
-        std::fs::write(mounts, table).unwrap();
+        disks.pretend(|says| says.tops = tops);
         let done = patient(async || running.finish_setup(&me, &two, &other, Vec::new()).await);
         assert_eq!(done.await.result, SetupResult::Ok);
         assert_eq!(folder_of(&running, &two).unwrap().path, elsewhere);
@@ -1642,9 +1650,9 @@ mod tests {
     /// The user takes a folder on another disk while the engine hangs on the old one.
     #[tokio::test]
     async fn a_folder_whose_disk_does_not_answer_can_be_left() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let outer = tempfile::tempdir().unwrap();
-        let (running, home) = core(&bus, outer.path(), SHORT).await;
+        let (running, home) = core(&session, outer.path(), SHORT).await;
         let one = record(1).id;
         let me = caller(1);
         let path = mount_a_disk(&running, &home).join("OneDrive");
@@ -1678,9 +1686,9 @@ mod tests {
     /// A folder is taken for the drive the user was asked about, and for no other that came since.
     #[tokio::test]
     async fn a_folder_is_taken_for_the_drive_that_was_meant() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let outer = tempfile::tempdir().unwrap();
-        let (running, home) = core(&bus, outer.path(), LONG).await;
+        let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let me = caller(1);
         give(
@@ -1740,9 +1748,9 @@ mod tests {
     /// it was not left out.
     #[tokio::test]
     async fn only_the_folder_found_again_was_in_step() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let outer = tempfile::tempdir().unwrap();
-        let (running, home) = core(&bus, outer.path(), LONG).await;
+        let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let root = root(&running, &home.join("OneDrive"));
         for (word, in_step) in [
@@ -1766,9 +1774,9 @@ mod tests {
     /// then an empty list means nothing, and only the user's own word counts.
     #[tokio::test]
     async fn what_has_to_be_confirmed_again_is_not_passed_over() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let outer = tempfile::tempdir().unwrap();
-        let (running, home) = core(&bus, outer.path(), LONG).await;
+        let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let root = root(&running, &home.join("OneDrive"));
         give(&running, &id, &root, FolderState::Again);
@@ -1787,9 +1795,9 @@ mod tests {
     /// The folder's setup ends while the database is opened for a change of what is left out.
     #[tokio::test]
     async fn the_choice_of_folders_is_not_changed_under_a_setup() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let outer = tempfile::tempdir().unwrap();
-        let (running, home) = core(&bus, outer.path(), LONG).await;
+        let (running, home) = core(&session, outer.path(), LONG).await;
         let id = record(1).id;
         let root = root(&running, &home.join("OneDrive"));
         let tree = running.visible(&id, |live| Arc::clone(&live.tree)).unwrap();
@@ -1819,7 +1827,13 @@ mod tests {
         assert_eq!(name(None), "OneDrive");
         let google = crate::provider::google_identity(1, None);
         assert_eq!(proposed_name(&google), "Google Drive");
-        assert_eq!(name(Some("Contoso Ltd.")), "OneDrive - Contoso Ltd.");
+        let limited = if cfg!(windows) {
+            "OneDrive - Contoso Ltd"
+        } else {
+            "OneDrive - Contoso Ltd."
+        };
+        assert_eq!(name(Some("Contoso Ltd.")), limited);
+        assert_eq!(name(Some("A:\\B *\"<C>|?")), "OneDrive - AB C");
         assert_eq!(name(Some("a/b")), "OneDrive - ab");
         assert_eq!(name(Some(" / ")), "OneDrive");
         assert_eq!(name(Some("a\u{202e}b")), "OneDrive - ab");

@@ -21,12 +21,12 @@
 )]
 
 pub mod google;
+pub mod system;
 pub mod writing;
 
 use std::{
     collections::HashMap,
     fs::File,
-    os::fd::AsRawFd as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -44,10 +44,6 @@ use asya_drive_onedrive::{
     TestEndpoints,
 };
 use asya_drive_secrets::SecretStore;
-use asya_drive_test_bus::{
-    TestBus,
-    keyring::{KeyringState, TestKeyring},
-};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use tokio::{
@@ -57,6 +53,10 @@ use tokio::{
 };
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::any};
 use zbus::names::OwnedUniqueName;
+
+#[allow(unused_imports, reason = "each test file uses part of these")]
+pub use system::{KeyringState, Unwritable, link, private_folder, resolved, stored_sign_ins};
+use system::{Session, path_of};
 
 /// The work or school tenant of the fake accounts.
 pub const WORK_TENANT: &str = "11111111-2222-3333-4444-555555555555";
@@ -1050,8 +1050,7 @@ impl FakeFiles {
     }
 
     fn note(&self, what: &File, token: Option<String>) -> BoxFuture<'_, ShowResult> {
-        let path = std::fs::read_link(format!("/proc/self/fd/{}", what.as_raw_fd())).unwrap();
-        self.shown.lock().unwrap().push((path, token));
+        self.shown.lock().unwrap().push((path_of(what), token));
         Box::pin(std::future::ready(ShowResult::Shown))
     }
 }
@@ -1087,10 +1086,9 @@ pub fn fast_timing() -> Timing {
     }
 }
 
-/// A bus, a keyring on it, Microsoft, a browser and a state folder: what a core runs on.
+/// A session with a password store, Microsoft, a browser and a state folder: what a core runs on.
 pub struct World {
-    pub bus: TestBus,
-    pub keyring: Option<TestKeyring>,
+    pub session: Session,
     pub microsoft: FakeMicrosoft,
     pub browser: FakeBrowser,
     pub state: tempfile::TempDir,
@@ -1105,18 +1103,10 @@ pub struct World {
 impl World {
     /// A world whose keyring is in `state`; `None`: no Secret Service at all.
     pub async fn new(state: Option<KeyringState>) -> Self {
-        let bus = TestBus::builder().start_or_fail();
-        let keyring = match state {
-            Some(state) => Some(TestKeyring::start_or_fail(&bus, state).await),
-            None => None,
-        };
         let outer = tempfile::tempdir().unwrap();
-        let mut home = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut home, 0o700);
-        home.create(outer.path().join("home")).unwrap();
+        private_folder(&outer.path().join("home"));
         Self {
-            bus,
-            keyring,
+            session: Session::new(state).await,
             microsoft: FakeMicrosoft::start().await,
             browser: FakeBrowser::new(BrowserBehaviour::SignIn),
             state: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
@@ -1168,13 +1158,24 @@ impl World {
             .collect()
     }
 
-    /// A store on the private bus, for the tests to look into the keyring.
+    /// The password store, for the tests to look into it.
     pub async fn store(&self) -> SecretStore {
-        SecretStore::new(self.bus.connect().await.unwrap())
+        self.session.store().await
     }
 
-    pub fn keyring(&self) -> &TestKeyring {
-        self.keyring.as_ref().unwrap()
+    #[cfg(target_os = "linux")]
+    pub fn keyring(&self) -> &system::TestKeyring {
+        self.session.keyring.as_ref().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn bus(&self) -> &system::TestBus {
+        &self.session.bus
+    }
+
+    /// Where the files are that went to the trash of this computer.
+    pub fn trash(&self) -> PathBuf {
+        self.machine().data_home.join("Trash/files")
     }
 
     /// What a core of this world runs in.
@@ -1344,31 +1345,6 @@ pub async fn eventually<F: Future<Output = bool>>(mut check: impl FnMut() -> F) 
     panic!("the condition did not hold within {WAIT:?}");
 }
 
-/// The text of every sign-in in the keyring, by account id.
-pub async fn stored_sign_ins(keyring: &TestKeyring) -> HashMap<String, (String, String)> {
-    let (unlocked, locked) = keyring
-        .search(&HashMap::from([("application", "asya-drive")]))
-        .await
-        .unwrap();
-    assert!(locked.is_empty(), "the test keyring is unlocked");
-    let mut found = HashMap::new();
-    for item in unlocked {
-        // An item deleted between the search and these reads is gone: skip it.
-        let (Ok(attributes), Ok(label), Ok(secret)) = (
-            keyring.attributes(&item).await,
-            keyring.label(&item).await,
-            keyring.secret(&item).await,
-        ) else {
-            continue;
-        };
-        found.insert(
-            attributes["account"].clone(),
-            (label, String::from_utf8(secret).unwrap()),
-        );
-    }
-    found
-}
-
 /// Whether `text` appears anywhere under `folder`, in any file.
 ///
 /// The daemon's core may be writing meanwhile: a file that is listed and then renamed (the
@@ -1403,36 +1379,4 @@ fn scan(folder: &Path, text: &[u8]) -> std::io::Result<bool> {
         }
     }
     Ok(false)
-}
-
-/// A link in place of the state folder until this is dropped: every write of the account file is
-/// refused, as the daemon follows none. The open databases go on. Both changes are one step for
-/// the daemon, which makes a state folder that is not there.
-pub struct Unwritable {
-    folder: PathBuf,
-    /// Where the state folder is meanwhile.
-    pub moved: PathBuf,
-}
-
-impl Unwritable {
-    pub fn new(world: &World) -> Self {
-        let folder = world.state_folder();
-        let moved = folder.with_file_name("moved");
-        std::os::unix::fs::symlink(&moved, &moved).unwrap();
-        exchange(&folder, &moved);
-        Self { folder, moved }
-    }
-}
-
-impl Drop for Unwritable {
-    fn drop(&mut self) {
-        exchange(&self.folder, &self.moved);
-        std::fs::remove_file(&self.moved).unwrap();
-    }
-}
-
-/// What the two names stand for changes places, in one step.
-fn exchange(one: &Path, other: &Path) {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    renameat_with(CWD, one, CWD, other, RenameFlags::EXCHANGE).unwrap();
 }

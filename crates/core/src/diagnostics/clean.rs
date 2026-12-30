@@ -60,11 +60,19 @@ const HOST_ENDS: &[&str] = &[
     ".home.arpa",
 ];
 
-/// Folders whose folders have the names of users.
+/// Folders whose folders have the names of users, on every system: a report may tell of a path of another one.
+/// In lower case.
 const HOMES: &[&str] = &["/home/", "/run/media/", "/media/"];
 
+/// The same on a Mac and on Windows, where such a name often has a space in it; the last is the one before as a
+/// text in quotes shows it.
+const HOMES_WITH_SPACES: &[&str] = &["/users/", r"\users\", r"\\users\\"];
+
+/// How far the end of a name with spaces is looked for.
+const LONGEST_NAME: usize = 64;
+
 /// Names of computers that are no computer's own.
-const NAMELESS: &[&str] = &["linux", "localhost"];
+const NAMELESS: &[&str] = &["linux", "localhost", "mac", "windows"];
 
 /// Domains of one word that name nobody's network, and are words of our own sentences too.
 const NOBODYS: &[&str] = &[
@@ -95,7 +103,9 @@ pub(super) struct Private {
 impl Private {
     /// `device` is the computer's name in the names of conflict copies, `host` its whole host name.
     pub(super) fn new(home: &Path, device: &str, host: &str) -> Self {
-        let user = home.file_name().unwrap_or_default().to_string_lossy();
+        let home = home.to_string_lossy();
+        let home = home.trim_end_matches(['/', '\\']);
+        let user = home.rsplit(['/', '\\']).next().unwrap_or_default();
         let host = host.trim().trim_matches('.');
         let (label, domain) = host.split_once('.').unwrap_or((host, ""));
         let is_one_of =
@@ -118,8 +128,8 @@ impl Private {
             domains.push(domain.to_owned());
         }
         Self {
-            home: home.to_string_lossy().trim_end_matches('/').to_owned(),
-            user: user.into_owned(),
+            home: home.to_owned(),
+            user: user.to_owned(),
             computers,
             domains,
             ids: Vec::new(),
@@ -169,7 +179,8 @@ impl Private {
                 // One of a sign-in that did not become an account, so its number is not among the ids.
                 clean.push_str(ID);
             } else {
-                let body = runs(body, |c| ".:-_".contains(c), without_hosts);
+                let body = without_server(body);
+                let body = runs(&body, |c| ".:-_".contains(c), without_hosts);
                 clean.push_str(&runs(&body, |c| "-_!".contains(c), without_ids));
             }
             secret = names_one;
@@ -185,19 +196,27 @@ impl Private {
             // Where `/home` is a link to `/var/home`.
             text = replace_whole(&text, &format!("/var{}", self.home), "~");
             text = replace_whole(&text, &self.home, "~");
+            // As a text in quotes shows it.
+            text = replace_whole(&text, &self.home.replace('\\', r"\\"), "~");
         }
         if !self.user.is_empty() {
-            text = replace_whole(&text, &format!("/{}", self.user), &format!("/{USER}"));
+            for separator in ['/', '\\'] {
+                let (user, instead) = (
+                    format!("{separator}{}", self.user),
+                    format!("{separator}{USER}"),
+                );
+                text = replace_whole(&text, &user, &instead);
+            }
         }
-        for homes in HOMES {
+        let plain = HOMES.iter().map(|homes| (homes, false));
+        let spaced = HOMES_WITH_SPACES.iter().map(|homes| (homes, true));
+        for (homes, has_spaces) in plain.chain(spaced) {
             let mut rest = text.as_str();
             let mut clean = String::with_capacity(text.len());
-            while let Some(at) = rest.find(homes) {
+            while let Some(at) = rest.to_ascii_lowercase().find(homes) {
                 let (before, name) = rest.split_at(at + homes.len());
                 clean.push_str(before);
-                let end = name
-                    .find(|c: char| c == '/' || c == '"' || c.is_whitespace())
-                    .unwrap_or(name.len());
+                let end = end_of_name(name, has_spaces);
                 if end > 0 {
                     clean.push_str(USER);
                 }
@@ -208,6 +227,36 @@ impl Private {
         }
         text
     }
+}
+
+/// Where the name of a folder ends that `text` begins with. One that may have spaces goes on to the next part of
+/// the path, when there is one near: rather a word too much than half a name.
+fn end_of_name(text: &str, has_spaces: bool) -> usize {
+    let is_end = |c: char| matches!(c, '/' | '\\' | '"' | '\n');
+    if has_spaces
+        && let Some(end) = text.find(is_end)
+        && !text.starts_with(char::is_whitespace)
+        && text[..end].chars().count() <= LONGEST_NAME
+    {
+        return end;
+    }
+    text.find(|c: char| is_end(c) || c.is_whitespace())
+        .unwrap_or(text.len())
+}
+
+/// A word that is a path on a server, as Windows writes one (`\\\\server\\folder`), without the server's name.
+fn without_server(word: &str) -> String {
+    let start = word.len() - word.trim_start_matches(['"', '\'', '(']).len();
+    let (before, path) = word.split_at(start);
+    let server = path
+        .strip_prefix(r"\\\\")
+        .or_else(|| path.strip_prefix(r"\\"));
+    let Some(server) = server.filter(|name| name.starts_with(char::is_alphanumeric)) else {
+        return word.to_owned();
+    };
+    let end = server.find('\\').unwrap_or(server.len());
+    let slashes = &path[..path.len() - server.len()];
+    format!("{before}{slashes}{COMPUTER}{}", &server[end..])
 }
 
 /// `text` with `name` replaced wherever it stands for itself, not within a longer word; in upper or lower
@@ -376,6 +425,44 @@ mod tests {
             ("contoso-my.sharepoint.com", "[address]"),
         ] {
             assert_eq!(private().clean(text), clean, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_path_of_windows_or_of_a_mac_names_nobody_either() {
+        let windows = Private::new(Path::new(r"C:\Users\Anna Smith"), "", "");
+        for (text, clean) in [
+            (
+                r"C:\Users\Anna Smith\OneDrive\a b.txt",
+                r"~\OneDrive\a b.txt",
+            ),
+            (r"\\?\c:\users\anna smith\x", r"\\?\~\x"),
+            ("\"C:\\\\Users\\\\Anna Smith\\\\x\" is", "\"~\\\\x\" is"),
+            (r"C:\Users\ANNASM~1\AppData\x", r"C:\Users\[user]\AppData\x"),
+            (r"C:\Users\Bob B. Jones\x y", r"C:\Users\[user]\x y"),
+            (
+                "\"D:\\\\Users\\\\Bob Jones\\\\x\"",
+                "\"D:\\\\Users\\\\[user]\\\\x\"",
+            ),
+            (r"in C:\Users\bob now", r"in C:\Users\[user] now"),
+            (r"D:\Backup\Anna Smith\x", r"D:\Backup\[user]\x"),
+            (r"on \\nas-anna\files\x", r"on \\[computer]\files\x"),
+            (
+                r"C:\Program Files\Asya Drive",
+                r"C:\Program Files\Asya Drive",
+            ),
+        ] {
+            assert_eq!(windows.clean(text), clean, "{text}");
+            assert_eq!(windows.clean(clean), clean, "{clean}");
+        }
+        let mac = Private::new(Path::new("/Users/anna"), "annas-mac", "Annas-Mac.local");
+        for (text, clean) in [
+            ("/Users/anna/OneDrive/x", "~/OneDrive/x"),
+            ("/Users/bob jones/x", "/Users/[user]/x"),
+            ("on Annas-Mac.local", "on [computer]"),
+            ("the /Users/ folder", "the /Users/ folder"),
+        ] {
+            assert_eq!(mac.clean(text), clean, "{text}");
         }
     }
 

@@ -145,19 +145,19 @@ pub(super) async fn run(shared: Arc<Shared>, monitor: NetworkMonitor) {
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
     use asya_drive_desktop::network::Network;
-    use asya_drive_test_bus::TestBus;
 
     use super::*;
+    use crate::testing::Session;
     use crate::{databases::tests::shared_at, file::tests::record, shared::Live};
 
     /// What was allowed on one hotspot is not allowed on the next, though between the two nobody said
     /// "not metered".
     #[tokio::test]
     async fn sync_anyway_ends_when_the_network_is_not_known_to_be_metered() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
         let machine = crate::Machine::new(dir.path());
-        let shared = shared_at(&bus, dir.path(), machine, &crate::Timing::default()).await;
+        let shared = shared_at(&session, dir.path(), machine, &crate::Timing::default()).await;
         // Its files are still on their way.
         shared.with(|state| state.accounts.push(Live::new(record(1))));
         for (metered, stays) in [(Some(true), true), (None, false), (Some(false), false)] {

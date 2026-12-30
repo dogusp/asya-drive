@@ -4,14 +4,13 @@
 use std::{
     collections::HashMap,
     io::Write as _,
-    os::fd::OwnedFd,
     sync::{Arc, Mutex},
 };
 
 use asya_drive_core::{Core, Google};
 use asya_drive_gdrive::{AccessTokens, ClientId, ClientSecret, Error, GoogleClient, GoogleDrive};
 use asya_drive_ipc::{
-    Backend as _,
+    Backend as _, OwnedFile,
     types::{PROVIDER_GOOGLE, SignInError},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -139,7 +138,7 @@ pub fn client_file(kind: &str, id: &str, secret: &str) -> String {
 }
 
 /// A file with `text`, as a caller hands it over.
-pub fn file_with(text: &str) -> OwnedFd {
+pub fn file_with(text: &str) -> OwnedFile {
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(text.as_bytes()).unwrap();
     file.into()

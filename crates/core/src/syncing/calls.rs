@@ -646,14 +646,13 @@ impl Running {
 mod tests {
     use std::time::Duration;
 
-    use asya_drive_test_bus::TestBus;
-
     use super::*;
+    use crate::testing::Session;
     use crate::{databases::tests::shared_at, file::tests::record, syncing::record::tests::folder};
 
-    async fn core(bus: &TestBus, dir: &std::path::Path) -> (Running, String) {
+    async fn core(session: &Session, dir: &std::path::Path) -> (Running, String) {
         let timing = crate::Timing::default();
-        let shared = shared_at(bus, dir, crate::Machine::new(dir), &timing).await;
+        let shared = shared_at(session, dir, crate::Machine::new(dir), &timing).await;
         let mut account = record(1);
         account.folder = Some(folder("/home/ada/OneDrive"));
         let id = account.id.clone();
@@ -682,9 +681,9 @@ mod tests {
     /// While the account is paused, say, no answer can be taken: that is not the same as none that waits.
     #[tokio::test]
     async fn without_an_engine_nothing_is_said_to_be_done() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let (running, id) = core(&bus, dir.path()).await;
+        let (running, id) = core(&session, dir.path()).await;
         let one = ["DOC".to_owned()];
         for answer in [LinkAnswer::BringBack, LinkAnswer::Trash] {
             let answered = running.answer_deleted_links(&id, &one, answer);
@@ -719,9 +718,9 @@ mod tests {
     /// Another account's setup may hang for as long as it likes.
     #[tokio::test]
     async fn an_account_can_be_paused_during_any_setup() {
-        let bus = TestBus::builder().start_or_fail();
+        let session = Session::start();
         let dir = tempfile::tempdir().unwrap();
-        let (running, id) = core(&bus, dir.path()).await;
+        let (running, id) = core(&session, dir.path()).await;
         let _setup = running.shared.setups.lock().await;
         for paused in [true, false] {
             let done = running.set_paused(&id, paused);

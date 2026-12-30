@@ -835,7 +835,7 @@ pub(super) fn closer(
             // Not every file system with a UUID is one that udev lists: its place says it first.
             let is_away = disk.is_some_and(|disk| {
                 DiskId::at(folder.folder()) != Some(disk)
-                    && disk::is_mounted(&machine.disks, disk.to_bytes()) == Some(false)
+                    && machine.disks.is_connected(disk) == Some(false)
             });
             if is_away {
                 FolderProblem::DiskNotConnected
@@ -1206,21 +1206,14 @@ mod tests {
 
     #[test]
     fn a_closer_look_tells_a_disk_that_is_away_and_a_folder_that_was_emptied() {
-        use std::os::unix::fs::DirBuilderExt as _;
-
         let outer = tempfile::tempdir().unwrap();
         let home = outer.path().join("home");
         let path = home.join("OneDrive");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path.join("Documents"))
-            .unwrap();
+        crate::testing::private_folder(&path.join("Documents"));
         let mut machine = Machine::new(&home);
         machine.places.temporary = Vec::new();
         machine.places.refuse_memory = false;
-        machine.disks.by_uuid = outer.path().join("by-uuid");
-        machine.disks.btrfs = outer.path().join("btrfs");
+        machine.disks = asya_drive_local::Disks::pretended(&Arc::default());
         // Its disk has a UUID that is nowhere.
         let folder = crate::syncing::record::tests::folder(path.to_str().unwrap());
         let look = |seen, machine: &Machine| closer(seen, &folder, machine);
@@ -1228,7 +1221,10 @@ mod tests {
             // Where the system says nothing of its disks, nothing is made up.
             assert_eq!(look(seen, &machine), seen);
         }
-        std::fs::create_dir(&machine.disks.by_uuid).unwrap();
+        let connected = |disks| {
+            machine.disks.pretend(|says| says.connected = Some(disks));
+        };
+        connected(Vec::new());
         for seen in [FolderProblem::Missing, FolderProblem::Replaced] {
             assert_eq!(look(seen, &machine), FolderProblem::DiskNotConnected);
         }
@@ -1244,13 +1240,13 @@ mod tests {
                 FolderProblem::Missing
             );
         }
-        std::fs::create_dir_all(
-            machine
-                .disks
-                .btrfs
-                .join("00010203-0405-0607-0809-0a0b0c0d0e0f"),
-        )
-        .unwrap();
+        connected(
+            folder
+                .root()
+                .and_then(|root| root.disk)
+                .into_iter()
+                .collect(),
+        );
         assert_eq!(
             look(FolderProblem::Missing, &machine),
             FolderProblem::Missing

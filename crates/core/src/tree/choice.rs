@@ -972,7 +972,13 @@ mod tests {
             round: 0,
         };
         let root = store
-            .add_sync_root(key, &id(0), Path::new("/home/ada/OneDrive"), local, &mark)
+            .add_sync_root(
+                key,
+                &id(0),
+                Path::new(&crate::testing::place("/home/ada/OneDrive")),
+                local,
+                &mark,
+            )
             .unwrap();
         let reader = store.reader().unwrap();
         let mut folders = vec![(1, 0), (2, 0), (3, 0)];

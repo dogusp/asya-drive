@@ -22,9 +22,8 @@ use asya_drive_ipc::{
         TreeProblem,
     },
 };
-use asya_drive_test_bus::keyring::KeyringState;
 use common::{
-    BrowserBehaviour, Daemon, World, appears_under, caller,
+    BrowserBehaviour, Daemon, KeyringState, World, appears_under, caller,
     google::{
         CLIENT_ID, FakeGoogle, OTHER_CLIENT_ID, PROJECT, SECRET, add, add_with, client_file, draft,
         edit_account, file_with, try_add,
@@ -184,7 +183,7 @@ async fn an_account_is_added_with_the_file_of_a_client() {
     assert_eq!(shown.expiry, Some(Expiry::TestingOrTimeLimit));
 
     // One item holds the client's secret and the sign-in; no file has either.
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     let (label, item) = &stored[&account];
     assert_eq!(
         label,
@@ -262,7 +261,7 @@ async fn several_accounts_of_both_providers_are_side_by_side() {
     for account in [&first, &second] {
         read_whole(&daemon.core, account).await;
     }
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(stored[&second].1.contains(SECRET));
     assert!(!stored[&onedrive].1.contains(SECRET));
 
@@ -340,11 +339,7 @@ async fn another_secret_is_tried_and_saved_without_a_browser() {
     // One Google does not take changes nothing.
     let (_, end) = change(&mut daemon, &account, CLIENT_ID, NEW_SECRET).await;
     assert_eq!(end.unwrap_err().code, "client_secret_replaced_or_gone");
-    assert!(
-        stored_sign_ins(world.keyring()).await[&account]
-            .1
-            .contains(SECRET)
-    );
+    assert!(stored_sign_ins(&world).await[&account].1.contains(SECRET));
 
     let replaced = google.script(|script| {
         script
@@ -373,7 +368,7 @@ async fn another_secret_is_tried_and_saved_without_a_browser() {
         1,
         "the browser was not needed"
     );
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(stored[&account].1.contains(NEW_SECRET));
     assert!(stored[&account].1.contains("1//fake-1-1"));
 }
@@ -411,7 +406,7 @@ async fn a_right_secret_of_a_sign_in_that_ended_goes_on_in_the_browser() {
         matches!(steps[at + 1], SignInStep::BrowserOpened { .. }),
         "{steps:?}"
     );
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(stored[&account].1.contains("1//fake-1-2"));
 
     // The new sign-in has not ended: it renews itself.
@@ -440,7 +435,7 @@ async fn a_new_secret_given_while_offline_changes_nothing_and_can_be_given_again
     assert_eq!(end.unwrap_err().code, "offline", "{steps:?}");
     let saved = |step: &SignInStep| matches!(step, SignInStep::Saved { .. });
     assert!(!steps.iter().any(saved), "{steps:?}");
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(stored[&account].1.contains(SECRET));
     assert!(!stored[&account].1.contains(NEW_SECRET));
     let shown = status(&daemon.core, &account).await;
@@ -448,7 +443,7 @@ async fn a_new_secret_given_while_offline_changes_nothing_and_can_be_given_again
 
     google.script(|script| script.offline = false);
     save(&mut daemon, &account, &new).await;
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(stored[&account].1.contains(NEW_SECRET));
     assert_eq!(world.browser.opened().len(), 1);
 }
@@ -521,7 +516,7 @@ async fn an_account_whose_provider_is_off_says_so_and_is_kept() {
     let mut daemon = google.core(&world).await;
     let account = add(&mut daemon).await;
     daemon.stop().await;
-    let before = stored_sign_ins(world.keyring()).await;
+    let before = stored_sign_ins(&world).await;
     let refreshes = google.script(|script| script.refreshes);
 
     let mut daemon = world.core().await;
@@ -546,7 +541,7 @@ async fn an_account_whose_provider_is_off_says_so_and_is_kept() {
     daemon.stop().await;
     assert_eq!(world.browser.opened().len(), 1);
     assert_eq!(google.script(|script| script.refreshes), refreshes);
-    assert_eq!(stored_sign_ins(world.keyring()).await, before);
+    assert_eq!(stored_sign_ins(&world).await, before);
 
     let daemon = google.core(&world).await;
     read_whole(&daemon.core, &account).await;
@@ -621,7 +616,7 @@ async fn another_client_needs_a_sign_in_and_the_old_one_stays_until_then() {
     let error = end.unwrap_err();
     assert_eq!(error.code, "different_account");
     assert_eq!(error.other_email.as_deref(), Some("person2@example.com"));
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(stored[&account].1.contains("1//fake-1-1"));
     assert!(stored[&account].1.contains(CLIENT_ID));
 
@@ -631,7 +626,7 @@ async fn another_client_needs_a_sign_in_and_the_old_one_stays_until_then() {
     let details = daemon.core.account_details(account.clone()).await.unwrap();
     assert_eq!(details.client_id, OTHER_CLIENT_ID);
     assert!(!details.builtin_client_id);
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(stored[&account].1.contains(OTHER_CLIENT_ID));
     read_whole(&daemon.core, &account).await;
 }

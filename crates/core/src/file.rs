@@ -95,8 +95,7 @@
 
 use std::{
     collections::HashSet,
-    io::{self, Read as _, Write as _},
-    os::fd::OwnedFd,
+    io,
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -105,13 +104,13 @@ use asya_drive_gdrive as google;
 use asya_drive_ipc::types::{Expiry, StatusReason, TreeNotice, check_name, is_id};
 use asya_drive_onedrive::Quota;
 use asya_drive_secrets::PromptOwner;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
 use crate::{
     details::{self, Known},
     names::Names,
+    own_folder::{NotOpened, OwnFolder},
     provider::{ClientId, Identity, Service, is_project},
     syncing::record::FolderRecord,
 };
@@ -151,10 +150,6 @@ const DAY: i64 = 24 * 60 * 60;
 /// The most client ids an account keeps beside its current one: each is a change of client id
 /// cut short while the password store was saving it, which no one has sixteen of.
 pub(crate) const MAX_OTHER_CLIENT_IDS: usize = 16;
-
-/// The permissions of the state folder and the file: the user's alone.
-const FOLDER_MODE: u32 = 0o700;
-const FILE_MODE: u32 = 0o600;
 
 /// What the account file holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -664,12 +659,13 @@ impl AccountFile {
             Parsed::Unreadable(why) => {
                 self.set_aside(&folder, &bytes, &why.to_string())?;
                 // Kept under its new name: nothing of it is read again.
-                rustix::fs::unlinkat(&folder, FILE, AtFlags::empty())
-                    .and_then(|()| rustix::fs::fsync(&folder))
-                    .map_err(|error| FileError::Io {
+                folder
+                    .remove(FILE)
+                    .and_then(|()| folder.sync())
+                    .map_err(|source| FileError::Io {
                         what: "write",
                         path: self.path(),
-                        source: error.into(),
+                        source,
                     })?;
                 Ok((Stored::default(), Cleaned::default()))
             }
@@ -759,100 +755,42 @@ impl AccountFile {
         self.read_file(&folder, name)
     }
 
-    /// Makes the state folder if needed (0700, its parents too, as the XDG base directory rules
-    /// ask), and opens it without following a symbolic link, after checking it is the user's
-    /// own; makes it 0700 when it is not.
-    fn open_folder(&self) -> Result<OwnedFd, FileError> {
-        let io_error = |what, source| FileError::Io {
-            what,
-            path: self.folder.clone(),
-            source,
-        };
-        if let Some(parent) = self.folder.parent() {
-            std::os::unix::fs::DirBuilderExt::mode(
-                std::fs::DirBuilder::new().recursive(true),
-                FOLDER_MODE,
-            )
-            .create(parent)
-            .map_err(|error| io_error("create", error))?;
-        }
-        match std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), FOLDER_MODE)
-            .create(&self.folder)
-        {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io_error("create", error)),
-        }
-        let folder = match rustix::fs::open(
-            &self.folder,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(folder) => folder,
-            Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
-                return Err(FileError::NotOurs {
-                    path: self.folder.clone(),
-                });
-            }
-            Err(error) => return Err(io_error("read", error.into())),
-        };
-        let stat = rustix::fs::fstat(&folder).map_err(|error| io_error("read", error.into()))?;
-        if stat.st_uid != rustix::process::geteuid().as_raw() {
-            return Err(FileError::NotOurs {
+    /// Makes the state folder if needed, and opens it after checking it is the user's own
+    /// ([`OwnFolder::open`]).
+    fn open_folder(&self) -> Result<OwnFolder, FileError> {
+        OwnFolder::open(&self.folder).map_err(|error| match error {
+            NotOpened::NotOurs => FileError::NotOurs {
                 path: self.folder.clone(),
-            });
-        }
-        if stat.st_mode & 0o7777 != FOLDER_MODE {
-            rustix::fs::fchmod(&folder, Mode::from_raw_mode(FOLDER_MODE))
-                .map_err(|error| io_error("write", error.into()))?;
-        }
-        Ok(folder)
+            },
+            NotOpened::Io { what, source } => FileError::Io {
+                what,
+                path: self.folder.clone(),
+                source,
+            },
+        })
     }
 
     /// The file's bytes, `None` when there is none.
-    fn read(&self, folder: &OwnedFd) -> Result<Option<Vec<u8>>, FileError> {
+    fn read(&self, folder: &OwnFolder) -> Result<Option<Vec<u8>>, FileError> {
         self.read_file(folder, FILE)
     }
 
     /// The bytes of the file `name` in `folder`, the state folder; `None` when there is none.
-    fn read_file(&self, folder: &OwnedFd, name: &str) -> Result<Option<Vec<u8>>, FileError> {
-        let read_error = |source: io::Error| FileError::Io {
-            what: "read",
-            path: self.folder.join(name),
-            source,
-        };
-        // Non-blocking, so a FIFO put in its place cannot hang the start; it is refused below as
-        // not a regular file.
-        let file = match rustix::fs::openat(
-            folder,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        ) {
-            Ok(file) => file,
-            Err(rustix::io::Errno::NOENT) => return Ok(None),
-            Err(error) => return Err(read_error(error.into())),
-        };
-        let stat = rustix::fs::fstat(&file).map_err(|error| read_error(error.into()))?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-            return Err(read_error(io::Error::other("not a regular file")));
-        }
-        let mut bytes = Vec::new();
-        std::fs::File::from(file)
-            .take(FILE_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(read_error)?;
-        if bytes.len() as u64 > FILE_LIMIT {
-            return Err(read_error(io::Error::other("larger than 16 MiB")));
-        }
-        Ok(Some(bytes))
+    fn read_file(&self, folder: &OwnFolder, name: &str) -> Result<Option<Vec<u8>>, FileError> {
+        folder
+            .read(name, FILE_LIMIT)
+            .map_err(|source| FileError::Io {
+                what: "read",
+                path: self.folder.join(name),
+                source,
+            })
     }
 
     /// Keeps the file, whose content is `bytes`, under a second name beside it (see the module
     /// documentation), and drops the oldest of those kept before. `why` is logged. What the
     /// daemon could not read of it is lost to the daemon; the sign-ins stay in the password
     /// store.
-    fn set_aside(&self, folder: &OwnedFd, bytes: &[u8], why: &str) -> Result<(), FileError> {
+    fn set_aside(&self, folder: &OwnFolder, bytes: &[u8], why: &str) -> Result<(), FileError> {
         let not_kept = |source: io::Error| FileError::NotKept {
             path: self.path(),
             source,
@@ -890,7 +828,7 @@ impl AccountFile {
         // The one just made always stays, whatever the clock says of the others.
         let surplus = (kept.len() + 1).saturating_sub(KEPT_ASIDE);
         for old in kept.iter().take(surplus) {
-            match rustix::fs::unlinkat(folder, old.name().as_str(), AtFlags::empty()) {
+            match folder.remove(&old.name()) {
                 Ok(()) => debug!(file = old.name(), "removed an old account file"),
                 Err(error) => warn!(%error, "cannot remove an old account file set aside"),
             }
@@ -932,8 +870,9 @@ impl Aside {
 }
 
 /// The files set aside in `folder`, the oldest first.
-fn files_aside(folder: &OwnedFd) -> io::Result<Vec<Aside>> {
-    let mut found: Vec<Aside> = file_names(folder)?
+fn files_aside(folder: &OwnFolder) -> io::Result<Vec<Aside>> {
+    let mut found: Vec<Aside> = folder
+        .names()?
         .iter()
         .filter_map(|name| Aside::parse(name))
         .collect();
@@ -943,7 +882,7 @@ fn files_aside(folder: &OwnedFd) -> io::Result<Vec<Aside>> {
 
 /// Removes the files set aside more than [`KEPT_ASIDE_FOR`] before `now`, and dates those from
 /// the future `now`, so their time comes too. Failures are logged; none is a reason not to start.
-fn remove_old_copies(folder: &OwnedFd, now: i64) {
+fn remove_old_copies(folder: &OwnFolder, now: i64) {
     let kept = match files_aside(folder) {
         Ok(kept) => kept,
         Err(error) => {
@@ -954,7 +893,7 @@ fn remove_old_copies(folder: &OwnedFd, now: i64) {
     for aside in kept {
         let name = aside.name();
         if now.saturating_sub(aside.at) > KEPT_ASIDE_FOR {
-            match rustix::fs::unlinkat(folder, name.as_str(), AtFlags::empty()) {
+            match folder.remove(&name) {
                 Ok(()) => debug!(file = name, "removed an old account file"),
                 Err(error) => warn!(%error, "cannot remove an old account file set aside"),
             }
@@ -967,123 +906,47 @@ fn remove_old_copies(folder: &OwnedFd, now: i64) {
 }
 
 /// Renames the file set aside `name` to one of `now`, replacing none.
-fn redate(folder: &OwnedFd, name: &str, now: i64) -> io::Result<()> {
+fn redate(folder: &OwnFolder, name: &str, now: i64) -> io::Result<()> {
     for n in 1..=u32::MAX {
         let new = Aside { at: now, n }.name();
-        match rustix::fs::renameat_with(
-            folder,
-            name,
-            folder,
-            new.as_str(),
-            rustix::fs::RenameFlags::NOREPLACE,
-        ) {
-            Err(rustix::io::Errno::EXIST) => {}
-            other => return other.map_err(io::Error::from),
+        match folder.rename_new(name, &new) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            other => return other,
         }
     }
     Ok(())
 }
 
 /// Whether the file `name` in `folder` is a regular file holding exactly `bytes`.
-fn holds(folder: &OwnedFd, name: &str, bytes: &[u8]) -> bool {
-    let Ok(file) = rustix::fs::openat(
-        folder,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) else {
-        return false;
-    };
-    let same_size = rustix::fs::fstat(&file).is_ok_and(|stat| {
-        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-            && u64::try_from(stat.st_size).ok() == u64::try_from(bytes.len()).ok()
-    });
-    let mut found = Vec::new();
-    same_size
-        && std::fs::File::from(file)
-            .take(FILE_LIMIT + 1)
-            .read_to_end(&mut found)
-            .is_ok()
-        && found == bytes
+fn holds(folder: &OwnFolder, name: &str, bytes: &[u8]) -> bool {
+    folder
+        .read(name, FILE_LIMIT)
+        .is_ok_and(|found| found.as_deref() == Some(bytes))
 }
 
 /// Keeps the account file, which holds `bytes`, as `name` as well; never replaces a file. A
 /// copy, so an editor that changes the account file in place does not change what was kept; when
 /// none can be written (a full disk), a second name for the same file, which takes no space.
-fn keep(folder: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
-    if let Err(error) = copy(folder, name, bytes) {
+fn keep(folder: &OwnFolder, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if let Err(error) = folder.create(name, bytes) {
         if error.kind() == io::ErrorKind::AlreadyExists {
             return Err(error);
         }
         debug!(%error, "cannot copy the account file; giving it a second name instead");
-        rustix::fs::linkat(folder, FILE, folder, name, AtFlags::empty())?;
+        folder.link(FILE, name)?;
     }
-    rustix::fs::fsync(folder)?;
-    Ok(())
+    folder.sync()
 }
 
 /// Puts a file with `bytes` in the place of `name` (see the module documentation).
-fn replace(folder: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let temporary = temporary_name()?;
-    let file = rustix::fs::openat(
-        folder,
-        temporary.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(FILE_MODE),
-    )?;
-    let written = (|| {
-        // The mode asked for is lowered by the umask; make sure it is exactly 0600.
-        rustix::fs::fchmod(&file, Mode::from_raw_mode(FILE_MODE))?;
-        let mut file = std::fs::File::from(file);
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        rustix::fs::renameat(folder, temporary.as_str(), folder, name)?;
-        Ok::<_, io::Error>(())
-    })();
-    if let Err(error) = written {
-        let _ = rustix::fs::unlinkat(folder, temporary.as_str(), AtFlags::empty());
-        return Err(error);
-    }
+fn replace(folder: &OwnFolder, name: &str, bytes: &[u8]) -> io::Result<()> {
+    folder.replace(name, &temporary_name()?, bytes)?;
     // The new file is in place: calling this a failure would have the caller undo in memory what
     // the file says. Only a power cut now could still bring the old one back.
-    if let Err(error) = rustix::fs::fsync(folder) {
+    if let Err(error) = folder.sync() {
         warn!(%error, "a file was written, but the state folder could not be synced");
     }
     Ok(())
-}
-
-/// Writes `bytes` to the new file `name`; leaves none behind when it fails.
-fn copy(folder: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let file = rustix::fs::openat(
-        folder,
-        name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(FILE_MODE),
-    )?;
-    let mut file = std::fs::File::from(file);
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    if written.is_err() {
-        let _ = rustix::fs::unlinkat(folder, name, AtFlags::empty());
-    }
-    written
-}
-
-/// The names in `folder` that are text.
-fn file_names(folder: &OwnedFd) -> io::Result<Vec<String>> {
-    // A descriptor of its own, so each reading starts at the folder's beginning.
-    let again = rustix::fs::openat(
-        folder,
-        ".",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    let mut names = Vec::new();
-    for entry in rustix::fs::Dir::new(again)? {
-        if let Ok(name) = entry?.file_name().to_str() {
-            names.push(name.to_owned());
-        }
-    }
-    Ok(names)
 }
 
 /// A fresh temporary file name: `.accounts.json.<32 hex digits>.tmp`.
@@ -1100,8 +963,8 @@ fn is_temporary(name: &str) -> bool {
 
 /// Removes the temporary files of writes cut short. Failures are only logged: they cost a few
 /// bytes, never a file.
-fn remove_temporaries(folder: &OwnedFd) {
-    let names = match file_names(folder) {
+fn remove_temporaries(folder: &OwnFolder) {
+    let names = match folder.names() {
         Ok(names) => names,
         Err(error) => {
             warn!(%error, "cannot look for the temporary files of writes cut short");
@@ -1109,7 +972,7 @@ fn remove_temporaries(folder: &OwnedFd) {
         }
     };
     for name in names.iter().filter(|name| is_temporary(name)) {
-        match rustix::fs::unlinkat(folder, name.as_str(), AtFlags::empty()) {
+        match folder.remove(name) {
             Ok(()) => debug!("removed a temporary file of a write cut short"),
             Err(error) => warn!(%error, "cannot remove a temporary file of a write cut short"),
         }
@@ -1510,13 +1373,12 @@ pub(crate) fn queue_deletion(queue: &mut Vec<QueuedDeletion>, id: &str, prompts:
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::provider::{google_client, google_identity};
+    use crate::testing::{assert_private, link};
     use asya_drive_onedrive::{
         self as onedrive, AccountIdentity, AccountKind, DriveType, IdentityParts, TenantId,
     };
     use proptest::prelude::*;
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use crate::provider::{google_client, google_identity};
 
     pub(crate) fn identity(n: u8) -> Identity {
         Identity::OneDrive(onedrive_identity(n))
@@ -1658,11 +1520,7 @@ pub(crate) mod tests {
     fn a_missing_file_is_no_accounts_and_the_folder_is_private() {
         let (_dir, file) = folder();
         assert_eq!(file.load().unwrap(), clean_load(Stored::default()));
-        let mode = std::fs::metadata(file.folder.clone())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o7777, 0o700);
+        assert_private(&file.folder);
     }
 
     #[test]
@@ -1706,8 +1564,7 @@ pub(crate) mod tests {
         };
         file.save(&stored).unwrap();
         assert_eq!(file.load().unwrap(), clean_load(stored));
-        let mode = std::fs::metadata(file.path()).unwrap().permissions().mode();
-        assert_eq!(mode & 0o7777, 0o600);
+        assert_private(&file.path());
         let text = std::fs::read_to_string(file.path()).unwrap();
         assert!(text.contains(&format!("\"version\": {VERSION}")), "{text}");
     }
@@ -2386,7 +2243,7 @@ pub(crate) mod tests {
                 "{refused:?}"
             );
             assert_eq!(std::fs::read_to_string(file.path()).unwrap(), text);
-            for name in file_names(&folder_fd).unwrap() {
+            for name in folder_fd.names().unwrap() {
                 if Aside::parse(&name).is_some() {
                     std::fs::remove_file(file.folder.join(name)).unwrap();
                 }
@@ -2400,19 +2257,15 @@ pub(crate) mod tests {
         let (_dir, file) = folder();
         file.save(&Stored::default()).unwrap();
         let folder = file.open_folder().unwrap();
-        copy(&folder, "one", b"first").unwrap();
+        folder.create("one", b"first").unwrap();
         assert!(holds(&folder, "one", b"first"));
-        let again = copy(&folder, "one", b"second").unwrap_err();
+        let again = folder.create("one", b"second").unwrap_err();
         assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
         assert!(holds(&folder, "one", b"first"));
         let again = keep(&folder, "one", b"second").unwrap_err();
         assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
         assert!(holds(&folder, "one", b"first"));
-        let mode = std::fs::metadata(file.folder.join("one"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o7777, 0o600);
+        assert_private(&file.folder.join("one"));
     }
 
     #[test]
@@ -2467,19 +2320,16 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fifo_in_place_of_the_file_does_not_hang_the_start() {
         let (_dir, file) = folder();
         file.save(&Stored::default()).unwrap();
         std::fs::remove_file(file.path()).unwrap();
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            file.path(),
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(file.path())
+            .status();
+        assert!(made.unwrap().success());
         let (sender, receiver) = std::sync::mpsc::channel();
         let path = file.folder.clone();
         std::thread::spawn(move || {
@@ -2509,7 +2359,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("elsewhere");
         std::fs::create_dir(&target).unwrap();
-        std::os::unix::fs::symlink(&target, dir.path().join("asya-drive")).unwrap();
+        link(&target, &dir.path().join("asya-drive"));
         let file = AccountFile::new(dir.path().join("asya-drive"));
         assert!(matches!(file.load(), Err(FileError::NotOurs { .. })));
         assert!(matches!(
@@ -2520,7 +2370,7 @@ pub(crate) mod tests {
         let real = AccountFile::new(dir.path().join("real"));
         real.save(&Stored::default()).unwrap();
         std::fs::remove_file(real.path()).unwrap();
-        std::os::unix::fs::symlink(target.join("x"), real.path()).unwrap();
+        link(&target.join("x"), &real.path());
         assert!(matches!(real.load(), Err(FileError::Io { .. })));
     }
 

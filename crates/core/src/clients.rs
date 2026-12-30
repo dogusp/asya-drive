@@ -12,25 +12,21 @@
 use std::{
     fs::File,
     io::{self, Read as _},
-    os::{
-        fd::{AsFd as _, OwnedFd},
-        unix::fs::FileExt as _,
-    },
     time::{Duration, Instant},
 };
 
 use asya_drive_gdrive::{
     self as google, ClientSecret, InvalidClientId, InvalidClientSecret, parse_client_secret,
 };
-use asya_drive_ipc::types::{
-    CLIENT_FILE_MAX, CLIENT_SECRET_MAX, ClientCheck, ClientDraft, ClientFileProblem,
-    ClientIdProblem, ClientSecretProblem, GooglePage,
+use asya_drive_ipc::{
+    OwnedFile,
+    types::{
+        CLIENT_FILE_MAX, CLIENT_SECRET_MAX, ClientCheck, ClientDraft, ClientFileProblem,
+        ClientIdProblem, ClientSecretProblem, GooglePage,
+    },
 };
 use asya_drive_log::chain;
-use rustix::{
-    event::{PollFd, PollFlags, Timespec},
-    fs::FileType,
-};
+use asya_drive_portable::{is_ordinary, read_at};
 use serde::Deserialize;
 use tracing::debug;
 use zbus::names::OwnedUniqueName;
@@ -128,7 +124,7 @@ fn wrong(problem: ClientFileProblem) -> ClientDraft {
 }
 
 /// Reads the client file behind `file`. **This blocks**, as long as the file system does.
-pub(crate) fn read_file(file: OwnedFd) -> FromFile {
+pub(crate) fn read_file(file: OwnedFile) -> FromFile {
     let file = File::from(file);
     let unreadable = |error: &io::Error| {
         debug!(error = %chain(error), "a client file could not be read");
@@ -137,7 +133,7 @@ pub(crate) fn read_file(file: OwnedFd) -> FromFile {
             ..wrong(ClientFileProblem::Unreadable)
         })
     };
-    if !is_regular(&file).map_err(|error| unreadable(&error))? {
+    if !is_ordinary(&file).map_err(|error| unreadable(&error))? {
         return Err(Box::new(wrong(ClientFileProblem::NotAClient)));
     }
     let bytes = from_start(&file, CLIENT_FILE_MAX).map_err(|error| unreadable(&error))?;
@@ -147,11 +143,6 @@ pub(crate) fn read_file(file: OwnedFd) -> FromFile {
     )
 }
 
-fn is_regular(file: &File) -> io::Result<bool> {
-    let stat = rustix::fs::fstat(file)?;
-    Ok(FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
-}
-
 /// The whole of a regular file, wherever whoever gave it stopped writing; `None` when it is longer than
 /// `most`.
 fn from_start(file: &File, most: usize) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
@@ -159,10 +150,7 @@ fn from_start(file: &File, most: usize) -> io::Result<Option<Zeroizing<Vec<u8>>>
     let mut bytes = Zeroizing::new(vec![0; most + 1]);
     let mut length = 0;
     while length < bytes.len() {
-        match file.read_at(
-            &mut bytes[length..],
-            u64::try_from(length).unwrap_or(u64::MAX),
-        ) {
+        match read_at(file, &mut bytes[length..], length as u64) {
             Ok(0) => break,
             Ok(read) => length += read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -173,6 +161,32 @@ fn from_start(file: &File, most: usize) -> io::Result<Option<Zeroizing<Vec<u8>>>
     Ok((length <= most).then_some(bytes))
 }
 
+/// Waits until there is something to read, or nobody can write any more; `false` when neither was so until
+/// `until`.
+#[cfg(unix)]
+fn wait_for_pipe(pipe: &File, until: Instant) -> io::Result<bool> {
+    use rustix::{
+        event::{PollFd, PollFlags, Timespec},
+        io::Errno,
+    };
+
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let left = Timespec {
+            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: left.subsec_nanos().into(),
+        };
+        let mut waits = [PollFd::new(pipe, PollFlags::IN)];
+        match rustix::event::poll(&mut waits, Some(&left)) {
+            Ok(ready) => return Ok(ready > 0),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+#[cfg(windows)]
+use asya_drive_portable::windows::wait_for_pipe;
+
 /// Everything that comes through a pipe or a socket until `until`; `None` when it is longer than `most`.
 fn from_pipe(
     mut pipe: &File,
@@ -182,17 +196,8 @@ fn from_pipe(
     let mut bytes = Zeroizing::new(vec![0; most + 1]);
     let mut length = 0;
     while length < bytes.len() {
-        let left = until.saturating_duration_since(Instant::now());
-        let left = Timespec {
-            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
-            tv_nsec: left.subsec_nanos().into(),
-        };
-        let mut waits = [PollFd::from_borrowed_fd(pipe.as_fd(), PollFlags::IN)];
-        match rustix::event::poll(&mut waits, Some(&left)) {
-            Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
-            Ok(_) => {}
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
+        if !wait_for_pipe(pipe, until)? {
+            return Err(io::ErrorKind::TimedOut.into());
         }
         match pipe.read(&mut bytes[length..]) {
             Ok(0) => break,
@@ -202,6 +207,8 @@ fn from_pipe(
                     error.kind(),
                     io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
                 ) => {}
+            // What Windows says of an end that is closed.
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
             Err(error) => return Err(error),
         }
     }
@@ -264,10 +271,10 @@ pub(crate) fn parse_file(bytes: &[u8]) -> Result<GoogleKey, ClientFileProblem> {
 /// each. **This blocks**, for [`PIPE_LIMIT`] at most when `secret` is a pipe.
 pub(crate) fn check_typed(
     id: &str,
-    secret: OwnedFd,
+    secret: OwnedFile,
 ) -> io::Result<(Option<GoogleKey>, ClientCheck)> {
     let file = File::from(secret);
-    let bytes = if is_regular(&file)? {
+    let bytes = if is_ordinary(&file)? {
         from_start(&file, CLIENT_SECRET_MAX)?
     } else {
         from_pipe(&file, CLIENT_SECRET_MAX, Instant::now() + PIPE_LIMIT)?
@@ -525,7 +532,7 @@ mod tests {
 
         // One that is held open and stays empty ends by itself.
         let (reader, _writer) = io::pipe().unwrap();
-        let reader = File::from(OwnedFd::from(reader));
+        let reader = File::from(OwnedFile::from(reader));
         let until = Instant::now() + Duration::from_millis(20);
         let error = from_pipe(&reader, CLIENT_SECRET_MAX, until).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);

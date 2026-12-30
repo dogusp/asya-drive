@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use asya_drive_desktop::{
     Availability, Sentence,
-    tray::{Tray, TrayBus, TrayCommand, TrayFolder, TrayIcon, TrayState},
+    tray::{TrayCommand, TrayFolder, TrayIcon, TrayState},
     window::Window,
 };
 use asya_drive_ipc::{
@@ -15,7 +15,7 @@ use asya_drive_log::chain;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 
-use super::{open_window, words::files};
+use super::{desktop::TrayPlace, open_window, words::files};
 use crate::{Running, shared::Shared};
 
 /// What the tray shows of an account.
@@ -144,12 +144,12 @@ fn shown(accounts: &[Account]) -> TrayState {
 }
 
 /// Keeps the icon while the setting asks for it, until the daemon stops.
-pub(super) async fn run(shared: Arc<Shared>, bus: TrayBus, window: Arc<Window>) {
+pub(super) async fn run(shared: Arc<Shared>, place: TrayPlace, window: Arc<Window>) {
     let mut changes = shared.life.changes.subscribe();
     loop {
         changes.borrow_and_update();
         if shared.life.with(|inner| inner.kept.show_tray) {
-            show(&shared, &bus, &window).await;
+            show(&shared, &place, &window).await;
             // Dropping the icon took it away.
             tell(&shared, None);
         }
@@ -165,9 +165,9 @@ pub(super) async fn run(shared: Arc<Shared>, bus: TrayBus, window: Arc<Window>) 
 }
 
 /// Shows the icon until the setting changes or the daemon stops.
-async fn show(shared: &Arc<Shared>, bus: &TrayBus, window: &Arc<Window>) {
+async fn show(shared: &Arc<Shared>, place: &TrayPlace, window: &Arc<Window>) {
     let mut changes = shared.life.changes.subscribe();
-    let (tray, mut commands) = Tray::start(bus.clone(), shown(&accounts(shared)));
+    let (tray, mut commands) = place.show(shown(&accounts(shared)));
     let mut availability = tray.availability();
     loop {
         changes.borrow_and_update();

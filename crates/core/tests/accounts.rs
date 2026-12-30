@@ -20,10 +20,11 @@ use asya_drive_ipc::{
         StorageError, WhenStoreUnreachable, codes,
     },
 };
-use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+#[cfg(target_os = "linux")]
+use asya_drive_test_bus::keyring::{FakePrompter, PromptAnswer};
 use common::{
-    Account, Daemon, OWN_CLIENT_ID, QuotaAnswer, RefreshAnswer, Unwritable, World, caller,
-    eventually, stored_sign_ins,
+    Account, Daemon, KeyringState, OWN_CLIENT_ID, QuotaAnswer, RefreshAnswer, Unwritable, World,
+    caller, eventually, stored_sign_ins,
 };
 
 /// Signs `account` in as a new account; returns its id once its first check ended.
@@ -85,6 +86,7 @@ async fn sign_out(
     (result, reason, steps)
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn at_start_the_sign_in_is_loaded_checked_and_its_rotation_stored() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
@@ -97,9 +99,8 @@ async fn at_start_the_sign_in_is_loaded_checked_and_its_rotation_stored() {
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].id, account);
     // The stored refresh token is used, and the one Microsoft rotated to replaces it.
-    let keyring = world.keyring();
     eventually(|| async {
-        stored_sign_ins(keyring)
+        stored_sign_ins(&world)
             .await
             .get(&account)
             .map(|(_, token)| token.clone())
@@ -158,7 +159,7 @@ async fn another_accounts_tokens_sign_the_account_out_and_are_not_used() {
         quota_before
     );
     assert_eq!(
-        stored_sign_ins(world.keyring()).await[&account].1,
+        stored_sign_ins(&world).await[&account].1,
         "fake-refresh-token-1"
     );
     daemon.stop().await;
@@ -282,7 +283,7 @@ async fn an_expired_sign_in_is_signed_out_and_signing_in_again_brings_it_back() 
     assert_eq!(error.code, codes::DIFFERENT_ACCOUNT);
     assert_eq!(error.other_email.as_deref(), Some("user@contoso.example"));
     assert_eq!(
-        stored_sign_ins(world.keyring()).await[&account].1,
+        stored_sign_ins(&world).await[&account].1,
         "fake-refresh-token-1"
     );
     assert_eq!(
@@ -313,7 +314,7 @@ async fn an_expired_sign_in_is_signed_out_and_signing_in_again_brings_it_back() 
     let (_, end) = daemon.events.sign_in(&id).await;
     assert_eq!(end.unwrap(), account);
     wait_state(&daemon, &account, AccountState::SetupNotFinished).await;
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert_eq!(stored.len(), 1);
     assert_ne!(stored[&account].1, "fake-refresh-token-1");
     let file = world.account_file_json();
@@ -384,6 +385,7 @@ async fn a_client_id_change_cut_short_keeps_the_id_that_works() {
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_locked_keyring_at_start_waits_and_an_unlock_resumes() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
@@ -392,7 +394,7 @@ async fn a_locked_keyring_at_start_waits_and_an_unlock_resumes() {
     daemon.stop().await;
     world.keyring().lock().await.unwrap();
 
-    let _prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::keyring_password())
+    let _prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::keyring_password())
         .await
         .unwrap();
     let daemon = world.core().await;
@@ -589,6 +591,7 @@ async fn failed_renames_undo_only_themselves() {
 }
 
 /// A sign-in of one more account than the daemon keeps is refused before it starts.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn no_account_is_added_past_the_limit() {
     let mut world = World::new(Some(KeyringState::Unlocked)).await;
@@ -608,7 +611,7 @@ async fn no_account_is_added_past_the_limit() {
     file["accounts"] = accounts.into();
     std::fs::write(world.account_file(), file.to_string()).unwrap();
     // No store: the thousand tasks wait for one quietly.
-    world.keyring.as_mut().unwrap().kill();
+    world.session.keyring.as_mut().unwrap().kill();
 
     let daemon = world.core().await;
     assert_eq!(daemon.core.list_accounts().await.unwrap().len(), 1000);
@@ -634,7 +637,7 @@ async fn signing_out_deletes_the_sign_in_then_the_account() {
     let accounts = daemon.core.list_accounts().await.unwrap();
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].id, other);
-    let stored = stored_sign_ins(world.keyring()).await;
+    let stored = stored_sign_ins(&world).await;
     assert!(!stored.contains_key(&account));
     assert!(stored.contains_key(&other));
     assert!(matches!(
@@ -648,13 +651,14 @@ async fn signing_out_deletes_the_sign_in_then_the_account() {
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_keyring_left_locked_keeps_the_account_signed_in() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
     let mut daemon = world.core().await;
     let account = add(&world, &mut daemon, Account::Personal).await;
     world.keyring().lock().await.unwrap();
-    let _prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::Dismiss)
+    let _prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::Dismiss)
         .await
         .unwrap();
     let (result, _, steps) = sign_out(&mut daemon, &account, WhenStoreUnreachable::Refuse).await;
@@ -669,12 +673,13 @@ async fn a_keyring_left_locked_keeps_the_account_signed_in() {
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn without_a_store_refuse_keeps_the_account_and_defer_queues_the_deletion() {
     let mut world = World::new(Some(KeyringState::Unlocked)).await;
     let mut daemon = world.core().await;
     let account = add(&world, &mut daemon, Account::Personal).await;
-    world.keyring.as_mut().unwrap().kill();
+    world.session.keyring.as_mut().unwrap().kill();
     let (result, reason, _) = sign_out(&mut daemon, &account, WhenStoreUnreachable::Refuse).await;
     assert_eq!(result, SignOutResult::NoSecretStore);
     assert_eq!(reason, Some(StatusReason::NotRunning));
@@ -696,12 +701,12 @@ async fn without_a_store_refuse_keeps_the_account_and_defer_queues_the_deletion(
 
     // The queue survives a restart, and is done once the store answers.
     let daemon = world.core().await;
-    let bus = &world.bus;
     world
+        .session
         .keyring
         .as_mut()
         .unwrap()
-        .restart(bus, true)
+        .restart(&world.session.bus, true)
         .await
         .unwrap();
     let path = world.account_file();
@@ -712,10 +717,11 @@ async fn without_a_store_refuse_keeps_the_account_and_defer_queues_the_deletion(
             .is_none_or(|queue| queue.as_array().is_none_or(Vec::is_empty))
     })
     .await;
-    assert!(stored_sign_ins(world.keyring()).await.is_empty());
+    assert!(stored_sign_ins(&world).await.is_empty());
     daemon.stop().await;
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_sign_in_cut_short_while_adding_is_deleted_at_the_next_start() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
@@ -732,8 +738,7 @@ async fn a_sign_in_cut_short_while_adding_is_deleted_at_the_next_start() {
         daemon.core.list_accounts().await.unwrap(),
         Vec::<AccountSummary>::new()
     );
-    let keyring = world.keyring();
-    eventually(|| async { stored_sign_ins(keyring).await.is_empty() }).await;
+    eventually(|| async { stored_sign_ins(&world).await.is_empty() }).await;
     let path = world.account_file();
     eventually(|| async { !std::fs::read_to_string(&path).unwrap().contains(&account) }).await;
     daemon.stop().await;
@@ -762,7 +767,7 @@ async fn signing_out_stops_the_accounts_sign_ins_and_one_at_a_time() {
     assert_eq!(result, SignOutResult::Ok);
     let (_, end) = daemon.events.sign_in(&again).await;
     assert_eq!(end.unwrap_err().code, codes::ABORTED);
-    assert!(stored_sign_ins(world.keyring()).await.is_empty());
+    assert!(stored_sign_ins(&world).await.is_empty());
     assert_eq!(
         daemon.core.list_accounts().await.unwrap(),
         Vec::<AccountSummary>::new()
@@ -878,6 +883,7 @@ async fn showing_an_account_again_and_again_checks_once_per_gap() {
 /// On a full disk the daemon starts with a file that is whole: an older format and a change cut
 /// short are done again at the next start. Only when the original was set aside must the new file
 /// be written. The disk is "full" for a process of its own, by the limit on the size of files.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_full_disk_stops_the_start_only_when_the_original_was_set_aside() {
     const CHILD: &str = "ASYA_DRIVE_TEST_FULL_DISK";
@@ -915,7 +921,7 @@ async fn a_full_disk_stops_the_start_only_when_the_original_was_set_aside() {
     add(&world, &mut daemon, Account::Personal).await;
     daemon.stop().await;
     let record = world.account_file_json()["accounts"][0].clone();
-    world.keyring = None;
+    world.session.keyring = None;
     let file = |version: u32, second: Option<&str>| {
         let mut other = record.clone();
         other["id"] = format!("{:032x}", 2).into();
@@ -950,7 +956,7 @@ async fn a_full_disk_stops_the_start_only_when_the_original_was_set_aside() {
                 "--test-threads=1",
                 "--nocapture",
             ])
-            .env(CHILD, world.bus.address())
+            .env(CHILD, world.bus().address())
             .env("ASYA_DRIVE_TEST_FOLDER", world.state_folder())
             .output()
             .unwrap();

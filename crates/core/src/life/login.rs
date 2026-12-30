@@ -333,18 +333,13 @@ async fn offer(shared: &Arc<Shared>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
-    use asya_drive_desktop::Surroundings;
-    use asya_drive_test_bus::TestBus;
 
     use super::*;
+    use crate::testing::Session;
 
-    /// As in a Flatpak, on a bus where nobody answers.
-    async fn inner(bus: &TestBus) -> Inner {
+    async fn inner(session: &Session) -> Inner {
         let mut inner = Inner::default();
-        let session = bus.connect().await.unwrap();
-        inner
-            .login
-            .use_desktop(Autostart::new(session, Surroundings::Flatpak));
+        inner.login.use_desktop(session.autostart().await);
         inner
     }
 
@@ -362,8 +357,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_settles_it() {
-        let bus = TestBus::builder().start_or_fail();
-        let mut inner = inner(&bus).await;
+        let session = Session::start();
+        let mut inner = inner(&session).await;
         assert_eq!(shown(&inner), (Some(false), None));
         let number = ask(&mut inner, true);
         assert_eq!(shown(&inner), (None, Some(LoginAnswer::Asking)));
@@ -379,13 +374,13 @@ mod tests {
     /// Nobody can say what the user answered, so it is neither on nor off, over a restart too.
     #[tokio::test]
     async fn asked_and_not_answered_is_not_off() {
-        let bus = TestBus::builder().start_or_fail();
-        let mut first = inner(&bus).await;
+        let session = Session::start();
+        let mut first = inner(&session).await;
         let number = ask(&mut first, true);
         first.login_answered(number, true, &Err(AutostartError::Unanswered));
         assert_eq!(shown(&first), (None, Some(LoginAnswer::Unanswered)));
 
-        let mut next = inner(&bus).await;
+        let mut next = inner(&session).await;
         next.kept = first.kept.clone();
         assert_eq!(shown(&next), (None, Some(LoginAnswer::Unanswered)));
         // The answer comes after all.
@@ -400,8 +395,8 @@ mod tests {
     /// desktop says how it is.
     #[tokio::test]
     async fn what_was_lost_is_not_off() {
-        let bus = TestBus::builder().start_or_fail();
-        let mut lost = inner(&bus).await;
+        let session = Session::start();
+        let mut lost = inner(&session).await;
         lost.kept.login.lost = true;
         lost.kept.login.offered = true;
         assert_eq!(shown(&lost), (None, None));
@@ -412,7 +407,7 @@ mod tests {
         assert_eq!(shown(&lost), (None, Some(LoginAnswer::NoEffect)));
 
         let after_a_start = || async {
-            let mut next = inner(&bus).await;
+            let mut next = inner(&session).await;
             next.kept = lost.kept.clone();
             assert_eq!(shown(&next), (None, None));
             next
@@ -436,8 +431,8 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_last_request_counts() {
-        let bus = TestBus::builder().start_or_fail();
-        let mut inner = inner(&bus).await;
+        let session = Session::start();
+        let mut inner = inner(&session).await;
         let first = ask(&mut inner, true);
         let second = ask(&mut inner, false);
         inner.login_answered(first, true, &Ok(()));
@@ -451,8 +446,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusal_is_said_until_something_changes() {
-        let bus = TestBus::builder().start_or_fail();
-        let mut inner = inner(&bus).await;
+        let session = Session::start();
+        let mut inner = inner(&session).await;
         let number = ask(&mut inner, true);
         inner.login_answered(number, true, &Err(AutostartError::Denied));
         // The portal's own note of the same answer changes nothing.

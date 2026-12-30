@@ -17,7 +17,6 @@ use std::{
     fmt::Write as _,
     io,
     ops::ControlFlow,
-    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -35,7 +34,6 @@ use asya_drive_local::{
 use asya_drive_log::chain;
 use asya_drive_onedrive::{NameFor, QuickXorHasher, check_name};
 use asya_drive_state::{DriveId, ItemId, LocalIdentity, LocalState, Timestamp};
-use rustix::{fs::Access, io::Errno};
 use sha2::{Digest as _, Sha256};
 use tracing::{debug, info, warn};
 use zbus::names::OwnedUniqueName;
@@ -197,10 +195,10 @@ fn never_goes_up(issue: &Issue) -> bool {
 
 /// Whether the drive can hold the name. None holds one that is no text.
 fn takes_name(service: Service, name: &OsStr, what: NameFor) -> bool {
-    match service {
+    name.to_str().is_some_and(|name| match service {
         Service::OneDrive => check_name(name.as_bytes(), what).is_ok(),
-        Service::Google => name.to_str().is_some(),
-    }
+        Service::Google => true,
+    })
 }
 
 /// Where what never goes up is, as far as the engine has found it.
@@ -407,7 +405,7 @@ impl Look {
     /// Whether the user may read the file; one they may not is never sent. What else can be wrong with it
     /// is found out by the engine.
     fn can_be_read(&self, path: &Path) -> bool {
-        rustix::fs::access(self.root.join(path), Access::READ_OK) != Err(Errno::ACCESS)
+        asya_drive_local::may_read(&self.root.join(path))
     }
 
     /// Whether the drive takes the file at `path`, which is somewhere in `folder`, as far as anybody knows.
@@ -932,8 +930,11 @@ mod tests {
         assert!(google(plain) && onedrive(plain));
         let colon = OsStr::new("a:b");
         assert!(google(colon) && !onedrive(colon));
-        let no_text = OsStr::from_bytes(b"a\xff");
-        assert!(!google(no_text) && !onedrive(no_text));
+        #[cfg(unix)]
+        {
+            let no_text = asya_drive_portable::os_name(b"a\xff");
+            assert!(!google(&no_text) && !onedrive(&no_text));
+        }
     }
 
     #[test]
@@ -964,7 +965,7 @@ mod tests {
     #[test]
     fn contents_are_compared_only_while_there_is_time() {
         let look = |compares_until| Look {
-            root: "/home/ada/OneDrive".into(),
+            root: crate::testing::place("/home/ada/OneDrive").into(),
             record: folder("/home/ada/OneDrive").root().unwrap(),
             going: Vec::new(),
             service: Service::OneDrive,
@@ -988,21 +989,17 @@ mod tests {
 
     #[test]
     fn without_time_to_compare_contents_all_is_counted_by_its_time() {
-        use std::os::unix::fs::DirBuilderExt as _;
-
         let outer = tempfile::tempdir().unwrap();
         let home = outer.path().join("home");
         let path = home.join("OneDrive");
-        let mut private = std::fs::DirBuilder::new();
-        private.recursive(true).mode(0o700);
-        private.create(&path).unwrap();
+        crate::testing::private_folder(&path);
         let mut places = crate::Machine::new(&home).places;
         places.temporary = Vec::new();
         places.refuse_memory = false;
         let checked = asya_drive_local::check(&path, &places, &[]).unwrap();
         let root = asya_drive_local::bind(&checked.token, &checked.found, &places, &[]).unwrap();
         let record = root.record();
-        private.create(path.join("Work")).unwrap();
+        crate::testing::private_folder(&path.join("Work"));
         let mut going = Going::default();
         going.path = "Work".into();
         // Both have the size that was synced and another time, and only the first its content too.
@@ -1193,7 +1190,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("Work/2026")).unwrap();
         std::fs::write(dir.path().join("file"), "").unwrap();
-        std::os::unix::fs::symlink("Work", dir.path().join("link")).unwrap();
+        crate::testing::link(&dir.path().join("Work"), &dir.path().join("link"));
         let paths: Vec<Vec<String>> = [
             &["Work"][..],
             &["Work", "2026"],

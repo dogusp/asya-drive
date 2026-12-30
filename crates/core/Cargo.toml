@@ -25,6 +25,8 @@ asya-drive-local = { path = "../local" }
 # Error chains in log lines.
 asya-drive-log.workspace = true
 asya-drive-onedrive.workspace = true
+# What Rust does in one way on Unix and in another on Windows.
+asya-drive-portable.workspace = true
 asya-drive-secrets.workspace = true
 # Each account's folder tree and, later, its sync state (ARCHITECTURE §6).
 asya-drive-state.workspace = true
@@ -32,10 +34,6 @@ asya-drive-state.workspace = true
 futures-util.workspace = true
 # Account and operation ids: 128 bits from the operating system's CSPRNG.
 getrandom = "0.4.4"
-# The account file: opened without following links, written to a temporary file in the same
-# folder, synced, renamed over the old one, the folder synced (src/file.rs).
-# `event`: a client's secret is waited for on its pipe with a limit (src/clients.rs).
-rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 # Names an engine's journal by its folder and its drive. The version crates/secrets uses; no new crate.
@@ -47,7 +45,18 @@ zbus.workspace = true
 # What a client of Google's was read from is overwritten. The version crates/auth uses; no new crate.
 zeroize = "1.9.2"
 
+[target.'cfg(unix)'.dependencies]
+# The state folder: opened without following links; a file of it is written to a temporary one, synced and renamed
+# over the old one, and the folder synced (src/own_folder/unix.rs).
+# `event`: a client's secret is waited for on its pipe with a limit (src/clients.rs).
+rustix = { workspace = true, features = ["event", "fs", "process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+asya-drive-test-bus.workspace = true
+
 [dev-dependencies]
+# What the system says of its disks, as a test wants it.
+asya-drive-local = { path = "../local", features = ["testing"] }
 # The crate itself with its fuzz entry point, for `tests/fuzz_entry_points.rs`.
 asya-drive-core = { path = ".", features = ["fuzzing"] }
 # The fake Google server: `GoogleClient::for_tests` and `GoogleDrive::for_tests`, likewise.
@@ -55,7 +64,8 @@ asya-drive-gdrive = { workspace = true, features = ["test-endpoints"] }
 asya-drive-ipc = { workspace = true, features = ["test-support"] }
 # The fake Microsoft server: `OAuthClient::for_tests` (a debug-only feature, never in a program).
 asya-drive-onedrive = { workspace = true, features = ["test-endpoints"] }
-asya-drive-test-bus.workspace = true
+# The password store in memory, where there is no bus to put one on.
+asya-drive-secrets = { workspace = true, features = ["testing"] }
 base64 = "0.23.1"
 form_urlencoded = "1.2.3"
 proptest.workspace = true

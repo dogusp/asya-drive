@@ -1167,9 +1167,7 @@ mod tests {
         places.temporary = Vec::new();
         places.refuse_memory = false;
         let path = outer.join("Files");
-        let mut private = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-        private.create(&path).unwrap();
+        crate::testing::private_folder(&path);
         let checked = local::check(&path, &places, &[]).unwrap();
         let folder = local::bind(&checked.token, &checked.found, &places, &[]).unwrap();
         let file = |name: &str| {

@@ -33,11 +33,10 @@ use asya_drive_ipc::{
         AccountState, ActivityKind, IssueGroup, IssueItem, IssueReason, LinkAnswer, SetupResult,
     },
 };
-use asya_drive_test_bus::keyring::KeyringState;
 use common::ROOT;
 use fake_drive::{Break, FakeDrive, Request};
 use world::{
-    Daemon, DeltaReply, World, caller,
+    Daemon, DeltaReply, KeyringState, World, caller,
     google::{FakeGoogle, add},
     root,
 };

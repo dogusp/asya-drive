@@ -3738,6 +3738,27 @@ which macOS colours to fit the menu bar.
 whether one is open or not; the second one hands over to the first and ends, and the click's right to the focus goes
 along (`AllowSetForegroundWindow`). On a Mac `open` with the app's own path does both.
 
+**The core** (`crates/core`, 2026-12-30). What was decided while it was written:
+
+- **The state folder** is `%LOCALAPPDATA%\Asya Drive` on Windows, which does not follow the user to another computer
+  as `AppData\Roaming` does, and `~/Library/Application Support/Asya Drive` on a Mac: databases that know this
+  computer's files belong to it alone. Neither can be in a sync folder, for both places are refused as one.
+- **The files in it** are reached through a folder that is held open (`own_folder`). On Linux and a Mac that is a
+  descriptor; Windows opens by path, so there the folder is opened so that nobody can rename or remove it meanwhile,
+  and its path stays right. It is closed to other users when it is not already. A file is replaced in one step there
+  too; when a virus scanner has it for a moment, that is tried again for 0.3 seconds.
+- **The disks** (`crates/local`, `disks`): how much is free, whether the disk of a folder is connected, and whether two
+  folders can hold the same file, is asked of each system in its own way, so that a disk that was removed is told as
+  removed and never as an emptied folder.
+- **A problem report names nobody there either.** The user's name is in the path of the home folder on every system,
+  and may have spaces on Windows and a Mac; the names of servers and of the computer are left out in Windows' spelling
+  too (`\\server\share`, and with the backslashes doubled, as in the text of an error).
+- **The folder that is proposed** has none of `/ \ : * ? " < > |` in its name on any system, though an organisation's
+  name may have them, and on Windows no dot at its end, which Windows would drop.
+- **A path is shown whole on Windows**, where nobody knows `~`; on a Mac it is shortened as on Linux.
+- **The tests** run with a password store in memory on both, never the user's own; those that are about the bus, the
+  keyring's dialogs and systemd are Linux' alone.
+
 **The daemon and its clients.** The interface stays D-Bus's messages with `zbus` on both sides, without a bus
 (peer to peer): one description of it, one set of types and tests. What a bus gives has to be replaced: the
 name's owner by the pipe or the socket, of which there is one; the sender of a call, which such a connection

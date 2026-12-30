@@ -26,8 +26,7 @@ use asya_drive_ipc::{
         WhenStoreUnreachable,
     },
 };
-use asya_drive_test_bus::keyring::KeyringState;
-use common::{Account, Daemon, DeltaReply, World, caller, root};
+use common::{Account, Daemon, DeltaReply, KeyringState, World, caller, private_folder, root};
 use serde_json::json;
 
 /// The window whose calls these are, and another connection.
@@ -201,7 +200,7 @@ fn read(path: &Path) -> String {
 }
 
 fn trash(world: &World) -> PathBuf {
-    world.home().join(".local/share/Trash/files")
+    world.trash()
 }
 
 /// What was changed on the drive so far.
@@ -444,7 +443,7 @@ async fn what_was_changed_in_the_folder_meanwhile_is_not_lost() {
     until(&core, &id, |status| status.state == AccountState::Paused).await;
     fs::write(documents.join("a.txt"), "alpha and more").unwrap();
     fs::write(documents.join("new.txt"), "never synced").unwrap();
-    std::os::unix::fs::symlink("a.txt", documents.join("link")).unwrap();
+    common::link(&documents.join("a.txt"), &documents.join("link"));
     // Saved again as it was: nothing of it has to go up, and it leaves like one nobody touched.
     fs::write(documents.join("Old/old.txt"), "ancient").unwrap();
 
@@ -795,8 +794,6 @@ async fn a_file_that_is_open_stays_until_it_is_closed_and_uploaded() {
 /// A changed file that nobody may read can be neither compared nor uploaded: it stays as it is.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_cannot_be_read_stays() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let world = world().await;
     let (daemon, id, folder) = synced(&world).await;
     let core = daemon.core.clone();
@@ -805,7 +802,7 @@ async fn a_file_that_cannot_be_read_stays() {
     core.pause(id.clone()).await.unwrap();
     until(&core, &id, |status| status.state == AccountState::Paused).await;
     fs::write(&file, "alpha and more").unwrap();
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    common::system::let_read(&file, false);
     // Nobody is told that it goes up first.
     let shown = preview(&core, &id, &["DOC"]).await;
     assert_eq!(shown.unuploaded, Some(Vec::new()));
@@ -818,7 +815,7 @@ async fn a_file_that_cannot_be_read_stays() {
         .script(|script| script.content_of("DOC", "a.txt"));
     assert_eq!(content.as_deref(), Some(&b"alpha"[..]));
     daemon.stop().await;
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    common::system::let_read(&file, true);
     assert_eq!(read(&file), "alpha and more");
     assert_nothing_recycled(&world);
 }
@@ -948,7 +945,9 @@ async fn a_preview_counts_an_older_version_among_what_stays() {
     daemon.stop().await;
 }
 
-/// OneDrive cannot hold every name Linux can: such a file never goes up, also when no engine has said so yet.
+/// OneDrive cannot hold every name Linux and a Mac can: such a file never goes up, also when no engine has said so
+/// yet. Windows itself takes no such name.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_preview_knows_the_names_the_drive_cannot_hold() {
     let world = world().await;
@@ -1001,7 +1000,7 @@ async fn a_trash_that_takes_nothing_keeps_the_folder_here() {
     let world = world().await;
     let (daemon, id, folder) = synced(&world).await;
     let core = daemon.core.clone();
-    let data = world.home().join(".local/share");
+    let data = world.machine().data_home;
     fs::create_dir_all(&data).unwrap();
     // A file is in its place.
     let in_the_way = data.join("Trash");
@@ -1137,10 +1136,8 @@ async fn an_account_without_a_folder_can_be_asked_and_told_too() {
     let id = add(&world, &mut daemon).await;
     let core = daemon.core.clone();
     let folder = world.home().join("Mine");
-    let mut private = fs::DirBuilder::new();
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(&folder).unwrap();
-    private.create(folder.join("Pictures")).unwrap();
+    private_folder(&folder);
+    private_folder(&folder.join("Pictures"));
     let path = folder.to_str().unwrap().to_owned();
     let check = core.check_sync_root(caller(WINDOW), id.clone(), path);
     let token = check.await.unwrap().check_token.unwrap();
@@ -1183,7 +1180,8 @@ async fn what_cannot_be_chosen_is_listed_with_its_kind() {
             "parentReference": { "id": "ROOT" },
             "remoteItem": { "id": "X!1", "name": "Team", "folder": {} },
         });
-        let long = "ü".repeat(200);
+        // Longer than any system takes, in whatever it counts.
+        let long = "ü".repeat(260);
         let files = vec![
             root(),
             notebook,

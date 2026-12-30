@@ -1151,10 +1151,10 @@ mod tests {
     /// was: every change it makes looks for the stop under the lock it is made in.
     #[tokio::test]
     async fn a_stopped_task_changes_nothing() {
-        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+        let session = crate::testing::Session::start();
         let folder = tempfile::tempdir().unwrap();
         let env = crate::Environment {
-            store: asya_drive_secrets::SecretStore::new(bus.connect().await.unwrap()),
+            store: session.store().await,
             browser: Arc::new(NoBrowser),
             microsoft: Arc::new(crate::MicrosoftOnline),
             state_folder: folder.path().to_owned(),

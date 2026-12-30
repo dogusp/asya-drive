@@ -5,6 +5,7 @@
 //! close it) and against the programmable Secret Service of `crates/secrets`' tests, for what
 //! GNOME Keyring cannot be made to do.
 
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -32,9 +33,9 @@ use asya_drive_ipc::{
         WhenStoreUnreachable, codes,
     },
 };
-use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+use asya_drive_test_bus::keyring::{FakePrompter, PromptAnswer};
 use common::{
-    Account, Daemon, OWN_CLIENT_ID, World, caller, eventually,
+    Account, Daemon, KeyringState, OWN_CLIENT_ID, World, caller, eventually,
     google::{self, CLIENT_ID, FakeGoogle, OTHER_CLIENT_ID, SECRET},
     stored_sign_ins,
 };
@@ -97,31 +98,31 @@ async fn sign_out(
 /// Closes the test keyring the way a keyring file that is not there does: the daemon restarts
 /// without its files, so it shows no keyring at all. Returns where the files were moved.
 async fn hide_keyring_files(world: &mut World) -> std::path::PathBuf {
-    let keyring = world.keyring.as_mut().unwrap();
+    let keyring = world.session.keyring.as_mut().unwrap();
     keyring.kill();
     let folder = keyring.keyring_folder();
     let hidden = folder.with_file_name("keyrings.hidden");
     std::fs::rename(&folder, &hidden).unwrap();
-    keyring.restart(&world.bus, false).await.unwrap();
+    keyring.restart(&world.session.bus, false).await.unwrap();
     hidden
 }
 
 /// Puts the keyring files back and starts the keyring again, unlocked.
 async fn restore_keyring_files(world: &mut World, hidden: &std::path::Path) {
-    let keyring = world.keyring.as_mut().unwrap();
+    let keyring = world.session.keyring.as_mut().unwrap();
     keyring.kill();
     let folder = keyring.keyring_folder();
     if folder.exists() {
         std::fs::remove_dir_all(&folder).unwrap();
     }
     std::fs::rename(hidden, &folder).unwrap();
-    keyring.restart(&world.bus, true).await.unwrap();
+    keyring.restart(&world.session.bus, true).await.unwrap();
 }
 
 /// A world on the fake Secret Service, with an unlocked default keyring.
 async fn fake_world() -> (World, FakeService) {
     let world = World::new(None).await;
-    let service = FakeService::with_default_keyring(&world.bus, Behaviour::default()).await;
+    let service = FakeService::with_default_keyring(world.bus(), Behaviour::default()).await;
     (world, service)
 }
 
@@ -136,7 +137,7 @@ async fn a_sign_out_never_takes_a_closed_keyring_for_an_empty_one() {
     daemon.stop().await;
 
     let hidden = hide_keyring_files(&mut world).await;
-    let prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::Dismiss)
+    let prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::Dismiss)
         .await
         .unwrap();
     let mut daemon = world.core().await;
@@ -154,11 +155,7 @@ async fn a_sign_out_never_takes_a_closed_keyring_for_an_empty_one() {
     daemon.stop().await;
 
     restore_keyring_files(&mut world, &hidden).await;
-    assert!(
-        stored_sign_ins(world.keyring())
-            .await
-            .contains_key(&account)
-    );
+    assert!(stored_sign_ins(&world).await.contains_key(&account));
 }
 
 /// Probe: a sign-out cut short (the `signing_out` mark in the file) finishes at start by
@@ -195,7 +192,7 @@ async fn a_sign_out_cut_short_waits_for_the_closed_keyring() {
         async move { empty }
     })
     .await;
-    assert_eq!(stored_sign_ins(world.keyring()).await.len(), 0);
+    assert_eq!(stored_sign_ins(&world).await.len(), 0);
     daemon.stop().await;
 }
 
@@ -548,7 +545,7 @@ async fn a_change_of_client_id_accepted_late_leaves_the_account_signed_in() {
     // With another store the prompt is gone, and so are the ids it was remembered with.
     let stored = service.secrets_of(&account).remove(0);
     service.quit().await;
-    let service = FakeService::with_default_keyring(&world.bus, Behaviour::default()).await;
+    let service = FakeService::with_default_keyring(world.bus(), Behaviour::default()).await;
     plant_text(&service, &account, &stored);
     let daemon = world.core().await;
     eventually(|| {
@@ -1320,7 +1317,7 @@ async fn a_prompt_accepted_after_the_sign_out_leaves_no_sign_in() {
     // The password store is replaced: what it saved until then is found once more, and that is
     // the end of it.
     service.quit().await;
-    let service = FakeService::with_default_keyring(&world.bus, Behaviour::default()).await;
+    let service = FakeService::with_default_keyring(world.bus(), Behaviour::default()).await;
     plant(&service, &account);
     service.announce().await;
     wait_queue_empty(&world).await;
@@ -1432,7 +1429,7 @@ async fn an_answered_prompt_is_not_waited_for() {
     let (_, end) = daemon.events.sign_in(&id).await;
     assert_eq!(end.unwrap_err().code, codes::ABORTED);
     service.quit().await;
-    let service = FakeService::with_default_keyring(&world.bus, Behaviour::default()).await;
+    let service = FakeService::with_default_keyring(world.bus(), Behaviour::default()).await;
     plant(&service, &account);
     let (result, _) = sign_out(&mut daemon, &account, WhenStoreUnreachable::Refuse).await;
     assert_eq!(result, SignOutResult::Ok);

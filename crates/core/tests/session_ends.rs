@@ -20,10 +20,9 @@ use asya_drive_ipc::{
     Backend as _,
     types::{AccountState, StatusReason, StorageError},
 };
-use asya_drive_test_bus::keyring::KeyringState;
 use common::{
-    Account, Daemon, OWN_CLIENT_ID, QuotaAnswer, RefreshAnswer, World, caller, eventually,
-    stored_sign_ins,
+    Account, Daemon, KeyringState, OWN_CLIENT_ID, QuotaAnswer, RefreshAnswer, World, caller,
+    eventually, stored_sign_ins,
 };
 
 /// Signs `account` in as a new account; returns its id once its first check ended.
@@ -123,11 +122,7 @@ async fn signed_out_by(answer: RefreshAnswer, who: Account, reason: StatusReason
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(token_requests(&world), asked, "{answer:?}");
     // The sign-in stays in the store: signing in again replaces it, signing out deletes it.
-    assert!(
-        stored_sign_ins(world.keyring())
-            .await
-            .contains_key(&account)
-    );
+    assert!(stored_sign_ins(&world).await.contains_key(&account));
     daemon.stop().await;
 }
 
@@ -456,7 +451,7 @@ async fn a_rotation_is_stored_only_after_the_identity_check() {
     let mut daemon = world.core().await;
     let account = add(&world, &mut daemon, Account::Personal).await;
     daemon.stop().await;
-    let original = stored_sign_ins(world.keyring()).await[&account].1.clone();
+    let original = stored_sign_ins(&world).await[&account].1.clone();
 
     world.microsoft.script(|script| {
         script.graph_as = Some(Account::OtherPersonal);
@@ -474,7 +469,7 @@ async fn a_rotation_is_stored_only_after_the_identity_check() {
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     // …but the store still holds the sign-in it had.
-    assert_eq!(stored_sign_ins(world.keyring()).await[&account].1, original);
+    assert_eq!(stored_sign_ins(&world).await[&account].1, original);
     daemon.stop().await;
 }
 

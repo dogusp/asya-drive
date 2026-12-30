@@ -33,14 +33,13 @@ use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
     io,
-    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use asya_drive_ipc::types::{AbsentFolder, EXCLUDED_MAX};
-use asya_drive_local::{Name, PATH_MAX, RootProblem, RootRecord, SyncRoot};
+use asya_drive_local::{Name, PATH_MAX, RootProblem, RootRecord, SyncRoot, file_system_at};
 use asya_drive_state::{DriveId, Error as StateError, ItemId, Subfolder, Tree};
 use tracing::debug;
 
@@ -335,14 +334,8 @@ impl Look {
     }
 
     fn is_on_the_disk(&self, path: &Path) -> bool {
-        device(path).is_some_and(|device| Some(device) == self.device)
+        file_system_at(path).is_some_and(|device| Some(device) == self.device)
     }
-}
-
-/// The file system of what is at `path`, where that is a folder and no link.
-fn device(path: &Path) -> Option<u64> {
-    let found = path.symlink_metadata().ok()?;
-    found.is_dir().then(|| found.dev())
 }
 
 /// The drive's top folder, and the number of the tree; `None` while the tree is not whole or not at rest.
@@ -453,7 +446,7 @@ impl Running {
             let left = until.saturating_duration_since(Instant::now()) + LAST_NAME;
             let looked = self.in_folder_within(left, root.to_owned(), move || {
                 if look.device.is_none() {
-                    look.device = device(&top).filter(|_| before.is_at(&top));
+                    look.device = file_system_at(&top).filter(|_| before.is_at(&top));
                     look.device?;
                 }
                 let mut next = Vec::new();
@@ -476,18 +469,16 @@ impl Running {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
-    use std::{
-        fs,
-        os::unix::{ffi::OsStringExt as _, fs::DirBuilderExt as _},
-    };
+    use std::fs;
 
     use asya_drive_state::{
         DeltaItem, DeltaLink, DeltaPage, ItemKind, PageLink, RemoteEntry, Store,
     };
-    use asya_drive_test_bus::TestBus;
     use proptest::prelude::*;
 
     use super::*;
+    use crate::testing::Session;
+    use crate::testing::{link, private_folder};
     use crate::{
         databases::tests::shared_at, file::tests::record, shared::Live,
         syncing::record::FolderRecord,
@@ -534,7 +525,7 @@ mod tests {
 
     fn look_at(dir: &Path, there: &[&str]) -> (Vec<String>, Vec<String>) {
         let mut look = look(100);
-        look.device = device(dir);
+        look.device = file_system_at(dir);
         let folders = there.iter().enumerate();
         let folders: Vec<There> = folders.map(|(at, name)| folder(at, name)).collect();
         let next = look.level(&open(dir), &folders);
@@ -573,6 +564,10 @@ mod tests {
             ("a\u{ff1a}b", "a_b"),
             ("What?", "What\u{ff1f}"),
         ] {
+            if cfg!(windows) && (here.ends_with([' ', '.']) || here.contains([':', '?'])) {
+                // No folder has such a name there.
+                continue;
+            }
             let (absent, next) = compared(&[here], &[there]);
             assert_eq!((absent, next), (none(), vec![here.to_owned()]), "{here:?}");
         }
@@ -586,6 +581,7 @@ mod tests {
     fn of_several_that_can_be_meant_none_is_absent_or_followed() {
         assert_eq!(compared(&["Work"], &["Work", "work"]), (none(), none()));
         assert_eq!(compared(&["Work"], &["Work", "Work"]), (none(), none()));
+        #[cfg(target_os = "linux")]
         assert_eq!(compared(&["Work", "work"], &["Work"]), (none(), none()));
         // None of them came down, for their name.
         assert_eq!(compared(&[], &["Work", "Work"]), (none(), none()));
@@ -630,8 +626,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         fs::create_dir(at("Real")).unwrap();
-        std::os::unix::fs::symlink(at("Real"), at("Link")).unwrap();
-        std::os::unix::fs::symlink(at("nowhere"), at("Dead")).unwrap();
+        link(&at("Real"), &at("Link"));
+        link(&at("nowhere"), &at("Dead"));
         fs::write(at("File"), "").unwrap();
         let there = ["Real", "Link", "Dead", "File", "None"];
         let (absent, next) = look_at(dir.path(), &there);
@@ -641,10 +637,15 @@ mod tests {
         );
     }
 
+    /// Windows is asked for names as text only.
+    #[cfg(unix)]
     #[test]
     fn a_name_that_is_no_text_can_be_one_with_other_letters() {
         let mut names = Names::default();
-        names.add(OsString::from_vec(b"Gr\xfc\xdfe".to_vec()), true);
+        names.add(
+            asya_drive_portable::os_name(b"Gr\xfc\xdfe").into_owned(),
+            true,
+        );
         let has = |name: &str| names.has(name, &key(name).unwrap());
         assert_eq!(has("Grüße"), Has::Something);
         assert_eq!(has("What\u{ff1f}"), Has::Something);
@@ -667,7 +668,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("Work")).unwrap();
         let mut look = look(100);
-        look.device = device(dir.path()).map(|device| device ^ 1);
+        look.device = file_system_at(dir.path()).map(|device| device ^ 1);
         let next = look.level(&open(dir.path()), &[folder(1, "Work")]);
         assert!(next.is_empty());
         assert!(look.found && look.absent.folders.is_empty());
@@ -699,7 +700,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("Work/Deep")).unwrap();
         let mut look = look(100);
-        look.device = device(dir.path());
+        look.device = file_system_at(dir.path());
         let below = [folder(1, "Work"), folder(2, "Old")];
         let work = look.level(&open(dir.path()), &below);
         assert_eq!(work.len(), 1);
@@ -760,12 +761,8 @@ mod tests {
         drive: DriveId,
         tree: Arc<AccountTree>,
         path: PathBuf,
-        _bus: TestBus,
+        _session: Session,
         _dir: tempfile::TempDir,
-    }
-
-    fn private(path: &Path) {
-        fs::DirBuilder::new().mode(0o700).create(path).unwrap();
     }
 
     /// Folders in the drive's top folder: their id, name and time.
@@ -800,24 +797,24 @@ mod tests {
     impl Stage {
         /// A disk is waited for `limit` long.
         async fn new(limit: Duration) -> Self {
-            let bus = TestBus::builder().start_or_fail();
+            let session = Session::start();
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path().join("home");
-            private(&home);
+            private_folder(&home);
             let mut machine = crate::Machine::new(&home);
             machine.places.temporary = Vec::new();
             machine.places.refuse_memory = false;
             let path = home.join("OneDrive");
-            private(&path);
+            private_folder(&path);
             let places = &machine.places;
             let checked = asya_drive_local::check(&path, places, &[]).unwrap();
             let root = asya_drive_local::bind(&checked.token, &checked.found, places, &[]).unwrap();
-            private(&path.join("Documents"));
+            private_folder(&path.join("Documents"));
             let timing = crate::Timing {
                 engine_end: limit,
                 ..crate::Timing::default()
             };
-            let shared = shared_at(&bus, dir.path(), machine, &timing).await;
+            let shared = shared_at(&session, dir.path(), machine, &timing).await;
             let mut live = Live::new(record(1));
             let mut folder = FolderRecord::binding(root.path(), &root.record(), None).unwrap();
             folder.state = FolderState::Again;
@@ -834,7 +831,7 @@ mod tests {
                 drive,
                 tree,
                 path,
-                _bus: bus,
+                _session: session,
                 _dir: dir,
             };
             stage
@@ -894,8 +891,8 @@ mod tests {
 
         // Another folder with a common name, and a copy of the folder with its marker.
         let other = stage.path.with_file_name("Backup");
-        private(&other);
-        private(&other.join("Documents"));
+        private_folder(&other);
+        private_folder(&other.join("Documents"));
         assert_eq!(stage.absent_in(&other).await, None);
         fs::copy(&marker, other.join(".asya-drive-root")).unwrap();
         assert_eq!(stage.absent_in(&other).await, None);

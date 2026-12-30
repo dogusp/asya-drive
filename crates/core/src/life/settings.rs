@@ -151,8 +151,6 @@ pub(crate) fn save(file: &AccountFile, kept: &Kept) -> Result<(), FileError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use proptest::prelude::*;
 
     use super::*;
@@ -187,8 +185,7 @@ mod tests {
         );
         save(&file, &kept).unwrap();
         assert_eq!(load(&file).unwrap(), Some(kept));
-        let mode = dir.path().join(FILE).metadata().unwrap().permissions();
-        assert_eq!(mode.mode() & 0o777, 0o600);
+        crate::testing::assert_private(&dir.path().join(FILE));
         // Nothing is left of the writing.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

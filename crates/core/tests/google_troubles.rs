@@ -18,6 +18,7 @@
 mod common;
 #[path = "../../gdrive/tests/fake_drive/mod.rs"]
 mod fake_drive;
+#[cfg(target_os = "linux")]
 #[path = "../../desktop/tests/support/mod.rs"]
 mod support;
 #[path = "common/mod.rs"]
@@ -26,26 +27,23 @@ mod world;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use asya_drive_core::{Core, Desktop, SessionBus};
-use asya_drive_desktop::{Surroundings, tray::TrayBus};
+use asya_drive_core::Core;
 use asya_drive_gdrive::{NativeKind, link_file_content};
 use asya_drive_ipc::{
     Backend as _, DaemonError,
     types::{
         AccountState, AccountStatus, AdoptResult, FolderFiles, IssueCount, IssueGroup, IssueItem,
-        IssueReason, LinkAnswer, SelectionResult, SetupResult, StopAnswer, StopChoice, StopSort,
+        IssueReason, LinkAnswer, SelectionResult, SetupResult, StopAnswer, StopChoice,
     },
 };
-use asya_drive_test_bus::{TestBus, keyring::KeyringState};
 use common::ROOT;
 use fake_drive::{Break, FakeDrive, Request};
-use serde_json::{Value, json};
-use support::{Fake, member, reply};
+use serde_json::json;
 use world::{
-    Daemon, World, caller,
+    Daemon, KeyringState, World, caller,
     google::{FakeGoogle, add},
 };
 
@@ -109,7 +107,7 @@ impl Setting {
     }
 
     fn trash(&self) -> PathBuf {
-        self.world.home().join(".local/share/Trash/files")
+        self.world.trash()
     }
 
     /// Whether nothing of this computer went to the trash.
@@ -225,9 +223,10 @@ impl Setting {
     }
 
     /// The number of the safety stop that is remembered as told of the account.
+    #[cfg(target_os = "linux")]
     fn told_stop(&self, id: &str) -> Option<u64> {
         let settings = fs::read(self.world.state_folder().join("settings.json")).ok()?;
-        let kept: Value = serde_json::from_slice(&settings).ok()?;
+        let kept: serde_json::Value = serde_json::from_slice(&settings).ok()?;
         kept["told"][id]["stop"].as_u64()
     }
 
@@ -567,240 +566,258 @@ async fn a_question_about_a_page_ends_when_its_folder_is_left_out() {
     daemon.stop().await;
 }
 
-/// The desktop of a session on the world's bus, without a window that could be started.
-async fn session(world: &World) -> Desktop {
-    Desktop {
-        session: Some(SessionBus {
-            connection: world.bus.connect().await.unwrap(),
-            tray: TrayBus::Address(world.bus.address().to_owned()),
-            surroundings: Surroundings::Native,
-            window: "/nowhere/asya-drive".into(),
-        }),
-        system: None,
+/// What the desktop is told, by notifications on the session bus.
+#[cfg(target_os = "linux")]
+mod notices {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use asya_drive_core::{Desktop, SessionBus};
+    use asya_drive_desktop::{Surroundings, tray::TrayBus};
+    use asya_drive_ipc::types::StopSort;
+    use asya_drive_test_bus::TestBus;
+
+    use super::{
+        support::{self, Fake, member, reply},
+        *,
+    };
+
+    /// The desktop of a session on the world's bus, without a window that could be started.
+    async fn session(world: &World) -> Desktop {
+        Desktop {
+            session: Some(SessionBus {
+                connection: world.bus().connect().await.unwrap(),
+                tray: TrayBus::Address(world.bus().address().to_owned()),
+                surroundings: Surroundings::Native,
+                window: "/nowhere/asya-drive".into(),
+            }),
+            system: None,
+        }
     }
-}
 
-/// A server that shows every notification, under the number 7.
-async fn notification_server(bus: &TestBus) -> Fake {
-    Fake::start(bus, "org.freedesktop.Notifications", |call| {
-        match member(call).as_str() {
-            "GetCapabilities" => reply(call, &vec!["actions", "body"]),
-            "Notify" => reply(call, &7_u32),
-            _ => reply(call, &()),
-        }
-    })
-    .await
-}
+    /// A server that shows every notification, under the number 7.
+    async fn notification_server(bus: &TestBus) -> Fake {
+        Fake::start(bus, "org.freedesktop.Notifications", |call| {
+            match member(call).as_str() {
+                "GetCapabilities" => reply(call, &vec!["actions", "body"]),
+                "Notify" => reply(call, &7_u32),
+                _ => reply(call, &()),
+            }
+        })
+        .await
+    }
 
-/// The title of the last of `count` notifications there were, once there are so many.
-async fn title(server: &Fake, count: usize) -> String {
-    type Notify = (
-        String,
-        u32,
-        String,
-        String,
-        String,
-        Vec<String>,
-        support::Options,
-        i32,
-    );
-    let shown = server.called("Notify", count).await;
-    let (_, _, _, title, ..): Notify = shown[count - 1].body().deserialize().unwrap();
-    title
-}
+    /// The title of the last of `count` notifications there were, once there are so many.
+    async fn title(server: &Fake, count: usize) -> String {
+        type Notify = (
+            String,
+            u32,
+            String,
+            String,
+            String,
+            Vec<String>,
+            support::Options,
+            i32,
+        );
+        let shown = server.called("Notify", count).await;
+        let (_, _, _, title, ..): Notify = shown[count - 1].body().deserialize().unwrap();
+        title
+    }
 
-/// Waits until the clock is past `since`: the times of notices are kept in seconds.
-async fn until_later_than(since: i64) {
-    let since = Duration::from_secs(u64::try_from(since).unwrap());
-    let is_later = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            > since.as_secs()
-    };
-    support::eventually(is_later).await;
-}
+    /// Waits until the clock is past `since`: the times of notices are kept in seconds.
+    async fn until_later_than(since: i64) {
+        let since = Duration::from_secs(u64::try_from(since).unwrap());
+        let is_later = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                > since.as_secs()
+        };
+        support::eventually(is_later).await;
+    }
 
-/// Each of the three groups is told once, over restarts, and again only when something is added; of what asks
-/// for nothing not on the same day.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_notification_is_not_repeated_by_a_restart() {
-    let mut setting = Setting::new().await;
-    setting.world.timing.notice_after = Duration::from_millis(100);
-    setting.world.timing.notice_files_after = Duration::from_millis(100);
-    let server = notification_server(&setting.world.bus).await;
-    setting.world.desktop = session(&setting.world).await;
-    let settings = setting.world.state_folder().join("settings.json");
-    // What was told is written down after the desktop has shown it.
-    let is_kept = |group: &str| {
-        let settings = settings.clone();
-        let name = format!("\"{group}\"");
-        async move {
-            support::eventually(|| {
-                fs::read_to_string(&settings).is_ok_and(|text| text.contains(&name))
-            })
+    /// Each of the three groups is told once, over restarts, and again only when something is added; of what asks
+    /// for nothing not on the same day.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_notification_is_not_repeated_by_a_restart() {
+        let mut setting = Setting::new().await;
+        setting.world.timing.notice_after = Duration::from_millis(100);
+        setting.world.timing.notice_files_after = Duration::from_millis(100);
+        let server = notification_server(setting.world.bus()).await;
+        setting.world.desktop = session(&setting.world).await;
+        let settings = setting.world.state_folder().join("settings.json");
+        // What was told is written down after the desktop has shown it.
+        let is_kept = |group: &str| {
+            let settings = settings.clone();
+            let name = format!("\"{group}\"");
+            async move {
+                support::eventually(|| {
+                    fs::read_to_string(&settings).is_ok_and(|text| text.contains(&name))
+                })
+                .await;
+            }
+        };
+        let (daemon, id) = setting.synced().await;
+        fs::remove_file(setting.plans().join("Plan.html")).unwrap();
+        until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC").await;
+        let first = "1 link to a Google document was deleted here";
+        assert_eq!(title(&server, 1).await, first);
+        is_kept("link_deleted").await;
+        daemon.stop().await;
+
+        // Another one that comes later is the next, so the first was not told again: it would have been due
+        // before.
+        let daemon = setting.core().await;
+        let link = until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC").await;
+        setting.drive.before(
+            |request| request.writes() && request.path.contains("KEEP"),
+            |state| state.write("KEEP", b"theirs"),
+        );
+        fs::write(setting.folder().join("keep.txt"), b"ours").unwrap();
+        until_told(&daemon.core, &id, IssueGroup::Overtaken, "KEEP").await;
+        let overtaken = "1 file changed in two places at the same moment";
+        assert_eq!(title(&server, 2).await, overtaken);
+        until_later_than(link.since).await;
+        fs::remove_file(setting.plans().join("Budget.html")).unwrap();
+        until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC2").await;
+        let both = "2 links to Google documents were deleted here";
+        assert_eq!(title(&server, 3).await, both);
+        setting.lose_a_file_with_its_folder();
+        until_told(&daemon.core, &id, IssueGroup::TookAlong, "NEW").await;
+        let along = "1 file went to the trash with its folder";
+        assert_eq!(title(&server, 4).await, along);
+        is_kept("overtaken").await;
+        is_kept("took_along").await;
+        daemon.stop().await;
+
+        // It was two days ago that the user was told of the overtaken one.
+        let mut kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        let at = &mut kept["told"][&id]["groups_at"]["overtaken"];
+        *at = json!(at.as_i64().unwrap() - 2 * 24 * 60 * 60);
+        fs::write(&settings, kept.to_string()).unwrap();
+
+        // All three are still there, and none is told before one that is new.
+        let daemon = setting.core().await;
+        until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC2").await;
+        let kept = until_told(&daemon.core, &id, IssueGroup::Overtaken, "KEEP").await;
+        until_told(&daemon.core, &id, IssueGroup::TookAlong, "NEW").await;
+        until_later_than(kept.since).await;
+        setting.drive.before(
+            |request| request.writes() && request.path.contains("NOTES"),
+            |state| state.write("NOTES", b"theirs"),
+        );
+        fs::write(setting.plans().join("notes.txt"), b"ours").unwrap();
+        until_told(&daemon.core, &id, IssueGroup::Overtaken, "NOTES").await;
+        let overtaken = "2 files changed in two places at the same moment";
+        assert_eq!(title(&server, 5).await, overtaken);
+        daemon.stop().await;
+        assert_eq!(server.calls("Notify").len(), 5);
+    }
+
+    /// A safety stop is the same one after a restart, so the desktop shows it once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_safety_stop_is_told_once_over_a_restart() {
+        let mut setting = Setting::new().await;
+        setting.world.timing.notice_after = Duration::from_millis(100);
+        setting.world.timing.notice_files_after = Duration::from_millis(100);
+        let server = notification_server(setting.world.bus()).await;
+        setting.world.desktop = session(&setting.world).await;
+        let (daemon, id) = setting.synced().await;
+        setting.trash_many();
+        until_state(&daemon.core, &id, AccountState::SafetyStop).await;
+        let stopped = "Syncing stopped to keep your files safe";
+        assert_eq!(title(&server, 1).await, stopped);
+        let stops = daemon.core.safety_stops(id.clone()).await.unwrap();
+        // What was told is written down after the desktop has shown it.
+        support::eventually(|| setting.told_stop(&id).is_some()).await;
+        daemon.stop().await;
+
+        let daemon = setting.core().await;
+        let core = &daemon.core;
+        until_state(core, &id, AccountState::SafetyStop).await;
+        // Long enough for it to be due, were it to be told again.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let again = core.safety_stops(id.clone()).await.unwrap();
+        assert_eq!((again.len(), &again[0].id), (1, &stops[0].id));
+        assert_eq!(server.calls("Notify").len(), 1);
+
+        let stop = again[0].id.clone();
+        let answer = core.resolve_safety_stop(id.clone(), stop, StopChoice::ApplyDeletions);
+        assert_eq!(answer.await.unwrap(), StopAnswer::Ok);
+        until_in_step(core, &id, || !setting.folder().join("More/0.txt").exists()).await;
+        // What comes next is told as ever.
+        fs::remove_file(setting.plans().join("Plan.html")).unwrap();
+        until_told(core, &id, IssueGroup::LinkDeleted, "DOC").await;
+        let deleted = "1 link to a Google document was deleted here";
+        assert_eq!(title(&server, 2).await, deleted);
+        daemon.stop().await;
+    }
+
+    /// The answer to a safety stop could not be carried out before the computer was shut down. The question is
+    /// there again, so the desktop tells it again, though not before the restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_safety_stop_whose_answer_was_lost_is_told_again() {
+        let mut setting = Setting::new().await;
+        setting.world.timing.notice_after = Duration::from_millis(100);
+        let server = notification_server(setting.world.bus()).await;
+        setting.world.desktop = session(&setting.world).await;
+        let (daemon, id) = setting.synced().await;
+        setting.trash_many();
+        let core = &daemon.core;
+        until_state(core, &id, AccountState::SafetyStop).await;
+        let stopped = "Syncing stopped to keep your files safe";
+        assert_eq!(title(&server, 1).await, stopped);
+        support::eventually(|| setting.told_stop(&id).is_some()).await;
+        let stop = core.safety_stops(id.clone()).await.unwrap().remove(0).id;
+
+        // From now on nothing reaches the drive, and nothing goes to the trash without asking it.
+        setting.disconnect();
+        let resolve = |choice| core.resolve_safety_stop(id.clone(), stop.clone(), choice);
+        let answer = resolve(StopChoice::ApplyDeletions).await;
+        assert_eq!(answer.unwrap(), StopAnswer::Ok);
+        assert_eq!(setting.told_stop(&id), None);
+        // Long enough for it to be due, were it to be told twice.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(server.calls("Notify").len(), 1);
+        // It is there until it is carried out, and nobody is asked again.
+        let stops = core.safety_stops(id.clone()).await.unwrap();
+        assert_eq!((stops.len(), &stops[0].id), (1, &stop));
+        assert!(
+            stops[0].answered && stops[0].choices.is_empty(),
+            "{stops:?}"
+        );
+        let files = core.safety_stop_files(id.clone(), stop.clone(), 0, 100, StopSort::Name);
+        assert_eq!(files.await.unwrap().files.len(), MORE);
+        let status = core.account_status(id.clone()).await.unwrap();
+        assert_ne!(status.state, AccountState::SafetyStop);
+        let opposite = resolve(StopChoice::BringBack).await;
+        assert_eq!(
+            opposite.unwrap(),
+            StopAnswer::Changed,
+            "the first one holds"
+        );
+        // The engine begins anew at once, without the answer: whoever gave it is told.
+        pause(core, &id).await;
+        // A stop is there for as long as its engine runs.
+        world::eventually(|| async { core.safety_stops(id.clone()).await.unwrap().is_empty() })
             .await;
-        }
-    };
-    let (daemon, id) = setting.synced().await;
-    fs::remove_file(setting.plans().join("Plan.html")).unwrap();
-    until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC").await;
-    let first = "1 link to a Google document was deleted here";
-    assert_eq!(title(&server, 1).await, first);
-    is_kept("link_deleted").await;
-    daemon.stop().await;
+        core.resume(id.clone()).await.unwrap();
+        until_state(core, &id, AccountState::SafetyStop).await;
+        assert_eq!(title(&server, 2).await, stopped);
+        support::eventually(|| setting.told_stop(&id).is_some()).await;
+        let answer = resolve(StopChoice::ApplyDeletions).await;
+        assert_eq!(answer.unwrap(), StopAnswer::Ok);
+        daemon.stop().await;
+        assert!(setting.is_whole(), "nothing was deleted");
 
-    // Another one that comes later is the next, so the first was not told again: it would have been due
-    // before.
-    let daemon = setting.core().await;
-    let link = until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC").await;
-    setting.drive.before(
-        |request| request.writes() && request.path.contains("KEEP"),
-        |state| state.write("KEEP", b"theirs"),
-    );
-    fs::write(setting.folder().join("keep.txt"), b"ours").unwrap();
-    until_told(&daemon.core, &id, IssueGroup::Overtaken, "KEEP").await;
-    let overtaken = "1 file changed in two places at the same moment";
-    assert_eq!(title(&server, 2).await, overtaken);
-    until_later_than(link.since).await;
-    fs::remove_file(setting.plans().join("Budget.html")).unwrap();
-    until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC2").await;
-    let both = "2 links to Google documents were deleted here";
-    assert_eq!(title(&server, 3).await, both);
-    setting.lose_a_file_with_its_folder();
-    until_told(&daemon.core, &id, IssueGroup::TookAlong, "NEW").await;
-    let along = "1 file went to the trash with its folder";
-    assert_eq!(title(&server, 4).await, along);
-    is_kept("overtaken").await;
-    is_kept("took_along").await;
-    daemon.stop().await;
-
-    // It was two days ago that the user was told of the overtaken one.
-    let mut kept: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
-    let at = &mut kept["told"][&id]["groups_at"]["overtaken"];
-    *at = json!(at.as_i64().unwrap() - 2 * 24 * 60 * 60);
-    fs::write(&settings, kept.to_string()).unwrap();
-
-    // All three are still there, and none is told before one that is new.
-    let daemon = setting.core().await;
-    until_told(&daemon.core, &id, IssueGroup::LinkDeleted, "DOC2").await;
-    let kept = until_told(&daemon.core, &id, IssueGroup::Overtaken, "KEEP").await;
-    until_told(&daemon.core, &id, IssueGroup::TookAlong, "NEW").await;
-    until_later_than(kept.since).await;
-    setting.drive.before(
-        |request| request.writes() && request.path.contains("NOTES"),
-        |state| state.write("NOTES", b"theirs"),
-    );
-    fs::write(setting.plans().join("notes.txt"), b"ours").unwrap();
-    until_told(&daemon.core, &id, IssueGroup::Overtaken, "NOTES").await;
-    let overtaken = "2 files changed in two places at the same moment";
-    assert_eq!(title(&server, 5).await, overtaken);
-    daemon.stop().await;
-    assert_eq!(server.calls("Notify").len(), 5);
-}
-
-/// A safety stop is the same one after a restart, so the desktop shows it once.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_safety_stop_is_told_once_over_a_restart() {
-    let mut setting = Setting::new().await;
-    setting.world.timing.notice_after = Duration::from_millis(100);
-    setting.world.timing.notice_files_after = Duration::from_millis(100);
-    let server = notification_server(&setting.world.bus).await;
-    setting.world.desktop = session(&setting.world).await;
-    let (daemon, id) = setting.synced().await;
-    setting.trash_many();
-    until_state(&daemon.core, &id, AccountState::SafetyStop).await;
-    let stopped = "Syncing stopped to keep your files safe";
-    assert_eq!(title(&server, 1).await, stopped);
-    let stops = daemon.core.safety_stops(id.clone()).await.unwrap();
-    // What was told is written down after the desktop has shown it.
-    support::eventually(|| setting.told_stop(&id).is_some()).await;
-    daemon.stop().await;
-
-    let daemon = setting.core().await;
-    let core = &daemon.core;
-    until_state(core, &id, AccountState::SafetyStop).await;
-    // Long enough for it to be due, were it to be told again.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let again = core.safety_stops(id.clone()).await.unwrap();
-    assert_eq!((again.len(), &again[0].id), (1, &stops[0].id));
-    assert_eq!(server.calls("Notify").len(), 1);
-
-    let stop = again[0].id.clone();
-    let answer = core.resolve_safety_stop(id.clone(), stop, StopChoice::ApplyDeletions);
-    assert_eq!(answer.await.unwrap(), StopAnswer::Ok);
-    until_in_step(core, &id, || !setting.folder().join("More/0.txt").exists()).await;
-    // What comes next is told as ever.
-    fs::remove_file(setting.plans().join("Plan.html")).unwrap();
-    until_told(core, &id, IssueGroup::LinkDeleted, "DOC").await;
-    let deleted = "1 link to a Google document was deleted here";
-    assert_eq!(title(&server, 2).await, deleted);
-    daemon.stop().await;
-}
-
-/// The answer to a safety stop could not be carried out before the computer was shut down. The question is
-/// there again, so the desktop tells it again, though not before the restart.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_safety_stop_whose_answer_was_lost_is_told_again() {
-    let mut setting = Setting::new().await;
-    setting.world.timing.notice_after = Duration::from_millis(100);
-    let server = notification_server(&setting.world.bus).await;
-    setting.world.desktop = session(&setting.world).await;
-    let (daemon, id) = setting.synced().await;
-    setting.trash_many();
-    let core = &daemon.core;
-    until_state(core, &id, AccountState::SafetyStop).await;
-    let stopped = "Syncing stopped to keep your files safe";
-    assert_eq!(title(&server, 1).await, stopped);
-    support::eventually(|| setting.told_stop(&id).is_some()).await;
-    let stop = core.safety_stops(id.clone()).await.unwrap().remove(0).id;
-
-    // From now on nothing reaches the drive, and nothing goes to the trash without asking it.
-    setting.disconnect();
-    let resolve = |choice| core.resolve_safety_stop(id.clone(), stop.clone(), choice);
-    let answer = resolve(StopChoice::ApplyDeletions).await;
-    assert_eq!(answer.unwrap(), StopAnswer::Ok);
-    assert_eq!(setting.told_stop(&id), None);
-    // Long enough for it to be due, were it to be told twice.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(server.calls("Notify").len(), 1);
-    // It is there until it is carried out, and nobody is asked again.
-    let stops = core.safety_stops(id.clone()).await.unwrap();
-    assert_eq!((stops.len(), &stops[0].id), (1, &stop));
-    assert!(
-        stops[0].answered && stops[0].choices.is_empty(),
-        "{stops:?}"
-    );
-    let files = core.safety_stop_files(id.clone(), stop.clone(), 0, 100, StopSort::Name);
-    assert_eq!(files.await.unwrap().files.len(), MORE);
-    let status = core.account_status(id.clone()).await.unwrap();
-    assert_ne!(status.state, AccountState::SafetyStop);
-    let opposite = resolve(StopChoice::BringBack).await;
-    assert_eq!(
-        opposite.unwrap(),
-        StopAnswer::Changed,
-        "the first one holds"
-    );
-    // The engine begins anew at once, without the answer: whoever gave it is told.
-    pause(core, &id).await;
-    // A stop is there for as long as its engine runs.
-    world::eventually(|| async { core.safety_stops(id.clone()).await.unwrap().is_empty() }).await;
-    core.resume(id.clone()).await.unwrap();
-    until_state(core, &id, AccountState::SafetyStop).await;
-    assert_eq!(title(&server, 2).await, stopped);
-    support::eventually(|| setting.told_stop(&id).is_some()).await;
-    let answer = resolve(StopChoice::ApplyDeletions).await;
-    assert_eq!(answer.unwrap(), StopAnswer::Ok);
-    daemon.stop().await;
-    assert!(setting.is_whole(), "nothing was deleted");
-
-    setting.drive.state().forget_breaks();
-    let daemon = setting.core().await;
-    until_state(&daemon.core, &id, AccountState::SafetyStop).await;
-    assert_eq!(title(&server, 3).await, stopped);
-    assert!(setting.is_whole(), "nothing was deleted");
-    daemon.stop().await;
+        setting.drive.state().forget_breaks();
+        let daemon = setting.core().await;
+        until_state(&daemon.core, &id, AccountState::SafetyStop).await;
+        assert_eq!(title(&server, 3).await, stopped);
+        assert!(setting.is_whole(), "nothing was deleted");
+        daemon.stop().await;
+    }
 }
 
 /// While offline the user has the files of a safety stop brought back, and then leaves out their folder. The

@@ -24,10 +24,11 @@ use asya_drive_ipc::{
     },
 };
 use asya_drive_state::{AccountKey, DriveId, Error as StateError, Fate, ItemId, OpenEvent, Store};
-use asya_drive_test_bus::keyring::{FakePrompter, KeyringState, PromptAnswer};
+#[cfg(target_os = "linux")]
+use asya_drive_test_bus::keyring::{FakePrompter, PromptAnswer};
 use common::{
-    Account, Daemon, DeltaReply, ItemReply, QuotaAnswer, Unwritable, World, caller, deleted,
-    eventually, file, folder, root,
+    Account, Daemon, DeltaReply, ItemReply, KeyringState, QuotaAnswer, Unwritable, World, caller,
+    deleted, eventually, file, folder, root,
 };
 
 async fn world() -> World {
@@ -1042,6 +1043,7 @@ async fn a_removal_that_cannot_be_written_keeps_the_database() {
 
 /// Whatever a failed write of "Remove anyway" left in the file, the account comes back into it,
 /// without anything else that writes: the keyring is locked, so no check runs.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removal_that_failed_is_taken_back_in_the_file() {
     let world = world().await;
@@ -1065,6 +1067,7 @@ async fn a_removal_that_failed_is_taken_back_in_the_file() {
 
 /// A refused sign-out whose way back cannot be written at once: it is written as soon as it can
 /// be, so the next start does not finish the sign-out the user did not get.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_sign_out_is_taken_back_in_the_file_too() {
     let world = world().await;
@@ -1073,7 +1076,7 @@ async fn a_refused_sign_out_is_taken_back_in_the_file_too() {
     let id = add(&world, &mut daemon, Account::Personal).await;
     read_whole(&daemon.core, &id).await;
     world.keyring().lock().await.unwrap();
-    let _prompter = FakePrompter::serve(&world.bus, [], PromptAnswer::Hang)
+    let _prompter = FakePrompter::serve(world.bus(), [], PromptAnswer::Hang)
         .await
         .unwrap();
     let operation = daemon

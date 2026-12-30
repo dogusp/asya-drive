@@ -11,12 +11,11 @@ use std::{
 };
 
 use asya_drive_desktop::{
-    ActivationToken, Browser, FileManager, NotOpened, NotShown, ShownBy, SignInAddress,
-    system::System,
+    ActivationToken, Browser, FileManager, NotOpened, NotShown, SignInAddress, system::System,
 };
 use asya_drive_gdrive::{self as gdrive, AccessTokens, ClientSecret, GoogleClient, GoogleDrive};
 use asya_drive_ipc::{BoxFuture, types::ShowResult};
-use asya_drive_local::Places;
+use asya_drive_local::{Disks, Places};
 use asya_drive_onedrive::{ClientId, Error as ProviderError, OAuthClient};
 use asya_drive_secrets::SecretStore;
 use tracing::{debug, info};
@@ -54,17 +53,15 @@ impl OpenBrowser for DesktopBrowser {
                     return false;
                 }
             };
-            match self.0.open(&address).await {
-                Ok(_) => true,
-                Err(NotOpened::Cancelled) => {
-                    debug!("the user closed the browser chooser");
-                    false
-                }
-                Err(not_opened) => {
-                    info!(reason = %not_opened, "no browser could be opened for a sign-in");
-                    false
-                }
+            let Err(not_opened) = self.0.open(&address).await else {
+                return true;
+            };
+            if matches!(not_opened, NotOpened::Cancelled) {
+                debug!("the user closed the browser chooser");
+            } else {
+                info!(reason = %not_opened, "no browser could be opened for a sign-in");
             }
+            false
         })
     }
 }
@@ -98,7 +95,7 @@ impl DesktopFiles {
 }
 
 /// What the user is told of how showing something ended.
-fn shown(result: Result<ShownBy, NotShown>) -> ShowResult {
+fn shown<T>(result: Result<T, NotShown>) -> ShowResult {
     let Err(error) = result else {
         return ShowResult::Shown;
     };
@@ -148,32 +145,21 @@ impl ShowFiles for NoFiles {
     }
 }
 
-/// Where the system says which disks are there and which of them are mounted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Disks {
-    /// The disks by their UUID, `/dev/disk/by-uuid`.
-    pub by_uuid: PathBuf,
-    /// What is mounted, `/proc/self/mountinfo`.
-    pub mounts: PathBuf,
-    /// The Btrfs file systems that are mounted, `/sys/fs/btrfs`.
-    pub btrfs: PathBuf,
-}
-
-impl Default for Disks {
-    fn default() -> Self {
-        Self {
-            by_uuid: "/dev/disk/by-uuid".into(),
-            mounts: "/proc/self/mountinfo".into(),
-            btrfs: "/sys/fs/btrfs".into(),
-        }
-    }
-}
+/// What a computer without a name of its own is called.
+const SYSTEM: &str = if cfg!(windows) {
+    "Windows"
+} else if cfg!(target_os = "macos") {
+    "Mac"
+} else {
+    "Linux"
+};
 
 /// This computer, as far as the sync folders are concerned.
 pub struct Machine {
     /// The folders that are never synced, and the home folder.
     pub places: Places,
-    /// `$XDG_DATA_HOME`, where the user's trash is.
+    /// Where the user's trash is found: `$XDG_DATA_HOME` on Linux, the home folder on a Mac. Windows has the
+    /// place itself.
     pub data_home: PathBuf,
     /// Whether the trash at the top of a disk is used where the home trash cannot take something. Only tests
     /// have it `false` ([`Trash::home_only`](asya_drive_local::Trash::home_only)).
@@ -199,10 +185,14 @@ impl Machine {
     pub fn new(home: &Path) -> Self {
         Self {
             places: Places::new(home, |_| None, OsStr::new("")),
-            data_home: home.join(".local/share"),
+            data_home: if cfg!(target_os = "linux") {
+                home.join(".local/share")
+            } else {
+                home.to_owned()
+            },
             trash_at_top: true,
-            device: "Linux".to_owned(),
-            host: "Linux".to_owned(),
+            device: SYSTEM.to_owned(),
+            host: SYSTEM.to_owned(),
             files: Arc::new(NoFiles),
             disks: Disks::default(),
             desktop: Desktop::default(),
@@ -387,7 +377,7 @@ pub struct Environment {
     pub browser: Arc<dyn OpenBrowser>,
     /// Microsoft's endpoints.
     pub microsoft: Arc<dyn Microsoft>,
-    /// The state folder, `$XDG_STATE_HOME/asya-drive`.
+    /// The state folder ([`state_folder`]).
     pub state_folder: PathBuf,
     /// This computer.
     pub machine: Machine,
@@ -405,17 +395,57 @@ impl std::fmt::Debug for Environment {
     }
 }
 
+/// The folder of an environment variable; what is no whole path counts as none.
+fn folder_of(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 /// The state folder from the environment: `$XDG_STATE_HOME/asya-drive` when `XDG_STATE_HOME` is
 /// an absolute path, otherwise `$HOME/.local/state/asya-drive` (the XDG base directory rules: a
 /// relative path is ignored). `None` without either.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn state_folder() -> Option<PathBuf> {
-    let absolute = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    absolute("XDG_STATE_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
+    folder_of("XDG_STATE_HOME")
+        .or_else(|| folder_of("HOME").map(|home| home.join(".local/state")))
         .map(|base| base.join("asya-drive"))
+}
+
+/// The state folder: `~/Library/Application Support/Asya Drive`. `None` without a home folder.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn state_folder() -> Option<PathBuf> {
+    folder_of("HOME").map(|home| home.join("Library/Application Support/Asya Drive"))
+}
+
+/// The state folder: `%LOCALAPPDATA%\Asya Drive`, which stays on this computer when the user's settings go to
+/// others. `None` without a folder for them.
+#[cfg(windows)]
+#[must_use]
+pub fn state_folder() -> Option<PathBuf> {
+    folder_of("LOCALAPPDATA")
+        .or_else(|| folder_of("USERPROFILE").map(|home| home.join(r"AppData\Local")))
+        .map(|base| base.join("Asya Drive"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
+mod tests {
+    use super::*;
+
+    /// No sync folder may ever hold the state folder, so the two have to be told the same way.
+    #[test]
+    fn no_sync_folder_can_be_where_the_state_is() {
+        let home = std::env::home_dir().unwrap();
+        let places = Places::new(&home, |name| std::env::var_os(name), OsStr::new(""));
+        let state = state_folder().unwrap();
+        assert!(state.is_absolute());
+        assert!(
+            places.own.iter().any(|own| state.starts_with(own)),
+            "{state:?} {:?}",
+            places.own
+        );
+    }
 }

@@ -26,8 +26,7 @@ use asya_drive_ipc::{
         SelectionResult, SetupResult,
     },
 };
-use asya_drive_test_bus::keyring::KeyringState;
-use common::{Account, Daemon, DeltaReply, RefreshAnswer, World, caller, root};
+use common::{Account, Daemon, DeltaReply, KeyringState, RefreshAnswer, World, caller, root};
 
 /// The window whose calls these are, and another connection.
 const WINDOW: u32 = 1;
@@ -254,7 +253,7 @@ fn contents(folder: &Path) -> BTreeMap<String, String> {
 
 /// What is in the trash, in any order of names.
 fn trashed(world: &World) -> Vec<String> {
-    let trash = world.home().join(".local/share/Trash/files");
+    let trash = world.trash();
     contents(&trash).into_values().collect()
 }
 
