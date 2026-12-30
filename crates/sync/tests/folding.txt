@@ -43,3 +43,24 @@ there 1 a=x
 here 51 A=y
 > move here A to a
 > keep both 1 and a as a (conflict, laptop, 2026-12-22)
+
+== a link with a capital took the place of a file
+base 1 a=x
+here 51 A=l !link
+> forget 1
+> tell TakenHere  (1)
+> tell Link A
+
+== a link with a capital took the place of a folder
+base 1 d/ | 2 d/a=x
+here 51 D=l !link
+> forget 1
+> forget 2
+> tell TakenHere  (1)
+> tell Link D
+
+== a file was replaced by another with a capital
+base 1 a=x
+here 51 A=y
+> move there 1 to ./A
+> update 1 from A

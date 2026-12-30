@@ -388,9 +388,9 @@ impl SyncRoot {
     /// ever itself, as on Linux.
     ///
     /// Names with one key may still be two to the disk, which has older tables of letters than this
-    /// program; never the other way round for a letter in use. (The few folders in which Linux ignores
-    /// case, and Windows does not, are taken for what the rest of the disk is. Nothing is overwritten
-    /// there either: a rename onto something else is refused.)
+    /// program; never the other way round for a letter in use. (A folder that was set apart from
+    /// the sync folder it is in, as Linux and Windows can, is taken for what that one is. Nothing is
+    /// overwritten there either: a rename onto something else is refused.)
     #[must_use]
     pub fn same_name_key(&self, name: &str) -> Option<String> {
         (self.same_names != SameNames::Bytes).then(|| self.same_names.key(name))

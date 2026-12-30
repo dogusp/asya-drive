@@ -11,7 +11,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{FileType, Mode, OFlags, RawDir, RawDirEntry, Timespec, Timestamps},
+    fs::{FileType, IFlags, Mode, OFlags, RawDir, RawDirEntry, Timespec, Timestamps},
     io::Errno,
 };
 
@@ -112,10 +112,62 @@ pub(crate) fn name_max(folder: impl AsFd) -> Result<usize, Errno> {
     Ok(usize::try_from(most).unwrap_or(usize::MAX))
 }
 
-/// What the file system takes for one name.
+/// `linux/fs.h`, `FS_CASEFOLD_FL`: the folder takes names for one that differ in upper and lower case or in how a
+/// letter is composed.
+const FOLDS_NAMES: IFlags = IFlags::from_bits_retain(0x4000_0000);
+
+/// Whether the folder was made to fold names (`chattr +F`, on ext4, F2FS and tmpfs), which those made in it are too.
+pub(crate) fn folds_names(folder: impl AsFd) -> bool {
+    // A file system without such flags has no such folders.
+    readable(folder)
+        .and_then(rustix::fs::ioctl_getflags)
+        .is_ok_and(|flags| flags.contains(FOLDS_NAMES))
+}
+
+/// What the file system takes for one name: only what is the same byte for byte. A folder that folds names is no
+/// sync folder (`FileSystem::of`), but tests use one for what a Mac's disk does.
 #[allow(clippy::unnecessary_wraps, reason = "macOS asks the disk")]
-pub(crate) fn same_names(_folder: impl AsFd) -> Result<SameNames, Errno> {
-    Ok(SameNames::Bytes)
+pub(crate) fn same_names(folder: impl AsFd) -> Result<SameNames, Errno> {
+    Ok(if folds_names(folder) {
+        SameNames::LettersAndCase
+    } else {
+        SameNames::Bytes
+    })
+}
+
+/// Renames `old` in `from` to `new` in `to`, replacing nothing.
+#[cfg(not(any(test, feature = "testing")))]
+pub(crate) use crate::unix::rename_new;
+
+/// Renames `old` in `from` to `new` in `to`, replacing nothing. In a folder that folds names a name gets another
+/// spelling too, as on a Mac: Linux itself cannot do that, so it takes two steps, which is why no program of ours uses
+/// such a folder.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn rename_new(
+    from: impl AsFd,
+    old: &Name,
+    to: impl AsFd,
+    new: &OsStr,
+) -> Result<(), Errno> {
+    use rustix::fs::{AtFlags, fstat, renameat, statat};
+
+    let (from, to) = (from.as_fd(), to.as_fd());
+    let result = crate::unix::rename_new(from, old, to, new);
+    if result != Err(Errno::EXIST) || !folds_names(from) || old.as_os_str() == new {
+        return result;
+    }
+    let who = |stat: rustix::fs::Stat| (stat.st_dev, stat.st_ino);
+    let one = statat(from, old.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+    let two = statat(to, new, AtFlags::SYMLINK_NOFOLLOW)?;
+    let is_folder = FileType::from_raw_mode(one.st_mode) == FileType::Directory;
+    let is_one_place = who(fstat(from)?) == who(fstat(to)?)
+        && who(one) == who(two)
+        && Name::from_disk(new).ok().and_then(|new| new.clash_key()) == old.clash_key();
+    if !is_one_place || !is_folder && one.st_nlink > 1 {
+        return result;
+    }
+    renameat(from, old.as_os_str(), to, c".asya-drive-between")?;
+    renameat(to, c".asya-drive-between", to, new)
 }
 
 /// Whether somebody other than the user and `root` can write to the open `item`.

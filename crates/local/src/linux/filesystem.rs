@@ -4,6 +4,7 @@ use std::os::fd::AsFd;
 
 use rustix::io::Errno;
 
+use super::calls::folds_names;
 use crate::system::{FileSystem, Kind};
 
 impl FileSystem {
@@ -15,7 +16,11 @@ impl FileSystem {
             reason = "the magic numbers are 32 bits, sign-extended on some architectures"
         )]
         let magic = rustix::fs::fstatfs(fd)?.f_type as u32;
-        let (kind, name) = classify(magic);
+        let (mut kind, mut name) = classify(magic);
+        // Linux cannot change only the spelling of a name there, which the other side may ask for.
+        if cfg!(not(any(test, feature = "testing"))) && folds_names(fd) {
+            (kind, name) = (Kind::Unsuitable, "a folder that ignores capitals");
+        }
         Ok(Self {
             kind,
             name,

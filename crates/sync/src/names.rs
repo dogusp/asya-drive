@@ -1,6 +1,10 @@
 //! What the planner has to know about names (ARCHITECTURE §6, "Names one side cannot hold"), and
 //! the names it makes itself.
 
+use std::{cell::RefCell, collections::HashMap};
+
+use crate::input::{LocalTree, NONE};
+
 /// The most bytes a name may have on Linux (`NAME_MAX`).
 const MAX_NAME: usize = 255;
 
@@ -53,6 +57,68 @@ pub(crate) fn key_here(rules: &dyn NameRules, name: &[u8]) -> Vec<u8> {
         .ok()
         .and_then(|name| rules.here_key(name))
         .map_or_else(|| name.to_vec(), String::into_bytes)
+}
+
+/// Who has a name in a folder here. Where the disk takes several names for one, it is had by an entry with any of them.
+#[derive(Default)]
+pub(crate) struct NamesHere {
+    /// For a folder here, its entries by the key of their name ([`key_here`]), once somebody asked.
+    folders: RefCell<HashMap<u32, ByKey>>,
+}
+
+type ByKey = HashMap<Vec<u8>, Vec<u32>>;
+
+impl NamesHere {
+    /// The entries of `folder` that keep `name` from being given to another one.
+    pub(crate) fn of(
+        &self,
+        local: &LocalTree,
+        rules: &dyn NameRules,
+        folder: u32,
+        name: &[u8],
+    ) -> Vec<u32> {
+        let is_only_itself =
+            std::str::from_utf8(name).is_ok_and(|name| rules.here_key(name).is_none());
+        if is_only_itself {
+            let found = local.named(folder, name);
+            return if found == NONE {
+                Vec::new()
+            } else {
+                vec![found]
+            };
+        }
+        let mut folders = self.folders.borrow_mut();
+        let entries = folders.entry(folder).or_insert_with(|| {
+            let mut entries = ByKey::new();
+            for entry in local.children(folder) {
+                let key = key_here(rules, &local.item(*entry).name);
+                entries.entry(key).or_default().push(*entry);
+            }
+            entries
+        });
+        entries
+            .get(&key_here(rules, name))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The entry that is at `name` in `folder`: the one with exactly this name before one the disk takes for it.
+    pub(crate) fn at(
+        &self,
+        local: &LocalTree,
+        rules: &dyn NameRules,
+        folder: u32,
+        name: &[u8],
+    ) -> u32 {
+        match local.named(folder, name) {
+            NONE => self
+                .of(local, rules, folder, name)
+                .first()
+                .copied()
+                .unwrap_or(NONE),
+            exact => exact,
+        }
+    }
 }
 
 /// `stem` cut so that `stem` and `rest` together have at most `most` bytes.

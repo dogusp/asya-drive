@@ -18,6 +18,7 @@ pub(crate) use std::os::fd::{AsFd as AsOpen, BorrowedFd as Borrowed, OwnedFd as 
 
 pub(crate) use access::{access_of, access_of_a_new_file};
 pub(crate) use beneath::{Beneath, readable};
+pub(crate) use calls::rename_new;
 pub(crate) use calls::*;
 pub(crate) use disks::Disks;
 pub(crate) use lease::{Lease, disk_uuid};

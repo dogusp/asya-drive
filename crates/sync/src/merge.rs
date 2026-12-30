@@ -12,7 +12,7 @@ use crate::{
         LocalTree, NONE, RemoteId, RemoteItem, RemoteKind, RemoteRef, RemoteTree, Scope, Side, at,
         index,
     },
-    names::NameRules,
+    names::{NameRules, NamesHere},
     plan::{Choice, Mode, Options, Question, Reason, Report, Resync},
 };
 
@@ -303,7 +303,7 @@ impl Links {
             split: vec![false; count],
         };
         links.link_remote(base, remote, resync, rules);
-        links.link_local(base, remote, local);
+        links.link_local(base, remote, local, rules);
         links.settle_absent(base, remote, rules);
         links
     }
@@ -425,8 +425,15 @@ impl Links {
         }
     }
 
-    /// The entry at the place the base has for `item`, in the folder that is its folder now.
-    fn at_place(&self, base: &[BaseItem], local: &LocalTree, item: usize) -> u32 {
+    /// The entry at the place the base has for `item`, in the folder that is its folder now: whatever the disk
+    /// finds there, if need be under another spelling of the name.
+    fn at_place(
+        &self,
+        base: &[BaseItem],
+        local: &LocalTree,
+        item: usize,
+        (names, rules): (&NamesHere, &dyn NameRules),
+    ) -> u32 {
         let folder = match self.parent[item] {
             NONE => return NONE,
             folder if at(folder) == base.len() => 0,
@@ -444,14 +451,21 @@ impl Links {
                 return found;
             }
         }
-        local.named(folder, known.name.as_bytes())
+        names.at(local, rules, folder, known.name.as_bytes())
     }
 
     #[allow(
         clippy::too_many_lines,
         reason = "passes whose order matters, best read together"
     )]
-    fn link_local(&mut self, base: &[BaseItem], remote: &RemoteTree, local: &LocalTree) {
+    fn link_local(
+        &mut self,
+        base: &[BaseItem],
+        remote: &RemoteTree,
+        local: &LocalTree,
+        rules: &dyn NameRules,
+    ) {
+        let names = NamesHere::default();
         let mut claimed = vec![false; local.items.len()];
         let entries = ByIdentity::new(
             (1..index(local.items.len())).map(|entry| (entry, &local.item(entry).facts.identity)),
@@ -477,7 +491,7 @@ impl Links {
         // wherever it is.
         for item in of_kind(Kind::Folder) {
             let identity = &base[item].local.identity;
-            let place = self.at_place(base, local, item);
+            let place = self.at_place(base, local, item, (&names, rules));
             let itself = entries
                 .of(identity)
                 .filter(|entry| identity.birth.is_some() || *entry == place)
@@ -522,7 +536,7 @@ impl Links {
             if there == NONE || !remote.item(there).link {
                 continue;
             }
-            let place = self.at_place(base, local, item);
+            let place = self.at_place(base, local, item, (&names, rules));
             let is_itself =
                 |entry: u32| local.item(entry).facts.identity == base[item].local.identity;
             if place != NONE
@@ -552,7 +566,7 @@ impl Links {
             .filter(|item| gone(self, *item))
             .collect();
         for item in present.into_iter().chain(others) {
-            let place = self.at_place(base, local, item);
+            let place = self.at_place(base, local, item, (&names, rules));
             if place != NONE
                 && self.local[item] == NONE
                 && !claimed[at(place)]
@@ -580,7 +594,7 @@ impl Links {
             if self.local[item] != NONE || stale[item] || base[item].removing == Some(Side::Local) {
                 continue;
             }
-            let place = self.at_place(base, local, item);
+            let place = self.at_place(base, local, item, (&names, rules));
             if place != NONE
                 && is_kind(local.item(place), Kind::File)
                 && !claimed[at(place)]
@@ -623,7 +637,7 @@ impl Links {
                 self.dropped[item] = true;
                 continue;
             }
-            let place = self.at_place(base, local, item);
+            let place = self.at_place(base, local, item, (&names, rules));
             let folder = self.parent[item];
             // It is still here as something that does not sync, such as a folder too deep to be
             // read: that is no deletion, and nothing else can be said of it.
