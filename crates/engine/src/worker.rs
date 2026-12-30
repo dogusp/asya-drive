@@ -14,7 +14,7 @@ use asya_drive_state::{
 };
 use asya_drive_sync::{
     Action, Choice, Decision, Existence, LocalHash, LocalRef, Mode, NameRules, Options, Plan,
-    Question, Reason, RemoteId, RemoteRef, Resync, Side, StopReason as Why,
+    Question, Reason, RemoteId, RemoteRef, Resync, Side, Step, StopReason as Why,
 };
 use futures_util::{StreamExt as _, stream};
 use tokio::{runtime::Handle, sync::watch};
@@ -26,13 +26,23 @@ use crate::{
     database::Database,
     drive::{ContentHash, Drive, DriveError, QUESTIONS_AT_A_TIME},
     engine::{Message, Shared},
+    execute::End,
     issues::{Group, Issues, Read, Retry, key},
     journal::{Entry, Journal, JournalError},
+    missing::Missing,
+    on_demand::Marked,
+    online::NotFreed,
+    pins::Looked,
     scan::{self, Found, Hashes, Here, OpenFiles, Pages},
     send::content_key,
+    supply::Supply,
+    system::{Pin, Placeholders},
     there::{self, NotNow, There},
     trash::CameBack,
-    view::{Activity, Done, FolderProblem, Phase, State, Stop, StopReason, View, Waiting, Whose},
+    view::{
+        Activity, Done, FolderProblem, Phase, State, Stop, StopFile, StopReason, View, Waiting,
+        Whose,
+    },
     wait::{NEWS_EVERY, Wait},
 };
 
@@ -188,6 +198,39 @@ pub(crate) struct Worker<D> {
     unreadable: HashSet<Identity>,
     /// Which files are pages of the drive's documents.
     pages: Pages,
+    /// Reads which files are online only. `None` while nothing here can: then no root with such files is
+    /// synced ([`needs_marks`](Self::needs_marks)).
+    pub(crate) system: Option<Arc<dyn Placeholders>>,
+    /// Brings their contents.
+    pub(crate) supply: Option<Arc<Supply>>,
+    /// The supply knows the base.
+    pub(crate) is_serving: bool,
+    /// What the user always keeps here, when the last plan was made.
+    pub(crate) keep: HashSet<RemoteId>,
+    /// The files whose space cannot be given back.
+    pub(crate) not_freed: HashMap<RemoteId, NotFreed>,
+    /// The number of the last plan that was begun.
+    pub(crate) plan_number: u64,
+    /// Those of the last look, with what each stands for.
+    pub(crate) marked: Marked,
+    /// What the same look told beside the marks.
+    pub(crate) looks: Vec<Looked>,
+    /// The wishes that the system's file manager did not show when it was told to, by the file's number.
+    pub(crate) not_shown: HashSet<(u64, Pin)>,
+    /// The files, as they were, of which the system did not take that they are as on the drive.
+    pub(crate) not_settled: HashMap<Identity, asya_drive_local::FileState>,
+    /// The system stopped showing the folder in this cycle, so its round does not end.
+    pub(crate) is_lost: bool,
+    /// The online-only files that are gone here, where that alone does not say that the user deleted them.
+    pub(crate) missing: Missing,
+    /// When the first step can be done that only waits for time to go by.
+    pub(crate) wakes: Option<i64>,
+    /// When the user last said something of a file or folder that stays always kept.
+    pub(crate) still_kept: Option<i64>,
+    /// The base has nothing that is online only, and nothing here makes it so.
+    pub(crate) all_is_here: bool,
+    /// What was wanted once of files on demand when the last plan was made.
+    pub(crate) wishes: Vec<(ItemId, asya_drive_state::Wish)>,
     /// Since when each file waits that is still being written.
     writing: HashMap<asya_drive_sync::Identity, i64>,
     /// What the last look at the sync folder found, while only what is reported can differ from it.
@@ -278,6 +321,7 @@ pub(crate) struct Parts<D> {
 impl<D: Drive> Worker<D> {
     pub(crate) fn new(parts: Parts<D>) -> Self {
         let recent = Some(parts.settings.open_quiet);
+        let on_demand = parts.settings.on_demand.clone();
         Self {
             database: parts.database,
             drive: parts.drive,
@@ -297,6 +341,22 @@ impl<D: Drive> Worker<D> {
             hashes: Hashes::new(),
             unreadable: HashSet::new(),
             pages: Pages::new(),
+            system: on_demand.as_ref().map(|parts| Arc::clone(&parts.system)),
+            supply: on_demand.map(|parts| parts.supply),
+            is_serving: false,
+            keep: HashSet::new(),
+            not_freed: HashMap::new(),
+            plan_number: 0,
+            marked: Marked::new(),
+            all_is_here: false,
+            wishes: Vec::new(),
+            looks: Vec::new(),
+            not_shown: HashSet::new(),
+            not_settled: HashMap::new(),
+            is_lost: false,
+            missing: Missing::default(),
+            wakes: None,
+            still_kept: None,
             writing: HashMap::new(),
             last: None,
             look_at: LookAt::Everything,
@@ -392,6 +452,7 @@ impl<D: Drive> Worker<D> {
                 asked.extend([(Side::Local, id.clone()), (Side::Remote, id)]);
             }
         }
+        let staying = self.journal.staying(id)?;
         let mut stop = self.journal.stop(id)?;
         if let Some(stop) = &mut stop {
             let side = side_of(stop.deletes);
@@ -400,8 +461,11 @@ impl<D: Drive> Worker<D> {
             let mut left = Vec::new();
             let store = self.database.store();
             for file in stop.files.iter() {
-                if store.base_item(self.root, &file.id)?.is_some() {
-                    left.push(file.clone());
+                if let Some(item) = store.base_item(self.root, &file.id)? {
+                    left.push(StopFile {
+                        online: Some(item.online.is_some()),
+                        ..file.clone()
+                    });
                 }
             }
             stop.files = Arc::new(left);
@@ -410,6 +474,7 @@ impl<D: Drive> Worker<D> {
         // While changes only come from the drive nothing is deleted there.
         asked.retain(|(side, _)| desk.both_ways || *side == Side::Local);
         desk.asked.extend(asked);
+        desk.stays_with(staying);
         let is_shown =
             |stop: &Stop| !stop.files.is_empty() && (desk.both_ways || stop.deletes == Whose::Here);
         if let Some(stop) = stop.filter(is_shown)
@@ -572,6 +637,13 @@ impl<D: Drive> Worker<D> {
         until.filter(|until| *until > now).min()
     }
 
+    /// A step ends that can be done at `at`, when nothing else is in its way: nobody is told, and the engine looks again
+    /// then.
+    pub(crate) fn waits_until(&mut self, at: i64) -> End {
+        self.wakes = Some(self.wakes.map_or(at, |before| before.min(at)));
+        End::Waits
+    }
+
     /// When the first of them may be asked for again without news.
     pub(crate) fn stale_until(&self) -> Option<i64> {
         let ids = self.stale.keys().filter(|id| self.is_stale(id));
@@ -585,6 +657,7 @@ impl<D: Drive> Worker<D> {
         self.news = News::default();
         self.looked = false;
         self.look_again = false;
+        self.wakes = None;
         self.unreadable.clear();
         self.partials.clear();
         self.view.confirming = 0;
@@ -613,8 +686,11 @@ impl<D: Drive> Worker<D> {
             status.settled()
         };
         let record = convert::root_record(&bound);
-        let root = SyncRoot::open(&bound.local_path, record)
+        let mut root = SyncRoot::open(&bound.local_path, record)
             .map_err(|problem| Halt::Folder(problem.into()))?;
+        if self.system.is_some() {
+            root = root.with_online_only();
+        }
         if !settled {
             return Err(Halt::Feed);
         }
@@ -634,6 +710,7 @@ impl<D: Drive> Worker<D> {
                 .record_round(self.root, root.record().round)?;
         }
         self.began = false;
+        self.is_lost = false;
         let id = root.record().id;
         self.load_issues(id)?;
         self.issues.begin();
@@ -724,7 +801,7 @@ impl<D: Drive> Worker<D> {
             Ok((_, looked)) => *looked,
             Err(halt) => *halt == Halt::News && self.looked,
         };
-        let may_end = !root.is_unfinished() || looked;
+        let may_end = !self.is_lost && (!root.is_unfinished() || looked);
         if self.began && may_end {
             match root.end_cycle() {
                 Ok(record) => self
@@ -755,33 +832,57 @@ impl<D: Drive> Worker<D> {
         Ok(())
     }
 
+    /// Asks the drive everything that is open. An answer that a folder is gone makes questions of what was in it.
+    fn ask_all(&mut self, bound: &asya_drive_state::SyncRoot) -> Result<(), Halt> {
+        loop {
+            let open = self.open_questions(bound)?;
+            if open.is_empty() {
+                return Ok(());
+            }
+            self.show_state(State::GettingReady(Phase::Comparing));
+            if !self.ask(bound, open)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// What was found out about the content of files that are not here any more is not needed.
+    fn forget_gone_hashes(&mut self, found: &Found) {
+        if found.is_whole() && !(self.hashes.is_empty() && self.not_settled.is_empty()) {
+            let present = found.identities();
+            self.not_settled
+                .retain(|file, _| present.contains(&convert::identity(*file)));
+            self.hashes
+                .retain(|file, _| present.contains(&convert::identity(*file)));
+        }
+    }
+
     /// The cycle in the open root. Also says whether everything the base has was looked for.
     fn run(
         &mut self,
         bound: &asya_drive_state::SyncRoot,
         root: &mut SyncRoot,
     ) -> Result<(Next, bool), Halt> {
+        self.needs_marks(bound)?;
+        self.is_still_shown(root)?;
+        self.serve_programs()?;
         self.recover(root)?;
         self.resolve(root, bound)?;
-        // An answer that a folder is gone makes questions of what was in it.
-        loop {
-            let open = self.open_questions(bound)?;
-            if open.is_empty() {
-                break;
-            }
-            self.show_state(State::GettingReady(Phase::Comparing));
-            if !self.ask(bound, open)? {
-                break;
-            }
-        }
+        self.ask_all(bound)?;
         if self.view.state != State::UpToDate {
             self.show_state(State::GettingReady(Phase::Scanning));
         }
         let returned = self.chosen_again()?;
+        let began = self.now();
         let mut found = self.look(root)?;
         if self.recover_found(root, &found)? {
             found = self.scan(root)?;
         }
+        // Before anything that is missing says something.
+        self.is_still_shown(root)?;
+        self.note_missing(&found, began)?;
+        self.read_marks(root, &found)?;
+        self.follow_pins(bound, root, &mut found)?;
         self.learn(root, &found)?;
         self.tell_unknown(root, &found)?;
         if self.follow_conflicts(root, &found)? {
@@ -791,11 +892,7 @@ impl<D: Drive> Worker<D> {
         self.ask_who_was_overtaken(root)?;
         let is_trash_known = self.look_into_the_trash(root)?;
         self.find_pages(root, &found)?;
-        if found.is_whole() && !self.hashes.is_empty() {
-            let present = found.identities();
-            self.hashes
-                .retain(|file, _| present.contains(&convert::identity(*file)));
-        }
+        self.forget_gone_hashes(&found);
         let mut looked = false;
         if root.is_unfinished() && found.is_whole() {
             self.forget_missing(bound, root, &found)?;
@@ -830,6 +927,8 @@ impl<D: Drive> Worker<D> {
         }
         self.look_again |= here.look_again;
         self.report(bound, (&there, &here), &plan);
+        self.keep_not_freed(root);
+        self.tell_standings((&there, &here), &plan);
         // What left the base cannot be deleted here any more.
         self.shared.desk().decisions.retain(|decided| {
             let items = there.base.items();
@@ -840,8 +939,10 @@ impl<D: Drive> Worker<D> {
         if let Some(next) =
             self.stopped_for_safety(root, &found, (&there, &plan), (unanswered, looked))?
         {
+            let next = self.put_right(root, &found, (&there, &here, &plan), next)?;
             return Ok((next, looked));
         }
+        self.end_wishes(&there, &plan)?;
         let is_written = bound.two_way && self.still_written(&there, &here);
         let next = if unanswered {
             Next::Soon
@@ -887,6 +988,10 @@ impl<D: Drive> Worker<D> {
         for (path, state) in found.files() {
             if self.is_stopping() {
                 return Err(Halt::Stop);
+            }
+            // It has no content, and is never opened.
+            if self.marked.contains_key(&state.identity) {
+                continue;
             }
             let page = if let Some((_, page)) = before
                 .remove(&state.identity)
@@ -968,6 +1073,9 @@ impl<D: Drive> Worker<D> {
         path: &RelPath,
         state: &asya_drive_local::FileState,
     ) -> Option<Option<RemoteId>> {
+        if self.is_without_content(root, path, state) {
+            return None;
+        }
         let read = || {
             let file = root.open_file(path, Some(state)).ok()?;
             // One byte more, to see that it ends there.
@@ -1064,6 +1172,36 @@ impl<D: Drive> Worker<D> {
         waits
     }
 
+    /// While nothing may be deleted, moved or transferred, does what a withheld plan has all the same: what
+    /// the base or the mark says of an online-only file is put right, or nobody can tell what would be deleted.
+    /// `next` is what comes when there is nothing such.
+    pub(crate) fn put_right(
+        &mut self,
+        root: &mut SyncRoot,
+        found: &Found,
+        (there, here, plan): (&There, &Here, &Plan),
+        next: Next,
+    ) -> Result<Next, Halt> {
+        // Of the plan before an answer nothing is done, and in a base that is to be another nothing is right.
+        let is_old = self.shared.desk().is_newer || plan.fresh_base || plan.old_root.is_some();
+        if plan.steps.is_empty() || !plan.withheld || is_old {
+            return Ok(next);
+        }
+        if !plan.steps.iter().all(|step| settles(&step.action)) {
+            tracing::error!(
+                "a plan that waits for the user does more than it may; nothing is done"
+            );
+            return Ok(next);
+        }
+        self.begin(root)?;
+        let did = self.execute(root, found, (here, there), plan)?;
+        Ok(match (did.done, did.failed) {
+            (true, _) => Next::Now,
+            (false, true) => Next::Soon,
+            (false, false) => next,
+        })
+    }
+
     /// Does what the plan says, and what goes with it. `next` is what comes when there is nothing.
     fn carry_out(
         &mut self,
@@ -1084,16 +1222,24 @@ impl<D: Drive> Worker<D> {
             } else {
                 store.replace_root_id(self.root, &there.root)?;
             }
+            if let Some(supply) = &self.supply {
+                supply.learn_all(&store, self.root)?;
+            }
             next = Next::Now;
         }
-        let mut is_calm = !unanswered
+        // Of what is only withheld it says nothing.
+        let says_all = !unanswered && !plan.withheld;
+        if plan.withheld && next == Next::Rest {
+            next = Next::Soon;
+        }
+        let mut is_calm = says_all
             && !plan.fresh_base
             && plan.old_root.is_none()
             && !plan.steps.iter().any(|step| changes_here(&step.action));
-        let mut is_through = !unanswered && !plan.fresh_base && plan.old_root.is_none();
+        let mut is_through = says_all && !plan.fresh_base && plan.old_root.is_none();
         let mut is_full = false;
         // An item that is asked about has no step, and may have one once there is an answer.
-        if !unanswered {
+        if says_all {
             self.end_unwanted(there, plan)?;
         }
         if plan.steps.is_empty() {
@@ -1102,23 +1248,31 @@ impl<D: Drive> Worker<D> {
         } else {
             self.begin(root)?;
             self.show_state(State::Syncing);
+            let not_freed = self.not_freed.len();
             let did = self.execute(root, &found, (here, there), plan)?;
             is_calm &= !did.failed;
             next = match (did.done, did.failed) {
                 (true, _) => Next::Now,
                 (false, true) => Next::Soon,
-                (false, false) if next == Next::Rest && (did.waits_for_feed || did.held) => {
+                (false, false)
+                    if next == Next::Rest
+                        && (did.waits_for_feed || did.held || self.wakes.is_some()) =>
+                {
                     Next::Waits
                 }
                 (false, false) => next,
             };
+            if self.not_freed.len() > not_freed {
+                // What cannot be freed is known only now, and the next cycle ends the wish for it.
+                next = Next::Now;
+            }
             is_through &= did.is_all();
             is_full = did.disk_full && !did.done;
         }
         if is_through && plan.steps.is_empty() && found.is_whole() && !root.is_unfinished() {
             self.end_unsynced_conflicts()?;
         }
-        if !unanswered {
+        if says_all {
             self.discard_unwanted(root, there, plan)?;
         }
         // After a cycle that did not finish the plan says nothing of what is missing here.
@@ -1171,6 +1325,9 @@ impl<D: Drive> Worker<D> {
             });
             desk.asked = asked;
             desk.unplanned = unplanned;
+            let desk = &mut *desk;
+            let decided: HashSet<&str> = desk.decisions.iter().map(|one| one.id.as_str()).collect();
+            desk.sent_off.retain(|id, _| decided.contains(id.as_str()));
         }
         if there.resync.is_none() {
             return Ok(false);
@@ -1191,7 +1348,10 @@ impl<D: Drive> Worker<D> {
             // stays, and is told.
             let said = self.said();
             for item in there.base.items() {
-                if said.get(item.id.as_str()) != Some(&Existence::NotFound) {
+                // What is online only has no content here that could go there again: forgotten, it would be an
+                // empty file of the user's as soon as its mark is lost, and one they said stays would not.
+                if said.get(item.id.as_str()) != Some(&Existence::NotFound) || item.online.is_some()
+                {
                     continue;
                 }
                 let Ok(id) = ItemId::new(item.id.as_str()) else {
@@ -1309,11 +1469,24 @@ impl<D: Drive> Worker<D> {
     /// well and is not recorded yet, is forgotten instead: the next plan finds both sides agreeing.
     pub(crate) fn record_base(&self, update: &asya_drive_state::BaseUpdate) -> Result<(), Halt> {
         let mut store = self.database.store();
-        let error = match store.update_base(self.root, update) {
-            Ok(()) => return Ok(()),
-            Err(error @ asya_drive_state::Error::InvalidBase(_)) => error,
-            Err(error) => return Err(error.into()),
+        let end = match store.update_base(self.root, update) {
+            Ok(()) => Ok(()),
+            Err(error @ asya_drive_state::Error::InvalidBase(_)) => {
+                self.forget_instead(&mut store, update, &error)
+            }
+            Err(error) => Err(error.into()),
         };
+        self.supply_follows(&store, update);
+        end
+    }
+
+    /// Forgets what `update`, which the base did not take for `error`, is about ([`record_base`](Self::record_base)).
+    pub(crate) fn forget_instead(
+        &self,
+        store: &mut asya_drive_state::Store,
+        update: &asya_drive_state::BaseUpdate,
+        error: &asya_drive_state::Error,
+    ) -> Result<(), Halt> {
         tracing::warn!(%error, "an item cannot be recorded, and is forgotten");
         let ids = [&update.forget, &update.replaces, &update.id];
         for id in ids.into_iter().flatten() {
@@ -1489,7 +1662,7 @@ impl<D: Drive> Worker<D> {
     /// Plans, answers what the plan asks, and plans again until nothing more can be answered. `None` when
     /// the user chose a folder again since what is here was looked for: that has to be done anew.
     /// `returned` is what [`chosen_again`](Self::chosen_again) said before.
-    fn settle(
+    pub(crate) fn settle(
         &mut self,
         bound: &asya_drive_state::SyncRoot,
         root: &mut SyncRoot,
@@ -1512,7 +1685,7 @@ impl<D: Drive> Worker<D> {
             let now = self.now();
             let here = found
                 .tree(
-                    (&self.hashes, &self.pages),
+                    (&self.hashes, &self.pages, &self.marked),
                     &self.unreadable,
                     &self.open,
                     &ours,
@@ -1526,11 +1699,12 @@ impl<D: Drive> Worker<D> {
             if there.returned.iter().any(is_late) {
                 return Ok(None);
             }
+            let options = self.options(bound, root, (&there, &here))?;
             let plan = asya_drive_sync::plan(
                 &there.base,
                 &there.tree,
                 &here.tree,
-                &self.options(bound, root, (&there, &here)),
+                &options,
                 &self.rules(root) as &dyn NameRules,
             );
             if plan.questions.is_empty() {
@@ -1564,12 +1738,13 @@ impl<D: Drive> Worker<D> {
     }
 
     fn options(
-        &self,
+        &mut self,
         bound: &asya_drive_state::SyncRoot,
         root: &SyncRoot,
         (there, here): (&There, &Here),
-    ) -> Options {
-        Options {
+    ) -> Result<Options, Halt> {
+        let on_demand = self.read_wishes(bound)?;
+        Ok(Options {
             mode: if bound.two_way {
                 Mode::TwoWay
             } else {
@@ -1597,7 +1772,8 @@ impl<D: Drive> Worker<D> {
                 .saturating_sub(root.path().as_os_str().len() + 1),
             refused: self.refused_here(there, here),
             awaits_hashes: self.awaits_hashes(),
-        }
+            on_demand,
+        })
     }
 
     /// Whether a hash the drive did not list may still come.
@@ -1676,6 +1852,10 @@ impl<D: Drive> Worker<D> {
         path: &RelPath,
         state: &asya_drive_local::FileState,
     ) -> Result<Result<String, DiskError>, Halt> {
+        // Also what is known of it is of a content that is not here any more.
+        if self.is_without_content(root, path, state) {
+            return Ok(Err(DiskError::NotRead));
+        }
         if let Some((then, hash)) = self.hashes.get(&state.identity)
             && state.is_untouched(then)
         {
@@ -1924,6 +2104,14 @@ impl<D: Drive> Worker<D> {
                     .and_then(|local| here.tree.get(local).page.as_ref());
                 page.map_or_else(String::new, |page| self.missing_document(page))
             }
+            Reason::OnlineUnknown => {
+                format!(
+                    "It has no content here, and nobody can tell which file on {service} it is."
+                )
+            }
+            Reason::OnlineGone => {
+                format!("It is online only, and {service} does not have it any more.")
+            }
             _ => String::new(),
         }
     }
@@ -1975,7 +2163,7 @@ impl<D: Drive> Worker<D> {
             && !plan.fresh_base
             && plan.old_root.is_none()
             && there.resync.is_none();
-        let (is_blocked, is_over, stop, asked) = {
+        let (is_blocked, is_over, stop, asked, staying) = {
             let mut desk = self.shared.desk();
             if desk.is_newer {
                 // Its answer is not in this plan, which may do, or let go of, what the user just decided.
@@ -1992,9 +2180,10 @@ impl<D: Drive> Worker<D> {
             if let Some(stop) = stop {
                 desk.stop_for(stop, |files| {
                     let files = files.iter().filter_map(|id| {
-                        Some(crate::view::StopFile {
+                        Some(StopFile {
                             id: ItemId::new(id.as_str()).ok()?,
                             path: there::base_path(&there.base, id),
+                            online: None,
                         })
                     });
                     files.collect()
@@ -2010,16 +2199,39 @@ impl<D: Drive> Worker<D> {
                 }
             }
             let has_asked = !desk.asked.is_empty() || desk.stop.is_some();
-            let is_over = is_certain && plan.still_asked.is_empty() && has_asked;
+            // What stays only because the user said so is asked about for as long as it is there, and there is
+            // nothing left to do or to show of that.
+            let mut staying = desk.staying(|id| {
+                let item = there.based(id);
+                item.is_some_and(|item| item.online.is_some())
+            });
+            // Nor does another file that waits keep the question open.
+            let is_about = |step: &Step, id: &RemoteId| {
+                step.id.as_ref() == Some(id) || step.base.remove.contains(id)
+            };
+            let mut still = plan.still_asked.iter();
+            let is_done = plan.stops.is_empty()
+                && still.all(|one| {
+                    let is_planned = plan.steps.iter().any(|step| is_about(step, &one.1));
+                    staying.contains(one) && !is_planned
+                });
+            let is_over = is_certain && is_done && has_asked;
+            if is_certain {
+                // With the question the answer goes.
+                let still: HashSet<_> = plan.still_asked.iter().collect();
+                staying.retain(|one| still.contains(one));
+            }
             if is_certain && !is_over {
                 desk.only_asks(&plan.still_asked);
             }
-            (is_blocked, is_over, desk.stop.clone(), desk.asked.clone())
+            let (stop, asked) = (desk.stop.clone(), desk.asked.clone());
+            (is_blocked, is_over, stop, asked, staying)
         };
         let id = root.record().id;
+        self.journal.keep_staying(id, &staying)?;
         self.view.stop.clone_from(&stop);
         if is_over {
-            self.end_questions(id)?;
+            self.end_questions(id, &plan.still_asked)?;
             self.view.stop = None;
             return Ok(None);
         }
@@ -2035,8 +2247,8 @@ impl<D: Drive> Worker<D> {
     }
 
     /// What the user was asked about is done with, on the disk first. A crash in between leaves a question
-    /// that ends by itself.
-    fn end_questions(&mut self, id: RootId) -> Result<(), Halt> {
+    /// that ends by itself. Only `still` stays asked about, whose answer holds on.
+    fn end_questions(&mut self, id: RootId, still: &[(Side, RemoteId)]) -> Result<(), Halt> {
         let answered = self.shared.desk().answered.clone();
         for side in answered {
             // The user knows of what was deleted there until then.
@@ -2047,8 +2259,9 @@ impl<D: Drive> Worker<D> {
             };
             self.database.store().clear_deletions(self.root, side)?;
         }
-        self.journal.keep_stop(id, None, Some(&HashSet::new()))?;
-        self.shared.desk().questions_are_over();
+        let asked = still.iter().cloned().collect();
+        self.journal.keep_stop(id, None, Some(&asked))?;
+        self.shared.desk().questions_are_over_but(still);
         Ok(())
     }
 }
@@ -2077,11 +2290,20 @@ fn changes_here(action: &Action) -> bool {
     !matches!(
         action,
         Action::Record { .. }
+            | Action::RecordLocal { .. }
             | Action::Forget
             | Action::CreateRemoteFolder { .. }
             | Action::MoveRemote { .. }
             | Action::Upload { .. }
             | Action::Update { .. }
+    )
+}
+
+/// Whether the step only puts right what the base or the mark says of an online-only file.
+fn settles(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::RecordLocal { .. } | Action::RenewOnline { .. }
     )
 }
 
@@ -2160,7 +2382,7 @@ impl<H: ContentHash> std::io::Write for Stoppable<'_, H> {
 }
 
 /// Why the folder cannot be written to.
-fn folder_or(root: &SyncRoot, error: DiskError) -> Halt {
+pub(crate) fn folder_or(root: &SyncRoot, error: DiskError) -> Halt {
     match error {
         DiskError::NoSpace => Halt::DiskFull,
         DiskError::ReadOnly => Halt::Folder(FolderProblem::ReadOnly),

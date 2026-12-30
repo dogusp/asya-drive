@@ -1003,7 +1003,8 @@ fn a_change_during_a_long_plan(is_after_a_crash: bool) {
     assert_eq!(read_there(&world, "new"), Some(new));
     assert!(there(&world, "gone").is_none(), "it does not come back");
     assert_eq!(world.read("long"), Some(long));
-    assert_eq!(world.fake.cloud().began_at.last(), Some(&(size / 2)));
+    // It goes on where it was. After a crash another download is under way beside it, begun before or after it.
+    assert!(world.fake.cloud().began_at.contains(&(size / 2)));
     assert_eq!(worker.cut_after, crate::worker::CUT_AFTER);
     assert_eq!(worker.view.transfers, Vec::new());
     world.agree().unwrap();

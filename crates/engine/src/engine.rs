@@ -2,7 +2,7 @@
 //! it is told.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, RecvTimeoutError},
@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use asya_drive_state::{DriveKey, ItemId, RootKey};
+use asya_drive_state::{DriveKey, ItemId, RemoteItem, RootKey};
 use asya_drive_sync::{Choice, Decision, RemoteId, Side};
 use asya_drive_watch::{Kind, Mode, Options, Scan, Update, Watcher};
 use tokio::{runtime::Handle, sync::watch};
@@ -23,6 +23,7 @@ use crate::{
     execute::Brought,
     issues::Group,
     journal::{Asked, Journal, JournalError},
+    system::NoContent,
     view::{Answered, LinkAnswer, State, Stop, StopFile, StopReason, Verdict, View, Whose},
     worker::{Halt, LookAt, Next, Parts, Worker},
 };
@@ -60,6 +61,17 @@ pub(crate) enum Message {
     Watch(u64, Update),
     /// What the step with this index waited for.
     Brought(usize, Box<Brought>),
+    /// What became of the content that the step `index` of the plan with this number wanted for the item `id`.
+    Filled {
+        plan: u64,
+        index: usize,
+        id: String,
+        /// What the supply knows this request by.
+        request: Option<u64>,
+        came: Result<(), NoContent>,
+    },
+    /// A program opened or cut an online-only file. Whether the drive no longer had the version it lists.
+    Supplied(bool),
     Stop,
 }
 
@@ -72,6 +84,9 @@ pub(crate) struct Desk {
     /// deleted without an answer, whatever the limits say by now.
     pub(crate) asked: Asked,
     pub(crate) decisions: Vec<Decision>,
+    /// What was asked for the drive's trash after the user said that it may go, with the version it had then
+    /// ([`Desk::may_still_go`]).
+    pub(crate) sent_off: HashMap<ItemId, Option<String>>,
     /// The documents that were answered for since the last plan was made: it knows nothing of that.
     pub(crate) unplanned: Vec<RemoteId>,
     /// The documents the user wants out of the drive's trash.
@@ -89,6 +104,28 @@ impl Desk {
     /// Whether a stop waits for the user's answer.
     pub(crate) fn waits(&self) -> bool {
         self.stop.as_ref().is_some_and(|stop| !stop.answered)
+    }
+
+    /// `items` are about to be asked for the drive's trash.
+    pub(crate) fn sends_off<'a>(&mut self, items: impl Iterator<Item = &'a RemoteItem>) {
+        for item in items {
+            let is_it = |decided: &Decision| {
+                (decided.side, decided.choice) == (Side::Remote, Choice::Delete)
+                    && decided.id.as_str() == item.id.as_str()
+            };
+            if self.decisions.iter().any(is_it) {
+                self.sent_off.insert(item.id.clone(), item.etag.clone());
+            }
+        }
+    }
+
+    /// Whether the user's word that the item `id` may go to the drive's trash still holds, now that it is on
+    /// the drive in the version `now` after a request for the trash that nobody heard the answer of. In the same version it
+    /// never went. In another it was there, and somebody took it out again, or it was changed: the word was
+    /// about what it was before.
+    pub(crate) fn may_still_go(&mut self, id: &ItemId, now: Option<&str>) -> bool {
+        let sent = self.sent_off.remove(id);
+        sent.is_none_or(|sent| sent.is_some() && sent.as_deref() == now)
     }
 
     /// Whether changes go to the drive too from now on. While they only come from it nothing is deleted
@@ -147,6 +184,19 @@ impl Desk {
             });
             self.next += 1;
         }
+        // What is here of a file may have changed while the same question waits.
+        let online: HashSet<&str> = stop.online.iter().map(RemoteId::as_str).collect();
+        let is_online = |file: &StopFile| Some(online.contains(file.id.as_str()));
+        if let Some(shown) = &mut self.stop
+            && shown
+                .files
+                .iter()
+                .any(|file| file.online != is_online(file))
+        {
+            for file in Arc::make_mut(&mut shown.files) {
+                file.online = is_online(file);
+            }
+        }
     }
 
     /// Of what the user was asked about only `still` is left to do. With the rest its answer is over: who
@@ -163,7 +213,39 @@ impl Desk {
 
     /// Nothing of what the user was asked about is left to do, however that came.
     pub(crate) fn questions_are_over(&mut self) {
-        self.only_asks(&[]);
+        self.questions_are_over_but(&[]);
+    }
+
+    /// The online-only files that stay here because the user said so, of those that `is_online` is true of:
+    /// asked about again, they would be asked about for ever.
+    pub(crate) fn staying(&self, is_online: impl Fn(&RemoteId) -> bool) -> Asked {
+        let stay = self.decisions.iter().filter(|decided| {
+            (decided.side, decided.choice) == (Side::Local, Choice::BringBack)
+                && is_online(&decided.id)
+        });
+        stay.map(|decided| (decided.side, decided.id.clone()))
+            .filter(|one| self.asked.contains(one))
+            .collect()
+    }
+
+    /// Before the program ended the user said of `files` that they stay. An answer since then holds.
+    pub(crate) fn stays_with(&mut self, files: Asked) {
+        for (side, id) in files {
+            let is_it = |decided: &Decision| (decided.side, &decided.id) == (side, &id);
+            if !self.decisions.iter().any(is_it) {
+                self.decisions.push(Decision {
+                    side,
+                    id: id.clone(),
+                    choice: Choice::BringBack,
+                });
+            }
+            self.asked.insert((side, id));
+        }
+    }
+
+    /// The same, but for `still`, whose answer has to be known for as long as the files are there.
+    pub(crate) fn questions_are_over_but(&mut self, still: &[(Side, RemoteId)]) {
+        self.only_asks(still);
         self.answered.clear();
         self.stop = None;
     }
@@ -255,6 +337,7 @@ impl Shared {
             next: crate::now_nanos(),
             stop: None,
             decisions: Vec::new(),
+            sent_off: HashMap::new(),
             unplanned: Vec::new(),
             wanted: HashSet::new(),
             asked: Asked::new(),
@@ -357,6 +440,10 @@ impl Engine {
         });
         // Before anybody sees the first view.
         worker.remember();
+        // So that a program finds its files at once. What fails here is told by the first cycle.
+        if let Err(halt) = worker.serve_programs() {
+            tracing::warn!(?halt, "what is online only is not known yet");
+        }
         let thread = std::thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || Running::new(worker).run())
@@ -547,6 +634,7 @@ struct Running<D: Drive> {
 impl<D: Drive> Drop for Running<D> {
     fn drop(&mut self) {
         // Also after a panic, so that nobody waits for a thread that is gone.
+        self.worker.serves_no_more();
         self.worker.view.state = State::Stopped;
         self.worker.show();
     }
@@ -612,7 +700,8 @@ impl<D: Drive> Running<D> {
         }
         let retry = self.worker.issues.next_retry(self.worker.now());
         let times = retry.into_iter().chain(self.worker.stale_until());
-        if let Some(at) = times.chain(self.worker.written_until()).min() {
+        let times = times.chain(self.worker.written_until());
+        if let Some(at) = times.chain(self.worker.wakes).min() {
             let left = u64::try_from(at.saturating_sub(self.worker.now())).unwrap_or(0);
             pause = pause.min(Duration::from_secs(left.max(1)));
         }
@@ -789,10 +878,21 @@ impl<D: Drive> Worker<D> {
             }
             // A step's answer that comes after its plan: the plan waits for all of them.
             Message::Brought(..) => tracing::error!("an answer nobody waits for"),
+            // That plan was cut short. The content is recorded, or the next plan wants it again.
+            Message::Filled { id, request, .. } => {
+                if let (Some(supply), Some(request)) = (&self.supply, request) {
+                    supply.why_not(&id, request);
+                }
+                self.again = true;
+            }
+            Message::Supplied(is_stale) => {
+                self.view.feed_wanted += u64::from(is_stale);
+                self.again = true;
+            }
         }
     }
 
-    fn look_at_more(&mut self, scan: Scan) {
+    pub(crate) fn look_at_more(&mut self, scan: Scan) {
         let Scan::Places(more) = scan else {
             self.look_at_everything();
             return;
@@ -825,6 +925,7 @@ mod tests {
             side: Side::Local,
             reason,
             files: files.iter().map(|id| RemoteId::new(id)).collect(),
+            online: Vec::new(),
             synced: 10,
         }
     }
@@ -834,6 +935,7 @@ mod tests {
             .map(|id| StopFile {
                 id: asya_drive_state::ItemId::new(id.as_str()).unwrap(),
                 path: id.as_str().into(),
+                online: None,
             })
             .collect()
     }
@@ -841,6 +943,23 @@ mod tests {
     fn shown(desk: &mut Desk, stop: &asya_drive_sync::Stop) -> Stop {
         desk.stop_for(stop, files);
         desk.stop.clone().unwrap()
+    }
+
+    #[test]
+    fn a_stop_says_what_is_online_only_at_the_moment() {
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        let mut asked = stop(&["a", "b"], Why::TooMany);
+        asked.online = vec![RemoteId::new("a")];
+        let online =
+            |stop: &Stop| -> Vec<_> { stop.files.iter().map(|file| file.online).collect() };
+        let first = shown(&mut desk, &asked);
+        assert_eq!(online(&first), [Some(true), Some(false)]);
+        // One was opened, and the space of the other was given back.
+        asked.online = vec![RemoteId::new("b")];
+        let next = shown(&mut desk, &asked);
+        assert_eq!(next.id, first.id);
+        assert_eq!(online(&next), [Some(false), Some(true)]);
     }
 
     #[test]
@@ -948,6 +1067,50 @@ mod tests {
         let left: Vec<&str> = desk.decisions.iter().map(|one| one.id.as_str()).collect();
         assert_eq!(left, ["b"]);
         assert_eq!(desk.asked.len(), 2);
+    }
+
+    /// It would be asked about again without its answer, and with one for what is not online only nothing
+    /// would ever be asked again.
+    #[test]
+    fn the_answer_for_what_stays_online_only_outlives_its_question() {
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        desk.goes(true);
+        let one = |id: &str| (Side::Local, RemoteId::new(id));
+        desk.asked.extend([one("a"), one("b"), one("c")]);
+        let first = shown(&mut desk, &stop(&["a", "b"], Why::TooMany));
+        assert_eq!(desk.answer(first.id, Verdict::Restore), Answered::Accepted);
+        // Nobody answered for "c", and "b" has its content here.
+        let staying = desk.staying(|id| id.as_str() != "b");
+        assert_eq!(staying, Asked::from([one("a")]));
+        desk.questions_are_over_but(&[one("a")]);
+        assert_eq!(desk.asked, staying);
+        assert!(desk.stop.is_none() && desk.answered.is_empty());
+        let answers = |desk: &Desk| {
+            let decided = desk.decisions.iter();
+            let decided = decided.map(|one| (one.id.as_str().to_owned(), one.choice));
+            decided.collect::<Vec<_>>()
+        };
+        assert_eq!(answers(&desk), [("a".to_owned(), Choice::BringBack)]);
+
+        // The next start knows it, but not better than what the user said since.
+        let (shared, _) = Shared::new();
+        let mut desk = shared.desk();
+        desk.decisions.push(Decision {
+            side: Side::Local,
+            id: RemoteId::new("d"),
+            choice: Choice::Delete,
+        });
+        desk.stays_with(Asked::from([one("a")]));
+        desk.stays_with(Asked::from([one("d")]));
+        assert_eq!(
+            answers(&desk),
+            [
+                ("d".to_owned(), Choice::Delete),
+                ("a".to_owned(), Choice::BringBack),
+            ]
+        );
+        assert_eq!(desk.asked, Asked::from([one("a"), one("d")]));
     }
 
     /// The answer for a document is no part of any stop.

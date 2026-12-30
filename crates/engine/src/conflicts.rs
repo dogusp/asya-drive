@@ -28,8 +28,10 @@ use crate::{
     database::Database,
     drive::Drive,
     issues::{Group, Left, Retry, key},
+    online::OnlineWent,
     recover::left_as,
     scan::Found,
+    system::{Marking, OnlineMark},
     view::{Done, FolderProblem},
     wait::Wait,
     worker::{Halt, Worker},
@@ -269,7 +271,8 @@ fn open(
             .find(|root| root.key == key)
             .ok_or(asya_drive_state::Error::UnknownRoot)?;
         match SyncRoot::open(&bound.local_path, convert::root_record(&bound)) {
-            Ok(root) => return Ok((bound, root)),
+            // Each file is compared with the one that is on record, so another cloud's is never taken for one of a pair.
+            Ok(root) => return Ok((bound, root.with_online_only())),
             // An engine may have counted on since the database was read.
             Err(asya_drive_local::RootProblem::Newer) if tries < TRIES => tries += 1,
             Err(problem) => return Err(ConflictError::Folder(problem.into())),
@@ -569,6 +572,9 @@ impl<D: Drive> Worker<D> {
                     self.database
                         .store()
                         .conflict_is_here(self.root, record.key)?;
+                    // The base has the files of the two exchanged.
+                    let ids = std::iter::once(&record.item).chain(&record.twin);
+                    self.supply_learns(&self.database.store(), ids);
                     if record.twin.is_none() {
                         self.is_kept(&record, keep)?;
                     }
@@ -676,6 +682,24 @@ impl<D: Drive> Worker<D> {
         }
         let ids = [Some(&record.item), record.twin.as_ref()];
         let files = [(&original, &original_file), (&copy, &copy_file)];
+        let (goes, state) = files[usize::from(keep == Keep::Drive)];
+        let stays = files[usize::from(keep == Keep::Here)];
+        let mark_of = |(path, state)| match &self.system {
+            Some(system) => system.mark(root, path, state),
+            None => Ok(Marking::No),
+        };
+        let online = match (mark_of((goes, state)), mark_of(stays)) {
+            // As with a version that cannot be read: it is told, and wanted anew if it still is.
+            (Err(_) | Ok(Marking::Unknown), _) | (_, Err(_)) => {
+                return Ok(Resolved::Not(ConflictNote::Changed));
+            }
+            // A kept version that is not here can't take the other's place on the drive.
+            (_, Ok(kept)) if keep == Keep::Here && kept != Marking::No => {
+                return Ok(Resolved::Not(ConflictNote::Changed));
+            }
+            (Ok(Marking::No), _) => None,
+            (Ok(Marking::OnlineOnly(mark)), _) => Some(mark),
+        };
         let mut open = None;
         for (id, (path, state)) in ids.into_iter().zip(files) {
             let Some(id) = id else { continue };
@@ -696,14 +720,15 @@ impl<D: Drive> Worker<D> {
             self.is_in_use(path);
             return Ok(Resolved::Waits);
         }
-        let (path, state) = match keep {
-            Keep::Drive => (&copy, &copy_file),
-            Keep::Here => (&original, &original_file),
+        let went = match &online {
+            // In the trash there would be an empty file: this version is on the drive alone.
+            Some(mark) => self.take_online(root, goes, state, mark)?,
+            None => self.take_away(root, goes, state)?,
         };
-        match (self.take_away(root, path, state)?, keep) {
+        match (went, keep) {
             (Went::Refused, _) => Ok(Resolved::Not(ConflictNote::TrashRefused)),
             (Went::InUse, _) => {
-                self.is_in_use(path);
+                self.is_in_use(goes);
                 Ok(Resolved::Waits)
             }
             (Went::Away, Keep::Drive) => Ok(Resolved::Here),
@@ -787,6 +812,30 @@ impl<D: Drive> Worker<D> {
             Ok(hash) => Some(hash != synced),
             Err(DiskError::InUse) => None,
             Err(_) => Some(true),
+        })
+    }
+
+    /// Takes the online-only file `state` at `path` away.
+    fn take_online(
+        &mut self,
+        root: &SyncRoot,
+        path: &RelPath,
+        state: &FileState,
+        mark: &OnlineMark,
+    ) -> Result<Went, Halt> {
+        let Some(system) = self.system.clone() else {
+            return Ok(Went::Refused);
+        };
+        // The base keeps the item: the other version is to be its next one, or it is deleted there.
+        let went = self.take_online_away(&*system, root, (path, state, mark), &[])?;
+        Ok(match went {
+            OnlineWent::Away => Went::Away,
+            OnlineWent::Changed => Went::Changed,
+            OnlineWent::InUse => Went::InUse,
+            OnlineWent::Refused(error) => {
+                tracing::info!(%error, "a version that was not to be kept stays");
+                Went::Refused
+            }
         })
     }
 

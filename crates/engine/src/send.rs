@@ -815,6 +815,10 @@ impl<D: Drive> Worker<D> {
         let Some(absent) = self.gone_here(root, found, absent)? else {
             return Ok(End::Not);
         };
+        let ids = below.iter().chain([&seen]).map(|item| &item.id);
+        if let Some(at) = self.may_be_deleted_from(run.there, ids) {
+            return Ok(self.waits_until(at));
+        }
         let Some(update) = update_for(step, None, None, self.now(), &run.made) else {
             return Ok(End::Not);
         };
@@ -918,6 +922,14 @@ impl<D: Drive> Worker<D> {
                 .still_absent(absent)
                 .map_err(|problem| Halt::Folder(problem.into()))?;
         }
+        // Asked after it was looked for: what the system took away with the folder's files on demand is gone too.
+        if let Err(halt) = self.is_still_shown(root) {
+            if from > 0 {
+                // What is not in the trash there yet is not marked any more.
+                self.stop_recycling(root, run, index)?;
+            }
+            return Err(halt);
+        }
         if !is_gone_here || self.is_wanted_back(&deletion.update.remove) {
             return self.stop_recycling(root, run, index);
         }
@@ -942,6 +954,7 @@ impl<D: Drive> Worker<D> {
             {
                 deletion.asked = to;
             }
+            self.shared.desk().sends_off(contents.iter().chain(&item));
             let (database, key) = (Arc::clone(&self.database), self.key.0);
             let work = async move {
                 let went = trash::put(&*drive, (&database, key), &contents, item.as_ref()).await;
@@ -1049,7 +1062,10 @@ impl<D: Drive> Worker<D> {
                     _ => End::Not,
                 });
             }
-            Brought::Sent(Err(NotSent::CalledOff)) | Brought::File(_) | Brought::Answer(_) => {
+            Brought::Sent(Err(NotSent::CalledOff))
+            | Brought::File(_)
+            | Brought::Answer(_)
+            | Brought::Filled(_) => {
                 run.sent.remove(&index);
                 return Ok(End::Not);
             }
@@ -1179,7 +1195,8 @@ impl<D: Drive> Worker<D> {
     }
 
     /// The item's facts in the base with the version it has since it was moved, unless its content
-    /// may be another: the next plan has to see that as a change.
+    /// may be another: the next plan has to see that as a change. Nor of one that is online only: a program may
+    /// fetch it before this is written, and its place is all that a move changes.
     fn moved_facts(
         &self,
         step: &Step,
@@ -1194,7 +1211,7 @@ impl<D: Drive> Worker<D> {
             return Ok(None);
         };
         let was_known = (&base.etag, &base.ctag) == (&seen.etag, &seen.ctag);
-        if is_altered || !was_known {
+        if is_altered || !was_known || base.online.is_some() {
             return Ok(None);
         }
         Ok(Some(BaseFacts {
@@ -1206,6 +1223,7 @@ impl<D: Drive> Worker<D> {
             modified_ms: base.modified_ms,
             local: base.local,
             local_hash: base.local_hash,
+            online: None,
             altered: base.altered,
         }))
     }
@@ -1309,9 +1327,12 @@ impl<D: Drive> Worker<D> {
                 _ = stopping.wait_for(|stop| *stop) => None,
             }
         });
-        let result = database
-            .store()
-            .record_own_step(self.key, changes, update, record);
+        let result = {
+            let mut store = database.store();
+            let result = store.record_own_step(self.key, changes, update, record);
+            self.supply_follows(&store, update);
+            result
+        };
         let taken = match result {
             Ok(taken) => taken,
             // The base cannot have it as it is ([`record_base`](Self::record_base)), or the tree
@@ -1455,6 +1476,7 @@ pub(crate) fn facts_of(
         modified_ms: item.modified_ms,
         local,
         local_hash,
+        online: None,
         altered: false,
     }
 }

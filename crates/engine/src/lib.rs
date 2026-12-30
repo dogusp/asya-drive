@@ -27,6 +27,10 @@
 //!   [`Engine::look`] has it done. Marking as reviewed is the state database's alone
 //!   (`Store::review_conflict`, `Store::review_conflicts`).
 //! - [`Engine::look`] when the network is back, the account signed in again, or the user asks.
+//! - A folder with files on demand needs [`Settings::on_demand`]: a [`Supply`], made before whatever shows the
+//!   folder, and the system's [`Placeholders`]. Programs get their contents from [`Supply::fetch`] while the engine
+//!   runs, or a [`Serving`] while nothing is to be synced, and errors while there is neither.
+//!   What became of each file a program opened is told to [`Supply::tell_opened`].
 
 mod conflicts;
 mod convert;
@@ -38,11 +42,20 @@ mod fetch;
 mod google_drive;
 mod issues;
 mod journal;
+mod missing;
+mod on_demand;
 mod one_drive;
+mod online;
+mod opened;
 mod overtaken;
+mod pins;
 mod recover;
 mod scan;
 mod send;
+mod serving;
+mod standing;
+mod supply;
+mod system;
 mod there;
 mod trash;
 mod under_way;
@@ -79,7 +92,15 @@ pub use engine::{Engine, StartError};
 pub use google_drive::GoogleDrive;
 pub use issues::{Group, Issue, NameReason, Way};
 pub use journal::{JournalError, carry_over, remove_journal, trashed_bytes};
+pub use on_demand::OnDemandError;
 pub use one_drive::OneDrive;
+pub use opened::{NoRoom, NotOpened, Opened, StillKept};
+pub use serving::Serving;
+pub use supply::{FileKey, Kept, Needed, Standing, Supply, Where};
+pub use system::{
+    Extras, HeldFile, HeldFor, Marking, NoContent, NotDone, NotHeld, OnlineMark, Pin, Placeholders,
+    RemoteId, Shows, Sink, Version, WhenFetched,
+};
 pub use view::{
     Activity, Answered, Done, FolderProblem, LinkAnswer, Phase, State, Stop, StopFile, StopReason,
     Transfer, TrashTrouble, Verdict, View, Waiting, Whose,
@@ -109,8 +130,29 @@ pub struct Settings {
     pub large_files_wait: Option<u64>,
     /// How long a file has to be left alone before it counts as closed, where nobody can tell.
     pub open_quiet: Duration,
+    /// What shows files without their content in this folder, for a root with files on demand
+    /// ([`asya_drive_state::SyncRoot::on_demand`]). While it is `None` such a root is not synced
+    /// ([`OnDemandError::NotAvailable`]). A root without them needs none.
+    pub on_demand: Option<FilesOnDemand>,
     /// Seconds since 1970, now.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+/// Files on demand in one sync folder.
+#[derive(Clone)]
+pub struct FilesOnDemand {
+    /// The system's part.
+    pub system: Arc<dyn Placeholders>,
+    /// What brings the contents. The system's part has the same.
+    pub supply: Arc<Supply>,
+}
+
+impl std::fmt::Debug for FilesOnDemand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FilesOnDemand")
+            .field("supply", &self.supply)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Settings {
@@ -120,6 +162,7 @@ impl std::fmt::Debug for Settings {
             .field("limits", &self.limits)
             .field("watch", &self.watch)
             .field("large_files_wait", &self.large_files_wait)
+            .field("on_demand", &self.on_demand)
             .finish_non_exhaustive()
     }
 }
@@ -137,6 +180,7 @@ impl Settings {
             watch: true,
             large_files_wait: None,
             open_quiet: Duration::from_secs(10),
+            on_demand: None,
             clock: Arc::new(|| since_1970(Duration::as_secs)),
         }
     }

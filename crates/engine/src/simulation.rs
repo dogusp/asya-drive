@@ -21,6 +21,10 @@
 //! documents that are pages here, ids of ours, a trash that takes a folder's content along, and no
 //! request that keeps a change from overtaking another. There a document counts as content too: it is
 //! lost when it goes to the trash without the user's word.
+//!
+//! And with files on demand ([`plain`]): a file that stands for a content of the drive counts as that content, as
+//! long as its mark says which one. Programs open, write to and cut such files at any moment, the user wants some
+//! kept, fetched or freed, and marks get lost.
 
 #![allow(
     clippy::unwrap_used,
@@ -51,7 +55,7 @@ use asya_drive_onedrive::{Partial, QuickXorHash, QuickXorHasher};
 use asya_drive_state::{
     AccountKey, Answer, BaseKind, ConflictKey, ConflictRecord, ConflictStage, Cursor, Decided,
     DeltaItem, DeltaLink, DeltaPage, DriveId, DriveKey, Failure, HashKind, ItemId, ItemKind, Keep,
-    PageLink, RemoteEntry, ResyncKind, RootKey, Store, Tombstone,
+    PageLink, Pin, RemoteEntry, ResyncKind, RootKey, Store, Tombstone, Wish,
     fuzzing::{Crashed, Stop as StateStop, never_stopped, stop_after},
 };
 use asya_drive_sync::Limits;
@@ -79,6 +83,8 @@ use crate::{
     view::{Answered, Done, LinkAnswer, Stop, Whose},
     worker::{Halt, Next, Parts, Worker},
 };
+
+use plain::{Marked, Plain};
 
 const EIO: i32 = by_system::FAULT;
 /// No such file, not allowed, busy, there already, no space, read only.
@@ -289,6 +295,8 @@ struct Cloud {
     late: Option<(Upload, usize)>,
     /// The files the engine put into the bin.
     recycled: BTreeSet<String>,
+    /// How often it was asked for an item.
+    asked: usize,
     /// How many of the contents were looked at.
     checked: usize,
     /// It changes the files it takes in.
@@ -448,6 +456,14 @@ impl Cloud {
             when,
             trashed: None,
         });
+    }
+
+    /// Whether something was made in the place of the item `id`, which is gone: what was here of it has a next version, wherever
+    /// that is by now.
+    fn is_followed(&self, id: &str) -> bool {
+        let gone = self.gone.iter().filter(|gone| gone.id == id);
+        gone.flat_map(|gone| &gone.node.history)
+            .any(|had| self.nodes.values().any(|node| node.follows.contains(had)))
     }
 
     /// The file or document `id`, which is in the trash, is deleted for good.
@@ -953,6 +969,28 @@ impl Cloud {
         })
     }
 
+    /// The content that the item `id` has, or had, in the version `version` ([`RemoteItem::version`]).
+    ///
+    /// [`RemoteItem::version`]: asya_drive_sync::RemoteItem::version
+    fn number_of_version(&self, id: &str, version: &str) -> Option<usize> {
+        let gone = self.gone.iter().rev().filter(|gone| gone.id == id);
+        let trashed = self.trash.get(id).map(|(node, _)| node);
+        let nodes = self.nodes.get(id).into_iter().chain(trashed);
+        let mut nodes = nodes.chain(gone.map(|gone| &gone.node));
+        nodes.find_map(|node| {
+            let mut history = node.history.iter().enumerate().rev();
+            let is_it = |at: usize, number: usize| {
+                // What is described may be more than what is sent.
+                let described = [content(number), [&content(number)[..], b"!"].concat()];
+                let hashes = described.map(|bytes| QuickXorHash::of(&bytes).to_string());
+                hashes.iter().any(|hash| version == format!("hash:{hash}"))
+                    || version == format!("ctag:{}", node.tag(at))
+            };
+            let found = history.find(|(at, number)| is_it(*at, **number));
+            found.map(|(_, number)| *number)
+        })
+    }
+
     /// What is where, by path: a file's content, or that it is a folder.
     fn map(&self) -> BTreeMap<PathBuf, Option<usize>> {
         let ids = self.nodes.keys();
@@ -1124,6 +1162,7 @@ impl Drive for Fake {
     }
 
     async fn ask(&self, item: &ItemId) -> Result<Answer, DriveError> {
+        self.cloud().asked += 1;
         match self.mood() {
             Mood::Offline => return Err(DriveError::Offline),
             Mood::Throttled => return Err(DriveError::Throttled(None)),
@@ -1202,6 +1241,12 @@ impl Drive for Fake {
                 .await
                 .map_err(|_| FetchError::Write)?;
             progress(from as u64 + piece.len() as u64);
+        }
+        if matches!(mood, Mood::Breaks | Mood::Hangs) {
+            // Whoever goes on goes on from here.
+            let mut written = QuickXorHasher::default();
+            written.update(&bytes[..from + sent.len()]);
+            *partial = Partial::from_written(written);
         }
         if mood == Mood::Hangs {
             self.cloud().hanging += 1;
@@ -1529,8 +1574,8 @@ impl LeftOut {
     }
 
     /// The contents at and below `path` that are in such a folder, there and as the engine knows it, each
-    /// with its name's [`place_key`].
-    fn below(&self, path: &Path) -> Vec<(usize, String)> {
+    /// with its name's [`place_key`]. `number` says which one a file has, or stands for.
+    fn below(&self, path: &Path, number: impl Fn(&Path) -> Option<usize>) -> Vec<(usize, String)> {
         if self.files.is_empty() {
             return Vec::new();
         }
@@ -1546,11 +1591,19 @@ impl LeftOut {
                     .skip(1)
                     .any(|folder| is_one(&self.folders, folder))
         });
-        let numbers = paths.iter().filter_map(|path| {
-            let number = number_of(&read(path)?)?;
-            Some((number, place_key(path)))
-        });
+        let numbers = paths
+            .iter()
+            .filter_map(|path| Some((number(path)?, place_key(path))));
         numbers.collect()
+    }
+}
+
+/// Where `path` is, the same for all that the disks of the system take for one.
+fn place_here(path: &Path) -> PathBuf {
+    if cfg!(any(windows, target_os = "macos")) {
+        clash(&path.to_string_lossy()).into()
+    } else {
+        path.to_owned()
     }
 }
 
@@ -1608,7 +1661,7 @@ struct User {
     /// Where the user moved something to.
     moved_to: BTreeSet<PathBuf>,
     /// Where a file was that the user moved, and what it held.
-    left_place: BTreeMap<(PathBuf, String), usize>,
+    left_place: BTreeMap<(PathBuf, String), Vec<usize>>,
     /// Of these, what has another file in its place: that is the item's next version, as when a program
     /// saves by renaming and keeps the old file.
     succeeded: BTreeSet<usize>,
@@ -1621,6 +1674,14 @@ struct User {
     google: bool,
     /// A folder that is not synced, for pages the user takes away for a while.
     away: PathBuf,
+    /// Files whose content is on the drive alone, where the folder has them.
+    on_demand: Option<Arc<Plain>>,
+    /// The engine can answer a program now: else what needs that waits.
+    is_answered: bool,
+    /// What programs do with such files.
+    programs: Script,
+    /// A program got another content than the one it opened.
+    was_deceived: Option<String>,
 }
 
 fn below(folder: &Path, found: &mut Vec<PathBuf>) {
@@ -1702,7 +1763,7 @@ impl User {
         let_go(number)
             || how == "replaced"
                 && (self.succeeded.contains(&number) || cloud.is_later(number, &self.succeeded))
-                && World::numbers_in(&self.root).contains(&number)
+                && self.here().contains(&number)
             || self.kept.values().any(|kept| match kept.keep {
                 // The drive may still have it as it was before the user's last edit.
                 Keep::Drive => {
@@ -1740,9 +1801,9 @@ impl User {
             let key = place_key(&path);
             self.spared.retain(|_, name| *name != key);
             if path.is_file()
-                && let Some(number) = self.left_place.remove(&place_of(&path))
+                && let Some(numbers) = self.left_place.remove(&place_of(&path))
             {
-                self.succeeded.insert(number);
+                self.succeeded.extend(numbers);
             }
         }
     }
@@ -1752,8 +1813,9 @@ impl User {
         let mut paths = vec![path.to_owned()];
         below(path, &mut paths);
         for path in paths.iter().filter(|path| path.is_file()) {
-            if let Some(number) = read(path).and_then(|bytes| number_of(&bytes)) {
-                self.left_place.insert(place_of(path), number);
+            if let Some(number) = self.number_at(path) {
+                let left = self.left_place.entry(place_of(path));
+                left.or_default().push(number);
             }
         }
     }
@@ -1763,15 +1825,122 @@ impl User {
         self.contents
     }
 
+    /// The mark of the file `path`.
+    fn marked(&self, path: &Path) -> Option<Marked> {
+        self.on_demand.as_ref()?.at(path)
+    }
+
+    /// The content of the file `path`: in it, or on the drive when it is online only.
+    fn number_here(&self, path: &Path) -> Option<usize> {
+        match self.marked(path) {
+            Some(marked) => marked.number,
+            None => number_of(&read(path)?),
+        }
+    }
+
+    /// The same, also when the file has lost its mark: the user sees the file they know.
+    fn number_at(&self, path: &Path) -> Option<usize> {
+        let lost = || self.on_demand.as_ref()?.stood_for(path);
+        self.number_here(path).or_else(lost)
+    }
+
+    /// Every content in the folder, those included that are on the drive alone.
+    fn here(&self) -> BTreeSet<usize> {
+        let mut here = World::numbers_in(&self.root);
+        if let Some(plain) = &self.on_demand {
+            here.extend(plain.online_in(&self.root));
+        }
+        here
+    }
+
+    /// Whether a program may write to `path` now. An online-only file is cut to nothing first.
+    fn may_write(&self, path: &Path) -> bool {
+        let Some(plain) = &self.on_demand else {
+            return true;
+        };
+        if plain.is_held(path) {
+            return false;
+        }
+        plain.at(path).is_none() || self.is_answered && plain.cut(path).is_ok()
+    }
+
+    /// Programs open online-only files, and write into some.
+    fn use_online(&mut self) {
+        let Some(plain) = self.on_demand.clone() else {
+            return;
+        };
+        let mut online = self.all();
+        online.retain(|path| plain.at(path).is_some());
+        if online.is_empty() || !self.is_answered {
+            return;
+        }
+        let path = online.swap_remove(self.programs.below(online.len()));
+        let before = self.number_at(&path);
+        let came = plain.read(&path);
+        let line = format!("user: open {}: {:?}", path.display(), came.as_ref().err());
+        self.log.push(line);
+        self.reported.push((path.clone(), Depth::Entry));
+        let Ok(bytes) = came else { return };
+        if before.is_some() && number_of(&bytes) != before {
+            let problem = format!("{} was {before:?}, and gave another", path.display());
+            self.was_deceived.get_or_insert(problem);
+        }
+        if self.programs.one_in(2) {
+            let number = self.new_content();
+            fs::write(&path, content(number)).unwrap();
+            self.own.insert(number);
+            self.edited(before, number);
+            let line = format!("user: write into {} = {number}", path.display());
+            self.log.push(line);
+        }
+    }
+
+    /// The user picks something in the file manager's menu.
+    fn say_in_explorer(&mut self) {
+        let Some(plain) = self.on_demand.clone() else {
+            return;
+        };
+        let mut all = self.all();
+        if all.is_empty() {
+            return;
+        }
+        let path = all.swap_remove(self.programs.below(all.len()));
+        let pin = [Pin::Keep, Pin::None, Pin::Free, Pin::Free][self.programs.below(4)];
+        let changed = plain.say(&path, pin);
+        self.log.push(format!(
+            "user: {} in the file manager: {pin:?}, for {}",
+            path.display(),
+            changed.len()
+        ));
+        let changed = changed.into_iter().map(|path| (path, Depth::Entry));
+        self.reported.extend(changed);
+    }
+
+    /// A program has some of the files open for a while, so that the engine has to wait for it.
+    fn open_some(&mut self) {
+        let Some(plain) = self.on_demand.clone() else {
+            return;
+        };
+        let files = self.all();
+        let mut files: Vec<u64> = files
+            .iter()
+            .filter(|path| path.is_file())
+            .filter_map(|path| by_system::number(path).ok())
+            .collect();
+        files.retain(|_| self.programs.one_in(6));
+        *plain.open.lock().unwrap() = files.into_iter().collect();
+    }
+
     /// Everything readable below `path`; `None` when the engine holds a part of it.
-    fn numbers(path: &Path) -> Option<Vec<usize>> {
+    fn numbers(&self, path: &Path) -> Option<Vec<usize>> {
         let mut paths = vec![path.to_owned()];
         below(path, &mut paths);
         let mut numbers = Vec::new();
         for path in paths {
             let is_file = path.symlink_metadata().ok()?.is_file();
             if is_file && !is_ours(&path) {
-                numbers.extend(number_of(&read(&path)?));
+                let _readable = read(&path)?;
+                numbers.extend(self.number_at(&path));
             } else if is_file {
                 // The user never touches a folder a download is in half-way.
                 return None;
@@ -1806,7 +1975,7 @@ impl User {
                 let content = self.new_content();
                 let away = self.away.join(content.to_string());
                 let number = read(&page).as_deref().and_then(number_of);
-                let spared = left_out.below(&page);
+                let spared = left_out.below(&page, |path| self.number_at(path));
                 self.deleted(number.into_iter().collect(), spared);
                 fs::rename(&page, away).unwrap();
                 self.reported.push((page.clone(), Depth::Entry));
@@ -1857,7 +2026,13 @@ impl User {
                 self.log.push(format!("user: folder {}", to.display()));
             }
             (2, Some(path)) if path.is_file() => {
-                let Some(before) = read(&path) else { return };
+                if read(&path).is_none() {
+                    return;
+                }
+                let before = self.number_at(&path);
+                if !self.may_write(&path) {
+                    return;
+                }
                 let file = by_system::open_at_once(
                     fs::OpenOptions::new().write(true).truncate(true),
                     &path,
@@ -1867,18 +2042,21 @@ impl User {
                 file.write_all(&content(number)).unwrap();
                 self.reported.push((path.clone(), Depth::Entry));
                 self.own.insert(number);
-                self.edited(number_of(&before), number);
+                self.edited(before, number);
                 self.log
                     .push(format!("user: edit {} = {number}", path.display()));
             }
             (3, Some(path)) if path.is_file() => {
-                let Some(before) = read(&path) else { return };
+                if read(&path).is_none() {
+                    return;
+                }
+                let before = self.number_at(&path);
                 let number = self.new_content();
                 let new = folder.join("saving");
                 fs::write(&new, content(number)).unwrap();
                 if fs::rename(&new, &path).is_ok() {
                     self.own.insert(number);
-                    self.edited(number_of(&before), number);
+                    self.edited(before, number);
                 } else {
                     let _ = fs::remove_file(&new);
                 }
@@ -1888,10 +2066,10 @@ impl User {
                     .push(format!("user: save {} = {number}", path.display()));
             }
             (4, Some(path)) => {
-                let Some(numbers) = Self::numbers(&path) else {
+                let Some(numbers) = self.numbers(&path) else {
                     return;
                 };
-                let spared = left_out.below(&path);
+                let spared = left_out.below(&path, |path| self.number_at(path));
                 let done = if path.is_dir() {
                     fs::remove_dir_all(&path)
                 } else {
@@ -1904,7 +2082,7 @@ impl User {
                 self.log.push(format!("user: delete {}", path.display()));
             }
             (5 | 6, Some(path)) if is_free && !folder.starts_with(&path) => {
-                let Some(numbers) = Self::numbers(&path) else {
+                let Some(numbers) = self.numbers(&path) else {
                     return;
                 };
                 self.leaves_place(&path);
@@ -1933,7 +2111,16 @@ impl User {
         if is_free && to.symlink_metadata().is_ok() {
             self.placed(&to);
         }
+        if let Some(plain) = &self.on_demand {
+            plain.forget_gone();
+        }
     }
+}
+
+/// Whether the user is to say something in the file manager now. Without one that listens nothing is drawn, so that the
+/// courses of other seeds stay what they were.
+fn script_of_pins(plain: &Plain, script: &mut Script) -> bool {
+    plain.is_like_explorer() && script.one_in(2)
 }
 
 /// How far the database is told of the drive.
@@ -2149,6 +2336,7 @@ impl Fake {
             taken_away: Vec::new(),
             recycled: BTreeSet::new(),
             late: None,
+            asked: 0,
             checked: 0,
             alters: false,
             sessions: BTreeMap::new(),
@@ -2198,6 +2386,14 @@ impl World {
         world.user.borrow_mut().google = other.user.borrow().google;
         // Nobody else makes these.
         world.user.borrow_mut().contents = 1_000_000;
+        if other.plain().is_some() && Script(seed ^ 0x9d1).one_in(2) {
+            // Else this one has everything, as before there were files on demand.
+            world = if other.plain().is_some_and(|plain| plain.is_like_explorer()) {
+                world.like_explorer()
+            } else {
+                world.on_demand()
+            };
+        }
         world
     }
 
@@ -2242,6 +2438,10 @@ impl World {
             log: Vec::new(),
             google: false,
             away: dir.path().join("home/away"),
+            on_demand: None,
+            is_answered: true,
+            programs: Script(seed ^ 0x9b5),
+            was_deceived: None,
         };
         Self {
             dir,
@@ -2285,7 +2485,197 @@ impl World {
         settings.two_way = self.two_way;
         settings.open_quiet = Duration::ZERO;
         settings.clock = Arc::new(move || *now.lock().unwrap());
+        settings.on_demand = self.plain().map(|plain| plain.for_an_engine());
         settings
+    }
+
+    fn plain(&self) -> Option<Arc<Plain>> {
+        self.user.borrow().on_demand.clone()
+    }
+
+    /// The system can show files without their content from now on. The workers made before this know nothing of it.
+    fn with_plain(&self) -> Arc<Plain> {
+        let plain = Arc::new(Plain::new(self.fake.clone(), self.dir.path()));
+        self.user.borrow_mut().on_demand = Some(Arc::clone(&plain));
+        plain
+    }
+
+    /// The folder has files on demand from now on, and the system can show them.
+    fn on_demand(self) -> Self {
+        let mut store = self.database.store();
+        store.set_on_demand(self.root, true).unwrap();
+        drop(store);
+        self.with_plain();
+        self
+    }
+
+    /// The same on a system like Windows ([`Plain::like_explorer`]).
+    fn like_explorer(self) -> Self {
+        let world = self.on_demand();
+        let plain = Plain::like_explorer(world.fake.clone(), world.dir.path());
+        world.user.borrow_mut().on_demand = Some(Arc::new(plain));
+        world
+    }
+
+    /// Everything of the user's that is here, or went from here though the drive has it.
+    fn taken(&self) -> BTreeSet<usize> {
+        let mut taken = self.trashed();
+        if let Some(plain) = self.plain() {
+            taken.extend(plain.taken());
+        }
+        taken
+    }
+
+    /// What the user wants of some content, what programs do with online-only files, and what goes wrong with them.
+    fn use_on_demand(&self, script: &mut Script) {
+        let Some(plain) = self.plain() else { return };
+        for _ in 0..script.below(3) {
+            self.user.borrow_mut().use_online();
+        }
+        if script.one_in(3) {
+            self.user.borrow_mut().open_some();
+        }
+        if script_of_pins(&plain, script) {
+            self.user.borrow_mut().say_in_explorer();
+        }
+        let items = self.database.store().base_items(self.root).unwrap();
+        if items.is_empty() {
+            return;
+        }
+        let item = &items[script.below(items.len())];
+        if script.one_in(2) {
+            let id = item.id.clone();
+            let mut store = self.database.store();
+            let line = match script.below(5) {
+                0 => {
+                    store.end_wishes(self.root, &[(id, Wish::Keep)]).unwrap();
+                    format!("user: {} is not kept any more", item.name)
+                }
+                wanted => {
+                    let wish = [Wish::Keep, Wish::Fetch, Wish::Free, Wish::Free][wanted - 1];
+                    store.wish(self.root, &[id], wish).unwrap();
+                    format!("user: {} ({}): {wish:?}", item.name, item.id.as_str())
+                }
+            };
+            self.user.borrow_mut().log.push(line);
+        }
+        let item = &items[script.below(items.len())];
+        if item.online.is_some() && script.one_in(3) {
+            // Only while the file is as the base knows it: without both nobody can tell it from a new one.
+            let root = self.user.borrow().root.clone();
+            let mut paths = Vec::new();
+            below(&root, &mut paths);
+            let is_it = |path: &PathBuf| {
+                let about = by_system::number(path).ok();
+                about == Some(item.local.identity.inode)
+            };
+            let path = paths.into_iter().find(is_it);
+            let path = path.filter(|path| self.is_as_known(path, &item.local));
+            let marked = path.as_ref().and_then(|path| plain.at(path));
+            let is_known = marked.is_some_and(|marked| {
+                item.online.as_deref() == Some(marked.shows.mark.version.as_str())
+            });
+            if let Some(path) = path.filter(|_| is_known) {
+                plain.lose(&path);
+                let mut user = self.user.borrow_mut();
+                user.log
+                    .push(format!("the mark of {} is lost", path.display()));
+                user.reported.push((path, Depth::Entry));
+            }
+        }
+    }
+
+    /// Whether the file `path` is still as `local` says.
+    fn is_as_known(&self, path: &Path, local: &asya_drive_state::LocalState) -> bool {
+        let bound = self
+            .database
+            .store()
+            .sync_roots(self.drive)
+            .unwrap()
+            .remove(0);
+        let record = convert::root_record(&bound);
+        let Ok(root) = asya_drive_local::SyncRoot::open(&bound.local_path, record) else {
+            return false;
+        };
+        let path = path.strip_prefix(root.path()).ok();
+        let item = path
+            .and_then(convert::rel_path)
+            .and_then(|path| root.look(&path).ok()?);
+        let state = item.and_then(|item| item.as_file().copied());
+        state.is_some_and(|state| convert::kept_file(&state) == *local && state.size == 0)
+    }
+
+    /// While the engine rests every wish for once is over, and what is always kept is here.
+    fn wishes_are_met(&self, worker: &Worker<Fake>) -> Result<(), String> {
+        let Some(plain) = self.plain() else {
+            return Ok(());
+        };
+        let issues = worker.issues.list();
+        if issues.iter().any(|issue| !is_on_both_sides(issue)) {
+            return Ok(());
+        }
+        self.pins_are_right(&plain)?;
+        let store = self.database.store();
+        let wishes = store.wishes(self.root).unwrap();
+        if let Some(open) = wishes.iter().find(|(_, wish)| *wish != Wish::Keep) {
+            return Err(format!("{open:?} is neither done nor over"));
+        }
+        for (id, _) in wishes {
+            let item = store.base_item(self.root, &id).unwrap();
+            // Where the user has something else in its place, or nothing, there is nothing to fill.
+            let is_online = item
+                .is_some_and(|item| item.online.is_some() && plain.has(item.local.identity.inode));
+            if is_online {
+                return Err(format!(
+                    "{id:?} is to be kept here, and is online only: {plain:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The file manager shows what is always kept, for all of that and for nothing else, and no word of the user's is
+    /// left without an answer.
+    fn pins_are_right(&self, plain: &Plain) -> Result<(), String> {
+        if !plain.is_like_explorer() {
+            return Ok(());
+        }
+        let store = self.database.store();
+        let items = store.base_items(self.root).unwrap();
+        let wishes = store.wishes(self.root).unwrap().into_iter();
+        let keep: BTreeSet<ItemId> = wishes
+            .filter(|(_, wish)| *wish == Wish::Keep)
+            .map(|(id, _)| id)
+            .collect();
+        let by_id: BTreeMap<&ItemId, _> = items.iter().map(|item| (&item.id, item)).collect();
+        let is_kept = |id: &ItemId| {
+            let above =
+                std::iter::successors(Some(id), |id| by_id.get(id).map(|item| &item.parent));
+            above.take(items.len() + 1).any(|id| keep.contains(id))
+        };
+        let by_number: BTreeMap<u64, _> = items
+            .iter()
+            .map(|item| (item.local.identity.inode, item))
+            .collect();
+        for path in self.user.borrow().all() {
+            let number = by_system::number(&path).ok();
+            let item = number.and_then(|number| by_number.get(&number));
+            let (Some(item), Some(pin)) = (item, plain.pin_at(&path)) else {
+                continue;
+            };
+            let wanted = if is_kept(&item.id) {
+                Pin::Keep
+            } else {
+                Pin::None
+            };
+            if pin != wanted {
+                return Err(format!(
+                    "{} shows {pin:?} and not {wanted:?}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn worker(&self) -> Worker<Fake> {
@@ -2309,6 +2699,7 @@ impl World {
         worker.one_by_one = true;
         worker.is_watched = self.watched;
         worker.remember();
+        worker.serve_programs().unwrap();
         worker
     }
 
@@ -2345,6 +2736,9 @@ impl World {
         let empty = Shared::new().0;
         self.shared = Arc::new(empty);
         self.forget_answers();
+        if let Some(plain) = self.plain() {
+            plain.begin_again();
+        }
         let folder = self.dir.path().join("state");
         // The lock and the file go with the old store.
         let spare = Store::open(&self.dir.path().join("spare"), &account(), None)
@@ -2364,7 +2758,7 @@ impl World {
         if self.questions.is_empty() {
             return;
         }
-        let here = Self::numbers_in(&self.user.borrow().root);
+        let here = self.user.borrow().here();
         self.questions.retain_mut(|asked| {
             let is_left = match asked.deletes {
                 Whose::Here => here.contains(&asked.content),
@@ -2405,7 +2799,7 @@ impl World {
         let Some(stop) = self.waiting(worker) else {
             return;
         };
-        let trashed = self.trashed();
+        let trashed = self.taken();
         let cloud = self.fake.cloud();
         let user = self.user.borrow();
         for file in stop.files.iter() {
@@ -2417,7 +2811,7 @@ impl World {
             let content = match stop.deletes {
                 // What is in a folder the user leaves out goes to the trash without a question.
                 Whose::Here if self.chooses => None,
-                Whose::Here => self.read(&file.path.display().to_string()),
+                Whose::Here => user.number_here(&user.root.join(&file.path)),
                 Whose::There if cloud.recycled.contains(id) => None,
                 Whose::There => cloud.nodes.get(id).and_then(|node| node.content),
             };
@@ -2448,7 +2842,11 @@ impl World {
         if self.questions.is_empty() {
             return Ok(());
         }
-        let (here, trashed) = (Self::numbers_in(&self.user.borrow().root), self.trashed());
+        let (mut here, trashed) = (self.user.borrow().here(), self.taken());
+        if let Some(plain) = self.plain() {
+            // What has only lost its mark is still to come again.
+            here.extend(plain.bare_in(&self.user.borrow().root));
+        }
         let cloud = self.fake.cloud();
         let user = self.user.borrow();
         let store = self.database.store();
@@ -2463,6 +2861,7 @@ impl World {
                         is_there
                             || cloud.gone_since(id) != asked.when
                             || cloud.nodes.keys().any(|one| cloud.path(one) == asked.path)
+                            || cloud.is_followed(id)
                     }
                     Whose::There => here.contains(content),
                 };
@@ -2494,6 +2893,11 @@ impl World {
             self.feed();
             match worker.cycle() {
                 Ok(Next::Rest) if self.is_listed() => return,
+                // Only time is missing.
+                Ok(Next::Waits) if worker.wakes.is_some() => {
+                    let mut now = self.now.lock().unwrap();
+                    *now = worker.wakes.map_or(*now, |at| at.max(*now));
+                }
                 // There is no news, and no time passes here.
                 Ok(Next::Waits) if waits == 3 => return,
                 Ok(Next::Waits) => waits += 1,
@@ -2562,8 +2966,10 @@ impl World {
     /// The user deletes `path` here.
     fn delete(&self, path: &str) {
         let path = self.path(path);
-        let numbers = User::numbers(&path).unwrap();
-        let spared = self.left_out().below(&path);
+        let user = self.user.borrow();
+        let numbers = user.numbers(&path).unwrap();
+        let spared = self.left_out().below(&path, |path| user.number_at(path));
+        drop(user);
         self.user.borrow_mut().deleted(numbers, spared);
         if path.is_dir() {
             fs::remove_dir_all(path).unwrap();
@@ -2619,11 +3025,12 @@ impl World {
         paths.retain(|path| {
             !is_ours(path) && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
         });
-        let here: Vec<usize> = paths
-            .iter()
-            .filter_map(|path| number_of(&fs::read(path).ok()?))
-            .collect();
+        let here = paths.iter().filter_map(|path| user.number_here(path));
+        let here: Vec<usize> = here.collect();
         user.spared.retain(|number, _| !here.contains(number));
+        if let Some(plain) = &user.on_demand {
+            plain.are_here_again(&here);
+        }
         let pairs = self.database.store().conflicts(self.root, None, usize::MAX);
         let pairs = pairs.unwrap();
         let cloud = self.fake.cloud();
@@ -2691,8 +3098,13 @@ impl World {
 
     fn check_here(&self) -> Result<(), String> {
         let user = self.user.borrow();
-        let here = Self::numbers_in(&user.root);
-        let trashed = self.trashed();
+        if let Some(plain) = &user.on_demand {
+            plain.problem()?;
+        }
+        if let Some(problem) = &user.was_deceived {
+            return Err(problem.clone());
+        }
+        let (here, trashed) = (user.here(), self.taken());
         let cloud = self.fake.cloud();
         if let Some(lost) = user.own.iter().find(|number| {
             let is_kept =
@@ -2716,6 +3128,17 @@ impl World {
                 .iter()
                 .filter(|issue| issue.group == Group::LeftDrive);
             left.any(|issue| issue.path.starts_with(path))
+        };
+        // The disk has one place for names the drive tells apart, and such a file keeps it until the user decides.
+        let is_taken = |path: &Path, is_file: bool| {
+            let keeps = [Group::OnlineGone, Group::OnlineUnknown];
+            let mut keepers = issues.iter().filter(|issue| keeps.contains(&issue.group));
+            let path = place_here(path);
+            keepers.any(|issue| {
+                // A folder that such a file is in stays for it, and has the place of a file.
+                let keeper = place_here(&issue.path);
+                path.starts_with(&keeper) || is_file && keeper.starts_with(&path)
+            })
         };
         let mut here = self.map();
         here.retain(|path, _| !is_told(path) && !holds_one(path));
@@ -2746,7 +3169,7 @@ impl World {
             };
             let is_kept_folder = cloud.shown(id).is_none()
                 && (holds_one(&path) || !here.contains_key(&path) && holds_told());
-            if has_issue {
+            if has_issue || is_taken(&path, cloud.shown(id).is_some()) {
                 held.insert(id.as_str());
             } else if is_put_away() || is_kept_folder {
             } else if !is_told(&path) && !self.is_left_out(&cloud, id) {
@@ -2805,9 +3228,12 @@ impl World {
         for path in user.all() {
             let kind = path.symlink_metadata().unwrap().file_type();
             if !kind.is_symlink() {
-                let number = kind
-                    .is_file()
-                    .then(|| number_of(&fs::read(&path).unwrap()).unwrap());
+                let number = kind.is_file().then(|| {
+                    let number = user.number_here(&path);
+                    // An online-only file that lost its mark has nothing in it.
+                    assert!(number.is_some() || user.on_demand.is_some());
+                    number.unwrap_or(0)
+                });
                 let name = by_system::below(&user.root, &path);
                 map.insert(name, number);
             }
@@ -2945,6 +3371,8 @@ impl World {
         if is_slow && asks.one_in(2) {
             self.limits = Limits::new(50, 2).unwrap();
         }
+        // Only a world with files on demand does anything with this.
+        let mut demands = Script(self.script.0 ^ 0x9d1);
         let mut worker = Some(self.worker());
         for _ in 0..rounds {
             for _ in 0..self.script.below(4) {
@@ -2980,6 +3408,7 @@ impl World {
                 let line = format!("user: both ways: {}", self.two_way);
                 self.user.borrow_mut().log.push(line);
             }
+            self.use_on_demand(&mut demands);
             if settles {
                 self.settle_conflicts(&mut kept);
             }
@@ -3207,6 +3636,7 @@ impl World {
             cloud.moods.clear();
             cloud.is_behind = false;
         }
+        self.closes_all();
         let mut worker = worker.unwrap_or_else(|| self.worker());
         self.comes_to_rest(&mut worker)?;
         self.check()?;
@@ -3220,6 +3650,13 @@ impl World {
         self.comes_to_rest(&mut worker)?;
         self.check()?;
         self.compare(&worker)
+    }
+
+    /// No program has a file open any more.
+    fn closes_all(&self) {
+        if let Some(plain) = self.plain() {
+            plain.open.lock().unwrap().clear();
+        }
     }
 
     fn comes_to_rest(&mut self, worker: &mut Worker<Fake>) -> Result<(), String> {
@@ -3287,8 +3724,25 @@ impl World {
         }) {
             return Err(format!("{} was left behind", left.display()));
         }
-        let here = Self::numbers_in(&user.root);
+        self.wishes_are_met(worker)?;
+        let here = user.here();
         let cloud = self.fake.cloud();
+        let unknown: BTreeSet<PathBuf> = (worker.issues.list().into_iter())
+            .filter(|issue| matches!(issue.group, Group::OnlineUnknown | Group::OnlineGone))
+            .map(|issue| place_here(&issue.path))
+            .collect();
+        let is_taken_by_unknown = |cloud: &Cloud, id: &str| {
+            let (mut names, mut at) = (Vec::new(), cloud.nodes.get(id));
+            while let Some(node) = at {
+                names.push(node.name.as_str());
+                at = cloud.nodes.get(&node.parent);
+            }
+            let place = place_here(&names.iter().rev().collect::<PathBuf>());
+            // Or a folder has its place that stays because such a file is in it.
+            let is_file = (cloud.nodes.get(id)).is_some_and(|node| node.content.is_some());
+            unknown.contains(&place)
+                || is_file && unknown.iter().any(|path| path.starts_with(&place))
+        };
         for (id, node) in &cloud.nodes {
             let Some(content) = cloud.shown(id).filter(|_| !self.is_left_out(&cloud, id)) else {
                 continue;
@@ -3305,7 +3759,9 @@ impl World {
             let mut at = Some(id.as_str());
             let mut has_issue = false;
             while let Some(one) = at {
-                has_issue |= worker.issues.has(one);
+                // Or of the file that has its place, and stays until the user says what becomes of it: nobody knows
+                // what it was, or the drive does not have it any more.
+                has_issue |= worker.issues.has(one) || is_taken_by_unknown(&cloud, one);
                 at = cloud.nodes.get(one).map(|node| node.parent.as_str());
             }
             if !here.contains(&content) && !changed_here && !has_issue {
@@ -3361,7 +3817,8 @@ impl World {
             // else it must be gone.
             let holds = |path: &Path| {
                 !user.moved_to.iter().any(|to| path.starts_with(to))
-                    && fs::read(path).is_ok_and(|bytes| number_of(&bytes) == Some(content))
+                    && path.is_file()
+                    && user.number_here(path) == Some(content)
             };
             let is_left = paths.iter().any(|path| holds(path));
             if is_left && !was_moved && !self.kept_on.contains(id) {
@@ -3442,10 +3899,17 @@ impl World {
                     Group::OnlyHere | Group::LikeUnsynced | Group::StillHere
                 ) && relative.starts_with(&issue.path)
             });
+            // What the drive did not give back is told as in its trash until the drive tells that it is gone: it refuses both in
+            // the same way. The user knows of it, and is asked nothing that could go wrong.
+            let is_refused = issues.iter().any(|issue| {
+                issue.group == Group::LinkInTrash
+                    && issue.id.as_deref() == Some(id)
+                    && issue.detail.is_some()
+            });
             let is_told = is_out
                 || issues.iter().any(|issue| {
                     issue.path == relative
-                        && if is_in_trash {
+                        && if is_in_trash || is_refused {
                             issue.group == Group::LinkInTrash && issue.id.as_deref() == Some(id)
                         } else {
                             issue.group == Group::LinkCopy && issue.detail.is_some()
@@ -3498,8 +3962,21 @@ impl World {
                     Event::Refuses(code) => end = Err(*code),
                     Event::User => {
                         let turn = database.idle_turn();
+                        // Nor can a content be fetched while another is written, on this one thread.
+                        let is_fetching = tokio::runtime::Handle::try_current().is_ok();
+                        let is_answered = turn.is_some() && !is_fetching;
                         let left_out = turn.map(|_turn| LeftOut::of(&database, drive, root));
-                        user.borrow_mut().act(&left_out.unwrap_or_default());
+                        let mut user = user.borrow_mut();
+                        user.is_answered = is_answered;
+                        user.act(&left_out.unwrap_or_default());
+                        if user.on_demand.is_some() && script.one_in(2) {
+                            user.use_online();
+                        }
+                        let plain = user.on_demand.clone();
+                        if plain.is_some_and(|plain| script_of_pins(&plain, &mut script)) {
+                            user.say_in_explorer();
+                        }
+                        user.is_answered = true;
                     }
                     Event::Chooses => {
                         if let Some(_turn) = database.idle_turn() {
@@ -3654,7 +4131,7 @@ fn decide(
             _ => continue,
         };
         let mut user = user.borrow_mut();
-        let number = |path: &Path| read(&user.root.join(path)).as_deref().and_then(number_of);
+        let number = |path: &Path| user.number_here(&user.root.join(path));
         let versions = (number(&shown.local.path), number(&shown.remote.path));
         let (seen, may_write) = (&shown.generation, || true);
         let answer = keep_version(database, (drive, root), shown.key, seen, keep, may_write);
@@ -3956,6 +4433,50 @@ proptest! {
     }
 
     #[test]
+    fn with_files_on_demand_nothing_is_lost_and_both_sides_come_to_rest(seed in any::<u64>()) {
+        if let Err(problem) = play_in(World::new(seed).on_demand(), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
+    #[test]
+    fn with_files_on_demand_of_a_google_drive_nothing_is_lost(seed in any::<u64>()) {
+        if let Err(problem) = play_in(World::google(seed).on_demand(), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
+    #[test]
+    fn with_files_on_demand_as_on_windows_nothing_is_lost_and_both_sides_come_to_rest(
+        seed in any::<u64>(),
+    ) {
+        if let Err(problem) = play_in(World::new(seed).like_explorer(), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
+    #[test]
+    fn with_files_on_demand_of_a_google_drive_as_on_windows_nothing_is_lost(seed in any::<u64>()) {
+        if let Err(problem) = play_in(World::google(seed).like_explorer(), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
+    #[test]
+    fn two_computers_of_which_one_is_like_windows_lose_nothing(seed in any::<u64>()) {
+        if let Err(problem) = play_two_in(World::new(seed).like_explorer(), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
+    #[test]
+    fn two_computers_of_which_one_has_files_on_demand_lose_nothing(seed in any::<u64>()) {
+        if let Err(problem) = play_two_in(World::new(seed).on_demand(), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
+    #[test]
     fn two_computers_with_one_google_drive_lose_nothing_and_come_to_rest(seed in any::<u64>()) {
         if let Err(problem) = play_two_in(World::google(seed), seed) {
             return Err(TestCaseError::fail(problem));
@@ -3979,12 +4500,14 @@ fn two_courses(pair: &mut [World; 2]) -> Result<(), String> {
     };
     let mut kept = Script(pair[0].script.0 ^ 0x5e1);
     let settles = kept.one_in(2);
+    let mut demands = Script(pair[0].script.0 ^ 0x9d1);
     for _ in 0..2 + pair[0].script.below(5) {
         for (at, worker) in workers.iter_mut().enumerate() {
             let world = &mut pair[at];
             for _ in 0..world.script.below(3) {
                 world.user.borrow_mut().act(&LeftOut::default());
             }
+            world.use_on_demand(&mut demands);
             if settles {
                 world.settle_conflicts(&mut kept);
             }
@@ -4005,6 +4528,7 @@ fn two_courses(pair: &mut [World; 2]) -> Result<(), String> {
         cloud.moods.clear();
         cloud.is_behind = false;
     }
+    pair.iter().for_each(World::closes_all);
     two_come_to_rest(pair, &mut workers, &check)?;
     let is_untold = !pair[0].fake.cloud().untold.is_empty();
     if is_untold {
@@ -4115,6 +4639,71 @@ fn a_file_that_was_renamed_before_it_was_saved_anew_there_stays_beside_its_succe
     play_in(World::google(seed), seed).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
+/// A document is not shown to the account any more, another is made in its place, and the user moves the page: the page
+/// becomes the new document's, and what the stop asked about has its answer.
+#[test]
+fn a_page_whose_document_was_followed_by_another_is_the_others() {
+    let seed = 7_504_290_639_653_045_715;
+    play_in(World::google(seed).like_explorer(), seed)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// A document that the drive does not give back is gone altogether a moment later.
+#[test]
+fn a_document_that_goes_for_good_while_it_is_asked_for_is_told_of() {
+    let seed = 11_871_382_750_316_823_403;
+    play_in(World::google(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// A file is renamed there to the name of one that is online only and gone there: it stays where it was until the user has decided
+/// about that one.
+#[test]
+fn a_file_renamed_to_the_place_of_one_that_is_gone_there_waits_for_it() {
+    let seed = 14_807_907_241_718_917_056;
+    play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The user opens a file in the very moment its content is let into it.
+#[test]
+fn a_file_opened_while_its_content_arrives_does_not_stop_the_course() {
+    let seed = 2_396_958_791_201_728_026;
+    play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+    let seed = 1_398_581_098_454_738_360;
+    play_in(World::google(seed).like_explorer(), seed)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// A new file there has the name of a folder that was deleted there, and that stays here for an online-only file nobody has any more:
+/// it comes when the user has decided about that one.
+#[test]
+fn a_file_in_the_place_of_a_folder_that_waits_for_the_user_waits_too() {
+    let seed = 16_548_786_180_425_896_241;
+    play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The user lets a document go, nobody hears that it went, and somebody takes it out of the trash: the user is asked anew.
+#[test]
+fn a_document_somebody_took_out_of_the_trash_again_does_not_go_on_the_old_word() {
+    let seed = 6_105_962_482_027_528_631;
+    play_in(World::google(seed), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// Two names that no drive tells apart are left one after the other, and one of the files comes to the place of the other: that
+/// one stays here under its new name, and its item has the next version.
+#[test]
+fn a_file_in_the_place_of_one_that_was_moved_away_is_its_next_version() {
+    let seed = 13_688_740_222_389_251_852;
+    play_in(World::new(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The drive lists everything anew, and has a new file with the name of one that is online only, gone there, and here without its mark: the
+/// empty file that stands for it does not go up.
+#[test]
+fn an_online_only_file_without_its_mark_does_not_go_up_after_a_resync() {
+    let seed = 12_347_071_843_336_012_438;
+    play_in(World::new(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
 /// `ENGINE_SEED=1234 cargo test -p asya-drive-engine -- --ignored one_course --nocapture`.
 #[test]
 #[ignore = "plays the one course its environment names"]
@@ -4129,6 +4718,36 @@ fn one_course() {
 fn one_google_course() {
     let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
     play_in(World::google(seed), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The same with files on demand.
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_course_on_demand() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_in(World::new(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_google_course_on_demand() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_in(World::google(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_course_of_two_on_demand() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_two_in(World::new(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The same with files on demand as on Windows.
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_course_as_on_windows() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
 /// The same for two computers.
@@ -4147,4 +4766,5 @@ fn one_course_of_two() {
     play_two(seed).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
+mod plain;
 mod scenarios;

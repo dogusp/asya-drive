@@ -102,6 +102,28 @@ pub(crate) fn kept_facts(facts: &sync::LocalFacts) -> state::LocalState {
     }
 }
 
+/// What a step writes down of a file here, as the database keeps it.
+pub(crate) fn kept_content(adopt: &sync::Adopt) -> state::BaseContent {
+    let text = |hash: &sync::Hash| hash.as_str().to_owned();
+    state::BaseContent {
+        local: kept_facts(&adopt.local),
+        local_hash: adopt.local_hash.as_ref().map(text),
+        online: adopt
+            .online
+            .as_ref()
+            .map(|version| version.as_str().to_owned()),
+    }
+}
+
+/// What the base said of a file when the plan was made; `None` when it did not have it, and where nobody
+/// asks ([`sync::Before::Any`]).
+pub(crate) fn content_before(before: &sync::Before) -> Option<state::BaseContent> {
+    match before {
+        sync::Before::Any | sync::Before::Absent => None,
+        sync::Before::Is(then) => Some(kept_content(then)),
+    }
+}
+
 fn planned_identity(identity: &state::LocalIdentity) -> sync::Identity {
     sync::Identity {
         fs_id: identity.fs_id,
@@ -157,6 +179,7 @@ pub(crate) fn base_item(item: &state::BaseItem) -> sync::BaseItem {
             mtime: planned_time(item.local.mtime),
         },
         local_hash: hash(item.local_hash.as_ref()),
+        online: item.online.as_deref().map(sync::Version::new),
         altered: item.altered,
         interim: item.interim.as_ref().map(|interim| sync::Interim {
             side: side(interim.side),
@@ -403,6 +426,7 @@ mod tests {
                 birth: None,
             }),
             local_hash: None,
+            online: None,
             altered: false,
             interim: None,
             removing: None,
@@ -435,6 +459,51 @@ mod tests {
             let (base, item) = (base(then.0, then.1, then.2), item(now.0, now.1, now.2));
             assert_eq!(is_other_content(&base, &item), is_other, "{then:?} {now:?}");
         }
+    }
+
+    /// A plan compares what the base says later with what it said then: nothing may be lost on the way.
+    #[test]
+    fn what_the_base_said_of_a_file_comes_back_as_it_was() {
+        let time = |sec, nsec| state::Timestamp { sec, nsec };
+        let item = |local_hash: Option<&str>, online: Option<&str>| state::BaseItem {
+            id: state::ItemId::new("i").unwrap(),
+            parent: state::ItemId::new("p").unwrap(),
+            name: "a".to_owned(),
+            kind: state::BaseKind::File,
+            size: Some(5),
+            hash: Some("h1".to_owned()),
+            etag: None,
+            ctag: None,
+            modified_ms: None,
+            local: state::LocalState {
+                identity: state::LocalIdentity {
+                    fs_id: 1,
+                    inode: 2,
+                    birth: Some(time(-3, 4)),
+                },
+                size: 0,
+                mtime: time(-5, 999_999_999),
+            },
+            local_hash: local_hash.map(str::to_owned),
+            online: online.map(str::to_owned),
+            altered: false,
+            interim: None,
+            removing: None,
+        };
+        for kept in [item(None, Some("hash:h1")), item(Some("h1"), None)] {
+            let planned = base_item(&kept);
+            assert_eq!(
+                planned.online.as_ref().map(sync::Version::as_str),
+                kept.online.as_deref()
+            );
+            let before = sync::Before::Is(sync::Adopt {
+                local: planned.local,
+                local_hash: planned.local_hash,
+                online: planned.online,
+            });
+            assert_eq!(content_before(&before), Some(kept.content()));
+        }
+        assert_eq!(content_before(&sync::Before::Absent), None);
     }
 
     #[test]

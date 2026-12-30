@@ -533,7 +533,8 @@ fn served_otherwise(base: &Base) -> Vec<Odd> {
     base.items()
         .iter()
         // What the drive altered as it took it in was sent from here: nothing to tell.
-        .filter(|item| !item.altered)
+        // Of an online-only file there is no content here.
+        .filter(|item| !item.altered && item.online.is_none())
         .filter(|item| match (&item.hash, &item.local_hash) {
             (Some(there), Some(here)) => there != here,
             // Without both hashes the size tells, as it does for the planner.

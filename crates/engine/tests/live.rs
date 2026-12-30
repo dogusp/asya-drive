@@ -2,7 +2,7 @@
 //! the real drive of a **test account**.
 //!
 //! **The engine syncs a whole drive, so these tests only run on one that may be lost.** What you do
-//! by hand for each test account, once, is in `docs/ROADMAP.md`, "Things the owner has to do by hand": the
+//! by hand for each test account, once, is in `docs/DEVELOPMENT.md`, "The test accounts of the live tests": the
 //! sign-in, the folder that marks the drive, what may be in it. Otherwise every test fails with a sentence
 //! that says what is missing, before it changed anything (`crates/onedrive/tests/live/test_drive.rs`, the
 //! rule for all live tests that write). Then, once for each account:

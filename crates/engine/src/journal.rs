@@ -123,6 +123,16 @@ const LISTED: &str = "\
         at INTEGER NOT NULL
     ) STRICT, WITHOUT ROWID;";
 
+/// The online-only files of each root that stay here though the drive has nothing of them, because the user
+/// said so. The only answers that are written down: they keep something, and the question would come again
+/// with every start.
+const STAYING: &str = "\
+    CREATE TABLE IF NOT EXISTS staying (
+        root BLOB NOT NULL CHECK (length(root) = 16),
+        id TEXT NOT NULL,
+        PRIMARY KEY (root, id)
+    ) STRICT, WITHOUT ROWID;";
+
 /// Why the journal cannot be used now.
 #[derive(Debug, thiserror::Error)]
 #[error("the engine's journal cannot be used: {0}")]
@@ -507,7 +517,7 @@ impl Journal {
                     return Err(Attempt::Unreadable("it is another program's".to_owned()));
                 }
                 connection.execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {SCHEMA} {STOPS} {TRASHED} {LISTED} {UNKNOWN} {SET_UNKNOWN} \
+                    "BEGIN IMMEDIATE; {SCHEMA} {STOPS} {STAYING} {TRASHED} {LISTED} {UNKNOWN} {SET_UNKNOWN} \
                      PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {VERSION}; COMMIT;"
                 ))?;
             }
@@ -528,7 +538,7 @@ impl Journal {
                 )?;
                 let unknown = if knew_questions { "" } else { SET_UNKNOWN };
                 connection.execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {STOPS} {TRASHED} {LISTED} {UNKNOWN} {unknown} COMMIT;"
+                    "BEGIN IMMEDIATE; {STOPS} {STAYING} {TRASHED} {LISTED} {UNKNOWN} {unknown} COMMIT;"
                 ))?;
                 remove_unreadable::<Entry>(&connection, "temp_file")?;
                 remove_unreadable::<(String, Issue)>(&connection, "issue")?;
@@ -680,7 +690,11 @@ impl Journal {
         let files = files.into_iter().map(|(id, path)| {
             let path = os_name(&path).into_owned().into();
             ItemId::new(&id)
-                .map(|id| StopFile { id, path })
+                .map(|id| StopFile {
+                    id,
+                    path,
+                    online: None,
+                })
                 .map_err(|_| unknown("file"))
         });
         Ok(Some(Stop {
@@ -787,6 +801,35 @@ impl Journal {
                 let path = file.path.as_os_str().as_encoded_bytes();
                 line.execute((root, place, file.id.as_str(), path))?;
             }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The online-only files of `root` that stay here because the user said so.
+    pub(crate) fn staying(&self, root: RootId) -> Result<Asked, JournalError> {
+        let ids: Vec<String> = self
+            .connection
+            .prepare_cached("SELECT id FROM staying WHERE root = ?1")?
+            .query_map([root.to_bytes()], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let files = ids.iter().map(|id| (Side::Local, RemoteId::new(id)));
+        Ok(files.collect())
+    }
+
+    /// Writes down which those are, all of them or nothing. The same `files` are not written again.
+    pub(crate) fn keep_staying(&mut self, root: RootId, files: &Asked) -> Result<(), JournalError> {
+        if self.staying(root)? == *files {
+            return Ok(());
+        }
+        crate::step("write down what stays").map_err(JournalError)?;
+        let root = root.to_bytes();
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM staying WHERE root = ?1", [root])?;
+        for (_, id) in files {
+            transaction
+                .prepare_cached("INSERT INTO staying (root, id) VALUES (?1, ?2)")?
+                .execute((root, id.as_str()))?;
         }
         transaction.commit()?;
         Ok(())
@@ -1094,6 +1137,36 @@ mod tests {
     }
 
     #[test]
+    fn what_stays_because_the_user_said_so_is_known_after_a_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let mut journal = Journal::open(&path).unwrap();
+        let of = |ids: &[&str]| -> Asked {
+            let ids = ids.iter().map(|id| (Side::Local, RemoteId::new(id)));
+            ids.collect()
+        };
+        assert_eq!(journal.staying(root()).unwrap(), of(&[]));
+        let another_root = RootId::from_bytes([4; 16]);
+        journal.keep_staying(root(), &of(&["a", "b"])).unwrap();
+        journal.keep_staying(another_root, &of(&["c"])).unwrap();
+        journal.keep_staying(root(), &of(&["b"])).unwrap();
+        drop(journal);
+        let mut journal = Journal::open(&path).unwrap();
+        assert_eq!(journal.staying(root()).unwrap(), of(&["b"]));
+        assert_eq!(journal.staying(another_root).unwrap(), of(&["c"]));
+        journal.keep_staying(root(), &of(&[])).unwrap();
+        assert_eq!(journal.staying(root()).unwrap(), of(&[]));
+        // One from before there was this table gets it.
+        journal
+            .connection
+            .execute("DROP TABLE staying", [])
+            .unwrap();
+        drop(journal);
+        let journal = Journal::open(&path).unwrap();
+        assert_eq!(journal.staying(another_root).unwrap(), of(&[]));
+    }
+
+    #[test]
     fn a_safety_stop_is_kept_whole_and_goes_when_it_is_over() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal.db");
@@ -1105,6 +1178,7 @@ mod tests {
         let file = |id: &str, path: &[u8]| StopFile {
             id: ItemId::new(id).unwrap(),
             path: os_name(path).into_owned().into(),
+            online: None,
         };
         let first = Stop {
             id: 7,
@@ -1208,6 +1282,7 @@ mod tests {
             files: Arc::new(vec![StopFile {
                 id: ItemId::new("a").unwrap(),
                 path: "a".into(),
+                online: None,
             }]),
             synced: 10,
             answered: false,

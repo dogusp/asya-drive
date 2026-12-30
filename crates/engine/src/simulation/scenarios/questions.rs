@@ -12,41 +12,45 @@ use crate::{
 };
 
 /// `count` files that are synced, "f00" and so on, and their ids.
-fn with_files(mut world: World, count: usize) -> (World, Vec<String>, Worker<Fake>) {
+pub(super) fn with_files(mut world: World, count: usize) -> (World, Vec<String>, Worker<Fake>) {
     world.limits = Limits::new(30, 500).unwrap();
     let ids = (0..count).map(|n| world.put(ROOT, &name(n)).0).collect();
     let worker = world.sync();
     (world, ids, worker)
 }
 
-fn name(n: usize) -> String {
+pub(super) fn name(n: usize) -> String {
     format!("f{n:02}")
 }
 
-fn delete_there(world: &World, ids: &[String]) {
+pub(super) fn delete_there(world: &World, ids: &[String]) {
     for id in ids {
         world.fake.cloud().remove(id);
     }
 }
 
-fn cycle(world: &mut World, worker: &mut Worker<Fake>) {
+pub(super) fn cycle(world: &mut World, worker: &mut Worker<Fake>) {
     world.feed();
     worker.cycle().unwrap();
 }
 
 /// The stop that `worker` shows, which waits for an answer.
-fn asked(worker: &Worker<Fake>) -> Stop {
+pub(super) fn asked(worker: &Worker<Fake>) -> Stop {
     let stop = worker.view.stop.clone().expect("a stop");
     assert!(!stop.answered);
     stop
 }
 
-fn accept(world: &World, stop: &Stop, verdict: Verdict) {
+fn ids_of(stop: &Stop) -> Vec<&str> {
+    stop.files.iter().map(|file| file.id.as_str()).collect()
+}
+
+pub(super) fn accept(world: &World, stop: &Stop, verdict: Verdict) {
     let answered = world.shared.desk().answer(stop.id, verdict);
     assert_eq!(answered, Answered::Accepted);
 }
 
-fn begin_again(world: &mut World, worker: Worker<Fake>) -> Worker<Fake> {
+pub(super) fn begin_again(world: &mut World, worker: Worker<Fake>) -> Worker<Fake> {
     drop(worker);
     world.restart();
     world.worker()
@@ -87,7 +91,13 @@ fn an_answer_that_was_lost_is_asked_for_again() {
         for _ in 0..2 {
             worker = begin_again(&mut world, worker);
             assert_eq!(world.shared.shown().state, State::SafetyStop);
-            assert_eq!(asked(&worker), stop);
+            let shown = asked(&worker);
+            assert_eq!((shown.id, shown.deletes), (stop.id, stop.deletes));
+            assert_eq!(ids_of(&shown), ids_of(&stop));
+            assert_eq!(
+                shown.files, stop.files,
+                "with what is here of each, as far as is known"
+            );
             for _ in 0..2 {
                 cycle(&mut world, &mut worker);
                 assert_eq!(asked(&worker), stop);

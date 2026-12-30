@@ -182,14 +182,21 @@ async fn see<D: Drive>(
     Ok(())
 }
 
-/// What became of `item`, which was about to go to the trash when the program last knew of it; `None` when
-/// it is not there, and then only a new plan puts it there.
+/// What became of something that was about to go to the trash when the program last knew of it.
+enum Looked {
+    /// It is there, or gone altogether.
+    Went(Recycled),
+    /// It is not there, but on the drive in this version. Only a new plan puts it there.
+    Stayed(Option<String>),
+}
+
+/// What became of `item`, which was about to go to the trash when the program last knew of it.
 async fn look<D: Drive>(
     drive: &D,
     (database, key): (&Database, DriveKey),
     item: &RemoteItem,
     along: &mut Vec<DeltaItem>,
-) -> Result<Option<Recycled>, NotSent> {
+) -> Result<Looked, NotSent> {
     let in_trash = database.store().begin_trash(key, &item.id);
     let in_trash = in_trash.map_err(no_database)?;
     let end = drive
@@ -197,12 +204,18 @@ async fn look<D: Drive>(
         .await
         .map_err(NotSent::Drive)?;
     let Some(end) = end else {
+        // Before it is not written down any more: without an answer the next cycle looks again.
+        let now = drive.ask(&item.id).await.map_err(NotSent::Drive)?;
+        let version = match now {
+            Answer::Item(DeltaItem::Present(entry)) => entry.etag,
+            _ => None,
+        };
         let ended = database.store().end_trash(key, &item.id);
         ended.map_err(no_database)?;
-        return Ok(None);
+        return Ok(Looked::Stayed(version));
     };
     see(drive, (database, key), item, &end, along).await?;
-    Ok(Some(end))
+    Ok(Looked::Went(end))
 }
 
 async fn record(
@@ -338,16 +351,27 @@ impl<D: Drive> Worker<D> {
                 Some(Ok(end)) => end,
             };
             let end = match end {
-                // It is where it was, and the plan says whether it still has to go.
-                None | Some(Recycled::HoldsMore) => continue,
+                // It is where it was, and the plan says whether it still has to go. What was there and came out
+                // again is asked about anew.
+                Looked::Stayed(version) => {
+                    let holds = self
+                        .shared
+                        .desk()
+                        .may_still_go(&item.id, version.as_deref());
+                    if !holds {
+                        self.ask_again(std::slice::from_ref(&item.id));
+                    }
+                    continue;
+                }
+                Looked::Went(Recycled::HoldsMore) => continue,
                 // It was in the trash and came out again. The feed may have told of the way in already, and
                 // only its next news has the item as it is now.
-                Some(Recycled::Refused(_)) => {
+                Looked::Went(Recycled::Refused(_)) => {
                     self.ask_for_news();
                     is_answered = false;
                     continue;
                 }
-                Some(end) => end,
+                Looked::Went(end) => end,
             };
             self.went_along(root, along)?;
             self.record_there(&[gone_as(&item, &end)], &BaseUpdate::default(), None)?;

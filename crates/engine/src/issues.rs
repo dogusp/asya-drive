@@ -121,6 +121,12 @@ pub enum Group {
     /// A page that opens a document, but not the document's own: a copy of it. It is not uploaded. With a
     /// detail when there is no such document any more.
     LinkCopy,
+    /// It looks like an online-only file, and nobody knows of which: a copy of one, or its mark is gone. It has
+    /// no content, is not uploaded, and nothing but the user takes it away.
+    OnlineUnknown,
+    /// It is online only, and the drive does not have it any more where it could be fetched from. It stays
+    /// because the user wanted to keep it.
+    OnlineGone,
 }
 
 impl Group {
@@ -164,6 +170,8 @@ impl Group {
             Reason::LinkDeleted => Self::LinkDeleted,
             Reason::LinkCopy if both_ways => Self::LinkCopy,
             Reason::Lost => Self::LeftDrive,
+            Reason::OnlineUnknown => Self::OnlineUnknown,
+            Reason::OnlineGone => Self::OnlineGone,
             _ => return None,
         })
     }
@@ -959,6 +967,14 @@ mod tests {
         assert_eq!(both, [Some(Group::NotCompared); 2]);
         let both = [false, true].map(|both_ways| Group::of(Reason::Unreadable, both_ways));
         assert_eq!(both, [Some(Group::Unreadable); 2]);
+        for (reason, group) in [
+            (Reason::OnlineUnknown, Group::OnlineUnknown),
+            (Reason::OnlineGone, Group::OnlineGone),
+        ] {
+            let both = [false, true].map(|both_ways| Group::of(reason, both_ways));
+            assert_eq!(both, [Some(group); 2]);
+            assert!(!group.is_synced() && !group.is_notice());
+        }
     }
 
     #[test]

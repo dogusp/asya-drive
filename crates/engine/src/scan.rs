@@ -18,7 +18,11 @@ use asya_drive_sync::{
 };
 use asya_drive_watch::{Depth, Place as Watched};
 
-use crate::convert;
+use crate::{
+    convert,
+    on_demand::{Marked, Told},
+    system::Marking,
+};
 
 /// Who is there cannot be told: no item of a base is this one.
 const NOBODY: LocalFacts = LocalFacts {
@@ -307,6 +311,29 @@ impl Found {
         })
     }
 
+    /// Every folder with its path, the sync folder itself first, each before what is in it.
+    pub(crate) fn folders(&self) -> impl Iterator<Item = (&RelPath, &FolderState)> {
+        self.folders
+            .iter()
+            .map(|(path, folder)| (path, &folder.state))
+    }
+
+    /// The file `path` was only touched by us since, and is `now`.
+    pub(crate) fn was_touched(&mut self, path: &RelPath, now: FileState) {
+        let Some((folder, name)) = path.split() else {
+            return;
+        };
+        let folder = self.folders.get_mut(&folder);
+        let entries = folder.into_iter().flat_map(|folder| &mut folder.entries);
+        for (_, entry) in entries.filter(|(other, _)| *other == name) {
+            if let Entry::File(then) = entry
+                && now.same_content(then)
+            {
+                *then = now;
+            }
+        }
+    }
+
     /// Whether the file `who` is there, wherever it is.
     pub(crate) fn has_file(&self, who: &asya_drive_state::LocalIdentity) -> bool {
         self.folders.values().any(|folder| {
@@ -333,13 +360,13 @@ impl Found {
         folders.chain(files).map(convert::identity)
     }
 
-    /// The planner's tree of it, with what is known of the files' content: their `hashes`, and which are
-    /// `pages`. `now` is what a file changed a moment ago is compared with.
+    /// The planner's tree of it, with what is known of the files' content: their `hashes`, which are
+    /// `pages`, and which have none and are `marked`. `now` is what a file changed a moment ago is compared with.
     /// `unfinished` when the last cycle here did not finish: then nothing missing is a deletion.
     /// The temporary files `ours` are left out: they keep no folder that is to go.
     pub(crate) fn tree(
         &self,
-        (hashes, pages): (&Hashes, &Pages),
+        (hashes, pages, marked): (&Hashes, &Pages, &Marked),
         unreadable: &HashSet<Identity>,
         open: &OpenFiles,
         ours: &HashSet<RelPath>,
@@ -371,6 +398,7 @@ impl Found {
                             hash: LocalHash::Unknown,
                             skipped: false,
                             page: None,
+                            online: None,
                         },
                     )?;
                     let item = Some(Item::Folder(folder.state));
@@ -412,7 +440,7 @@ impl Found {
                 };
                 let item = LocalItem {
                     page: page.and_then(|(_, page)| page.clone()),
-                    ..local_item(name, entry, hashes, unreadable, is_open)
+                    ..local_item(name, entry, (hashes, marked), unreadable, is_open)
                 };
                 let added = scan.add(place, item)?;
                 if matches!(
@@ -451,11 +479,40 @@ impl Found {
 fn local_item(
     name: &Name,
     entry: &Entry,
-    hashes: &Hashes,
+    (hashes, marked): (&Hashes, &Marked),
     unreadable: &HashSet<Identity>,
     is_open: impl FnOnce(&FileState) -> bool,
 ) -> LocalItem {
+    let told = match entry {
+        Entry::File(state) => marked.get(&state.identity),
+        _ => None,
+    };
+    let online = match told {
+        Some(Told::Mark(Marking::OnlineOnly(mark))) => Some(mark.clone()),
+        _ => None,
+    };
     let (kind, facts, hash, skipped) = match entry {
+        // There is no content that could be known, read or written to.
+        Entry::File(state) if online.is_some() => (
+            LocalKind::File,
+            convert::file_facts(state),
+            LocalHash::Unknown,
+            false,
+        ),
+        // Whether there is a content nobody knows, so it is taken for one that cannot be read.
+        Entry::File(state) if told == Some(&Told::Mark(Marking::Unknown)) => (
+            LocalKind::File,
+            convert::file_facts(state),
+            LocalHash::Unreadable,
+            false,
+        ),
+        // What was seen of it is over already, so it waits for the next look.
+        Entry::File(state) if told == Some(&Told::Changing) => (
+            LocalKind::File,
+            convert::file_facts(state),
+            LocalHash::Open,
+            false,
+        ),
         Entry::File(state) => {
             let hash = match hashes.get(&state.identity) {
                 Some((then, hash)) if state.is_untouched(then) => LocalHash::Known(Hash::new(hash)),
@@ -483,6 +540,7 @@ fn local_item(
         hash,
         skipped,
         page: None,
+        online,
     }
 }
 

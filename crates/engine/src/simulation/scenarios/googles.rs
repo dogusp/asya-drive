@@ -614,7 +614,7 @@ fn what_is_put_back_here_after_it_went_to_the_trash_there_is_new() {
 fn take_away(world: &World, path: &str) -> PathBuf {
     let away = world.dir.path().join("home/away");
     let path = world.path(path);
-    let numbers = User::numbers(&path).unwrap();
+    let numbers = world.user.borrow().numbers(&path).unwrap();
     world.user.borrow_mut().let_go.extend(numbers);
     fs::rename(path, &away).unwrap();
     away
@@ -715,6 +715,49 @@ fn a_page_brings_its_document_back_when_nobody_heard_that_it_went() {
         assert!(is_there(&world, &id), "{at}");
         assert_eq!(told(&worker), [(Group::Documents, id)], "{at}");
         world.agree().unwrap();
+    }
+}
+
+/// The user lets a document go, and nobody hears what came of the request. When it never arrived, the word still holds. When the
+/// document went and somebody took it out again, the word was about what it was before: the user is asked anew.
+#[test]
+fn a_word_for_a_document_holds_until_it_was_in_the_trash_once() {
+    for has_arrived in [false, true] {
+        let mut world = with_a_file(52);
+        let id = document(&world, ROOT, "Plan");
+        let mut worker = world.sync();
+        fs::remove_file(world.path("Plan.html")).unwrap();
+        world.sync_with(&mut worker);
+        answer(&world, &id, LinkAnswer::Trash);
+        let fake = world.fake.clone();
+        at_step("put something into the trash there", move || {
+            let mood = if has_arrived {
+                Mood::Unheard
+            } else {
+                Mood::Offline
+            };
+            fake.cloud().moods = vec![mood];
+        });
+        let offline = Err(Halt::Drive(DriveError::Offline));
+        while worker.cycle() != offline {
+            world.feed();
+        }
+        unhook();
+        assert_eq!(is_there(&world, &id), !has_arrived);
+        if has_arrived {
+            assert!(world.fake.cloud().bring_back(&id));
+        }
+        world.sync_with(&mut worker);
+        assert_eq!(is_there(&world, &id), has_arrived);
+        let asked = has_arrived.then(|| (Group::LinkDeleted, id.clone()));
+        assert_eq!(told(&worker), Vec::from_iter(asked));
+
+        // And the new word is a word like the first.
+        answer(&world, &id, LinkAnswer::Trash);
+        world.sync_with(&mut worker);
+        assert!(!is_there(&world, &id));
+        assert_eq!(told(&worker), []);
+        world.check().unwrap();
     }
 }
 

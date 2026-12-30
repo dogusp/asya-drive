@@ -61,6 +61,7 @@ pub(crate) fn update_of(coming: &Coming, here: &Synced) -> Result<BaseUpdate, Ha
             modified_ms: coming.modified_ms,
             local: convert::kept_file(here.state()),
             local_hash: Some(coming.local_hash.clone()),
+            online: None,
             altered: false,
         }),
         remove: Vec::new(),

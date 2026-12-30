@@ -4,9 +4,13 @@ use std::cell::Cell;
 
 use asya_drive_local::{RelPath, TempName};
 
+mod acts;
 mod both_ways;
 mod googles;
+mod online;
 mod pairs;
+mod pins;
+mod programs;
 mod questions;
 
 use super::*;
@@ -362,6 +366,11 @@ fn exclude(world: &World, folder: &str) {
 /// `hit` at every single step of the cycle that `scene` is about to do, of which there are at least
 /// `least`.
 fn every_step_of(scene: fn() -> Scene, hit: Hit, least: usize) {
+    every_step_then(scene, hit, least, |_| {});
+}
+
+/// The same, and `then` looks at what has come of it each time.
+fn every_step_then(scene: fn() -> Scene, hit: Hit, least: usize, then: fn(&World)) {
     quiet_crashes();
     for after in 1.. {
         let mut scene = scene();
@@ -395,8 +404,10 @@ fn every_step_of(scene: fn() -> Scene, hit: Hit, least: usize) {
         *world.now.lock().unwrap() += 25 * 3600;
         world.sync();
         for (path, number) in &scene.there {
-            assert_eq!(world.read(path), Some(*number), "{path}: {at}");
+            let there = world.user.borrow().number_here(&world.path(path));
+            assert_eq!(there, Some(*number), "{path}: {at}");
         }
+        then(world);
         for path in &scene.gone {
             assert!(!world.path(path).exists(), "{path}: {at}");
         }
@@ -1554,6 +1565,7 @@ fn was_synced(world: &World, path: &str, id: &str, there: &[u8], ctag: String) {
         modified_ms: None,
         local: convert::kept_file(&state),
         local_hash: Some(hash),
+        online: None,
         altered: false,
         interim: None,
         removing: None,

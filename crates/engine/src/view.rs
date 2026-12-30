@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use asya_drive_local::RootProblem;
 use asya_drive_state::{ItemId, Keep};
 
-use crate::issues::Issue;
+use crate::{issues::Issue, on_demand::OnDemandError};
 
 /// What the root is doing. Of several that are true, the first in the order of the user's need:
 /// what stops everything, then what waits, then work.
@@ -90,6 +90,8 @@ pub enum FolderProblem {
     ReadOnly,
     /// It cannot be looked at, with what was said.
     Unreadable(String),
+    /// Files in it are online only, or may be, and that cannot be done here.
+    OnDemand(OnDemandError),
 }
 
 impl From<RootProblem> for FolderProblem {
@@ -152,6 +154,11 @@ pub enum Done {
     Moved(PathBuf),
     /// Moved to the trash, because it was deleted on the drive.
     Trashed,
+    /// An online-only file went, because it was deleted on the drive. Nothing of it was here, so nothing of it is in the
+    /// trash.
+    OnlineOnlyRemoved,
+    /// The user said in the system's own file manager that it is always to be kept on this device.
+    AlwaysKept,
     /// A new file was sent to the drive.
     Uploaded,
     /// A newer version was sent to the drive.
@@ -236,6 +243,9 @@ pub struct StopFile {
     pub id: ItemId,
     /// Where it was at the last sync, relative to the sync folder.
     pub path: PathBuf,
+    /// Whether it is online only: this computer has nothing of it that could be brought back. `None` where that is
+    /// not known.
+    pub online: Option<bool>,
 }
 
 /// The answer to a [`Stop`].
