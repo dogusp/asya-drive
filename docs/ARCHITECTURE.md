@@ -3277,8 +3277,12 @@ Rules, each with tests that try to break it (§6 comes first):
    known to be up; the engine looks at its own storage, not through the mount.
 8. **Turning it off** fetches everything first, after the check for free space. Uninstalling leaves no online-only
    file that can only fail: the user is told what is online only, and that it stays on the drive.
-9. **Fetching for reading goes before the plan's transfers** and can be cancelled. Our own scans, hashes and
-   thumbnails never cause a fetch.
+9. **Fetching for reading goes before the plan's transfers** and can be cancelled. Our own scans and hashes never
+   cause a fetch.
+10. **Looking at a folder downloads nothing** (the owner, 2026-12-30). Listing it, and the previews, search index and
+   file-type guesses that programs make on their own, get an error at once for an online-only file, and the file manager
+   shows the file's ordinary icon. Only a program the user opens the file with fetches it. When it can't be told
+   which of the two it is, the file is fetched: a file that doesn't open is worse than one download too many.
 
 **Linux: FUSE** (`crates/vfs`, `fuser`), in the .rpm and .deb only; the Flatpak says why it lacks it. The sync folder
 is the mount; what is here lies in a storage folder of ours (0700) on the same file system, where the engine scans

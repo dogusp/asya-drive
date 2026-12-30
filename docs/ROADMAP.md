@@ -400,8 +400,9 @@ built yet.
 - **F4** macOS: the File Provider extension. Waits for the owner's decision on the Apple Developer Program.
 - **F5** The window and the CLI: the choice when an account is set up and for one that is there, "Always keep on
   this device", "Free up space", what is online only and how much space it saves.
-- **Before it is the default on Linux:** whether Files and Dolphin download a folder of pictures by making previews,
-  and what search and backup programs do (DESIGN §20.11).
+- **Looking at a folder downloads nothing** (the owner, 2026-12-30; ARCHITECTURE §7, rule 10). Shown before it is the
+  default on Linux: a folder of online-only pictures, videos and PDFs opened in Files and in Dolphin with previews on,
+  the search index of both desktops, and a backup program (DESIGN §20.11). Nothing may come down.
 - **F6** Tried with a real drive on each system, with files of our own.
 
 ## Phase 2: Google Drive for everyone
