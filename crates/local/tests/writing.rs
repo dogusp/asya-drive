@@ -557,19 +557,28 @@ fn only_what_is_certainly_as_expected_goes_to_the_trash() {
         &["save", "write", "append"]
     };
     for &how in ways {
-        let world = World::new();
-        let old = world.write("x", "old");
-        let ready = world.ready("", "new");
-        let path = world.path("x");
-        let hook = move |step: &'static str| {
-            if step == "exchange the files" {
-                let path = path.clone();
-                another_program(move || edit(&path, how));
-            }
-            Ok(())
+        let replaced = || {
+            let world = World::new();
+            let old = world.write("x", "old");
+            let ready = world.ready("", "new");
+            let path = world.path("x");
+            let hook = move |step: &'static str| {
+                if step == "exchange the files" {
+                    let path = path.clone();
+                    another_program(move || edit(&path, how));
+                }
+                Ok(())
+            };
+            let done = at_steps(hook, || world.root.replace(&ready, &name("x"), &old)).unwrap();
+            (world, ready, done)
         };
-        let done = at_steps(hook, || world.root.replace(&ready, &name("x"), &old));
-        let previous = done.unwrap().unwrap().previous;
+        let (world, ready, done) = (0..20)
+            .map(|_| replaced())
+            // The other program came between the steps of the replacement: that is another case, and
+            // `an_edit_at_any_moment_of_a_replacement_is_never_lost` has it.
+            .find(|(.., done)| !(cfg!(windows) && matches!(done, Err(Error::Io { .. }))))
+            .unwrap();
+        let previous = done.unwrap().previous;
         assert_eq!(previous.as_expected, AsExpected::No, "{how}");
         let recovered = world.root.recover(ready.record(), &name("x"), None);
         let Recovered::Exchanged {
