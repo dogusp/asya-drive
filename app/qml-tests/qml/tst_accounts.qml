@@ -5621,6 +5621,8 @@ TestCase {
         tell("kept-many 1 150")
         open()
         click(shows("manageFiles"))
+        // The page begins there; before that it would take the focus back.
+        focused("heading")
         tryVerify(() => find("kept99") !== null)
         compare(find("kept100"), null)
         const first = find("kept0")
