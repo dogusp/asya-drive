@@ -24,7 +24,7 @@ It has everything in the table, on Linux, Windows and macOS. The letters are use
 | F5, F6 | Files on demand in the window and the command line, tried with a real drive on each system |
 | F7 | Optional add-ons for Dolphin and GNOME Files |
 
-## 1.1.0, in the making
+## 1.1.0
 
 - **SharePoint libraries** of work and school accounts, each a folder of its own (ARCHITECTURE §5, DESIGN §22).
 - **Uploads over 250 MB to organisations** after 1 April 2027: a second permission, asked for when a file needs it.

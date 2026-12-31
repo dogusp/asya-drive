@@ -6,6 +6,8 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ## [Unreleased]
 
+## [1.1.0] - 2027-01-01
+
 ### Added
 
 - SharePoint libraries, for work and school accounts. **Add a library** below the account finds the sites you follow and others by name, or takes the address
