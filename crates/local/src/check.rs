@@ -321,6 +321,23 @@ pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
     sys::resolved(path)
 }
 
+/// The folders that other programs keep in sync at this moment: [`Places::clouds`], and on Windows those in its list of
+/// them, where `OneDrive` has the `SharePoint` libraries it syncs. [`check()`] refuses them. The list is read each time, as
+/// the user may add one there at any moment.
+///
+/// # Errors
+///
+/// When Windows' list can't be read.
+pub fn kept_by_others(places: &Places) -> Result<Vec<OtherRoot>, Error> {
+    let known = places.clouds.clone();
+    #[cfg(windows)]
+    let known = {
+        let listed = sys::clouds().during("read which folders other programs keep in sync")?;
+        known.into_iter().chain(listed).collect()
+    };
+    Ok(known)
+}
+
 /// Reads what a person typed: `~` and `~/…` stand for the home folder.
 ///
 /// # Errors
@@ -479,7 +496,7 @@ pub fn check(path: &Path, places: &Places, others: &[OtherRoot]) -> Result<Check
     refuse_place(&candidate, places)?;
     refuse_hidden(typed, &candidate, places)?;
     refuse_overlap(&candidate, others)?;
-    refuse_overlap(&candidate, &places.clouds)?;
+    refuse_overlap(&candidate, &kept_by_others(places)?)?;
 
     // The folder itself, or the nearest one above it that exists.
     let mut existing = candidate.path.clone();

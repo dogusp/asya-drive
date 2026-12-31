@@ -107,6 +107,8 @@ light and dark:
 10. `systemctl --user kill --signal=STOP asya-drived`: the file manager's other folders go on working. `--signal=CONT`: the
     marks come back.
 11. Quit Asya Drive, and open the folder: no menu, no marks, no message. Start it, reload: they are back.
-12. GNOME Files, list view, **⋮ › Visible Columns › Availability**: the same in words. Listen to it with Orca.
-13. Dolphin: Settings › Configure Dolphin › Context Menu: "Asya Drive" can be turned off.
-14. Remove the package, restart the file manager: nothing is left.
+12. Two SharePoint libraries of one organisation: marks and menus in both, none in the organisation's folder around them. Files of
+    both selected together: one menu. **Stop syncing** one: its whole files stay without marks, and the other goes on.
+13. GNOME Files, list view, **⋮ › Visible Columns › Availability**: the same in words. Listen to it with Orca.
+14. Dolphin: Settings › Configure Dolphin › Context Menu: "Asya Drive" can be turned off.
+15. Remove the package, restart the file manager: nothing is left.

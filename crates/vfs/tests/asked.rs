@@ -146,6 +146,46 @@ async fn a_mount_goes_with_the_daemon_that_asked_for_it() {
     open_again(&place);
 }
 
+/// Two `SharePoint` libraries of one organisation, side by side in an ordinary folder, and one name begins as the other does.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_mounts_side_by_side_one_can_go_alone() {
+    if !possible() {
+        return;
+    }
+    let (_program, daemon, _bus) = asked().await;
+    let folder = tempfile::tempdir().unwrap();
+    let real = folder.path().canonicalize().unwrap();
+    let [goes, stays] = ["Marketing", "Marketing - Documents"].map(|name| {
+        let place = real.join(name);
+        prepare(&place, "x").unwrap();
+        place
+    });
+    std::fs::write(real.join("beside"), "beside").unwrap();
+    let asks = mounter(&daemon);
+    let first = asks.mount(&goes).await.unwrap();
+    let second = asks.mount(&stays).await.unwrap();
+    let id = mounted_at(&stays).unwrap().unwrap();
+    assert_ne!(mounted_at(&goes).unwrap().unwrap(), id);
+
+    asks.unmount(&goes).await.unwrap();
+    drop(first);
+    assert!(!is_mounted(&goes).unwrap());
+    assert_eq!(mounted_at(&stays).unwrap(), Some(id));
+    assert_eq!(places_of(id).unwrap(), std::slice::from_ref(&stays));
+    let beside = std::fs::read_to_string(real.join("beside")).unwrap();
+    assert_eq!(beside, "beside");
+
+    // It comes back beside the other, and both go with the daemon.
+    let first = asks.mount(&goes).await.unwrap();
+    assert!(is_mounted(&goes).unwrap() && is_mounted(&stays).unwrap());
+    drop(asks);
+    daemon.close().await.unwrap();
+    drop((first, second));
+    soon(|| !is_mounted(&goes).unwrap() && !is_mounted(&stays).unwrap()).await;
+    open_again(&goes);
+    open_again(&stays);
+}
+
 /// A folder above it is renamed while it is mounted: the path it was made at leads nowhere, and it goes all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mount_is_found_when_a_folder_above_it_was_renamed() {

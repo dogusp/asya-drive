@@ -63,7 +63,7 @@ enum Problem {
         needed: Option<u64>,
         free: Option<u64>,
     },
-    #[error("nothing to choose: the account keeps everything on this computer")]
+    #[error("nothing to choose: this folder keeps everything on this computer")]
     EverythingHere,
 }
 
@@ -224,7 +224,7 @@ fn reason(problem: &Problem) -> String {
             "Not enough space on this disk. Nothing was changed.".to_owned()
         }
         Problem::EverythingHere => {
-            "This account keeps everything on this computer. You can change that in Asya Drive.".to_owned()
+            "This folder keeps everything on this computer. You can change that in Asya Drive.".to_owned()
         }
         Problem::Daemon(error) => match error {
             IpcError::NotRunning | IpcError::ActivationFailed(_) => {

@@ -2961,7 +2961,9 @@ state says that, and never "Up to date".
 A sync root is refused when it is `$HOME` itself or one of its parents; when it contains or lies
 inside `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME` (font, shader
 and program caches are read back and handed to libraries and drivers), `~/.local/bin`, `~/.ssh`,
-`~/.gnupg`, `~/.var`, a trash directory or the app's own data; and when it overlaps another root.
+`~/.gnupg`, `~/.var`, a trash directory or the app's own data; and when it overlaps another root,
+or on Windows a folder that another program keeps in sync: OneDrive has the libraries it syncs in `{organisation}\{site} - {library}` too, and two programs in one folder undo
+each other's work. They are read from Windows' list (`SyncRootManager`) at each check.
 Otherwise a shared folder could deliver an autostart entry, a systemd unit or a shell start-up file,
 which runs at the next login. For the same reason a root may not be, or lie inside, any hidden
 folder of `$HOME` (`~/.bashrc.d`, editor plug-in and browser profile folders run code without an
@@ -3882,7 +3884,8 @@ not tried yet: ROADMAP, F3):
   asked, as an empty one that is online only has no attribute that says so. **Neither going back nor leaving is done while a file that is
   not whole has something in it that somebody wrote**: Windows would remove it, and it is nowhere else. The message names the file.
 - **Our name and icon** are in Windows' list of such folders (`SyncRootManager`), one entry per user and folder. Without the right
-  to write there the folder works the same under its own name.
+  to write there the folder works the same under its own name. The name is "Asya Drive - {folder}", so that the folders of several
+  accounts and libraries can be told apart.
 - **`crates/local` tells a file without its content from any other special item** only for a sync root that has such files; an
   open one is never read. A placeholder whose content is here is an ordinary file, as in a folder inside OneDrive's.
 
@@ -4059,6 +4062,11 @@ What can end in the middle, and what is there then:
   replacing. A program that has a file of the folder open is a reason to ask only for a folder that is in use already
   (`ChangeFiles`), not at a setup.
 - **Existing accounts stay as they are** until the user changes them.
+- **A SharePoint library is a folder like an account's** (2026-12-31): its own mount, sync root or domain, in the ordinary folder of
+  its organisation. Each is made and ended alone: stopping one takes its online-only files, leaves its whole ones, and touches no
+  other. The file managers' marks and menus work in each, and not in the organisation's folder. A library that is read-only here
+  looks no different: no system is told to refuse changes in it, as that would also lock the user's own files there, and they could
+  not be moved out. What happens to a change in it is in §5.
 - **Always keep, download once and free are wishes in the state database**, for the engine. Freeing is the one that is not
   kept for later: offline or paused nothing is freed, and a freeing that is cut off is taken back, as nobody expects files to go hours later.
 - **A path counts by its names.** One outside the sync folders, and one of a folder above them, is refused; only the sync folder

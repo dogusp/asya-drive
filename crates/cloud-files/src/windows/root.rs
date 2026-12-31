@@ -110,7 +110,7 @@ pub struct Root<'a> {
     pub folder: &'a Path,
     /// What tells it from every other, for good. No secret, as every program can read it.
     pub id: &'a str,
-    /// What a person reads.
+    /// The program's name, as a person reads it. Explorer shows it with the folder's after it.
     pub name: &'a str,
     /// Asya Drive's version.
     pub version: &'a str,
@@ -390,7 +390,12 @@ pub(super) fn register(
     };
     check(answer)?;
     if let Some(icon) = root.icon
-        && let Err(error) = explorer::show(root.id, root.name, icon, &path)
+        && let Err(error) = explorer::show(
+            root.id,
+            &explorer::name_of(root.name, root.folder),
+            icon,
+            &path,
+        )
     {
         tracing::warn!(%error, "Explorer shows a folder without our name and icon");
     }

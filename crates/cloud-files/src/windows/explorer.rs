@@ -80,6 +80,24 @@ impl Key {
     }
 }
 
+/// What Explorer calls a folder of `program`'s: a person may have several, one for each account and each `SharePoint` library.
+/// The program comes first, so that they stand together and no name begins with an `@`, which means a text in a program.
+pub(super) fn name_of(program: &str, folder: &Path) -> String {
+    match folder.file_name() {
+        Some(name) => format!("{program} - {}", name.to_string_lossy()),
+        None => program.to_owned(),
+    }
+}
+
+/// How Windows is to read a name: as it is when it has a `%`, which would otherwise begin the name of a variable.
+fn kind_of(name: &str) -> REG_VALUE_TYPE {
+    if name.contains('%') {
+        REG_SZ
+    } else {
+        REG_EXPAND_SZ
+    }
+}
+
 /// Has Explorer show the folder at `path`, which the root `id` was registered for, as `name` and with the first icon in the
 /// program `icon`.
 pub(super) fn show(id: &str, name: &str, icon: &Path, path: &[u16]) -> io::Result<()> {
@@ -88,7 +106,7 @@ pub(super) fn show(id: &str, name: &str, icon: &Path, path: &[u16]) -> io::Resul
     let key = Key::make(&entry)?;
     key.text(
         "DisplayNameResource",
-        REG_EXPAND_SZ,
+        kind_of(name),
         &portable::wide(name.as_ref())?,
     )?;
     let mut place = icon.as_os_str().to_owned();
@@ -117,5 +135,25 @@ mod tests {
             entry("S-1-5-21-7", "00ab"),
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager\AsyaDrive!S-1-5-21-7!00ab"
         );
+    }
+
+    #[test]
+    fn folders_side_by_side_have_names_of_their_own() {
+        let named = |folder: &str| name_of("Asya Drive", Path::new(folder));
+        assert_eq!(
+            named(r"C:\Users\ada\Example\Marketing - Documents"),
+            "Asya Drive - Marketing - Documents"
+        );
+        assert_eq!(
+            named(r"C:\Users\ada\Example\Sales - Documents\"),
+            "Asya Drive - Sales - Documents"
+        );
+        assert_eq!(named(r"C:\"), "Asya Drive");
+    }
+
+    #[test]
+    fn a_percent_sign_in_a_name_is_no_variable() {
+        assert_eq!(kind_of("Asya Drive - 100 %TEMP% - Documents"), REG_SZ);
+        assert_eq!(kind_of("Asya Drive - Documents"), REG_EXPAND_SZ);
     }
 }

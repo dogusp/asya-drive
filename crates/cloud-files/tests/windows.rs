@@ -270,6 +270,7 @@ impl Contents for Drive {
 /// A folder that is connected.
 struct World {
     folder: PathBuf,
+    id: &'static str,
     drive: Arc<Drive>,
     connection: Option<Connection>,
     spool: tempfile::TempDir,
@@ -278,9 +279,13 @@ struct World {
 const ROOT: &str = "test";
 
 fn connect(folder: &Path, spool: &Path, drive: &Arc<Drive>) -> Start {
+    connect_as(ROOT, folder, spool, drive)
+}
+
+fn connect_as(id: &str, folder: &Path, spool: &Path, drive: &Arc<Drive>) -> Start {
     let root = Root {
         folder,
-        id: ROOT,
+        id,
         name: "Asya Drive test",
         version: "1",
         icon: None,
@@ -294,11 +299,17 @@ impl World {
         let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
         let folder = profile.join(format!("asya-drive-test-{}", number()));
         fs::create_dir(&folder).unwrap();
+        Self::at(folder, ROOT)
+    }
+
+    /// For a folder that is there.
+    fn at(folder: PathBuf, id: &'static str) -> Self {
         let (spool, drive) = (tempfile::tempdir().unwrap(), Arc::default());
-        let start = connect(&folder, spool.path(), &drive);
+        let start = connect_as(id, &folder, spool.path(), &drive);
         assert!(start.is_new);
         Self {
             folder,
+            id,
             drive,
             connection: Some(start.connection),
             spool,
@@ -356,11 +367,11 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         self.connection = None;
-        let mut gone = unregister(&self.folder, ROOT, MayLose::OnlineOnly);
+        let mut gone = unregister(&self.folder, self.id, MayLose::OnlineOnly);
         if let Err(NotUnregistered::OnlyHere(path)) = &gone {
             // A test left it so on purpose.
             let _ = fs::remove_file(path);
-            gone = unregister(&self.folder, ROOT, MayLose::OnlineOnly);
+            gone = unregister(&self.folder, self.id, MayLose::OnlineOnly);
         }
         let _ = fs::remove_dir_all(&self.folder);
         if !thread::panicking() {
@@ -860,6 +871,50 @@ fn a_folder_in_another_one_that_is_kept_in_sync_is_refused() {
     }
     possible(&world.folder, Some(ROOT)).unwrap();
     possible(&world.folder, None).unwrap();
+}
+
+/// Two `SharePoint` libraries of one organisation: each folder is a root of its own, and the end of one is not felt in the
+/// other.
+#[test]
+fn of_two_folders_side_by_side_one_can_go_alone() {
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+    let organisation = tempfile::tempdir_in(profile).unwrap();
+    // One name begins as the other does.
+    let world = |id: &'static str, name: &str| {
+        let folder = organisation.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        World::at(folder, id)
+    };
+    let mut goes = world("first", "Marketing");
+    let stays = world("second", "Marketing - Documents");
+    let (_, content) = goes.online("here.bin", "one", 5000);
+    assert_eq!(read(&goes.path("here.bin")), told(&content));
+    goes.online("online.bin", "two", 5000);
+    fs::write(goes.path("mine"), "mine").unwrap();
+    let (mark, other) = stays.online("online.bin", "three", 5000);
+    let beside = organisation.path().join("beside");
+    fs::write(&beside, "beside").unwrap();
+
+    // Neither can be taken for the other.
+    let refused = possible(&goes.folder, Some(stays.id));
+    assert!(matches!(refused, Err(Refused::OfAnother(_))), "{refused:?}");
+    goes.connection = None;
+    let not_ours = unregister(&goes.folder, stays.id, MayLose::OnlineOnly);
+    assert!(
+        matches!(not_ours, Err(NotUnregistered::NotOurs)),
+        "{not_ours:?}"
+    );
+
+    unregister(&goes.folder, goes.id, MayLose::OnlineOnly).unwrap();
+    assert!(!is_registered(&goes.folder, goes.id).unwrap());
+    assert!(!goes.path("online.bin").exists());
+    assert_eq!(fs::read(goes.path("here.bin")).unwrap(), content);
+    assert_eq!(fs::read(goes.path("mine")).unwrap(), b"mine");
+    assert_eq!(fs::read(&beside).unwrap(), b"beside");
+
+    assert!(is_registered(&stays.folder, stays.id).unwrap());
+    assert_eq!(stays.marked("online.bin"), Marked::OnlineOnly(mark));
+    assert_eq!(read(&stays.path("online.bin")), told(&other));
 }
 
 /// Lets the file stand for one version after the other, until somebody kills this program.

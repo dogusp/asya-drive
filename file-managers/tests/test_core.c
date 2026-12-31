@@ -72,7 +72,25 @@ static void folders_of_ours(void)
     CHECK(!ad_folders_inside(folders, NULL));
     CHECK(!ad_folders_inside(NULL, "/home/u/Drive/a"));
 
+    /* SharePoint libraries side by side in the organisation's folder, which is an ordinary one. */
+    parse(folders, "90 22 0:70 / /home/u/Drive" OURS
+                   "91 22 0:71 / /home/u/Example/Marketing" OURS
+                   "92 22 0:72 / /home/u/Example/Marketing\\040-\\040Documents" OURS);
+    CHECK(ad_folders_inside(folders, "/home/u/Drive/a"));
+    CHECK(ad_folders_inside(folders, "/home/u/Example/Marketing/a"));
+    CHECK(ad_folders_inside(folders, "/home/u/Example/Marketing - Documents/a"));
+    CHECK(!ad_folders_inside(folders, "/home/u/Example"));
+    CHECK(!ad_folders_inside(folders, "/home/u/Example/a"));
+    CHECK(!ad_folders_inside(folders, "/home/u/Example/Marketing - Documents"));
+    CHECK(!ad_folders_inside(folders, "/home/u/Example/Marketing - Other/a"));
+    /* One of them is stopped. */
+    parse(folders, "92 22 0:72 / /home/u/Example/Marketing\\040-\\040Documents" OURS);
+    CHECK(!ad_folders_inside(folders, "/home/u/Example/Marketing/a"));
+    CHECK(ad_folders_inside(folders, "/home/u/Example/Marketing - Documents/a"));
+
     /* The next list takes the place of the last. */
+    parse(folders, "90 22 0:70 / /home/u/Drive" OURS);
+    CHECK(ad_folders_inside(folders, "/home/u/Drive/a"));
     parse(folders, "");
     CHECK(!ad_folders_inside(folders, "/home/u/Drive/a"));
     ad_folders_free(folders);

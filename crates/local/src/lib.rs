@@ -63,7 +63,7 @@ pub use absent::{Absent, Missing, NoAbsence, Scanned};
 pub use change::Moved;
 pub use check::{
     CheckError, CheckToken, Checked, Contents, Found, OtherRoot, Places, Refusal, Sandbox, bind,
-    bind_copy, check, full_path, real_path,
+    bind_copy, check, full_path, kept_by_others, real_path,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use disks::Pretended;
