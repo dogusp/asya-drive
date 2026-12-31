@@ -197,7 +197,7 @@ pub(crate) struct Worker<D> {
     pub(crate) hashes: Hashes,
     unreadable: HashSet<Identity>,
     /// Which files are pages of the drive's documents.
-    pages: Pages,
+    pub(crate) pages: Pages,
     /// Reads which files are online only. `None` while nothing here can: then no root with such files is
     /// synced ([`needs_marks`](Self::needs_marks)).
     pub(crate) system: Option<Arc<dyn Placeholders>>,

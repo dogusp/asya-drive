@@ -1330,6 +1330,29 @@ fn a_copy_takes_the_place_of_a_page_that_is_gone() {
     );
 }
 
+/// The user put the page of another document over an ordinary file. Nothing takes a page for a content: it is told,
+/// and not planned again and again.
+#[test]
+fn a_page_in_the_place_of_a_file_is_told_and_never_sent() {
+    let rules = Rules {
+        repeat: true,
+        ..Rules::default()
+    };
+    let found = |there: &str, options: &Options| {
+        planned_by(&rules, "1 a=x", there, "1 a=p !page:9", options)
+    };
+    assert_eq!(found("=", &options()), ["tell LinkCopy a (1)"]);
+    assert_eq!(
+        found("1 a=x !deleted", &options()),
+        ["forget 1", "tell LinkCopy a"]
+    );
+    // The drive's new version comes, and the page stays beside it.
+    assert_eq!(
+        found("1 a=y", &options()),
+        ["keep both 1 and a as a (conflict, laptop, 2026-12-22), forget 1 first"]
+    );
+}
+
 /// After a resync that may have lost something, an ordinary file is uploaded again. A page would bring
 /// nothing back.
 #[test]

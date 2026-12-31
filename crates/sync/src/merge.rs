@@ -119,6 +119,8 @@ enum Waits {
     Open,
     /// It is online only, and nobody knows of what.
     Unknown,
+    /// It is the page of another item, which is never sent.
+    Page,
 }
 
 #[derive(Debug, Clone)]
@@ -1764,6 +1766,15 @@ impl<'a> Merge<'a> {
             || node.base != NONE && self.base[at(node.base)].id == *page
     }
 
+    /// Whether the user put the page of another item in the place of this one, which is an ordinary file. The remote
+    /// side never gets a page as the content of anything.
+    fn is_foreign_page(&self, node: &Node<'_>) -> bool {
+        node.has_local()
+            && self.local.item(node.local).page.is_some()
+            && !self.is_link(node)
+            && !self.is_own_page(node)
+    }
+
     /// Whether the user deleted something here that the remote side has in several folders, or that
     /// is in a folder of that kind which was `deleted` with it.
     fn is_put_back(&self, node: &Node<'_>, deleted: bool) -> bool {
@@ -1883,6 +1894,11 @@ impl<'a> Merge<'a> {
             // where the remote side does not know the item any more.
             (Seen::Present, Seen::Gone) if is_link && !node.edited_l || self.is_own_page(node) => {
                 Fate::DeleteLocal
+            }
+            // Nor does the page of another item go up in the place of what is gone there.
+            (Seen::Present, Seen::Gone) if node.edited_l && self.is_foreign_page(node) => {
+                self.report(node.local, NONE, Reason::LinkCopy);
+                Fate::Leave
             }
             // The page was all there was of it here, so the item is not deleted for its sake, nor the
             // page made again, before the user said which. A folder it is in waits with it.
@@ -2042,6 +2058,7 @@ impl<'a> Merge<'a> {
             && !node.edited_r
             && !self.base[at(node.base)].served_otherwise()
             && self.may_go_up(node.local)
+            && !self.is_foreign_page(node)
             && !matches!(
                 self.local.item(node.local).hash,
                 LocalHash::Unreadable | LocalHash::Open
@@ -2749,6 +2766,7 @@ impl<'a> Merge<'a> {
                             Waits::Hash => self.questions.push(Question::Hash(LocalRef(local))),
                             Waits::Open => {}
                             Waits::Unknown => self.report_node(node, Reason::OnlineUnknown),
+                            Waits::Page => self.report_node(node, Reason::LinkCopy),
                         }
                         continue;
                     }
@@ -2844,6 +2862,9 @@ impl<'a> Merge<'a> {
                 return Err(Waits::Hash);
             }
             _ => {}
+        }
+        if edited_l && !edited_r && equal != Some(true) && self.is_foreign_page(node) {
+            return Err(Waits::Page);
         }
         let upload = self.options.resync == Some(Resync::UploadDifferences);
         if there.link {

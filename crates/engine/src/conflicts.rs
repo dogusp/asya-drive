@@ -513,8 +513,12 @@ impl<D: Drive> Worker<D> {
         let listed = self.database.store().tree(self.key.0).item(&item)?;
         let is_page = listed
             .is_some_and(|listed| listed.kind.is_some_and(asya_drive_state::ItemKind::is_page));
-        if is_page {
-            // What the user made of a page is no version of the document.
+        // What the user made of a page is no version of the document, and the page of another document none of a file.
+        let is_of_another = self
+            .pages
+            .get(&previous.identity)
+            .is_some_and(|(then, page)| page.is_some() && previous.is_untouched(then));
+        if is_page || is_of_another {
             return Ok(());
         }
         let file = |path: &RelPath, identity| ConflictFile {
