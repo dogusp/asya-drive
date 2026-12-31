@@ -270,6 +270,20 @@ fn a_disk_that_ignores_capitals_has_to_be_known_as_one() {
 }
 
 /// Far more happens in these, and an earlier engine did not come to an end in the first two.
+/// Courses beyond the ones above that did not end once, on every kind of disk.
+#[test]
+fn the_courses_that_did_not_end_once_end() {
+    let seeds = [6644, 19422, 19545, 27225, 31548];
+    for_each(&seeds, |seed| {
+        for ignores_capitals in [false, true] {
+            run_on(&course(seed), Bug::None, ignores_capitals)
+                .unwrap_or_else(|error| panic!("{seed}, {ignores_capitals}: {error}"));
+            run_online_on(&course(seed), Bug::None, ignores_capitals)
+                .unwrap_or_else(|error| panic!("{seed} online, {ignores_capitals}: {error}"));
+        }
+    });
+}
+
 #[test]
 fn long_courses_end_too() {
     let seeds: Vec<u64> = [1_031_471, 2_399_485].into_iter().chain(1..=100).collect();
