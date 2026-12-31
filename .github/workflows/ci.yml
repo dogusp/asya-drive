@@ -36,12 +36,15 @@ on:
   # Not on pull requests (the owner, 2026-12-30): nobody else's code runs before the owner has read and taken it.
   push:
     branches: [main]
+  # At night the tests on Debian with new random courses.
+  schedule:
+    - cron: '17 0 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -49,6 +52,10 @@ env:
   # Incremental artefacts are useless in a fresh CI build and only bloat the cache.
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
+  # The property tests take the same courses in every run: what is red then is so because of the change. At night each run takes
+  # its own number, so new courses are found without holding anybody up, and the same ones can be played again
+  # (docs/DEVELOPMENT.md, "Random courses").
+  PROPTEST_RNG_SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
 
 jobs:
   debian-13:
@@ -159,6 +166,7 @@ jobs:
   # Beside the tests and not after them: together they passed the hour a job has.
   minimum:
     name: Declared minimum Rust
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     container:
       image: docker.io/library/debian:trixie
@@ -212,6 +220,7 @@ jobs:
 
   fedora:
     name: Fedora 45 (current Qt)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     # The current numbered release, not `latest`: a red build then always comes from a change in
     # this repository or from the deliberate bump to the next release (each April and October,
@@ -307,6 +316,7 @@ jobs:
 
   deny:
     name: cargo-deny
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -367,6 +377,7 @@ jobs:
 
   licenses:
     name: Third-party licences
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -408,6 +419,7 @@ jobs:
 
   packaging:
     name: Packaging files and workflow scripts
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     # The same pinned image as the fedora job (bumped with it); the tools come from its packages,
     # except shellcheck (below).
@@ -663,14 +675,17 @@ jobs:
 
   packages:
     name: Packages
+    if: github.event_name != 'schedule'
     uses: ./.github/workflows/packages.yml
 
   installers:
     name: Installers
+    if: github.event_name != 'schedule'
     uses: ./.github/workflows/installers.yml
 
   hooks:
     name: Claude Code hooks
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

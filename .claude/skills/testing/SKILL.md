@@ -21,6 +21,11 @@ green, the state is "not built".
 | Live | real provider, test accounts only | per provider crate: `ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=personal cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --skip live_browser_sign_in --test-threads=1`, then the same with `work`; Google's in `-p asya-drive-gdrive` with `google`; the engine's in `-p asya-drive-engine` (below) |
 | App | the daemon and the window, run and used | `cargo run -p asya-drived`, `cargo run -p asya-drive` on GNOME and KDE Plasma |
 
+Property tests take new random courses in every run, unless `PROPTEST_RNG_SEED` names them. GitHub's runs for a push and the
+runs before a release use `PROPTEST_RNG_SEED=1`; the runs at night (`schedule` in `ci.yml` and `ports.yml`) use their run number.
+What a night finds is looked at the next day: a fault of the program is mended, the course becomes a fixed test
+(docs/DEVELOPMENT.md, "Random courses").
+
 The build, in this order, never two cargo runs in one target folder at once:
 1. `cargo check --workspace --all-targets --keep-going --locked`: mend all errors in bulk, repeat until
    there are none. Crates that depend on a broken one are only checked in the next round.

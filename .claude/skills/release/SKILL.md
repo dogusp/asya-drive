@@ -8,6 +8,10 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
 ## CI (`.github/workflows/ci.yml`)
 - Triggers: every push to `main`, never a pull request (the owner, 2026-12-30); a newer run on the same ref cancels the older one.
   `permissions: contents: read`, checkout without persisted credentials.
+- The property tests take the same courses for every push (`PROPTEST_RNG_SEED`), and new ones every night, on Debian here and on
+  Windows and macOS in `ports.yml` (docs/DEVELOPMENT.md, "Random courses"). A red night does not stop a release by itself: it is
+  looked at, and only a fault that can lose or damage a file does.
+- Before a release the tests run first on our own three machines at the same time, with that seed; GitHub's runs are the last check.
 - Linux here; Windows and macOS in `ports.yml`. Two build jobs, each running `cargo fmt --all --check`,
   `cargo clippy --locked --workspace --all-targets -- -D warnings`,
   `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps` and

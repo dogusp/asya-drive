@@ -13,12 +13,15 @@ on:
   # Not on pull requests (the owner, 2026-12-30): nobody else's code runs before the owner has read and taken it.
   push:
     branches: [main]
+  # At night the crates with new random courses.
+  schedule:
+    - cron: '47 0 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ports-${{ github.ref }}
+  group: ports-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -32,6 +35,10 @@ env:
   # A full debug build is large, and these machines are not.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUST_BACKTRACE: "1"
+  # The property tests take the same courses in every run: what is red then is so because of the change. At night each run takes
+  # its own number, so new courses are found without holding anybody up, and the same ones can be played again
+  # (docs/DEVELOPMENT.md, "Random courses").
+  PROPTEST_RNG_SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
   # The cryptography of TLS brings its assembler code ready made for Windows; without it NASM is needed.
   AWS_LC_SYS_PREBUILT_NASM: "1"
   # The oldest macOS that Qt 6.12 runs on.
@@ -112,6 +119,7 @@ jobs:
 
   window:
     name: Window (${{ matrix.system }})
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.system }}
     timeout-minutes: 90
     strategy:

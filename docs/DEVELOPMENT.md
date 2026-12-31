@@ -60,6 +60,24 @@ python3 -I .github/scripts/shellcheck_workflows.py   # every run: script, setpri
 python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
 ```
 
+## Random courses
+
+The property tests (`proptest`) make up their input: whole courses of events for the planner and the engine. Without a word they
+take new ones in every run. `PROPTEST_RNG_SEED` names them, so that two runs take the same:
+
+```bash
+PROPTEST_RNG_SEED=1 cargo test --workspace --locked     # the courses GitHub takes for a push
+PROPTEST_RNG_SEED=57 cargo test -p asya-drive-sync      # those of the night run number 57
+```
+
+- **For a push and before a release** the seed is always 1. What is red then is so because of the change, not because of a course
+  nobody has seen before (the owner, 2026-12-31: the release 1.0.0 waited for hours on such courses).
+- **Every night** `ci.yml` (Debian) and `ports.yml` (Windows, both kinds of Mac) run the same tests with their run number as the
+  seed. The nights look for what nobody thought of, and hold nobody up.
+- **What a night finds** is looked at the next day. A fault of the program is mended, a gap of the model too, and the course stays
+  as a test of its own: its bytes in `crates/sync/tests/courses`, or its seed in the engine's `courses_of_before_come_to_rest`.
+- A changed test may make other courses from the same seed; that is meant so.
+
 ## The daemon at a terminal
 
 - `ASYA_DRIVE_LOG` says what it logs: a level (`off`, `error`, `warn`, `info`, `debug`, `trace`) or
