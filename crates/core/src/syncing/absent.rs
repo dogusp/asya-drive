@@ -960,8 +960,10 @@ mod tests {
     proptest! {
         /// Whatever a folder is called, it is found under its own name, in capitals or not.
         #[test]
-        fn a_folder_is_found_by_its_own_name(name in "[ -~¡-ÿА-я：？]{1,12}") {
-            prop_assume!(Name::from_remote(&name).is_ok());
+        fn a_folder_is_found_by_its_own_name(
+            name in "[ -~¡-ÿА-я：？]{1,12}"
+                .prop_filter("no name of a folder", |name| Name::from_remote(name).is_ok()),
+        ) {
             let mut names = Names::default();
             names.add(OsString::from(&name), true);
             let of = |name: &str| key(name).map(|key| names.has(name, &key) == Has::Nothing);
