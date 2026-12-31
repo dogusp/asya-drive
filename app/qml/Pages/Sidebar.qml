@@ -18,6 +18,9 @@ FocusScope {
     // The row of the account that shows, or that was asked for last and is about to.
     readonly property int row: list.currentIndex
 
+    // An account was asked for here, with the keyboard or the mouse.
+    signal chosen()
+
     // Gives the keyboard focus to the account's row.
     function focusAccount(reason) {
         if (list.count === 0) {
@@ -149,6 +152,7 @@ FocusScope {
     function choose(row, reason) {
         list.currentIndex = row
         list.currentItem?.forceActiveFocus(reason)
+        chosen()
         accounts.showAccount(row)
     }
 

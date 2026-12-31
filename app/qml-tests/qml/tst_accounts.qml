@@ -464,6 +464,8 @@ TestCase {
         verify(find("sidebarAdd").selected)
         verify(!find("account0").selected)
         tell("folder 1 /srv/example/OneDrive")
+        // What the outcome offers depends on the folder, so the window has to know of it first.
+        tryCompare(find("account0"), "stateText", "Up to date")
         tell("sign-in already_added")
         keyClick(Qt.Key_Return)
         says("signInTitle", "This account is already added")
@@ -3529,6 +3531,32 @@ TestCase {
         tryVerify(() => find("tabs") !== null)
         keyClick(Qt.Key_Left, Qt.AltModifier)
         tryVerify(() => find("tabs") === null)
+    }
+
+    // On a slow computer the page of an account asked for before comes after the keys for the next one.
+    function test_a_page_in_between_does_not_take_the_focus_of_the_one_asked_for() {
+        open("Personal Work Third")
+        focused("account0")
+        work().landIn(2)
+        work().accounts.showAccount(1)
+        tryCompare(work(), "placeBefore", "account/" + work().accounts.account.id)
+        tryVerify(() => work().accounts.current === 1 && work().placeBefore === work().place)
+        verify(work().landing, "it still waits for the third account's page")
+        focused("account1")
+        work().accounts.showAccount(2)
+        focused("primary")
+        verify(!work().landing)
+        // Who goes elsewhere in the list meanwhile is not taken away from it.
+        find("account2").forceActiveFocus(Qt.TabFocusReason)
+        focused("account2")
+        work().landIn(0)
+        keyClick(Qt.Key_Up)
+        focused("account1")
+        verify(!work().landing)
+        tryVerify(() => find("account1").selected)
+        keyClick(Qt.Key_Home)
+        tryVerify(() => find("account0").selected && work().placeBefore === work().place)
+        focused("account0")
     }
 
     function test_accounts_come_and_go_from_elsewhere() {

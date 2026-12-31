@@ -8,8 +8,12 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ### Fixed
 
+- On Windows and macOS the background service starts again by itself after a crash, as it does on Linux, whether or not Asya Drive starts at
+  login. If it fails again and again it stops trying. **Quit** is still the end.
 - **Start at login** stays as you chose it when Asya Drive is removed and installed again, with the .rpm and on Windows. Removing 1.0.0
   itself still turns it off.
+- After **Ctrl+1** to **Ctrl+9**, pressed quickly after another account was chosen, the keyboard is on the account's page and no longer
+  stays in the sidebar.
 
 ## [1.0.0] - 2026-12-31
 

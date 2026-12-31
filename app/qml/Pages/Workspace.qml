@@ -104,7 +104,7 @@ FocusScope {
                         && workspace.accounts.screen === "account")
                     workspace.land(Qt.OtherFocusReason)
                 else
-                    workspace.landing = true
+                    workspace.landIn(index)
                 workspace.accounts.showAccount(index)
             }
         }
@@ -126,6 +126,14 @@ FocusScope {
     property string beforeFlow
     // The next page takes the focus even from the sidebar's list.
     property bool landing: false
+    // The account whose page that is. One that was asked for before may still come in between.
+    property int landingRow: -1
+
+    // The page of the account in this row takes the focus as soon as it is there.
+    function landIn(row) {
+        landingRow = row
+        landing = true
+    }
 
     onPlaceChanged: Qt.callLater(workspace.arrive)
     // A question comes before the page, which may not come at all.
@@ -140,9 +148,10 @@ FocusScope {
     function arrive() {
         if (place === "loading")
             return
+        const between = landing && accounts.screen === "account" && accounts.current !== landingRow
         if (place === placeBefore) {
             // Another page came and went before anybody saw it, and this one was asked for.
-            if (landing && !dialogOpen) {
+            if (landing && !between && !dialogOpen) {
                 landing = false
                 workspace.land(Qt.OtherFocusReason)
             }
@@ -154,8 +163,8 @@ FocusScope {
         // The Folder step belongs to the flow; opened from an account's page it is no flow.
         if (inFlow(place) && !inFlow(from))
             beforeFlow = place === "folder" || place === "chooseStep" || place === "switchOn" ? "" : from
-        const asked = landing
-        landing = false
+        const asked = landing && !between
+        landing = between
         if (dialogOpen)
             return
         if (inFlow(from) && place === beforeFlow
@@ -297,6 +306,8 @@ FocusScope {
         anchors.bottom: parent.bottom
         visible: workspace.accounts.sidebar && !workspace.sidebarHidden
         accounts: workspace.accounts
+        // Whoever goes to another account in the list stays there.
+        onChosen: workspace.landing = false
     }
 
     Loader {
