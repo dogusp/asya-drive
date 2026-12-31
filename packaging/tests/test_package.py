@@ -104,10 +104,16 @@ class Repository(unittest.TestCase):
         self.assertIn(old, text)
         path.write_text(text.replace(old, new, 1))
 
+    def between_releases(self):
+        """The copy with something to release, whether the repository is right at a release or not."""
+        package.bump(self.root, "6.9.0-dev", "2027-01-14")
+        self.edit("CHANGELOG.md", "## [Unreleased]\n", "## [Unreleased]\n\n- new\n")
+
     def test_the_repository_agrees(self):
         self.assertEqual(package.check(self.root), [])
 
     def test_a_release_and_the_next_development_version(self):
+        self.between_releases()
         package.bump(self.root, "7.0.0", "2027-01-15")
         self.assertEqual(package.check(self.root, "v7.0.0"), [])
         self.assertTrue(package.notes(self.root, "7.0.0"))
@@ -116,10 +122,11 @@ class Repository(unittest.TestCase):
         self.edit("CHANGELOG.md", "## [Unreleased]\n", "## [Unreleased]\n\n- more\n")
         package.bump(self.root, "7.1.0", "2027-02-15")
         self.assertEqual(package.check(self.root, "v7.1.0"), [])
-        self.assertEqual(package.metainfo_releases((self.root / package.METAINFO).read_text()),
+        self.assertEqual(package.metainfo_releases((self.root / package.METAINFO).read_text())[:2],
                          [("7.1.0", "2027-02-15"), ("7.0.0", "2027-01-15")])
 
     def test_nothing_to_release_is_refused(self):
+        self.between_releases()
         package.bump(self.root, "7.0.0", "2027-01-15")
         with self.assertRaises(package.PackageError):
             package.bump(self.root, "7.0.1", "2027-01-16")
@@ -129,13 +136,16 @@ class Repository(unittest.TestCase):
         self.assertTrue(package.check(self.root, "v7.0.0-dev"))
 
     def test_each_disagreement_is_found(self):
+        self.between_releases()
         version = package.workspace_version(self.root)
+        wrong = '<release version="9.9.9" date="2027-01-01"/>'
+        releases = {"<releases/>": f"<releases>{wrong}</releases>", "<releases>": f"<releases>{wrong}"}
+        metainfo = (self.root / package.METAINFO).read_text()
         cases = {
             "Cargo.lock": (f'name = "asya-drived"\nversion = "{version}"',
                            'name = "asya-drived"\nversion = "9.9.9"'),
             "CHANGELOG.md": ("## [Unreleased]", "## [9.9.9] - 2027-01-01"),
-            package.METAINFO: ("<releases/>", '<releases><release version="9.9.9" '
-                                              'date="2027-01-01"/></releases>'),
+            package.METAINFO: next(case for case in releases.items() if case[0] in metainfo),
             "crates/desktop/src/tray/mod.rs": ("-tray-idle-symbolic", "-tray-asleep-symbolic"),
             "packaging/debian/control": (" qml6-module-qtquick-shapes,\n", ""),
             "packaging/rpm/asya-drive.spec": (" AND Zlib", ""),
