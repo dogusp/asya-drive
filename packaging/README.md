@@ -320,7 +320,7 @@ thrown away.
    menu bar, start at login after logging in again.
 7. macOS: replace the app without quitting it first; what Finder says, and what the running service does then.
 8. macOS: update with an account: the keychain's question, and that nothing is sent again.
-9. macOS: the trial of the File Provider (ROADMAP F4), then a package with `FILE_PROVIDER=yes`.
+9. macOS: the trial of the File Provider (ROADMAP F4): after an update too, the files are still in the folder and open.
 
 ## Flatpak
 

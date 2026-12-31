@@ -101,6 +101,10 @@ close_window
 quit
 put "$image"
 [[ $(version_there) != 0.0.1 && ! -e $app/Contents/Resources/old.txt ]] || fail "it is still the older one"
+# Without the extension no file on demand can be shown.
+extension=$app/Contents/PlugIns/AsyaDriveFileProvider.appex
+[[ $(plutil -extract CFBundleShortVersionString raw -o - "$extension/Contents/Info.plist") == $(version_there) ]] || fail "it has another version's extension"
+codesign --verify --strict "$extension"
 cli accounts
 start_window
 [[ $(cat "$data/asya-drive-test.txt") == mine ]] || fail "the user's data changed"

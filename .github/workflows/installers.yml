@@ -109,13 +109,6 @@ jobs:
       - name: Sign without a certificate, and make the image
         run: packaging/macos/build.sh pack --older "$RUNNER_TEMP/app/app.tar" "$RUNNER_TEMP/out"
 
-      # Not in the package yet; this keeps it buildable, and the app with it in order. A release has nothing to do with it.
-      - name: Build it with the extension for files on demand
-        if: ${{ !inputs.keep }}
-        run: |
-          FILE_PROVIDER=yes packaging/macos/build.sh lay-out "$RUNNER_TEMP/app-with-extension"
-          packaging/macos/build.sh pack "$RUNNER_TEMP/app-with-extension/app.tar" "$RUNNER_TEMP/with-extension"
-
       - name: Hand the package on
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

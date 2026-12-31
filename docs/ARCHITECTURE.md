@@ -4479,9 +4479,8 @@ portals and need no permission. Flathub's linter is run on this list before the 
 - **A packaged window uses the Qt it came with.** With that exception, and on Windows in any case, Qt's variables (`QT_PLUGIN_PATH` and its
   like) would let any program put a library into our window, whose wishes the daemon believes. On Windows and macOS the window takes them out of
   its environment before Qt starts, and refuses `-platformpluginpath` (`app/cpp/own_qt.*`). On Linux Qt is the system's, and the network guard judges it.
-- **The File Provider extension is built in CI but not in the package.** It was not tried yet, and an app group that a signature
-  without a team can't count on would make macOS ask the user about it. `FILE_PROVIDER=yes` puts it in. That becomes the default
-  when the trial of ROADMAP F4 passed.
+- **The File Provider extension is in every package** (2026-12-31). macOS takes it with a signature without a certificate too: tried with a real
+  drive. The build stops when it is missing, as without it no file on demand can be shown.
 - **A Mac has no uninstaller:** the app is dragged away. The guide says what comes before (`before-removal`) and what stays.
 - **Not signed by a company the system knows**, so Windows' SmartScreen and macOS' Gatekeeper warn once for each version. The guide shows what they
   say; every file has a checksum. A certificate costs money each year and is the owner's decision.

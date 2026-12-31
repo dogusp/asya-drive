@@ -10,8 +10,6 @@
 #
 # For the first:
 #   QT, QMAKE       Qt for both processors and its qmake (.github/ports/qt.sh programs)
-#   FILE_PROVIDER   yes or no: whether the extension for files on demand is in the app. Without it, no: nothing uses the
-#                   extension yet, and whether macOS takes it without a certificate is not known (docs/ARCHITECTURE.md §7, §9)
 # For the second:
 #   IDENTITY        the name of a "Developer ID Application" certificate in the keychain; without it the app is signed
 #                   "ad hoc", without a certificate, and the user allows it once in System Settings
@@ -51,16 +49,18 @@ mkdir -p "$work/image"
 
 # `label <version> <numbers>`: what macOS says of the app. Apple takes numbers only.
 label() {
-  plutil -replace CFBundleShortVersionString -string "$1" "$contents/Info.plist"
-  plutil -replace CFBundleVersion -string "$2" "$contents/Info.plist"
-  plutil -lint -s "$contents/Info.plist"
+  local plist
+  for plist in "$contents/Info.plist" "$contents/PlugIns/AsyaDriveFileProvider.appex/Contents/Info.plist"; do
+    plutil -replace CFBundleShortVersionString -string "$1" "$plist"
+    plutil -replace CFBundleVersion -string "$2" "$plist"
+    plutil -lint -s "$plist"
+  done
 }
 
 lay_out() {
   : "${QT:?}" "${QMAKE:?}"
-  local file_provider=${FILE_PROVIDER:-no} python=${PYTHON:-python3}
+  local python=${PYTHON:-python3}
   local version numbers released name value target part missing
-  case $file_provider in yes | no) ;; *) echo "error: FILE_PROVIDER is yes or no" >&2; exit 1 ;; esac
   cd "$root"
   mkdir -p "$contents/MacOS" "$contents/Resources" "$work/sources"
 
@@ -99,19 +99,18 @@ lay_out() {
   echo "== the app"
   cp "$here/Info.plist" "$contents/Info.plist"
   cp "$here/asya-drive.icns" "$contents/Resources/"
-  label "$version" "$numbers"
   # It copies, and corrects the places the libraries look for each other.
   "$QT/bin/macdeployqt" "$app" -qmldir="$root/app/qml" -verbose=1 -no-codesign
   # The window uses no network and no database.
   rm -rf "$contents/PlugIns/tls" "$contents/PlugIns/networkinformation" "$contents/PlugIns/sqldrivers"
-  if [[ $file_provider == yes ]]; then
-    mkdir -p "$contents/PlugIns"
-    macos/file-provider/build.sh extension "$contents/PlugIns" "$numbers"
-  fi
+  # Files on demand.
+  macos/file-provider/build.sh extension "$contents/PlugIns" "$numbers"
+  label "$version" "$numbers"
 
   # A part that is missing gives no error before it is needed.
   missing=0
   for part in Frameworks/QtCore.framework Frameworks/QtQuick.framework PlugIns/platforms/libqcocoa.dylib \
+    PlugIns/AsyaDriveFileProvider.appex/Contents/{Info.plist,MacOS/AsyaDriveFileProvider} \
     Resources/asya-drive.icns Resources/qml/QtQuick/qmldir Resources/qml/QtQuick/{Effects,Layouts,Shapes,Templates}/qmldir \
     Resources/licences/{LICENSE,ADDITIONAL-PERMISSION,THIRD-PARTY-LICENSES,SOURCES}.txt Resources/licences/Qt/LGPL-3.0-only.txt; do
     [[ -e $contents/$part ]] || { echo "error: $part is not in the app" >&2; missing=1; }
@@ -146,14 +145,9 @@ sign_app() {
   while IFS= read -r -d '' framework; do sign "$framework"; done < "$work/libraries"
   for framework in "$contents"/Frameworks/*.framework; do sign "$framework/Versions/A"; done
   rm -f "$rights"
-  if [[ -d $contents/PlugIns/AsyaDriveFileProvider.appex ]]; then
-    # It signs the daemon and the extension, each of which has to know the other, and leaves the rights they share with the window.
-    "$root/macos/file-provider/build.sh" sign "$app" "$identity" "$team"
-    mv "$app.entitlements" "$rights"
-  else
-    sign "$contents/MacOS/asya-drived" --identifier io.github.dogusp.AsyaDrive.daemon
-    plutil -create xml1 "$rights"
-  fi
+  # It signs the daemon and the extension, each of which has to know the other, and leaves the rights they share with the window.
+  "$root/macos/file-provider/build.sh" sign "$app" "$identity" "$team"
+  mv "$app.entitlements" "$rights"
   if [[ $identity == - ]]; then
     # The hardened runtime lets a program load only libraries of Apple and of its own team, and a signature without a certificate has
     # no team: the window could not load Qt. With a certificate it needs no exception.
