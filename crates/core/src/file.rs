@@ -104,7 +104,9 @@
 //! - 7 (2026-12-31): `libraries`, the `SharePoint` libraries below their accounts, with the rules of
 //!   [`crate::libraries`]. Written only while there is one: without, the file stays of format 6, so that version 1.0.0 can still
 //!   read it. With one, that version stops at its start and leaves the file alone, as it does with every newer format; it
-//!   can lose no library so. Reading formats 1 to 6: there are none.
+//!   can lose no library so. Reading formats 1 to 6: there are none. An entry of `leaving_folders` may have `gives_back`: a
+//!   library that is gone, some of whose files may still have no write permission. A folder may have `within`. With either the file is of this
+//!   format too, as with whatever else version 1.0.0 does not know: it refuses unknown fields.
 
 use std::{
     collections::HashSet,
@@ -251,16 +253,33 @@ pub(crate) struct LeavingFolder {
     pub(crate) name: String,
     /// The folder.
     pub(crate) folder: FolderRecord,
+    /// The drive of the library whose folder it was, while files in it may still have no write permission
+    /// ([`crate::syncing::writing`]). Only the library's state database knows which, so that stays until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) gives_back: Option<String>,
 }
 
 impl LeavingFolder {
-    /// The folder of `account`, when its files have to be moved back once that is gone.
-    pub(crate) fn of(account: &str, name: &str, folder: &FolderRecord) -> Option<Self> {
-        folder.storage.is_some().then(|| Self {
+    /// The folder of `account`, when something is to be done for its files once that is gone: they are to be moved back, or
+    /// to be given their write permission.
+    pub(crate) fn of(
+        account: &str,
+        name: &str,
+        folder: &FolderRecord,
+        gives_back: Option<&str>,
+    ) -> Option<Self> {
+        (folder.storage.is_some() || gives_back.is_some()).then(|| Self {
             account: account.to_owned(),
             name: name.to_owned(),
             folder: folder.clone(),
+            gives_back: gives_back.map(str::to_owned),
         })
+    }
+
+    /// The same for a folder of the library with the drive `drive`. Only where a permission of the file's own keeps it from
+    /// being changed was it ever taken away.
+    pub(crate) fn drive_to_give_back(drive: &str) -> Option<String> {
+        cfg!(unix).then(|| drive.to_owned())
     }
 }
 
@@ -1105,11 +1124,15 @@ struct Rendered<'a> {
 
 /// The format `stored` is written in: the oldest that can hold it, so that an older version reads it as long as it can.
 fn format_of(stored: &Stored) -> u32 {
-    if stored.libraries.is_empty() {
-        WITHOUT_LIBRARIES
-    } else {
-        VERSION
-    }
+    // Version 1.0.0 sets a file aside that has a field it does not know, and everybody would be signed out by it.
+    let of_accounts = stored.accounts.iter().filter_map(|one| one.folder.as_ref());
+    let of_leaving = stored.leaving_folders.iter().map(|left| &left.folder);
+    let is_newer = !stored.libraries.is_empty()
+        || (stored.leaving_folders.iter()).any(|left| left.gives_back.is_some())
+        || of_accounts
+            .chain(of_leaving)
+            .any(|folder| folder.within.is_some());
+    if is_newer { VERSION } else { WITHOUT_LIBRARIES }
 }
 
 /// The file's text for `stored`.
@@ -1316,7 +1339,11 @@ fn leaving_queue(values: Vec<serde_json::Value>, cleaned: &mut Cleaned) -> Vec<L
         match LeavingFolder::deserialize(value) {
             Ok(mut left)
                 if is_id(&left.account)
-                    && left.folder.storage.is_some()
+                    && (left.folder.storage.is_some() || left.gives_back.is_some())
+                    && left
+                        .gives_back
+                        .as_ref()
+                        .is_none_or(|drive| asya_drive_state::DriveId::new(drive).is_ok())
                     && left.folder.is_valid()
                     && folders
                         .iter()
@@ -1391,14 +1418,19 @@ fn only_left(
 }
 
 /// Has the folder of the account or library `id`, which is given up, moved back when its files are in a storage
-/// folder.
-fn leave(leaving: &mut Vec<LeavingFolder>, id: &str, name: &str, folder: Option<&FolderRecord>) {
+/// folder, and its files given their write permission when it is a library's (`gives_back`).
+fn leave(
+    leaving: &mut Vec<LeavingFolder>,
+    (id, name): (&str, &str),
+    folder: Option<&FolderRecord>,
+    gives_back: Option<&str>,
+) {
     if let Some(folder) = folder
         && leaving
             .iter()
             .all(|left| left.folder.marker != folder.marker)
     {
-        leaving.extend(LeavingFolder::of(id, name, folder));
+        leaving.extend(LeavingFolder::of(id, name, folder, gives_back));
     }
 }
 
@@ -1463,9 +1495,9 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
             queue_database(&mut databases, &record.id);
             leave(
                 &mut leaving,
-                &record.id,
-                &record.name,
+                (&record.id, &record.name),
                 record.folder.as_ref(),
+                None,
             );
             ended.insert(record.id.clone());
             queue.push(QueuedDeletion {
@@ -1485,7 +1517,14 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
     for library in &libraries.ended {
         queue_database(&mut databases, &library.id);
         let name = library.shown_name();
-        leave(&mut leaving, &library.id, &name, library.folder.as_ref());
+        let gives_back = LeavingFolder::drive_to_give_back(&library.drive_id);
+        let folder = library.folder.as_ref();
+        leave(
+            &mut leaving,
+            (&library.id, &name),
+            folder,
+            gives_back.as_deref(),
+        );
     }
     let libraries = libraries.kept;
     // An account that still exists never has its own sign-in queued for deletion: the ids are
@@ -1631,6 +1670,7 @@ pub(crate) mod tests {
         self as onedrive, AccountIdentity, AccountKind, DriveType, IdentityParts, TenantId,
     };
     use proptest::prelude::*;
+    use std::collections::BTreeSet;
 
     pub(crate) fn identity(n: u8) -> Identity {
         Identity::OneDrive(onedrive_identity(n))
@@ -1967,6 +2007,7 @@ pub(crate) mod tests {
             account: record(n).id,
             name: record(n).name,
             folder: folder.clone(),
+            gives_back: None,
         };
         let with = |n: u8, folder: &FolderRecord, pending| AccountRecord {
             folder: Some(folder.clone()),
@@ -2096,7 +2137,246 @@ pub(crate) mod tests {
         assert!(text.contains("\"version\": 6,"), "{text}");
     }
 
-    /// The libraries of an account whose sign-out was cut short go with it, and the user's files are moved back.
+    /// Every field that version 1.0.0 knows, below the one it is in.
+    const OF_1_0_0: [(&str, &str); 14] = [
+        (
+            "accounts",
+            "id provider name identity client_id other_client_ids project signed_in prompts signed_out storage \
+             database_id tree_notice replaced_drives folder paused replaced_by pending",
+        ),
+        (
+            "folder",
+            "path fs_id inode birth marker disk round state two_way merge excluded last_sync in_step seen held_since \
+             when_opened storage free_up foreign_marks own_marks goes_to",
+        ),
+        ("birth", "sec nsec"),
+        ("seen", "kind"),
+        // Both that are called so: an account's figures, and where a folder's files are.
+        (
+            "storage",
+            "total used remaining deleted state used_in_drive used_in_trash checked_at path step mode",
+        ),
+        ("signed_in", "at ends"),
+        ("signed_out", "reason details expiry client_problem"),
+        ("tree_notice", "what at"),
+        ("prompts", "bus service open"),
+        ("leaving_folders", "account name folder"),
+        (
+            "lost_folders",
+            "account name marker storage at kept unsure waits",
+        ),
+        ("pending_key_deletions", "account prompts"),
+        (
+            "identity",
+            "kind user_id tenant_id drive_id drive_type email display_name organisation",
+        ),
+        (
+            "replaced_by",
+            "kind user_id tenant_id drive_id drive_type email display_name organisation",
+        ),
+    ];
+
+    fn is_known(above: &str, name: &str) -> bool {
+        let mut all = OF_1_0_0.iter().filter(|(of, _)| *of == above);
+        all.any(|(_, names)| names.split_whitespace().any(|known| known == name))
+    }
+
+    /// The fields in `value`, which is what `above` holds, that version 1.0.0 does not know. All but `keep` are taken out.
+    fn newer(
+        value: &mut serde_json::Value,
+        above: &str,
+        keep: Option<&(String, String)>,
+        found: &mut BTreeSet<(String, String)>,
+    ) {
+        match value {
+            serde_json::Value::Array(all) => {
+                for value in all {
+                    newer(value, above, keep, found);
+                }
+            }
+            serde_json::Value::Object(all) => all.retain(|name, value| {
+                let field = (above.to_owned(), name.clone());
+                if !is_known(above, name) {
+                    let stays = keep == Some(&field);
+                    found.insert(field);
+                    return stays;
+                }
+                newer(value, name, keep, found);
+                true
+            }),
+            _ => {}
+        }
+    }
+
+    /// Records with every field filled. **A new field has to be filled here, not left empty**: the test below then finds it.
+    fn filled() -> (Vec<AccountRecord>, Vec<LeavingFolder>) {
+        use crate::syncing::record::{Birth, Step, Storage, tests as folders};
+
+        let plain = folders::folder("/home/ada/OneDrive");
+        let whole = FolderRecord {
+            path: plain.path,
+            fs_id: 1,
+            inode: 2,
+            birth: Some(Birth { sec: 1, nsec: 2 }),
+            marker: "4".repeat(32),
+            disk: Some("5".repeat(32)),
+            round: 1,
+            state: plain.state,
+            two_way: true,
+            merge: true,
+            excluded: Some(vec!["01A".to_owned()]),
+            last_sync: Some(1),
+            in_step: Some(1),
+            seen: [("kind".to_owned(), 1)].into(),
+            held_since: Some(1),
+            when_opened: true,
+            storage: Some(Storage {
+                path: "/home/ada/.OneDrive".to_owned(),
+                step: Step::There,
+                mode: 0o700,
+            }),
+            free_up: true,
+            foreign_marks: true,
+            own_marks: true,
+            goes_to: Some("/home/ada/Files".to_owned()),
+            within: Some("Example".to_owned()),
+        };
+        let prompts = vec![LeftPrompts {
+            bus: "bus".to_owned(),
+            service: ":1.1".to_owned(),
+            open: 1,
+        }];
+        let account = AccountRecord {
+            id: record(1).id,
+            provider: record(1).provider,
+            name: record(1).name,
+            identity: identity(1),
+            client_id: record(1).client_id,
+            other_client_ids: vec![record(1).client_id],
+            project: Some("project".to_owned()),
+            signed_in: Some(SignedInAt {
+                at: 1,
+                ends: Some(2),
+            }),
+            prompts: prompts.clone(),
+            signed_out: Some(SignedOutRecord {
+                reason: SignedOut::ClientRefused,
+                details: Some("said".to_owned()),
+                expiry: Some(Expiry::TestingOrTimeLimit),
+                client_problem: Some("code".to_owned()),
+            }),
+            storage: Some(StoredStorage {
+                total: Some(1),
+                used: Some(1),
+                remaining: Some(1),
+                deleted: Some(1),
+                state: Some("normal".to_owned()),
+                used_in_drive: Some(1),
+                used_in_trash: Some(1),
+                checked_at: 1,
+            }),
+            database_id: Some("6".repeat(32)),
+            tree_notice: Some(TreeNoticeRecord {
+                what: DatabaseEvent::Lost,
+                at: 1,
+            }),
+            replaced_drives: vec!["b!before".to_owned()],
+            folder: Some(whole.clone()),
+            paused: true,
+            replaced_by: Some(identity(2)),
+            pending: Some(Pending::Adding),
+        };
+        let left = LeavingFolder {
+            account: record(9).id,
+            name: "Team - Plans".to_owned(),
+            folder: whole,
+            gives_back: Some("b!plans".to_owned()),
+        };
+        (vec![account], vec![left])
+    }
+
+    /// The same for the other lists.
+    fn filled_lists() -> (Vec<QueuedDeletion>, Vec<LostFolder>) {
+        let queued = QueuedDeletion {
+            account: record(9).id,
+            prompts: vec![LeftPrompts {
+                bus: "bus".to_owned(),
+                service: ":1.1".to_owned(),
+                open: 1,
+            }],
+        };
+        let lost = LostFolder {
+            account: record(9).id,
+            name: "Account 9".to_owned(),
+            marker: "4".repeat(32),
+            storage: "/home/ada/.OneDrive".to_owned(),
+            at: 1,
+            kept: true,
+            unsure: true,
+            waits: Some("said".to_owned()),
+        };
+        (vec![queued], vec![lost])
+    }
+
+    /// Version 1.0.0 refuses a field it does not know, sets the file aside and has nobody signed in: whatever it does not
+    /// know, alone, gives the file the format that version leaves untouched. Without any it reads the file.
+    #[test]
+    fn each_field_version_1_0_0_does_not_know_gives_the_newer_format() {
+        let ((accounts, leaving), (queued, lost)) = (filled(), filled_lists());
+        let whole = [
+            ("accounts", serde_json::to_value(accounts).unwrap()),
+            ("leaving_folders", serde_json::to_value(leaving).unwrap()),
+            (
+                "pending_key_deletions",
+                serde_json::to_value(queued).unwrap(),
+            ),
+            ("lost_folders", serde_json::to_value(lost).unwrap()),
+        ];
+        let with = |keep: Option<&(String, String)>| {
+            let mut found = BTreeSet::new();
+            let [accounts, leaving, queued, lost] = whole.clone().map(|(name, mut value)| {
+                newer(&mut value, name, keep, &mut found);
+                value
+            });
+            let stored = Stored {
+                accounts: serde_json::from_value(accounts).unwrap(),
+                leaving_folders: serde_json::from_value(leaving).unwrap(),
+                pending_key_deletions: serde_json::from_value(queued).unwrap(),
+                lost_folders: serde_json::from_value(lost).unwrap(),
+                ..Stored::default()
+            };
+            (format_of(&stored), found)
+        };
+        let (format, found) = with(None);
+        assert_eq!(format, WITHOUT_LIBRARIES);
+        let field = |above: &str, name: &str| (above.to_owned(), name.to_owned());
+        assert!(found.contains(&field("folder", "within")), "{found:?}");
+        assert!(
+            found.contains(&field("leaving_folders", "gives_back")),
+            "{found:?}"
+        );
+        for field in &found {
+            assert_eq!(with(Some(field)).0, VERSION, "{field:?}");
+        }
+        // The file itself names nothing else than it did.
+        let text = render(&Stored::default());
+        let file: serde_json::Value = serde_json::from_str(&text.unwrap()).unwrap();
+        let names: Vec<&String> = file.as_object().unwrap().keys().collect();
+        let known = [
+            "version",
+            "accounts",
+            "pending_key_deletions",
+            "pending_database_deletions",
+        ];
+        assert!(
+            names.iter().all(|name| known.contains(&name.as_str())),
+            "{names:?}"
+        );
+    }
+
+    /// The libraries of an account whose sign-out was cut short go with it, and the user's files are moved back and can be
+    /// written to.
+    #[cfg(unix)]
     #[test]
     fn libraries_go_with_an_account_whose_sign_out_was_cut_short() {
         use crate::syncing::record::{Step, tests as folders};
@@ -2129,17 +2409,32 @@ pub(crate) mod tests {
         assert_eq!(stored.libraries, [stays]);
         assert_eq!(
             stored.pending_database_deletions,
-            [leaving.id.clone(), stored_away.id.clone(), plain.id]
+            [leaving.id.clone(), stored_away.id.clone(), plain.id.clone()]
         );
         // A library has no sign-in of its own.
         assert_eq!(queued_ids(&stored), [leaving.id]);
         assert_eq!(
             stored.leaving_folders,
-            [LeavingFolder {
-                account: stored_away.id,
-                name: "Team - Plans 1".to_owned(),
-                folder: stored_away.folder.unwrap(),
-            }]
+            [(stored_away, "Team - Plans 1"), (plain, "Team - Plans 2")].map(|(library, name)| {
+                LeavingFolder {
+                    account: library.id,
+                    name: name.to_owned(),
+                    folder: library.folder.unwrap(),
+                    gives_back: Some(library.drive_id),
+                }
+            })
+        );
+        // Version 1.0.0 would not know what to do for them.
+        file.save(&Stored {
+            libraries: Vec::new(),
+            ..stored.clone()
+        })
+        .unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains("\"version\": 7,"), "{text}");
+        assert_eq!(
+            file.load().unwrap().0.leaving_folders,
+            stored.leaving_folders
         );
     }
 
@@ -2160,6 +2455,7 @@ pub(crate) mod tests {
                 account: record(9).id,
                 name: "x".to_owned(),
                 folder: there,
+                gives_back: None,
             }],
             ..Stored::default()
         })

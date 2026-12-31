@@ -918,6 +918,12 @@ impl AccountTree {
         self.busy_looks.store(count, Ordering::SeqCst);
     }
 
+    /// Takes the connection that writes, as something long that is under way.
+    #[cfg(test)]
+    pub(crate) async fn take_writer(&self) -> impl Sized + use<> {
+        Arc::clone(&self.writer).lock_owned().await
+    }
+
     /// Takes the connection for previews, as a long one that is under way.
     #[cfg(test)]
     pub(crate) async fn take_preview(&self) -> OwnedMutexGuard<Option<Reader>> {

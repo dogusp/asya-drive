@@ -383,7 +383,7 @@ async fn show(
         }));
     };
     look_at_storage(shared, folder).await?;
-    let service = shared.with(|state| Some(state.live(id)?.service().name()));
+    let drive = shared.with(|state| Some(state.live(id)?.words().drive));
     let lives = Arc::new(AtomicBool::new(true));
     let (of_end, account) = (Arc::clone(&lives), Arc::downgrade(sync));
     let ended = Box::new(move || {
@@ -397,7 +397,7 @@ async fn show(
         .show(Show {
             place: folder.folder().to_owned(),
             storage: folder.files().to_owned(),
-            note: note(folder.files(), service.unwrap_or("cloud drive")),
+            note: note(folder.files(), drive.unwrap_or("your cloud drive")),
             supply: Arc::clone(&shelf.supply),
             ended,
             #[cfg(target_os = "macos")]
@@ -995,6 +995,21 @@ async fn leave(
     files(left).await
 }
 
+/// `folder` as it is left. One that was made among the storage folders, and with which nothing was begun yet, goes out of
+/// them too: nobody finds it there. No file in it can be online only.
+pub(crate) fn as_left(shared: &Shared, mut folder: FolderRecord) -> FolderRecord {
+    if folder.storage.is_none()
+        && shared
+            .env
+            .machine
+            .on_demand
+            .lies_in_storage(folder.folder())
+    {
+        folder.leaves_from_its_own_place();
+    }
+    folder
+}
+
 /// How often it is tried in silence to move the files of a folder back that no account has.
 const TELL_AFTER: u32 = 2;
 
@@ -1051,11 +1066,19 @@ pub(crate) async fn end_of_folder(
         }
     }
     let was_stored = folder().is_some_and(|folder| folder.storage.is_some());
-    shared.with(|state| state.leaving.retain(|left| left.folder.marker != marker));
+    let gave_back = shared.with(|state| {
+        let mut leaving = state.leaving.iter();
+        let gave_back =
+            leaving.any(|left| left.folder.marker == marker && left.gives_back.is_some());
+        state.leaving.retain(|left| left.folder.marker != marker);
+        gave_back
+    });
     shared.files_wait_no_more(marker);
-    if was_stored {
+    if was_stored || gave_back {
         // Should it not be written, the next start finds the files moved, and does nothing.
         shared.persist_or_log().await;
+    }
+    if was_stored {
         shared.accounts_changed();
         let_go(shared, marker).await;
     }
@@ -1172,12 +1195,18 @@ async fn leave_alone(
 
 /// Goes on with the folders that no account had any more when the daemon started.
 pub(crate) fn resume(shared: &Arc<Shared>) {
-    let markers: Vec<String> = shared.with(|state| {
+    let markers: Vec<(String, bool)> = shared.with(|state| {
         let leaving = state.leaving.iter();
-        leaving.map(|left| left.folder.marker.clone()).collect()
+        leaving
+            .map(|left| (left.folder.marker.clone(), left.gives_back.is_some()))
+            .collect()
     });
-    for marker in markers {
-        leave_behind(shared, marker, None, None);
+    for (marker, gives_back) in markers {
+        if gives_back {
+            shared.spawn(writing::go_on(Arc::clone(shared), marker));
+        } else {
+            leave_behind(shared, marker, None, None);
+        }
     }
 }
 

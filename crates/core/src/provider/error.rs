@@ -50,6 +50,18 @@ pub(crate) enum Trouble {
 }
 
 impl Error {
+    /// Whether the provider answered that the account may not see what it was asked for: nothing of the sign-in, and no
+    /// trouble of the provider's.
+    pub(crate) fn is_not_let_in(&self) -> bool {
+        match self {
+            Self::OneDrive(onedrive::Error::Provider { details }) => {
+                details.http_status == Some(403)
+            }
+            Self::Item(error) => matches!(error, DriveError::NoAccess(_)),
+            _ => false,
+        }
+    }
+
     /// The stable code (`asya_drive_ipc::types::codes`).
     pub(crate) fn code(&self) -> &'static str {
         match self {
@@ -117,6 +129,7 @@ impl Error {
                 DriveError::Offline => Trouble::Offline,
                 DriveError::Throttled(wait) => Trouble::Throttled(*wait),
                 DriveError::SignInAgain | DriveError::Closed(_) => Trouble::Account,
+                DriveError::LibraryClosed | DriveError::LibraryNotFound => Trouble::NotThere,
                 _ => Trouble::Provider,
             },
             Self::AnotherAccount { .. } | Self::NotOffered => Trouble::Account,
@@ -379,6 +392,12 @@ mod tests {
             Trouble::NotThere
         );
         assert_eq!(of_onedrive("x", 500).trouble(), Trouble::Provider);
+        // Of a single item this is an answer, and still nothing of the account.
+        let closed = of_onedrive("accessDenied", 403);
+        assert!(closed.is_not_let_in());
+        assert_eq!(closed.trouble(), Trouble::Provider);
+        assert!(!of_onedrive("itemNotFound", 404).is_not_let_in());
+        assert!(Error::Item(DriveError::NoAccess("x".to_owned())).is_not_let_in());
         let of = |error: google::Error| Error::Google(error).trouble();
         assert_eq!(of(google::Error::AnotherDrive), Trouble::Account);
         // The session was replaced while it was asked: nothing the account has to look into.
@@ -397,5 +416,8 @@ mod tests {
         assert_eq!(of(DriveError::Throttled(None)), Trouble::Throttled(None));
         assert_eq!(of(DriveError::Closed("x".to_owned())), Trouble::Account);
         assert_eq!(of(DriveError::Failed("x".to_owned())), Trouble::Provider);
+        assert_eq!(of(DriveError::NoAccess("x".to_owned())), Trouble::Provider);
+        assert_eq!(of(DriveError::LibraryClosed), Trouble::NotThere);
+        assert_eq!(of(DriveError::LibraryNotFound), Trouble::NotThere);
     }
 }

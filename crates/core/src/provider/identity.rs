@@ -203,6 +203,16 @@ impl Identity {
         }
     }
 
+    /// The same for `SharePoint`'s permission for large uploads alone.
+    pub(crate) fn uploads_consent_address(&self, client: &ClientId) -> Option<String> {
+        match (self, client) {
+            (Self::OneDrive(identity), ClientId::Microsoft(client)) => {
+                identity.tenant_id()?.uploads_consent_address(client)
+            }
+            _ => None,
+        }
+    }
+
     /// The same for the permission to look for `SharePoint` sites alone.
     pub(crate) fn sites_consent_address(&self, client: &ClientId) -> Option<String> {
         match (self, client) {

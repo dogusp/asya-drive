@@ -101,6 +101,8 @@ pub(crate) struct Leaving {
     /// Its name.
     pub(crate) name: String,
     pub(crate) folder: FolderRecord,
+    /// See [`LeavingFolder::gives_back`].
+    pub(crate) gives_back: Option<String>,
 }
 
 impl State {
@@ -113,8 +115,24 @@ impl State {
             account,
             name,
             folder,
+            gives_back: None,
         });
         self.last_reservation
+    }
+
+    /// The same for the folder of a library that ends, whose files may have to be given their write permission: `drive` is its.
+    pub(crate) fn reserve_of_library(
+        &mut self,
+        account: String,
+        name: String,
+        folder: FolderRecord,
+        drive: &str,
+    ) -> u64 {
+        let number = self.reserve(account, name, folder);
+        if let Some(left) = self.leaving.last_mut() {
+            left.gives_back = LeavingFolder::drive_to_give_back(drive);
+        }
+        number
     }
 }
 
@@ -383,7 +401,14 @@ impl Shared {
                 accounts: stored.accounts.into_iter().map(Account::new).collect(),
                 libraries: stored.libraries.into_iter().map(Library::new).collect(),
                 pending_deletions: stored.pending_key_deletions,
-                deletable_databases: stored.pending_database_deletions.clone(),
+                // What still has to be looked up in one keeps it ([`crate::syncing::writing::go_on`]).
+                deletable_databases: (stored.pending_database_deletions.iter())
+                    .filter(|id| {
+                        let mut left = stored.leaving_folders.iter();
+                        !left.any(|left| left.gives_back.is_some() && left.account == **id)
+                    })
+                    .cloned()
+                    .collect(),
                 pending_databases: stored.pending_database_deletions,
                 leaving: (stored.leaving_folders.into_iter())
                     .map(|left| Leaving {
@@ -391,6 +416,7 @@ impl Shared {
                         account: left.account,
                         name: left.name,
                         folder: left.folder,
+                        gives_back: left.gives_back,
                     })
                     .collect(),
                 lost: stored.lost_folders,
@@ -689,7 +715,10 @@ impl Shared {
             pending_database_deletions: state.pending_databases.clone(),
             lost_folders: state.lost.clone(),
             leaving_folders: (state.leaving.iter())
-                .filter_map(|left| LeavingFolder::of(&left.account, &left.name, &left.folder))
+                .filter_map(|left| {
+                    let gives_back = left.gives_back.as_deref();
+                    LeavingFolder::of(&left.account, &left.name, &left.folder, gives_back)
+                })
                 .collect(),
         });
         let file = self.file.clone();
@@ -706,6 +735,12 @@ impl Shared {
                 path: self.file.path(),
                 source: std::io::Error::other(error.to_string()),
             })?
+    }
+
+    /// Until this is dropped, every write of the account file waits.
+    #[cfg(test)]
+    pub(crate) async fn hold_writes(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.file_turn).lock_owned().await
     }
 
     /// [`Shared::persist`], for changes that are already true in memory and whose loss in a

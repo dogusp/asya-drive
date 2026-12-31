@@ -310,6 +310,13 @@ impl Session {
         self.other_token(Wanted::Sites).await
     }
 
+    /// The account's access tokens beside the main one that it has now, and the last that was refused: what no message may
+    /// show. Nothing is asked for them.
+    #[must_use]
+    pub fn other_access_tokens(&self) -> Vec<AccessToken> {
+        self.inner.tokens.others(|others| others.held())
+    }
+
     /// Graph refused the token of `generation` for looking for sites: the next request gets another one.
     pub(crate) fn sites_rejected(&self, generation: u64) {
         self.sharepoint_rejected(sites::TOKEN_KEY, generation);

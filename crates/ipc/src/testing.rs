@@ -451,6 +451,7 @@ impl FakeLibrary {
                 address: Some("https://example.sharepoint.com/sites/marketing".to_owned()),
                 organisation: Some("Example".to_owned()),
                 writing: Writing::NotKnown,
+                read_only_news: None,
                 starts_with: None,
             },
             shown: FakeAccount {
@@ -2401,6 +2402,14 @@ impl Backend for FakeBackend {
         ready(self.library(&library, call, |known| {
             known.summary.read_only = false;
             known.details.writing = Writing::NotKnown;
+            known.details.read_only_news = None;
+        }))
+    }
+
+    fn dismiss_read_only(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("DismissReadOnly({library})");
+        ready(self.library(&library, call, |known| {
+            known.details.read_only_news = None;
         }))
     }
 }

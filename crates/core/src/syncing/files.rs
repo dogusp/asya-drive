@@ -266,7 +266,7 @@ impl Chosen {
     }
 
     /// Bytes that would be downloaded for it; what is named twice, as with a folder above it, counts once. `None`
-    /// when a size is not known.
+    /// when a size is not known. It goes by what was written down: see [`still_missing`].
     fn missing_bytes(&self) -> Option<u64> {
         let mut paths: Vec<_> = (self.taken.iter())
             .map(|(_, path, synced)| (Path::new(path), &synced.amount))
@@ -408,6 +408,28 @@ async fn files_now(of: &Of, ids: Vec<ItemId>) -> Result<Vec<FileHere>, DaemonErr
         .await?;
     }
     Ok(files)
+}
+
+/// Bytes that are to be downloaded for what `ids` name; `None` when a size is not known.
+///
+/// The database has a file that just came, for a program or for its own sake, as online only until the engine writes that
+/// down in its next cycle, and an account that is paused has no engine: such a file would be said to come once more.
+async fn still_missing(of: &Of, ids: Vec<ItemId>) -> Result<Option<u64>, DaemonError> {
+    let files = of.tree.files_here(of.drive.clone(), ids).await;
+    let (files, root) = (files.map_err(TreeError::reply)?, of.files.clone());
+    blocking(move || missing_of(&root, files)).await
+}
+
+/// The bytes on the drive of those of `files` whose content is not in `root`. **This blocks.**
+fn missing_of(root: &Path, files: Vec<FileHere>) -> Option<u64> {
+    let mut online = files.into_iter().filter(|file| file.is_online);
+    online.try_fold(0_u64, |bytes, file| {
+        let size = file.size;
+        if came_down(root, file).is_some() {
+            return Some(bytes);
+        }
+        Some(bytes.saturating_add(size?))
+    })
 }
 
 /// `file`, which the database has as online only, as the disk has it when its content is here. **This blocks.**
@@ -909,7 +931,7 @@ impl Running {
             if is_followed && of.len() > 1 {
                 // The answer has one change to take back or to follow, and another one would go its way unseen.
                 return Err(DaemonError::InvalidArgument(
-                    "the files are of several accounts; ask for those of each account alone"
+                    "the files are of several accounts or libraries; ask for those of each alone"
                         .to_owned(),
                 ));
             }
@@ -963,7 +985,7 @@ impl Running {
                 }),
                 FilesResult::Later => Some(Told::Later(waits)),
                 FilesResult::EverythingHere => Some(Told::Failed(
-                    "Every file of this account is kept on this computer.".to_owned(),
+                    "Every file in this folder is kept on this computer.".to_owned(),
                 )),
                 _ => refused(&answer).map(Told::Failed),
             },
@@ -1033,7 +1055,10 @@ impl Running {
         if chosen.taken.is_empty() {
             return Ok(answer(FilesResult::Refused, chosen.refused));
         }
-        let bytes = chosen.missing_bytes();
+        let bytes = match chosen.missing_bytes() {
+            Some(0) => Some(0),
+            _ => still_missing(&of, chosen.ids()).await?,
+        };
         let free = self.free_bytes(of.files.clone()).await;
         if let (Some(needed), Some(free)) = (bytes, free)
             && needed > free

@@ -8,13 +8,14 @@ use std::{collections::BTreeMap, time::Duration};
 use asya_drive_desktop::{Sentence, notifications::Notification};
 use asya_drive_ipc::types::{
     AccountState, AccountStatus, ActivityEntry, Expiry, FilesUnavailable, FilesWait, FolderProblem,
-    IssueGroup, NotOpenedReason, Page, StatusReason, StopReason, StopSide, TreeProblem, codes,
+    IssueGroup, NotOpenedReason, OutOfReach, Page, StatusReason, StopReason, StopSide, TreeProblem,
+    codes,
 };
 
 use super::settings::Told;
 use crate::{
     file::{LostFolder, LostKind},
-    provider::Service,
+    provider::{DriveWords, Service},
     syncing::{
         files::{News, Told as NotAllDone},
         opening::{LongDownload, Telling},
@@ -40,6 +41,12 @@ pub(super) struct Subject {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) provider: Service,
+    /// It is a library of a site, of an account with that `provider`.
+    pub(super) is_library: bool,
+    /// Since when it is a library that takes no changes, until the user has read it in the window.
+    pub(super) read_only_since: Option<i64>,
+    /// Libraries with a folder are below it, and wait when it does.
+    pub(super) has_libraries: bool,
     /// It signs in with a client id of the user's own.
     pub(super) own_client: bool,
     /// The folder, as people read it.
@@ -95,6 +102,8 @@ pub(super) enum About {
     Stop(u64),
     Store,
     Stuck,
+    /// The library has taken no changes since then.
+    ReadOnly(i64),
     Trash,
     Space,
     /// This many files.
@@ -255,8 +264,12 @@ fn stopped_for(name: &str, rest: &str) -> Sentence {
 }
 
 fn on_the_account(title: &str, body: Sentence, button: &'static str) -> Text {
+    titled(Sentence::from(title), body, button)
+}
+
+fn titled(title: Sentence, body: Sentence, button: &'static str) -> Text {
     Text {
-        title: Sentence::from(title),
+        title,
         body,
         button,
         page: Page::Account,
@@ -328,6 +341,26 @@ fn of_the_group(
                 "They can be restored on Google Drive for 30 days.",
             ),
         ),
+        IssueGroup::NoAccess => (
+            "no-access",
+            format!("{} you can't open any more", files(count)),
+            either(
+                "SharePoint no longer shows it to you. Your copy stays here and no longer syncs.",
+                "SharePoint no longer shows them to you. Your copies stay here and no longer sync.",
+            ),
+        ),
+        IssueGroup::CheckedOutThere => (
+            "checked-out",
+            format!(
+                "{} {} still checked out on the site",
+                files(count),
+                either("is", "are")
+            ),
+            either(
+                "It was uploaded, but nobody else sees it before it is checked in.",
+                "They were uploaded, but nobody else sees them before they are checked in.",
+            ),
+        ),
         IssueGroup::ChangedInTrash => (
             "changed-in-trash",
             if one {
@@ -347,26 +380,34 @@ fn of_the_group(
 
 fn of_the_stop(subject: &Subject, stop: &Stopped) -> Text {
     let drive = subject.provider.name();
+    let count = files(stop.count);
     let body = match (stop.reason, stop.side) {
         (StopReason::LooksEmpty, _) => {
-            format!("{drive} suddenly looks empty. Nothing was deleted on this computer.")
+            let what = if subject.is_library {
+                "The library"
+            } else {
+                drive
+            };
+            let body =
+                format!("{what} suddenly looks empty. Nothing was deleted on this computer.");
+            Sentence::from(body.as_str())
         }
-        (_, StopSide::Local) => format!(
-            "{} would be deleted from {drive}. Nothing was deleted.",
-            files(stop.count)
-        ),
-        _ => format!(
-            "{} would be deleted from this computer. Nothing was deleted.",
-            files(stop.count)
-        ),
+        (_, StopSide::Local) if subject.is_library => Sentence::new()
+            .words(&format!("{count} of "))
+            .name(&subject.name)
+            .words(" would be deleted for everyone who uses the site. Nothing was deleted."),
+        (_, StopSide::Local) => {
+            let body = format!("{count} would be deleted from {drive}. Nothing was deleted.");
+            Sentence::from(body.as_str())
+        }
+        _ => {
+            let body = format!("{count} would be deleted from this computer. Nothing was deleted.");
+            Sentence::from(body.as_str())
+        }
     };
     Text {
         page: Page::SafetyStop,
-        ..on_the_account(
-            "Syncing stopped to keep your files safe",
-            Sentence::from(body.as_str()),
-            REVIEW,
-        )
+        ..on_the_account("Syncing stopped to keep your files safe", body, REVIEW)
     }
 }
 
@@ -391,17 +432,34 @@ fn signed_out(subject: &Subject) -> Text {
         signs_in: true,
         ..on_the_account("Sign in to keep syncing", body, SIGN_IN)
     };
-    let safe = || stopped_for(name, "Your files are safe.");
+    // Its libraries stop with it, and say nothing themselves.
+    let start = || {
+        if subject.has_libraries {
+            Sentence::new()
+                .words("Syncing stopped for ")
+                .name(name)
+                .words(" and its libraries. ")
+        } else {
+            Sentence::new()
+        }
+    };
+    let safe = || {
+        if subject.has_libraries {
+            start().words("Your files are safe.")
+        } else {
+            stopped_for(name, "Your files are safe.")
+        }
+    };
     let titled = |title: &str| on_the_account(title, safe(), OPEN);
     match subject.status.reason {
         Some(StatusReason::Ended) => sign_in(
-            Sentence::new()
+            start()
                 .words(&format!("{company} ended the sign-in for "))
                 .name(name)
                 .words(". Your files are safe."),
         ),
         Some(StatusReason::Expired) => sign_in(
-            Sentence::new()
+            start()
                 .words("The sign-in for ")
                 .name(name)
                 // It may have been taken back: nobody knows which it was.
@@ -414,7 +472,7 @@ fn signed_out(subject: &Subject) -> Text {
                 ),
         ),
         Some(StatusReason::AccountMismatch) => sign_in(
-            Sentence::new()
+            start()
                 .words("The saved sign-in for ")
                 .name(name)
                 .words(" belongs to a different account. Your files are safe."),
@@ -441,31 +499,46 @@ fn signed_out(subject: &Subject) -> Text {
 /// What is wrong with the folder; `None` when nobody is needed.
 fn of_the_folder(subject: &Subject) -> Option<Text> {
     let drive = subject.provider.name();
+    let named = |before: &str, after: &str| {
+        let sentence = Sentence::new();
+        if subject.is_library {
+            let sentence = sentence.words(before).words("the folder of ");
+            sentence.name(&subject.name).words(after)
+        } else {
+            sentence.words(&format!("{before}your {drive} folder{after}"))
+        }
+    };
+    let starting = |after: &str| {
+        if subject.is_library {
+            let sentence = Sentence::new().words("The folder of ");
+            sentence.name(&subject.name).words(after)
+        } else {
+            Sentence::from(format!("Your {drive} folder{after}").as_str())
+        }
+    };
     let title = match subject.status.folder_problem {
         // It goes on by itself.
         Some(FolderProblem::DiskNotConnected) => return None,
         Some(FolderProblem::Missing) => {
+            let service = subject.words().service;
             let body = Sentence::new()
                 .name(&subject.path)
-                .words(&format!(" isn't there. Nothing was deleted on {drive}."));
-            let title = format!("Your {drive} folder is missing");
-            return Some(on_the_account(&title, body, OPEN));
+                .words(&format!(" isn't there. Nothing was deleted on {service}."));
+            return Some(titled(starting(" is missing"), body, OPEN));
         }
-        Some(FolderProblem::Replaced) => "Another folder is in its place".to_owned(),
+        Some(FolderProblem::Replaced) => Sentence::from("Another folder is in its place"),
         Some(FolderProblem::OtherTime) => {
-            "Your folder and Asya Drive's record don't match".to_owned()
+            Sentence::from("Your folder and Asya Drive's record don't match")
         }
-        Some(FolderProblem::Emptied) => format!("Your {drive} folder is empty"),
-        Some(FolderProblem::Unmarked) => format!("Is this still your {drive} folder?"),
-        Some(FolderProblem::OthersCanWrite) => {
-            format!("Other people can change your {drive} folder")
-        }
-        Some(FolderProblem::Unreadable) => format!("Asya Drive can't open your {drive} folder"),
-        Some(FolderProblem::ReadOnly) => format!("Your {drive} folder can't be changed"),
-        Some(FolderProblem::Unknown) | None => "Syncing is waiting".to_owned(),
+        Some(FolderProblem::Emptied) => starting(" is empty"),
+        Some(FolderProblem::Unmarked) => named("Is this still ", "?"),
+        Some(FolderProblem::OthersCanWrite) => named("Other people can change ", ""),
+        Some(FolderProblem::Unreadable) => named("Asya Drive can't open ", ""),
+        Some(FolderProblem::ReadOnly) => starting(" can't be changed"),
+        Some(FolderProblem::Unknown) | None => Sentence::from("Syncing is waiting"),
     };
     let body = stopped_for(&subject.name, "Nothing was deleted.");
-    Some(on_the_account(&title, body, OPEN))
+    Some(titled(title, body, OPEN))
 }
 
 /// The files cannot be shown (DESIGN §20.7).
@@ -543,7 +616,7 @@ fn of_the_not_opened(subject: &Subject, telling: &Telling) -> Option<Text> {
     use NotOpenedReason as Reason;
 
     let files = &telling.files;
-    let (service, company) = (subject.provider.name(), subject.provider.company());
+    let (service, company) = (subject.words().service, subject.provider.company());
     let name = files.name.as_deref().unwrap_or("A file");
     let named = |before: &str, after: &str| Sentence::new().words(before).name(name).words(after);
     let nothing_to_do = "";
@@ -653,7 +726,7 @@ fn of_all_of_them(count: u64, text: Text) -> Text {
 
 /// What of a file manager's call was not done (DESIGN §20.12), and the button.
 fn of_the_news(subject: &Subject, what: &NotAllDone) -> Text {
-    let service = subject.provider.name();
+    let service = subject.words().service;
     let none = |title: &str, body: &str| on_the_account(title, Sentence::from(body), "");
     let stayed = |files: u64| format!("{} stayed on this computer.", self::files(files));
     match what {
@@ -710,12 +783,33 @@ fn of_the_news(subject: &Subject, what: &NotAllDone) -> Text {
     }
 }
 
+/// The library `name` of a site cannot be reached, for `why`.
+fn of_the_library(name: &str, why: OutOfReach) -> Text {
+    let title = match why {
+        OutOfReach::NoAccess => "You can't open this library any more",
+        _ => "Asya Drive can't find this library",
+    };
+    let body = Sentence::new()
+        .name(name)
+        .words(" doesn't sync now. Nothing was deleted.");
+    on_the_account(title, body, OPEN)
+}
+
 /// What the account's state says, when it needs the user.
 fn of_the_state(subject: &Subject) -> Option<Text> {
     let name = &subject.name;
     let (drive, company) = (subject.provider.name(), subject.provider.company());
     let nothing_deleted = || stopped_for(name, "Nothing was deleted.");
     let safe = || stopped_for(name, "Your files are safe.");
+    // A library that waits for its account: that is told once, for the account.
+    if subject.status.waits_for_account == Some(true)
+        && matches!(
+            subject.status.state,
+            AccountState::Waiting | AccountState::SignedOut
+        )
+    {
+        return None;
+    }
     Some(match subject.status.state {
         AccountState::SafetyStop => of_the_stop(subject, subject.stop.as_ref()?),
         // Signing in would not help an account that is signed out either.
@@ -744,7 +838,10 @@ fn of_the_state(subject: &Subject) -> Option<Text> {
             OPEN,
         ),
         AccountState::Waiting if subject.status.problem == Some(TreeProblem::DriveNotFound) => {
-            on_the_account(&format!("{company} can't find your {drive}"), safe(), OPEN)
+            match subject.status.out_of_reach {
+                Some(why) => of_the_library(name, why),
+                None => on_the_account(&format!("{company} can't find your {drive}"), safe(), OPEN),
+            }
         }
         AccountState::Waiting if subject.status.problem == Some(TreeProblem::ApiNotEnabled) => {
             on_the_account(
@@ -784,6 +881,10 @@ fn name_of_the_state(subject: &Subject) -> String {
 }
 
 impl Subject {
+    fn words(&self) -> DriveWords {
+        self.provider.words(self.is_library)
+    }
+
     fn wanted(
         &self,
         kind: &str,
@@ -941,6 +1042,22 @@ impl Subject {
         Some(wanted)
     }
 
+    /// A library was found out to take no changes (DESIGN §22.8): once, and again when that is found out anew.
+    fn read_only(&self, told: Option<&Told>, after: Duration) -> Option<Wanted> {
+        let since = self.read_only_since?;
+        let text = titled(
+            Sentence::new()
+                .name(&self.name)
+                .words(" can only be read here"),
+            Sentence::from("What you change in its folder stays on this computer."),
+            REVIEW,
+        );
+        let about = About::ReadOnly(since);
+        let mut wanted = self.wanted("read-only", about, text, since.to_string(), after);
+        wanted.may_tell = told.is_none_or(|told| told.read_only != Some(since));
+        Some(wanted)
+    }
+
     /// Nothing synced for a day, for a reason of the provider's or of ours.
     fn stuck(&self, told: Option<&Told>, online: Option<bool>, now: i64) -> Option<Wanted> {
         let waits = self.status.state == AccountState::Waiting
@@ -981,10 +1098,12 @@ impl Subject {
 /// One notification for the password store, however many accounts wait for it.
 fn of_the_store(subjects: &[Subject], after: Duration) -> Option<Wanted> {
     let mut waiting = subjects.iter().filter(|subject| {
-        matches!(
-            subject.status.state,
-            AccountState::SecretStoreMissing | AccountState::NoDefaultKeyring
-        )
+        // A library waits for its account's.
+        !subject.is_library
+            && matches!(
+                subject.status.state,
+                AccountState::SecretStoreMissing | AccountState::NoDefaultKeyring
+            )
     });
     let first = waiting.next()?;
     let body = if waiting.next().is_none() {
@@ -1024,6 +1143,7 @@ pub(super) fn all(
             all.push(subject.state(told, text, after.state));
         }
         all.extend(subject.stuck(told, online, now));
+        all.extend(subject.read_only(told, after.state));
         all.extend(subject.news(now));
         all.extend(subject.not_opened());
         all.extend(subject.long());
@@ -1042,8 +1162,7 @@ pub(super) fn all(
                     format!("{count} files wait to be uploaded. They're safe on this computer.")
                 }
             };
-            let title = format!("Your {} is full", subject.provider.storage());
-            let text = on_the_account(&title, Sentence::from(body.as_str()), OPEN);
+            let text = on_the_account(subject.words().full, Sentence::from(body.as_str()), OPEN);
             all.push(subject.wanted("space", About::Space, text, String::new(), after.state));
         }
         all.extend(subject.conflicts(after.state));
@@ -1074,6 +1193,9 @@ pub(super) mod tests {
             id: "0123456789abcdef0123456789abcdef".to_owned(),
             name: "Home".to_owned(),
             provider: Service::OneDrive,
+            is_library: false,
+            read_only_since: None,
+            has_libraries: false,
             own_client: false,
             path: "~/OneDrive".to_owned(),
             status: AccountStatus::new(state, "ada@example.org".to_owned()),
@@ -1458,6 +1580,110 @@ pub(super) mod tests {
         assert_eq!(may, [false, true]);
     }
 
+    /// A library that was taken away says so in its own words, and one that waits for its account says nothing: the
+    /// account does.
+    #[test]
+    fn a_library_tells_what_only_it_has() {
+        let mut library = subject(AccountState::Waiting);
+        library.name = "Plans - Documents".to_owned();
+        library.status.problem = Some(TreeProblem::DriveNotFound);
+        for (why, title) in [
+            (OutOfReach::NoAccess, "You can't open this library any more"),
+            (OutOfReach::NotFound, "Asya Drive can't find this library"),
+        ] {
+            library.status.out_of_reach = Some(why);
+            let body = "Plans - Documents doesn't sync now. Nothing was deleted.";
+            assert_eq!(said(&library), one(title, body, OPEN));
+        }
+        let mut waits = subject(AccountState::SignedOut);
+        assert!(of_the_state(&waits).is_some());
+        waits.status.waits_for_account = Some(true);
+        assert!(of_the_state(&waits).is_none());
+
+        // The store that nobody reaches is told for the account alone.
+        let mut store = [
+            subject(AccountState::SecretStoreMissing),
+            subject(AccountState::SecretStoreMissing),
+        ];
+        store[1].is_library = true;
+        let told = of_the_store(&store, AFTER.state).unwrap();
+        let body = plain(&told.notification.body);
+        assert!(body.contains("Home"), "{body}");
+
+        // An account says that its libraries wait too.
+        let mut account = subject(AccountState::SignedOut);
+        account.has_libraries = true;
+        account.status.reason = Some(StatusReason::Missing);
+        let body = "Syncing stopped for Home and its libraries. Your files are safe.";
+        assert_eq!(
+            said(&account),
+            one("Asya Drive can't find your sign-in", body, OPEN)
+        );
+        account.status.reason = Some(StatusReason::Ended);
+        let body = "Syncing stopped for Home and its libraries. Microsoft ended the sign-in for Home. Your files are safe.";
+        assert_eq!(
+            said(&account),
+            one("Sign in to keep syncing", body, SIGN_IN)
+        );
+    }
+
+    /// "Your OneDrive" would be wrong for what belongs to a site (DESIGN §22.13).
+    #[test]
+    fn a_library_is_nobodys_own_drive() {
+        let mut library = subject(AccountState::FolderProblem);
+        library.is_library = true;
+        library.name = "Plans - Documents".to_owned();
+        for (problem, title) in [
+            (
+                FolderProblem::Missing,
+                "The folder of Plans - Documents is missing",
+            ),
+            (
+                FolderProblem::Emptied,
+                "The folder of Plans - Documents is empty",
+            ),
+            (
+                FolderProblem::Unmarked,
+                "Is this still the folder of Plans - Documents?",
+            ),
+            (
+                FolderProblem::OthersCanWrite,
+                "Other people can change the folder of Plans - Documents",
+            ),
+            (
+                FolderProblem::Unreadable,
+                "Asya Drive can't open the folder of Plans - Documents",
+            ),
+            (
+                FolderProblem::ReadOnly,
+                "The folder of Plans - Documents can't be changed",
+            ),
+        ] {
+            library.status.folder_problem = Some(problem);
+            let (told, body, _) = said(&library).remove(0);
+            assert_eq!(told, title);
+            assert!(!body.contains("OneDrive"), "{body}");
+            assert_eq!(
+                body.contains("on SharePoint"),
+                problem == FolderProblem::Missing
+            );
+        }
+        library.status = subject(AccountState::UpToDate).status;
+        library.no_space = 1;
+        assert_eq!(said(&library)[0].0, "The storage of this site is full");
+        library.no_space = 0;
+        library.status = subject(AccountState::SafetyStop).status;
+        library.stop = Some(Stopped {
+            id: 1,
+            lost_answers: 0,
+            side: StopSide::Local,
+            reason: StopReason::Limit,
+            count: 40,
+        });
+        let body = "40 files of Plans - Documents would be deleted for everyone who uses the site. Nothing was deleted.";
+        assert_eq!(said(&library)[0].1, body);
+    }
+
     /// Somebody takes files out of a shared folder for an hour: that is one notification and not one for each.
     #[test]
     fn what_only_tells_is_told_once_a_day() {
@@ -1829,5 +2055,34 @@ pub(super) mod tests {
         assert_eq!(short("/home/ada/OneDrive", "/home/ada"), "~/OneDrive");
         assert_eq!(short("/home/ada", "/home/ada/"), "~");
         assert_eq!(short("/home/adam/x", "/home/ada"), "/home/adam/x");
+    }
+
+    /// Once for each time it is found out, also after a restart, and not at all once the user has read it in the window.
+    #[test]
+    fn a_library_that_is_only_read_is_told_once() {
+        let mut library = subject(AccountState::UpToDate);
+        library.is_library = true;
+        library.name = "Team - Plans".to_owned();
+        assert_eq!(said(&library), []);
+        library.read_only_since = Some(100);
+        let expected = (
+            "Team - Plans can only be read here".to_owned(),
+            "What you change in its folder stays on this computer.".to_owned(),
+            "Review".to_owned(),
+        );
+        assert_eq!(said(&library), [expected]);
+        let may_tell = |library: &Subject, before: Option<i64>| {
+            let told = Told {
+                read_only: before,
+                ..Told::default()
+            };
+            let wanted = library.read_only(Some(&told), AFTER.state).unwrap();
+            assert_eq!(wanted.target.page, Page::Account);
+            wanted.may_tell
+        };
+        assert!(may_tell(&library, None));
+        assert!(!may_tell(&library, Some(100)));
+        library.read_only_since = Some(200);
+        assert!(may_tell(&library, Some(100)));
     }
 }

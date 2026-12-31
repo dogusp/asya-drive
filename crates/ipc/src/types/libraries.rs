@@ -60,6 +60,9 @@ pub struct LibraryDetails {
     pub organisation: Option<String>,
     /// Whether changes can reach it, and why not.
     pub writing: Writing,
+    /// True from when it was found out that it takes no changes until the user has read it (`DismissReadOnly`), also over
+    /// restarts; true again when that is found out anew. Absent otherwise.
+    pub read_only_news: Option<bool>,
     /// The folder that alone starts checked in its setup, when it was added from the address of a folder or
     /// from a shortcut.
     pub starts_with: Option<StartFolder>,
@@ -529,6 +532,7 @@ mod tests {
             address: Some("https://example.sharepoint.com/sites/marketing".to_owned()),
             organisation: Some("Example".to_owned()),
             writing: Writing::CheckOut,
+            read_only_news: Some(true),
             starts_with: Some(StartFolder {
                 id: "01A".to_owned(),
                 name: Some("Plans".to_owned()),
@@ -619,6 +623,7 @@ mod tests {
             from_keys(&[("writing", "on_mondays".into()), ("colour", 7_u32.into())]);
         assert_eq!(details.writing, Writing::Unknown);
         assert!(details.writing.is_read_only());
+        assert_eq!(details.read_only_news, None);
         let answer: AddressAnswer = from_keys(&[("leads_to", "the_moon".into())]);
         assert_eq!(answer.leads_to, Some(AddressLeadsTo::Unknown));
         let added: AddLibraryAnswer = from_keys(&[("result", "perhaps".into())]);

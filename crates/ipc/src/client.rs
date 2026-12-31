@@ -691,6 +691,9 @@ pub trait Daemon {
     #[zbus(no_autostart)]
     fn try_writing_again(&self, library: &str) -> zbus::Result<()>;
 
+    /// The user has read that the library takes no changes (DESIGN §22.8).
+    fn dismiss_read_only(&self, library: &str) -> zbus::Result<()>;
+
     /// What is on this computer changed, or what is always kept.
     #[zbus(signal)]
     fn files_here_changed(&self, account: String) -> zbus::Result<()>;
@@ -2345,6 +2348,16 @@ impl DaemonClient {
     /// As [`DaemonClient::library_details`]; `Failed` when that could not be kept.
     pub async fn try_writing_again(&self, library: &str) -> Result<(), Error> {
         self.call_if_known("TryWritingAgain", &(library,)).await
+    }
+
+    /// The user has read that the library takes no changes
+    /// ([`LibraryDetails::read_only_news`](crate::types::LibraryDetails::read_only_news)) (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::library_details`]; `Failed` when that could not be kept.
+    pub async fn dismiss_read_only(&self, library: &str) -> Result<(), Error> {
+        self.call_if_known("DismissReadOnly", &(library,)).await
     }
 
     /// Opens the account's folder in the file manager (DESIGN §5.8); `activation_token` may be empty.

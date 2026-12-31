@@ -191,7 +191,7 @@ pub(crate) mod tests {
     }
 
     /// The drive: its top folder, and Documents in it.
-    fn page() -> DeltaPage {
+    pub(crate) fn page() -> DeltaPage {
         let entry = |id: &str, parent: Option<&str>, name: &str, kind| {
             DeltaItem::Present(RemoteEntry {
                 id: ItemId::new(id).unwrap(),

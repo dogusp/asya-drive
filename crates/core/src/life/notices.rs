@@ -6,7 +6,7 @@
 //! notifications now is asked again later, in case it does then.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -217,7 +217,15 @@ fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Subjects {
     let home = shared.env.machine.places.home.to_string_lossy();
     let (mut next, mut settled) = (None, Vec::new());
     let all = shared.with(|state| {
-        let shown = state.all().filter(Entry::has_folder);
+        // What comes from the account is told once, for the account: also when only its libraries have a folder.
+        let with_libraries: HashSet<String> = state
+            .all()
+            .filter(|live| live.library.is_some() && live.has_folder())
+            .map(|live| live.account.live.record.id.clone())
+            .collect();
+        let shown = state
+            .all()
+            .filter(|live| live.has_folder() || with_libraries.contains(&live.live.record.id));
         let ids: Vec<_> = shown
             .map(|live| (live.record.id.clone(), live.around()))
             .collect();
@@ -237,6 +245,9 @@ fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Subjects {
                     id,
                     name: record.name.clone(),
                     provider: live.service(),
+                    is_library: live.library.is_some(),
+                    read_only_since: live.library.and_then(|library| library.read_only_since),
+                    has_libraries: with_libraries.contains(&record.id),
                     own_client: !live.account.own.client_id.is_builtin(),
                     path: short(path.unwrap_or_default(), &home),
                     status,
@@ -256,7 +267,7 @@ fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Subjects {
                         .log
                         .kept_both_since(known)
                         .map(|(count, newest)| (count, newest.clone())),
-                    apart: issues::apart(&synced.filed),
+                    apart: issues::apart(&synced.filed, crate::unix_now()),
                 })
             })
             .collect()
@@ -402,6 +413,10 @@ impl Notifier {
                 count,
             ),
             About::Stuck => remember(|told, _, now| told.stuck_at = Some(now), 0),
+            About::ReadOnly(since) => self.shared.life.with(|inner| {
+                let told = inner.kept.told.entry(account.to_owned()).or_default();
+                told.read_only = Some(since);
+            }),
             About::Stop(id) => remember(|told, id, _| told.stop = Some(id), id),
             About::Conflicts(last) => {
                 if seen {

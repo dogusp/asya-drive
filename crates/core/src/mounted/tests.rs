@@ -161,6 +161,22 @@ impl engine::Drive for Shelf {
         false
     }
 
+    fn is_library(&self) -> bool {
+        false
+    }
+
+    async fn reach(&self) -> Result<(), DriveError> {
+        self.reached()
+    }
+
+    async fn is_checked_out(&self, _: &ItemId) -> Result<Option<bool>, DriveError> {
+        Ok(Some(false))
+    }
+
+    async fn check_in(&self, _: &ItemId) -> Result<engine::CheckIn, DriveError> {
+        takes_nothing()
+    }
+
     fn can_overtake(&self) -> bool {
         false
     }

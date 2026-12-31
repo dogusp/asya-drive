@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 use asya_drive_engine::{
-    FolderProblem as Problem, Phase as EnginePhase, State, Stop, StopReason as Reason, View,
-    Waiting, Whose,
+    DOUBTED_FILES, FolderProblem as Problem, Phase as EnginePhase, State, Stop,
+    StopReason as Reason, View, Waiting, Whose,
 };
 use asya_drive_ipc::types::{
     AccountKind, AccountState, AccountStatus, Direction, FilesUnavailable, FolderProblem,
@@ -166,6 +166,7 @@ pub(crate) fn waits_for(state: &State) -> Option<TreeProblem> {
         State::Waiting { reason, .. } => Some(match reason {
             Waiting::Offline => TreeProblem::Offline,
             Waiting::Throttled => TreeProblem::Throttled,
+            Waiting::NoAccess | Waiting::NotFound => TreeProblem::DriveNotFound,
             _ => TreeProblem::Provider,
         }),
         _ => None,
@@ -178,6 +179,18 @@ impl Synced {
             .as_ref()
             .filter(|_| self.running)
             .map(|view| &view.state)
+    }
+
+    /// Why the engine cannot reach the library, as it found out before the change feed did.
+    pub(crate) fn out_of_reach(&self) -> Option<OutOfReach> {
+        match self.state()? {
+            State::Waiting { reason, .. } => match reason {
+                Waiting::NoAccess => Some(OutOfReach::NoAccess),
+                Waiting::NotFound => Some(OutOfReach::NotFound),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// The numbers beside the view that the progress is worked out from.
@@ -285,6 +298,9 @@ impl Entry<'_> {
         let mut status = AccountStatus::new(AccountState::SetupNotFinished, email);
         let (own, reason) = status::state(self.facts());
         self.of_the_sign_in(&mut status, reason);
+        status.out_of_reach = self.shown_out_of_reach().map(Into::into);
+        status.waits_for_account = self.waits_for_account().then_some(true);
+        status.paused_with_account = self.is_paused_with_account().then_some(true);
         let Some(folder) = &self.record.folder else {
             status.state = own;
             status.reason = reason;
@@ -446,7 +462,8 @@ impl Entry<'_> {
             status.folder_problem = Some(synced.folder.unwrap_or_else(|| problem(told)));
         } else if state == Some(&State::DiskFull) {
             status.state = AccountState::DiskFull;
-        } else if self.out_of_reach().is_some() || lasting == Some(TreeProblem::DriveNotFound) {
+        } else if self.shown_out_of_reach().is_some() || lasting == Some(TreeProblem::DriveNotFound)
+        {
             wait(status, TreeProblem::DriveNotFound, retry_at);
         } else if let Some(problem) = self.in_the_way() {
             wait(status, problem, None);
@@ -575,9 +592,13 @@ impl Live {
             count(view.transfers.len() - up + view.queued.saturating_sub(view.queued_up));
         progress.uploading = count(up + view.queued_up);
         progress.applying = count(view.changes);
-        progress.bytes_left = (opened.iter())
-            .map(|one| one.size.unwrap_or(one.done).saturating_sub(one.done))
-            .fold(view.bytes_left, u64::saturating_add);
+        // 0 says as much as "not known", also to a window of an older version: it then names no amount.
+        let left = view.bytes_left.and_then(|left| {
+            (opened.iter()).try_fold(left, |left, one| {
+                Some(left.saturating_add(one.size?.saturating_sub(one.done)))
+            })
+        });
+        progress.bytes_left = left.unwrap_or(0);
         progress.confirming = count(view.confirming);
         progress.metered_files = count(view.large_files);
         progress.metered_bytes = view.large_bytes;
@@ -618,6 +639,8 @@ impl Live {
                     .saturating_sub(progress.downloading)
                     // Some of these may be here and wait to be sent: too few is no false promise.
                     .saturating_sub(progress.metered_files)
+                    // Changes on both sides that are still to be made: which of them are about files is not told.
+                    .saturating_sub(progress.applying)
                     .saturating_sub(
                         (synced.to_fix + synced.to_review + synced.files_waiting)
                             .saturating_sub(synced.none_missing),
@@ -742,7 +765,11 @@ pub(crate) fn safety_stop(stop: &Stop, two_way: TwoWay, kept_days: Option<u32>) 
         online_only: online.sum(),
         main_folder: main_folder(stop),
         limit_percent: LIMIT_PERCENT.into(),
-        limit_files: LIMIT_FILES.into(),
+        limit_files: if stop.may_be_hidden {
+            u64::try_from(DOUBTED_FILES).unwrap_or(u64::MAX)
+        } else {
+            LIMIT_FILES.into()
+        },
         retention_days: kept_days.filter(|_| side == StopSide::Local),
         choices: stop_choices(stop.reason, two_way),
         answered: false,
@@ -782,7 +809,7 @@ pub(crate) mod tests {
             state,
             transfers: Vec::new(),
             queued: 0,
-            bytes_left: 0,
+            bytes_left: Some(0),
             queued_up: 0,
             changes: 0,
             large_files: 0,
@@ -814,6 +841,7 @@ pub(crate) mod tests {
             files: Arc::new(files.collect()),
             synced,
             answered: false,
+            may_be_hidden: false,
         }
     }
 
@@ -1095,7 +1123,7 @@ pub(crate) mod tests {
         now.queued = 9;
         now.queued_up = 4;
         now.changes = 2;
-        now.bytes_left = 77;
+        now.bytes_left = Some(77);
         live.synced.view = Some(Arc::new(now));
         live.synced.total_files = Some(100);
         live.synced.to_fix = 3;
@@ -1104,20 +1132,26 @@ pub(crate) mod tests {
         assert_eq!(progress.applying, 2);
         assert_eq!(progress.transfers.len(), TRANSFERS_MAX);
         assert_eq!(progress.more_transfers, 10);
-        // What is to be uploaded is on this computer.
-        assert_eq!(progress.synced_files, Some(42));
+        // What is to be uploaded is on this computer; the changes still to be made may be about any of the others.
+        assert_eq!(progress.synced_files, Some(40));
+        assert_eq!(progress.bytes_left, 77);
         assert_eq!(progress.transfers[0].folder, "a");
         assert_eq!(progress.transfers[0].direction, Direction::Download);
         assert_eq!(progress.transfers[1].direction, Direction::Upload);
         // And so is what only does not reach the drive.
         live.synced.none_missing = 1;
-        assert_eq!(live.progress().synced_files, Some(43));
+        assert_eq!(live.progress().synced_files, Some(41));
         // Nor is one missing for what only asks or tells.
         let before = live.synced.counts();
         live.synced.to_review = 4;
         assert_ne!(live.synced.counts(), before, "whoever shows it is told");
         live.synced.none_missing = 5;
-        assert_eq!(live.progress().synced_files, Some(43));
+        assert_eq!(live.progress().synced_files, Some(41));
+        // Without the size of each file no amount is named.
+        let mut unsized_file = View::clone(live.synced.view.as_ref().unwrap());
+        unsized_file.bytes_left = None;
+        live.synced.view = Some(Arc::new(unsized_file));
+        assert_eq!(live.progress().bytes_left, 0);
         live.synced.running = false;
         let ended = live.progress();
         assert_eq!((ended.downloading, ended.synced_files), (0, None));
@@ -1143,6 +1177,10 @@ pub(crate) mod tests {
         Arc::make_mut(&mut before.files)[0].online = None;
         let shown_then = safety_stop(&before, ONLY_DOWN, None);
         assert_eq!(shown_then.online_only, None);
+        // Where the files may only be hidden from the account, fewer are asked about.
+        assert_eq!(shown.limit_files, u64::from(LIMIT_FILES));
+        before.may_be_hidden = true;
+        assert_eq!(safety_stop(&before, ONLY_DOWN, None).limit_files, 20);
         assert_eq!(shown.id, format!("{:032x}", 7));
     }
 

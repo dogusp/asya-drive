@@ -391,6 +391,41 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     name people and tenants; `AccountChanged` is sent when the answer changes.
   - `ListAccounts` fails with `Failed` like every other call when the core could not start: an
     empty list would say "no accounts".
+- **SharePoint libraries on the interface** (1.1.0, decided 2026-12-31; §5 "SharePoint libraries", DESIGN §22). Still
+  `Daemon1`. The members and their signatures are in the table of `crates/ipc/src/lib.rs`, the records in
+  `types/libraries.rs`: `ListLibraries` for any caller, and for our own programs `LibraryDetails`, `SitesAccess`,
+  `BeginPermission`, `FindSites`, `SiteLibraries`, `LookAtAddress`, `LibraryShortcuts`, `AddLibrary`, `StopLibrary`,
+  `CancelLibrary`, `TryWritingAgain` and `DismissReadOnly`.
+  - **`CancelLibrary` is a member of its own**, not a look at the list and then `StopLibrary`: whoever gives up a setup in
+    one place may do so in the moment it is finished in another. The daemon looks and ends in one step, and never ends a
+    library that is set up.
+  - **A library's id stands wherever an account's does.** Every member that takes `account` takes it, and every signal
+    that names an account names a library by it. In the core a library is one more entry of the same kind, so a second set of
+    fifty members, or a second argument to each, would say the same thing twice and be forgotten in one place. Ids are
+    random and never reused, so one of a library is never taken for an account's.
+  - **`ListAccounts` never lists a library.** A window or a command line of 1.0.0 knows accounts alone: it shows them as
+    before, and what it gets of a library is an `AccountChanged` with an id it does not know, which it passes over. A
+    library in that list would have been an account to it, with a storage and a sign-out that are not there. The other way
+    round, a newer client finds no `ListLibraries` at an older daemon, gets `NotSupported` from its own library, and goes
+    on without libraries.
+  - **What a library does not have, it refuses** with `InvalidArgument`: the calls about the sign-in, the client, the
+    storage and the name. There is no error of its own for it: a client knows from `ListLibraries` what is a library before
+    it asks, so nobody would ever read it. For the same reason a safety stop does not say that it is "for everyone": every
+    one of a library is.
+  - **No signal of its own.** `AccountsChanged` says that one of both lists changed. They are in one file and change in
+    one write (a sign-out takes the libraries along), and whoever shows one of them shows the other below it, so two signals
+    would only make two reads of what is read together.
+  - **Not to be reached is no new state.** The state stays `waiting` with the problem `drive_not_found`, which every
+    client knows, and the key `out_of_reach` says beside it which of the two it is. So do `waits_for_account` and
+    `paused_with_account`, for a library that stands still because of its account.
+  - **A question that has no answer is an answer.** `FindSites`, `SiteLibraries`, `LookAtAddress`, `LibraryShortcuts`,
+    `SitesAccess` and `AddLibrary` give a `trouble` with its reason (the permission, no sign-in, offline, asked to wait until a
+    moment, no answer, replaced by a newer question). A D-Bus error carries one text, and these need codes and values. An error is
+    left for a question that was wrong itself.
+  - **What goes on is named by our own words.** `next` of a list is a random token the daemon gave this caller, never the
+    address Microsoft gave for the next page: the daemon asks only addresses it got itself, with the account's token.
+  - **Any or own.** `ListLibraries` has names, as `ListAccounts` has; everything else shows what somebody can open at an organisation,
+    or changes something.
 - **The folder tree on the interface** (M2, decided 2026-12-22). Signatures in the member table of
   `crates/ipc/src/lib.rs`, records in `types.rs`; still `Daemon1`.
 
@@ -675,7 +710,9 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     replaced drive would be on the disk before the file knows of it. The journals of former folders are
     deleted once the new one is bound, the last with the account. Before that the new one takes over what the
     user has still to be told (`carry_over`); a journal that cannot be taken over stays and is tried again
-    at the next start.
+    at the next start. Should the folder be synced with the same drive again before that, the engine finds that journal, and
+    knows by the time the folder was bound that it is one of before (`Journal::runs_for`): a download that was cut short
+    then is finished in the folder, but its record is not written into the new base, so both sides are compared.
   - **A folder that moved stays the same folder.** `LocateSyncRoot` knows it by its identity on the disk and its
     marker, and the state database then only gets the new path (`Store::move_root`): what is known of its
     files holds, so nothing is merged or transferred again. Anything that differs is bound anew and merged.
@@ -731,6 +768,21 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     the code and until when it is good. The CLI warns that the code is for its user alone, and says for each
     end what to do next: a refused sign-in names the way through the browser. Ctrl+C, or the caller leaving the
     bus, ends the asking for tokens, so a code entered afterwards gives them to nobody.
+  - **Libraries** (2026-12-31, `cli/src/libraries.rs`, not built yet). Every command that takes an ACCOUNT takes a library, by its name
+    "{site} - {library}" or its id: accounts and libraries are listed as entries of one kind, and two libraries of one name
+    have their account's before it. Without a name a command means the only account, never a library, so scripts of 1.0.0
+    go on doing what they did. `status` has the libraries below their account, in JSON in a list of their own.
+    `sites`, `libraries`, `add-library` and `stop-library` are new. `add-library` adds and sets up in one go, with `setup`'s
+    options and its question; when nothing comes of that, the library goes again. With the address of a folder it waits until the
+    library is listed and leaves out everything beside that folder. It gives a library up with `CancelLibrary`, so one the
+    window set up meanwhile stays.
+  - **Printed commands name what they are about by its id** (2026-12-31): for a library always, for an account when there are
+    several. Typed as printed, a command never acts on the account in the place of its library, and no name of an account or a site ever
+    stands in one: a title such as `$(…)` would run in the shell it is pasted into. `Service::say` in `cli/src/service.rs` alone writes them,
+    and a test looks for others. `review`, `conflicts`, `documents` and `free-up` name the drive or library above what they show and in
+    their question.
+  - **`sign-in --allow sites|uploads`** (2026-12-31) asks for one of the two permissions more, as a machine without a window has no other
+    way to it. It is a sign-in like the others, so it is no command of its own.
 - **Google accounts in the core** (2026-12-29, written, not built yet; the reasons for the sign-in are in §5, "Google
   sign-in", what the user sees in DESIGN §18). `crates/core/src/provider/` is the one place that knows which
   provider an account is of; the rest asks an `Identity`, a `ClientId`, a `Session` or a `Drive`.
@@ -2054,6 +2106,8 @@ read that day: driveItem
     access token is in memory only, renewed before it expires and once after a `401`, and gone when
     the session stops. A new session gets its token before anything of the file is read, and the request
     that makes the file before the look at the drive; after a `401` it looks again.
+  - **The engine keeps what is in the way of a large file** (`Refusal::UploadPermission`, `Issue::uploads`), after a restart too, so that the window can
+    offer the way out that fits. An issue of an earlier version has none.
   - **Refused:** `Error::UploadPermission` says what is in the way: not agreed to, an administrator's
     approval, not in the app registration, or blocked by the organisation, which is also said when it has
     no SharePoint (AADSTS500011, 500014, 650052). It never ends the sign-in; an
@@ -2095,14 +2149,21 @@ read that day: driveItem
 
 **Later:** Dropbox, Box, Nextcloud/WebDAV, others, each as one more `Remote`.
 
-### SharePoint libraries (designed 2026-12-31; the provider's and the core's part are written, the interface and what the engine needs are not)
+### SharePoint libraries (designed 2026-12-31)
 
 A document library of a SharePoint site as a folder on the computer, with the safety, the files on demand and the
 choice of folders the user's own drive has. What is said of Microsoft here was read in its documentation on
 2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs`, `columns.rs` and `write/check_in.rs` are written with their tests against made-up answers. In the core, `libraries.rs` has the records, `live.rs` what runs, and
-`sites.rs` finding, adding and ending one. The D-Bus interface has none of these calls yet, so no user can reach them. **No engine that
-writes starts for a library** (`is_refused` in `crates/core/src/syncing/host.rs`, the one place where engines are started) until the engine
-knows read-only libraries, a loss of access that is no deletion, and the first upload that goes alone.
+`sites.rs` finding, adding and ending one; the D-Bus interface and the command line have calls and commands for them (§4). What the
+engine finds out of whether a library takes changes is kept in its record and given back at the next start (`syncing/writing.rs`), and
+what the library wants filled in is asked before the first engine that writes starts. "Try again" is written into the record too, until
+an upload answers it, so that a restart does not lose it. When a library is synced no more, or gets another folder, its files are given
+their write permission back before the database that knows of them goes (`give_writing_back` of the engine). A library that is gone stays among
+the account file's `leaving_folders` (`gives_back`) with its database until that is done, so a computer that is switched off meanwhile goes
+on at its next start, and a disk that is not there is waited for. The same is done before the same folder is merged anew, which makes the
+database forget it, and for every library before the programs are removed; a new database is told that the files of a library that takes
+no changes may have none. Only when a library gets another folder while the disk of the one before
+is away do those files stay read-only.
 
 **Permissions.** Syncing a library needs none that an account does not have. `Files.ReadWrite.All` opens "all files the
 signed-in user can access" ([reference](https://learn.microsoft.com/graph/permissions-reference#filesreadwriteall)),
@@ -2190,7 +2251,8 @@ more:
   ends there, nothing is read as a deletion, and it is tried again by itself.
 - **What the record keeps besides** (2026-12-31): `writing`, whether an upload can reach it (not known until the first one; or
   why not), and `starts_with`, the folder that a pasted address or a shortcut led to, until the setup is finished. **Try again** for a read-only library sets
-  `writing` back to "not known", so its next upload goes alone again.
+  `writing` back to "not known", so its next upload goes alone again. `read_only_since`, when it was found out that no change can reach
+  it: from then until the user has read it (`DismissReadOnly`) it is news in the window, and one notification tells it (DESIGN §22.8).
 - **Adding asks Graph for the library once more:** its names and address are never the caller's. It is written before it is started, and
   taken out again when that fails. The account having it already is an answer with its id, not an error.
 - **What a caller was shown is kept for that caller** until it leaves the bus, in memory: how a list goes on, under a random word, so that
@@ -2222,9 +2284,11 @@ more:
   here, or was renamed or moved here, is told (`Reason::ReadOnly`). A file whose content may still be the synced one is hashed first,
   so that a program that only touched it makes no conflict.
   The write permission is a courtesy and no protection. It is taken from files that are as they were synced, never from the user's
-  own, and given back to the owner of the file when the library takes changes again; a record made first
-  (`write-permission`) makes both survive a crash. Two places have none of it: Windows, whose read-only files hinder other
-  programs in renaming and deleting, and files on demand, whose marks need the permission.
+  own, and given back to the owner of the file when the library takes changes again; a record made before the first file loses it, a
+  downloaded one included (`write-permission`), makes both survive a crash, and stays while one could not be given back. Also
+  given back: to a file that becomes the user's own (the copy of a conflict, one the drive has no more), when files on demand are turned
+  on, and by `give_writing_back` when the library is synced no more. Two places have none of it taken: Windows, whose read-only
+  files hinder other programs in renaming and deleting, and files on demand, whose marks need the permission.
 - **How it is known.** Required columns are in Graph (`columnDefinition.required`), for `Sites.Read.All`; without that
   permission they are "not known" (`Graph::required_columns`), and one that only a content type requires is not seen. Required check-out
   and approval are not: [`list`](https://learn.microsoft.com/graph/api/resources/list) has no field for them. So a library counts as
@@ -2234,25 +2298,39 @@ more:
   Graph gives `publication` [only when asked](https://learn.microsoft.com/graph/api/resources/driveitem), so when the answer
   has none, `Graph::publication` asks for it.
   It is checked in once ([`POST …/checkin`](https://learn.microsoft.com/graph/api/driveitem-checkin), with the account's own permission), the library becomes read-only, and the user is told, also when the check-in was
-  refused. So the first upload to a library goes **alone**: at most one file is ever in that state.
+  refused. So as long as nobody knows, one file goes at a time: the smallest new one first, so that the answer comes soon. One that
+  changes while it is sent, or is refused, leaves its turn to the next; when all had theirs, nothing is tried for ten minutes.
   The engine knows three states (`Writes`): `Untried`, `Allowed` and `Never`. It shows the present one in `View::writes`; the core keeps it and
   gives it back at the next start. The upload is written down (`trial`) before the base learns of it, and so is each step after
   it, so a crash anywhere goes on with the same step: the file is asked for, checked in, told of, and only then is the matter over.
   "Read-only" stays in that record until an engine was started with `Never`, so an answer the core did not keep is not lost.
-  A new version of a file that was there before is **not** checked in by us, since others may be at work on it: it is told instead.
-  When the drive fails five times to say how the file stands, the next upload is the trial. "Try again" makes the
-  library `Untried` once more; both sides are then merged first, so what was missing here meanwhile is not deleted there.
+  **Only a new file that is said to be published proves a library** (2026-12-31). A new version may be checked out by hand, and is not
+  checked in by us, since others may be at work on it: it is told, and the library stays `Untried`. An unknown level, or none, is no
+  answer: the same file is asked about again, after a minute and then ever more rarely, every hour at least. Until then nothing else goes up,
+  downloads go on, and after five times the user is told which file it is.
+  **Check-out can be switched on later.** So `checkout` in any answer to the upload of a new file (`Wrote::CheckedOut`) counts, whatever
+  was known before; and as no answer has to have it, the newest file is asked about after the first uploads of a start and then once a
+  day. All new files of that moment are checked in; those of earlier that day may be checked out by hand by now, and are told.
+  "Try again" makes the library `Untried` once more; both sides are then merged first, so what was missing here meanwhile is not
+  deleted there. The core writes the wish down and gives it to the next engine (`Settings::tries_writing_again`): without it, an engine
+  that starts could not tell the wish from an answer the core had not kept, and would say `Never` again.
 - **Read-only for this user, in whole or in places.** Graph has no field for it that every user may read. The first `403` to a write is
-  `NoPermission`, as today, for that item. The items below a folder that refused are not tried one by one; the folder is
-  tried again later. One refusal of something new says it of the folder. A new version may be refused for that file alone, so
-  there it takes three in one plan. The issue is then the folder's (that of the library itself has an empty path). Renaming, moving and
-  deleting stay a matter of the item, and wait while the folder does.
+  `NoPermission`, as today, for that item: a name, or a kind of file, may be all that is refused. Only when a folder refused **two different new things** and took
+  none in between, it counts as refusing all of them (2026-12-31). The issue is then the folder's alone (that of the library itself has an empty path),
+  and what is new in it is not tried one by one. After an hour, and then ever more rarely, one thing is tried for all, one it has not refused yet
+  if there is any; as soon as anything new is taken, the issue is over, and what was refused until then is told by itself and counts no more. A new version says nothing of the folder and does not wait for it.
+  Renaming, moving and deleting stay a matter of the item, and wait while the folder does. When such a folder is synced no more, what it
+  never took is only here, and the rest of it goes as from any other.
 - **Access that is taken away must not look like a deletion.** What delta says of an item the user may no longer see is not
   documented, and may be `deleted`. For a library, an item reported deleted or missing is therefore asked for by its id before
   anything is removed here. A `403` is "no access": the local copy stays and is reported. Only `Gone` (§5, "One item") goes
-  on, into the computer's trash and under the safety limit, as everywhere. SharePoint may answer
-  `404` for both, and then the trash and the limit are what protects: **to be seen live**. When the library itself answers
-  `403` or `404`, it stops, says so and deletes nothing.
+  on, into the computer's trash and under the safety limit of a library (§6). SharePoint may answer `404` for both (**to be seen live**), so
+  in a library **one `404` is no proof** (decided 2026-12-31): an item counts as gone when it was not found twice, with six hours or more in
+  between. By then most changes of permissions, and most work on a site, are over. When it was not found first is in the journal
+  (`not_found`), so a restart neither shortens nor begins that time again, and no wish of the user's shortens it; being found once ends
+  it. Nothing is told meanwhile, as for nearly every item it is an ordinary deletion. Directly before anything goes, **every** item that would go
+  is asked for once more, not only the folder that holds them, and then the library. A folder without access is told once, for all that is in it.
+  When the library itself answers `403` or `404`, it stops, says so and deletes nothing.
   The feed's word is never enough here: of what the base has, only what the library answered as gone counts as deleted
   (`absence.rs`). An answer belongs to one absence, so it says nothing once the item was there again. "No access" is asked again
   after a day, at each start, and when the user wants everything tried again. After the answers of a round, and after every
@@ -2271,7 +2349,7 @@ more:
   [93 days in all](https://support.microsoft.com/office/restore-deleted-items-from-the-site-collection-recycle-bin-5fa924ee-16d7-487b-9a0a-021b9062d14b):
   in the first stage, and once somebody empties that, for the rest of the time in the second, which only the site's administrators open. We delete
   into the first stage alone (`DELETE`) and never empty it. A deletion here is one for everybody on the site, so the safety stop's
-  text for a library says "for everyone who uses this site", and its limit is the same.
+  text for a library says "for everyone who uses this site", and the limit for deletions **there** is the same as elsewhere.
 - **Size.** A library can hold 30 million items; Microsoft advises to sync at most 300,000 over all libraries. Before the
   first enumeration we only know that it may be large, so choosing folders is offered first, and beyond 300,000 items the page says that
   it will be slow. Nothing is refused for it.
@@ -2338,9 +2416,14 @@ Until it is, the way of today holds: files up to 250 MB through Graph, and a lar
   change both, within 1–90 % and 1–10,000 files, never turn them off. A remote folder that
   suddenly looks empty is treated as a fault, not a mass deletion; so is a local sync folder that
   vanished (an unmounted disk). These two rules cannot be changed.
-  - **A known limit** (2026-12-31): what a crash cut short right after the drive deleted it is counted when the next cycle
-    finds it. When the user leaves its folder out before that cycle, it is not. Nothing is lost by it: the drive has it in
-    its recycle bin, and the limit counts these few less.
+  - **What a library calls deleted has a much lower limit** (2026-12-31): more than 20 files in 24 hours, or any synced folder with a
+    file in it, stops and asks, whatever limits the user chose. There a deletion and a permission that was taken away can look the same,
+    also after both questions (§5, "SharePoint libraries"), and what goes from here is then lost to somebody who only lost the access. The
+    stop says so (`Stop::may_be_hidden`): "deleted, or you may no longer see it". Deletions made here keep the user's limits.
+  - **A crash forgets no deletion** (2026-12-31). Every entry is marked in the base before its file is deleted, and that is
+    counted together with the end of the mark. When the base forgets a marked one for another reason, because the last cycle
+    did not finish or its folder was left out in between, it counts as deleted too. Nobody knows then whether the deletion
+    was made, and one too many only has the user asked sooner.
 - **Rebinding a sync root** (a missing folder located again, or downloaded again): a folder is the
   same root only when its (file system id, inode, birth time) matches the stored one. Any other
   folder starts a fresh local base and is merged: nothing is deleted on either side, and files that
@@ -2766,7 +2849,8 @@ user's files was taken.
   document stays on the drive, the page is not made again, and only what would trash the document waits: its own
   deletion and that of the folders it is in. `Engine::answer_links` takes an answer for one, some or all, and only for those that
   are shown at that moment. The question outlives a restart. The answer does not: what was not carried out is asked again,
-  and so is a deletion the drive refused. An answer given while a cycle runs counts for the next one
+  and so is a deletion the drive refused. "Move to trash" is about the document as it was when the user was asked: one
+  that somebody edited since is asked about once more (`Worker::only_as_asked`). An answer given while a cycle runs counts for the next one
   (`Desk::unplanned`). A scan that was not whole neither asks nor withdraws a question.
 - **A page here has its document on the drive, or the user is told why not.** That holds whenever the engine
   rests, and the random courses check it. A page that comes back from the desktop's trash brings its document back
@@ -2941,7 +3025,9 @@ The user deletes it again if they still want that.
 the drive cannot be reached. The state is then what the engine does or waits for, never `SafetyStop`. The first
 answer holds and a second one is refused (`Answered::Changed`): a late click must not delete what the user
 wanted to keep, and of what is being deleted some may be in the trash already, where it can be taken out. What comes
-back as a question, after a restart or for other files, is not answered.
+back as a question, after a restart or for other files, is not answered. Once no step of a plan is about any of its files
+any more, though one of them can't be judged, as in a folder that can't be read, it is not shown (2026-12-31): nothing is
+under way, maybe for good. The question itself goes on, and so does the answer, for when that file can be judged.
 
 **Kept over restarts,** beside the database: the journal of temporary files, the issues with the
 time each began and is tried again, the safety stop that is shown, with its number and its files, and everything the
@@ -3681,7 +3767,8 @@ Rules, each with tests that try to break it (§6 comes first):
      between two looks of the engine, that looks as if nothing had happened: it still counts as put there by us, and
      comes back with the file. In neither case is a content lost.
    - **An older version** (2026-12-31). A file that went to the trash here unread may come back after its item was edited:
-     it then stands for a version that only the drive's history has. It is not fetched from there, and the user is told of
+     it then stands for a version that only the drive's history has, also when the edit was made here and went up after it
+     was back: only the item's own file can have its content fetched. It is not fetched from there, and the user is told of
      which file it is an older version and where that may still be (`Group::OnlineUnknown`, its details). Microsoft
      gives such a content with the permission we have
      ([`driveItemVersion` content](https://learn.microsoft.com/en-us/graph/api/driveitemversion-get-contents)). Google gives

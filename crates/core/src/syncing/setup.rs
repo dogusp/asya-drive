@@ -615,9 +615,10 @@ impl Around {
         (check, Some((checked.token, checked.found)))
     }
 
-    /// The first free place for a folder called `name` in the folder `within`, to which the files in `files` can be moved.
-    /// Nothing is made. **This blocks.**
-    fn place_in(&self, within: &str, name: &str, files: &Path) -> FolderCheck {
+    /// The first free place for the folder `proposed` in the folder `within`, to which the files in `files` can be moved.
+    /// The one of its organisation may not be there yet. Nothing is made. **This blocks.**
+    fn place_in(&self, within: &str, proposed: &Proposed, files: &Path) -> FolderCheck {
+        let name = &proposed.name;
         let machine = &self.shared.env.machine;
         let at = |path: &Path, check: FolderCheck| FolderCheck {
             path: path.to_str().map(str::to_owned),
@@ -634,12 +635,20 @@ impl Around {
             Ok(typed) => typed,
             Err(refusal) => return refused(refusal),
         };
-        let within = match local::real_path(&typed) {
-            Ok(within) if within.is_dir() => within,
+        let home = &machine.places.home;
+        let organisation = proposed.within.as_ref().map(|name| home.join(name));
+        let (within, existing) = match local::real_path(&typed) {
+            Ok(within) if within.is_dir() => (within.clone(), within),
             Ok(file) => return at(&file, FolderCheck::refused(FolderRefusal::AFile)),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && organisation.as_ref() == Some(&typed) =>
+            {
+                (typed, home.clone())
+            }
             Err(error) => return failed(&typed, &error),
         };
-        match is_same_disk(&within, files) {
+        match is_same_disk(&existing, files) {
             Ok(true) => {}
             Ok(false) => return at(&within, FolderCheck::refused(FolderRefusal::AnotherDisk)),
             Err(error) => return failed(&within, &error),
@@ -781,6 +790,22 @@ impl Proposed {
             name,
         }
     }
+
+    /// The first place in the home folder `home` that is none of `taken`. **This blocks.**
+    fn free(&self, home: &Path, taken: &[OtherRoot]) -> PathBuf {
+        let Self { within, name } = self;
+        let above = (within.as_ref()).map_or_else(|| home.to_owned(), |within| home.join(within));
+        let is_free = |path: &Path| {
+            let real = local::real_path(path).unwrap_or_else(|_| path.to_owned());
+            !taken.iter().any(|other| other.path == real)
+        };
+        let first = above.join(name);
+        // One more name than there are other folders: one of them is free.
+        std::iter::once(first.clone())
+            .chain((2..=taken.len() + 2).map(|n| above.join(format!("{name} ({n})"))))
+            .find(|path| is_free(path))
+            .unwrap_or(first)
+    }
 }
 
 /// The name proposed for the folder of `identity`'s account: its service's, with the organisation's.
@@ -905,20 +930,18 @@ impl Running {
             return Ok(own);
         }
         let around = self.around(account, false, &[]).await?;
-        let home = self.shared.env.machine.places.home.clone();
+        let shared = Arc::clone(&self.shared);
         blocking(move || {
-            let Proposed { within, name } = proposed;
-            let home = within.map_or(home.clone(), |within| home.join(within));
-            let is_free = |path: &Path| {
-                let real = asya_drive_local::real_path(path).unwrap_or_else(|_| path.to_owned());
-                !around.others.iter().any(|other| other.path == real)
-            };
-            let first = home.join(&name);
-            // One more name than there are other folders: one of them is free.
-            let free = std::iter::once(first.clone())
-                .chain((2..=around.others.len() + 2).map(|n| home.join(format!("{name} ({n})"))))
-                .find(|path| is_free(path))
-                .unwrap_or(first);
+            let places = &shared.env.machine.places;
+            let mut taken = around.others;
+            // What another program keeps in sync is refused as well.
+            match local::kept_by_others(places) {
+                Ok(kept) => taken.extend(kept),
+                Err(error) => {
+                    debug!(error = %chain(&error), "what other programs keep in sync is not known");
+                }
+            }
+            let free = proposed.free(&places.home, &taken);
             free.to_str().map(str::to_owned)
         })
         .await?
@@ -1162,13 +1185,24 @@ impl Running {
     }
 
     /// The folder `account` has, when its files are in a storage folder. It is shown no longer, as the account takes
-    /// another one. When its disk does not answer it is not waited for: whoever moves the files back ends that too, and
+    /// another one, `next`. When its disk does not answer it is not waited for: whoever moves the files back ends that too, and
     /// no other account waits meanwhile.
-    async fn stored_before(&self, account: &str) -> Result<Option<Left>, NotKept> {
+    async fn stored_before(
+        &self,
+        account: &str,
+        next: &FolderRecord,
+    ) -> Result<Option<Left>, NotKept> {
         let stored = self.shared.with(|state| {
             let live = state.live(account)?;
-            let old = live.record.folder.clone();
-            let old = old.filter(|old| old.storage.is_some())?;
+            let old = live.record.folder.clone()?;
+            // The very folder, maybe found at another place, is not left.
+            let is_next = (old.fs_id, old.inode) == (next.fs_id, next.inode);
+            let old = if is_next {
+                old
+            } else {
+                shelf::as_left(&self.shared, old)
+            };
+            let old = Some(old).filter(|old| old.storage.is_some())?;
             Some((old, Arc::clone(&live.sync)))
         });
         let Some((old, sync)) = stored else {
@@ -1200,6 +1234,7 @@ impl Running {
             let folder = live.record.folder.clone();
             let folder = folder.filter(|folder| Some(folder.marker.as_str()) == marker)?;
             let name = live.record.name.clone();
+            let folder = shelf::as_left(&self.shared, folder);
             Some(state.reserve(account.to_owned(), name, folder))
         })
     }
@@ -1318,7 +1353,10 @@ impl Running {
                 "the files of this folder are still being moved; try again in a moment".to_owned(),
             ));
         }
-        let left = self.stored_before(account).await?;
+        let within = self
+            .shared
+            .with(|state| Proposed::of(&state.live(account)?).within);
+        let left = self.stored_before(account, &folder).await?;
         let reserved = self.reserve_left(account, left.as_ref().map(|left| left.marker.as_str()));
         let chosen = chosen.or(self.wants_what_cannot_be(account, chosen, root).await);
         folder.when_opened = chosen.unwrap_or_default();
@@ -1338,6 +1376,7 @@ impl Running {
                     return Some(Err(NotKept::AskedAgain));
                 }
                 let before = live.record.clone();
+                folder.within.clone_from(&within);
                 folder.two_way = agreed;
                 folder.merge = merge;
                 if let Some(old) = &live.record.folder {
@@ -1489,14 +1528,17 @@ impl Running {
         .await
     }
 
-    /// The place the files of `account` would go to, as an ordinary folder, in `within` or else in the home folder: where the
+    /// The place the files of `account` would go to, as an ordinary folder, in `within` or else in the home folder, a
+    /// library's in the folder of its organisation there: where the
     /// system chose the folder they are shown in, only the user can say it. Nothing is made or changed.
     pub(crate) async fn place_for_files(
         &self,
         account: &str,
         within: Option<&str>,
     ) -> Result<FolderCheck, DaemonError> {
-        let within = within.unwrap_or("~");
+        let proposed = self.visible(account, Proposed::of)?;
+        let own = (proposed.within).map_or_else(|| "~".to_owned(), |name| format!("~/{name}"));
+        let within = within.unwrap_or(&own);
         let silent = self.reach_place(account, within).await?;
         self.place_beside(account, within, &silent).await
     }
@@ -1531,7 +1573,7 @@ impl Running {
         // What is shown to the user is no place to move anything to, so its own folder counts too.
         let around = self.around(account, false, silent).await?;
         let within = within.to_owned();
-        blocking(move || around.place_in(&within, &proposed.name, folder.files())).await
+        blocking(move || around.place_in(&within, &proposed, folder.files())).await
     }
 
     /// Whether an ordinary folder for the files of `folder` needs a place the user has to be shown: the system chose the one
@@ -2745,6 +2787,63 @@ mod tests {
         assert_eq!(proposed(None, ".ssh").name, "ssh");
         let long = proposed(Some(&"ü".repeat(200)), &"ü".repeat(200)).name;
         assert!(long.len() <= NAME_BYTES);
+    }
+
+    /// Else the user is offered a folder that is refused the next moment: another account's, or one that OneDrive's own
+    /// client keeps in sync.
+    #[test]
+    fn no_folder_is_proposed_that_is_kept_in_sync_already() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = local::real_path(dir.path()).unwrap();
+        let taken = |names: &[&str]| -> Vec<OtherRoot> {
+            let other = |name: &&str| OtherRoot {
+                account: "OneDrive".to_owned(),
+                path: home.join("Example").join(name),
+            };
+            names.iter().map(other).collect()
+        };
+        let proposed = Proposed {
+            within: Some("Example".to_owned()),
+            name: "Team - Plans".to_owned(),
+        };
+        let above = home.join("Example");
+        let free = |names: &[&str]| proposed.free(&home, &taken(names));
+        assert_eq!(free(&[]), above.join("Team - Plans"));
+        assert_eq!(free(&["Team - Plans"]), above.join("Team - Plans (2)"));
+        let both = ["Team - Plans", "Team - Plans (2)"];
+        assert_eq!(free(&both), above.join("Team - Plans (3)"));
+        assert_eq!(free(&["Other"]), above.join("Team - Plans"));
+    }
+
+    /// The folder of an organisation is made with the first of its libraries' folders, and no other is.
+    #[tokio::test]
+    async fn a_library_goes_into_the_folder_of_an_organisation_that_is_not_there_yet() {
+        let session = Session::start();
+        let dir = tempfile::tempdir().unwrap();
+        let limit = crate::Timing::default().engine_end;
+        let (running, home) = core(&session, dir.path(), limit).await;
+        let one = record(1).id;
+        let around = running.around(&one, false, &[]).await.unwrap();
+        let files = home.join("files");
+        std::fs::create_dir(&files).unwrap();
+        let place = |within: &str| {
+            let proposed = Proposed {
+                within: Some("Example".to_owned()),
+                name: "Team - Plans".to_owned(),
+            };
+            let of_home = home.join(within);
+            around.place_in(of_home.to_str().unwrap(), &proposed, &files)
+        };
+        let expected = home.join("Example/Team - Plans");
+        let new = place("Example");
+        assert_eq!(new.result, FolderCheckResult::New, "{new:?}");
+        assert_eq!(new.path.as_deref(), expected.to_str());
+        assert!(!home.join("Example").exists());
+        assert_eq!(place("Other").result, FolderCheckResult::Failed);
+        std::fs::create_dir_all(&expected).unwrap();
+        let next = place("Example").path.unwrap();
+        let real = local::real_path(&home).unwrap();
+        assert_eq!(Path::new(&next), real.join("Example/Team - Plans (2)"));
     }
 
     /// Neither may take the other's folder, whichever was there first.

@@ -10,19 +10,22 @@
 //!   about the sign-in, the storage or the name looks for an account.
 
 use std::{
+    fmt,
     ops::{Deref, DerefMut},
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use asya_drive_engine::UploadProblem;
 use asya_drive_ipc::types::{
-    AccountDetails, AccountKind, AccountProblem, AccountState, AccountStorage, AccountSummary,
-    StatusReason, StorageError, StorageLevel,
+    Access, AccountDetails, AccountKind, AccountProblem, AccountState, AccountStorage,
+    AccountSummary, PermissionAccess, StatusReason, StorageError, StorageLevel,
 };
 use serde::Serialize;
 use tokio::sync::{Notify, watch};
 
 use crate::{
+    account::Secrets,
     cancel::Cancel,
     errors,
     file::{
@@ -30,14 +33,14 @@ use crate::{
         StoredStorage, TreeNoticeRecord,
     },
     libraries::{LibraryRecord, StartsWith, Writing},
-    provider::{ClientId, Drive, Identity, Service, Session},
+    provider::{ClientId, Drive, DriveWords, Identity, Service, Session},
     status::{self, Facts, StoreBlock},
-    syncing::{AccountSync, Synced, record::FolderRecord},
+    syncing::{AccountSync, Synced, issues, record::FolderRecord},
     tree::AccountTree,
 };
 
 /// What is kept between runs of an account and of a library alike.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     /// 32 hexadecimal digits, random, never reused.
     pub(crate) id: String,
@@ -51,6 +54,18 @@ pub(crate) struct Record {
     pub(crate) folder: Option<FolderRecord>,
     /// The user paused syncing this one. A library is held by its account's pause too: [`Entry::is_paused`].
     pub(crate) paused: bool,
+}
+
+/// Without the name, which of a library is its site's title.
+impl fmt::Debug for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Record")
+            .field("id", &self.id)
+            .field("has_folder", &self.folder.is_some())
+            .field("paused", &self.paused)
+            .field("tree_notice", &self.tree_notice)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What an account and a library have in common, in this run.
@@ -144,7 +159,7 @@ impl Runtime {
 }
 
 /// What is kept between runs of an account alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SignIn {
     /// See [`AccountRecord::provider`].
     provider: String,
@@ -170,6 +185,19 @@ pub(crate) struct SignIn {
     pub(crate) replaced_by: Option<Identity>,
     /// See [`AccountRecord::pending`].
     pub(crate) pending: Option<Pending>,
+}
+
+/// Without who it is, the ids of the drives and what a provider said.
+impl fmt::Debug for SignIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignIn")
+            .field("provider", &self.provider)
+            .field("signed_in", &self.signed_in)
+            .field("is_signed_out", &self.signed_out.is_some())
+            .field("is_replaced", &self.replaced_by.is_some())
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SignIn {
@@ -230,6 +258,8 @@ pub(crate) struct Account {
     /// next one takes over from it, and only then is put here in its place; it outlives the task. `None`
     /// once the account is signed out, and before the first one was loaded.
     pub(crate) last_session: Option<Session>,
+    /// The refresh tokens of the session its task has, which no error may show.
+    pub(crate) secrets: Option<Secrets>,
 }
 
 /// An account is all that a library is, and has a sign-in besides.
@@ -304,6 +334,7 @@ impl Account {
             last_error: None,
             api_off: false,
             last_session: None,
+            secrets: None,
         }
     }
 
@@ -520,7 +551,6 @@ pub enum OutOfReach {
 }
 
 /// One `SharePoint` library in this run.
-#[derive(Debug)]
 pub(crate) struct Library {
     /// What it has in common with an account.
     pub(crate) live: Live,
@@ -538,8 +568,24 @@ pub(crate) struct Library {
     pub(crate) starts_with: Option<StartsWith>,
     /// See [`LibraryRecord::writing`].
     pub(crate) writing: Writing,
+    /// See [`LibraryRecord::tries_again`].
+    pub(crate) tries_again: bool,
+    /// See [`LibraryRecord::read_only_since`].
+    pub(crate) read_only_since: Option<i64>,
     /// What the drive last answered, in this run, when that was no library.
     pub(crate) out_of_reach: Option<OutOfReach>,
+}
+
+/// Without its titles, its address and its drive's id.
+impl fmt::Debug for Library {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Library")
+            .field("live", &self.live)
+            .field("account", &self.account)
+            .field("writing", &self.writing)
+            .field("out_of_reach", &self.out_of_reach)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Library {
@@ -554,6 +600,8 @@ impl Library {
             name,
             starts_with,
             writing,
+            tries_again,
+            read_only_since,
             database_id,
             tree_notice,
             folder,
@@ -576,6 +624,8 @@ impl Library {
             title: name,
             starts_with,
             writing,
+            tries_again,
+            read_only_since,
             out_of_reach: None,
         }
     }
@@ -599,6 +649,8 @@ impl Library {
             name: self.title.clone(),
             starts_with: self.starts_with.clone(),
             writing: self.writing,
+            tries_again: self.tries_again,
+            read_only_since: self.read_only_since,
             database_id,
             tree_notice,
             folder,
@@ -649,6 +701,11 @@ impl<'a> Entry<'a> {
         self.account.service()
     }
 
+    /// What people read of its drive.
+    pub(crate) fn words(&self) -> DriveWords {
+        self.service().words(self.library.is_some())
+    }
+
     /// The id of its drive, once it is known.
     pub(crate) fn drive_id(&self) -> Option<&'a str> {
         match self.library {
@@ -689,6 +746,17 @@ impl<'a> Entry<'a> {
         self.live.record.paused || self.account.live.record.paused
     }
 
+    /// It is a library whose account is paused, whatever it was set to itself.
+    pub(crate) fn is_paused_with_account(&self) -> bool {
+        self.library.is_some() && self.account.live.record.paused
+    }
+
+    /// It is a library that waits until its account is signed in again, or its sign-in can be read.
+    pub(crate) fn waits_for_account(&self) -> bool {
+        let facts = self.facts();
+        self.library.is_some() && (facts.signed_out.is_some() || facts.block.is_some())
+    }
+
     /// Its own drive was replaced by another one. That of its account does not concern a library.
     pub(crate) fn is_replaced(&self) -> bool {
         self.replaced_by().is_some()
@@ -700,9 +768,17 @@ impl<'a> Entry<'a> {
         own.replaced_by.as_ref().filter(|_| self.library.is_none())
     }
 
-    /// Why the library cannot be reached though its account can.
+    /// Why the library cannot be reached though its account can, as its change feed knows it. No engine runs then.
     pub(crate) fn out_of_reach(&self) -> Option<OutOfReach> {
         self.library.and_then(|library| library.out_of_reach)
+    }
+
+    /// The same for the user: also what the engine found out just before the change feed.
+    pub(crate) fn shown_out_of_reach(&self) -> Option<OutOfReach> {
+        let library = self.library?;
+        library
+            .out_of_reach
+            .or_else(|| library.live.synced.out_of_reach())
     }
 
     pub(crate) fn summary(&self) -> AccountSummary {
@@ -745,7 +821,34 @@ impl<'a> Entry<'a> {
                 .then(|| own.identity.admin_consent_address(&own.client_id))
                 .flatten(),
             project: own.project.clone(),
+            uploads: self.uploads(),
         }
+    }
+
+    /// What is in the way of the permission that large files wait for (DESIGN §22.12).
+    fn uploads(&self) -> Option<PermissionAccess> {
+        let own = &self.account.own;
+        let (problem, said) = issues::uploads(&self.live.synced.filed)?;
+        let access = match problem {
+            UploadProblem::NotAgreed => Access::ConsentMissing,
+            UploadProblem::AdminApproval => Access::AdminApproval,
+            UploadProblem::NotRegistered => Access::NotRegistered,
+            UploadProblem::Blocked => Access::Blocked,
+            // Nobody could be told who can do something.
+            _ => return None,
+        };
+        let details = problem.code().map(|code| match said {
+            Some(said) => format!("Asya Drive error: {code}\n{said}"),
+            None => format!("Asya Drive error: {code}"),
+        });
+        Some(PermissionAccess {
+            access,
+            own_client: !own.client_id.is_builtin(),
+            consent_address: (access == Access::AdminApproval)
+                .then(|| own.identity.uploads_consent_address(&own.client_id))
+                .flatten(),
+            details,
+        })
     }
 
     pub(crate) fn details(&self) -> AccountDetails {
@@ -791,12 +894,61 @@ mod tests {
 
         let mut library = library(1, &account);
         library.writing = Writing::CheckOut;
+        library.tries_again = true;
+        library.read_only_since = Some(7);
         library.database_id = Some("b".repeat(32));
         library.folder = Some(folder("/home/ada/Team - Plans"));
         library.paused = true;
         let live = Library::new(library.clone());
         assert_eq!(live.live.record.name, library.shown_name());
         assert_eq!(live.to_record(), library);
+    }
+
+    /// The window offers another way out of each, so it is told which it is, and never one that nobody knows.
+    #[test]
+    fn what_large_files_wait_for_is_told_with_who_can_change_it() {
+        let mut live = Account::new(record(1));
+        assert_eq!(live.entry().problem().uploads, None);
+        let mut waits = |problem| {
+            let mut issue = issues::tests::issue("upload_permission", "Films/a.mkv", 5, None);
+            issue.uploads = problem;
+            issue.detail = Some("Not allowed.".to_owned());
+            live.synced.filed = Arc::new(issues::file(&[issue], &[], 0));
+            live.entry().problem().uploads
+        };
+        for (problem, access, code) in [
+            (
+                UploadProblem::NotAgreed,
+                Access::ConsentMissing,
+                "upload_consent_missing",
+            ),
+            (
+                UploadProblem::AdminApproval,
+                Access::AdminApproval,
+                "upload_admin_approval_required",
+            ),
+            (
+                UploadProblem::NotRegistered,
+                Access::NotRegistered,
+                "upload_permission_not_registered",
+            ),
+            (
+                UploadProblem::Blocked,
+                Access::Blocked,
+                "upload_blocked_by_policy",
+            ),
+        ] {
+            let told = waits(Some(problem)).unwrap();
+            assert_eq!(told.access, access);
+            assert_eq!(
+                told.consent_address.is_some(),
+                access == Access::AdminApproval
+            );
+            let details = format!("Asya Drive error: {code}\nNot allowed.");
+            assert_eq!(told.details, Some(details));
+        }
+        assert_eq!(waits(Some(UploadProblem::NotKnown)), None);
+        assert_eq!(waits(None), None);
     }
 
     /// A library is synced with its own drive and has the sign-in of its account.

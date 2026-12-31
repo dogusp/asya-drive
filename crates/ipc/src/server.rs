@@ -1063,6 +1063,11 @@ pub trait Backend: Send + Sync + 'static {
         let _ = library;
         no_libraries()
     }
+    /// The user has read that a library takes no changes.
+    fn dismiss_read_only(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = library;
+        no_libraries()
+    }
 }
 
 /// The answer of a backend without libraries.
@@ -3661,6 +3666,17 @@ impl DaemonInterface {
         self.backend.try_writing_again(account_id(library)?).await
     }
 
+    /// The user has read that a library takes no changes (DESIGN §22.8). Own.
+    async fn dismiss_read_only(
+        &self,
+        library: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.dismiss_read_only(account_id(library)?).await
+    }
+
     /// The list of accounts or of libraries changed: one was added, removed, renamed or changed state. Ids
     /// only (none here); read `ListAccounts` and `ListLibraries` again.
     #[zbus(signal)]
@@ -4187,6 +4203,7 @@ mod tests {
         "StopLibrary",
         "CancelLibrary",
         "TryWritingAgain",
+        "DismissReadOnly",
     ];
 
     #[test]
@@ -4374,7 +4391,7 @@ mod tests {
         match method {
             "ListLibraries" => send(&()).await,
             "LibraryDetails" | "LibraryShortcuts" | "StopLibrary" | "CancelLibrary"
-            | "TryWritingAgain" => send(&(id,)).await,
+            | "TryWritingAgain" | "DismissReadOnly" => send(&(id,)).await,
             "SitesAccess" => send(&(id, true)).await,
             "BeginPermission" => send(&(id, "sites")).await,
             "FindSites" => send(&(id, "marketing", "")).await,

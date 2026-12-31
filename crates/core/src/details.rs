@@ -27,7 +27,7 @@ const MAX: usize = 4096;
 const REMOVED: &str = "[removed]";
 
 /// The secrets known where an error is described. Dropping it wipes them.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Known(Vec<SecretString>);
 
 impl Known {

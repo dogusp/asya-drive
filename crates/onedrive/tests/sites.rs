@@ -284,6 +284,10 @@ async fn a_token_graph_refuses_is_replaced_once_and_the_sign_in_stays() {
     assert!(!graph.session().is_stopped().await);
     let own = graph.session().access_token().await.unwrap();
     assert_eq!(own.expose_secret(), OWN);
+    // Graph took neither, and no message about that may show the last one.
+    let others = graph.session().other_access_tokens();
+    let others: Vec<&str> = others.iter().map(|token| token.expose_secret()).collect();
+    assert_eq!(others, ["fake-sites-token"]);
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@
 //! ([`make_root`]) and never moves.
 //!
 //! When that ends the files go where the folder had been. If the system chose that place it is gone with its folder, and
-//! they go into the home folder.
+//! they go into the home folder, those of a site's library into the folder of its organisation there.
 //!
 //! Every function first looks where the folder is, by what it was known by when it was bound, and can be called again
 //! after a crash at any point. Nothing is ever put over anything. A mark counts only where the state database knows it.
@@ -129,25 +129,47 @@ impl Around {
         path.parent() == Some(self.base.as_path())
     }
 
-    /// Where the files of a folder can go, the best place first.
+    /// Where the files of a folder can go, the best place first; `within` is the folder in the home folder it belongs in.
     fn ways_back<'a>(
         &'a self,
         place: &'a Path,
         storage: &'a Path,
+        within: Option<&'a str>,
     ) -> impl Iterator<Item = PathBuf> + 'a {
         // What is in `Library` is the system's or a program's.
         let is_usable = !place.starts_with(self.home.join("Library")) && !self.has(place);
         let own = is_usable.then(|| place.to_owned());
         let name = storage.file_name().unwrap_or(OsStr::new("Asya Drive"));
+        let has_own = own.is_some();
         let first = own.unwrap_or_else(|| self.home.join(name));
-        (1..=NAMES).map(move |number| {
-            if number == 1 {
-                return first.clone();
-            }
-            let mut name = first.file_name().unwrap_or_default().to_owned();
-            name.push(format!(" ({number})"));
-            first.with_file_name(name)
+        let in_it = within.filter(|_| !has_own);
+        let in_it = in_it.map(|within| self.home.join(within).join(name));
+        in_it.into_iter().chain([first]).flat_map(|first| {
+            (1..=NAMES).map(move |number| {
+                if number == 1 {
+                    return first.clone();
+                }
+                let mut name = first.file_name().unwrap_or_default().to_owned();
+                name.push(format!(" ({number})"));
+                first.with_file_name(name)
+            })
         })
+    }
+
+    /// Makes the folder `within` the home folder when `to` lies in it. False when something else has its name, so that
+    /// nothing can go there.
+    fn makes_room(&self, to: &Path, within: Option<&str>) -> bool {
+        let above = within.map(|within| self.home.join(within));
+        let Some(above) = above.filter(|above| to.parent() == Some(above.as_path())) else {
+            return true;
+        };
+        if let Err(error) = std::fs::create_dir(&above)
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            debug!(%error, "the folder of an organisation cannot be made");
+        }
+        // Not through a link, which may lead to another disk.
+        std::fs::symlink_metadata(&above).is_ok_and(|found| found.is_dir())
     }
 }
 
@@ -404,6 +426,7 @@ fn out_of_storage(
     record: &RootRecord,
 ) -> Result<PathBuf, Trouble> {
     let from = storage.folder();
+    let within = folder.within.as_deref();
     let mut result = Err(Trouble::Missing);
     // Where the user wants it first, and then where it goes by itself.
     let places = [
@@ -413,7 +436,10 @@ fn out_of_storage(
     if is_there(from, record)? {
         sync(&open_folder(from)?)?;
         for place in places.into_iter().flatten() {
-            for to in around.ways_back(place, from) {
+            for to in around.ways_back(place, from, within) {
+                if !around.makes_room(&to, within) {
+                    continue;
+                }
                 result = rename(from, &to).map(|()| to);
                 // Something of the user's is there. Their files must not stay hidden for that.
                 if !matches!(result, Err(Trouble::Taken(_))) {
@@ -431,7 +457,7 @@ fn out_of_storage(
         // A run before this one did it, and ended before that was written down. Or somebody put them there.
         let own = std::iter::once(folder.folder().to_owned());
         let ways = places.into_iter().flatten();
-        for place in own.chain(ways.flat_map(|place| around.ways_back(place, from))) {
+        for place in own.chain(ways.flat_map(|place| around.ways_back(place, from, within))) {
             if is_there(&place, record)? {
                 sync(&open_folder(&place)?)?;
                 sync_above(&place)?;
@@ -451,13 +477,14 @@ fn out_of_storage(
 fn find(around: &Around, folder: &FolderRecord) -> Result<PathBuf, Trouble> {
     let (storage, record) = parts(folder)?;
     let from = storage.folder();
+    let within = folder.within.as_deref();
     let own = [from, folder.folder()].map(Path::to_owned);
     let ways = [
         folder.goes_to.as_deref().map(Path::new),
         Some(folder.folder()),
     ];
     let ways = ways.into_iter().flatten();
-    let ways = ways.flat_map(|place| around.ways_back(place, from));
+    let ways = ways.flat_map(|place| around.ways_back(place, from, within));
     for place in own.into_iter().chain(ways) {
         if is_there(&place, &record)? {
             return Ok(place);
@@ -1283,6 +1310,36 @@ mod tests {
         folder.goes_to = Some(gone.to_str().unwrap().to_owned());
         let to = back_to(&home.around, &folder, &Known::new()).unwrap();
         assert_eq!(to, home.around.home.join("Other"));
+    }
+
+    /// The folder of a site's library goes into the one of its organisation, also when that is not there yet, and into
+    /// the home folder when something else has that name.
+    #[test]
+    fn a_library_goes_back_into_the_folder_of_its_organisation() {
+        let home = Home::new();
+        let library = || {
+            let name = "Team - Plans";
+            let root = make_root_in(&home.around, name, &home.places).unwrap();
+            fs::write(root.path().join("a.txt"), "alpha").unwrap();
+            let folder = FolderRecord::binding(root.path(), &root.record(), None).unwrap();
+            let mut folder = begun(&home, folder);
+            folder.within = Some("Example".to_owned());
+            folder
+        };
+        let organisation = home.around.home.join("Example");
+        for expected in ["Team - Plans", "Team - Plans (2)"] {
+            let folder = library();
+            let place = back_to(&home.around, &folder, &Known::new()).unwrap();
+            assert_eq!(place, organisation.join(expected));
+            assert_eq!(fs::read(place.join("a.txt")).unwrap(), b"alpha");
+            // The run ended before that was written down.
+            assert_eq!(find(&home.around, &folder).unwrap(), place);
+        }
+        fs::remove_dir_all(&organisation).unwrap();
+        fs::write(&organisation, "a file of the user's").unwrap();
+        let place = back_to(&home.around, &library(), &Known::new()).unwrap();
+        assert_eq!(place, home.around.home.join("Team - Plans"));
+        assert_eq!(fs::read(&organisation).unwrap(), b"a file of the user's");
     }
 
     /// The user thought better of it before the folder was ever shown.

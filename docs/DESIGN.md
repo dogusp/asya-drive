@@ -198,7 +198,7 @@ Flows
 - **The commands the window offers to copy are built by the daemon**: the watch-limit command
   names the limit actually reached with a value above the current one; the Flatpak command is built
   only for paths it can quote safely. A command the user pastes into a root shell must be exact.
-- **SharePoint libraries** (2026-12-31, not built; §22): below their account, each with a page like the account's; one field finds a site or takes its address; what is deleted there is deleted for everyone, and the safety stop says so.
+- **SharePoint libraries** (2026-12-31, written, not tried yet; §22): below their account, each with a page like the account's; one field finds a site or takes its address; what is deleted there is deleted for everyone, and the safety stop says so.
 
 ### Decided by ux-designer for M1 (2026-12-15)
 
@@ -4954,9 +4954,9 @@ asya-drive-cli always-keep [--stop] | download | free-up --from-file-manager
 - **`setup`** says which way it will be before it asks. Without an option it takes the window's default and, where that can't be, keeps
   everything and prints the reason. `--when-opened` where it can't be is an error with §20.2's reason (status 1): a script gets what
   it asked for or nothing.
-- **`files --when-opened`** frees nothing; it ends with "Nothing was removed. To free up space: asya-drive-cli free-up --all".
+- **`files --when-opened`** frees nothing; it ends with "Nothing was removed. `asya-drive-cli free-up --all` frees up space.".
 - **`files --everything`** says the number, the size and what is free, then asks "Download everything? [y/N]"; not enough space is status 1.
-- **`free-up`** asks "Free up {size}? They stay on {service} and download when opened. [y/N]", then prints "Freed up {size}" and each
+- **`free-up`** asks "Free up {size} in {whose drive or which library}? They stay on {service} and download when opened. [y/N]", then prints, below a line with the same, "Freed up {size}" and each
   file that stayed with §20.5's reason. Files that stayed are no failure (0); nothing freed because the drive can't be reached is 1.
   To know the size the command asks for a freeing that waits, and takes it back before the question: one that waits is made when its
   time is over, and nobody may have said yes by then. After the yes it has a freeing wait again, compares and makes it at once. When it is
@@ -5234,7 +5234,7 @@ sentence, the command and the address of the page. A newer version is no failure
 - Versions are compared by Semantic Versioning. A tag that is no version is `failed`.
 - The log says that it was asked and how it ended.
 
-## 22. SharePoint libraries (designed 2026-12-31, not built)
+## 22. SharePoint libraries (designed and written 2026-12-31, not tried yet)
 
 For 1.1.0. How the document libraries of an organisation's sites are found, set up, shown and stopped. What Asya Drive does with
 them is ARCHITECTURE §5, "SharePoint libraries"; nothing here loosens it. The owner saw and approved the layout of the sidebar, the
@@ -5428,8 +5428,8 @@ cancelled"). **Back** on the first does the same and returns to the list, with w
   this site. What is deleted here goes to the site's recycle bin; what is deleted there goes to the trash on this computer."
 - **Proposed**: `~/{organisation}/{site} - {library}`, the names cleaned and cut as in §7.4; "SharePoint" while the organisation's name isn't known; " (2)" when it is
   taken. The organisation's folder is an ordinary one, and other libraries get their place beside this one.
-- **A folder that holds files**: "This folder already holds {n} files. They will be merged with the library: files that exist in both places and
-  differ are both kept, and nothing is overwritten. The {n} files in it will be uploaded, where everyone who uses this site can see them."
+- **A folder that holds files**: "This folder already holds {n} files. They will be merged with the library: files that differ are both
+  kept, and nothing is overwritten. What is only here is uploaded, where everyone who uses this site can see it."
 - "Files download when you open them" is preselected where it can work, as for every account.
 
 **The folders in it** (§7.5, §8, §19): the same page. Different:
@@ -5534,7 +5534,7 @@ folders together.
 
 | Part | Words |
 | --- | --- |
-| Paragraph, files gone here | {n} files disappeared on this computer, most of them from **{folder}**. That is {percent} of the files in the folder of {name}. Deleting them in the library would delete them for everyone who uses this site, so Asya Drive deleted nothing there and is waiting for you. |
+| Paragraph, files gone here | {n} files disappeared on this computer, most of them from **{folder}**. That is {percent} of the files in this library's folder. Deleting them in the library would delete them for everyone who uses this site, so Asya Drive deleted nothing on SharePoint and is waiting for you. |
 | First card (recommended) | **Bring them back**, as §6 with "from the library" · **Restore {n} files** |
 | Second card | **Delete them for everyone who uses this site**, "They go to the site's recycle bin, where they can be restored for up to 93 days. Choose this only if you removed them on purpose and nobody needs them." · **Delete for everyone…** |
 | Its question (dialog) | **Delete {n} files for everyone?** "Everyone who uses {site} loses them. For up to 93 days they can be brought back from the site's recycle bin." · **Cancel** (focused), **Delete for everyone** (danger) |
@@ -5606,7 +5606,7 @@ So: "The folder of Marketing - Documents is missing", "Listing what's in the lib
   account; with libraries its body begins "Syncing stopped for {account} and its libraries."
 - **The tray's** state counts libraries; its menu keeps to the accounts' folders.
 - **On the command line** a library stands wherever an ACCOUNT does, as "{site} - {library}", with `{account}/` before it when two have that name. New: `sites [ACCOUNT] [WORDS]`, `libraries [ACCOUNT] [SITE]`, `add-library [ACCOUNT] ADDRESS
-  [FOLDER]`, `stop-library LIBRARY [--yes]`; `status` lists libraries below their account. `add-library` says "What you delete in it is deleted for everyone who uses this site." before it asks.
+  [FOLDER]`, `stop-library LIBRARY [--yes]`; `status` lists libraries below their account. For a machine without a window also `sign-in [ACCOUNT] --allow sites|uploads` (§22.4, §22.12). `add-library` says "What you delete in it is deleted for everyone who uses this site." before it asks.
 
 ### 22.14 Focus, screen readers, names
 
@@ -5633,39 +5633,52 @@ New icons (Lucide): `layout-grid`, `search`. New in `Theme`: `searchDelay`, `lib
 
 ### 22.15 What it needs from the background service, and what is open
 
-Names are indicative (§4.5). **A library has an id like an account's, and every member that takes `account` takes it**: status, progress, activity, folders, conflicts, issues, stops, files, pause. Those about the sign-in and the storage refuse it
-(`IsLibrary`). `ListAccounts` stays as it is, so that nothing takes a library for an account.
+The names as they are built (2026-12-31); the signatures are in `crates/ipc/src/lib.rs`, the reasons in ARCHITECTURE §4. **A library has an id like an account's, and
+every member that takes `account` takes it**: status, progress, activity, folders, conflicts, issues, stops, files, pause. Those about the sign-in and the storage refuse it
+(`InvalidArgument`). `ListAccounts` stays as it is, so that nothing takes a library for an account.
 
 | Kind | Name | Caller | Carries |
 | --- | --- | --- | --- |
-| method | `ListLibraries()` | any | `[{id, account, site, library, state, setup_finished, read_only}]`, in the order they were added; signal `LibrariesChanged` |
-| method | `LibraryDetails(library)` | own | `address?` (checked), `organisation?`, why it is read-only, `items?` |
-| method | `SitesAccess(account, again)` | own | `granted`, `consent_missing`, `admin_approval`, `not_registered`, `blocked`, `personal`; `own_client`, `consent_address?`, `details?`. `again` forgets the refusal it remembers |
+| method | `ListLibraries()` | any | `[{id, account, site?, library, state, setup_finished, read_only}]`, in the order they were added; `AccountsChanged` says that this list or the accounts' changed |
+| method | `LibraryDetails(library)` | own | `address?` (checked), `organisation?`, `writing` (why it is read-only, or `possible`, `not_known`), `starts_with?`: the folder that alone starts checked. The number of items is `FolderTreeSummary`'s |
+| method | `SitesAccess(account, again)` | own | `access`: `granted`, `consent_missing`, `admin_approval`, `not_registered`, `blocked`, `personal`; `own_client`, `consent_address?`, `details?`. `again` forgets the refusal it remembers |
 | method | `BeginPermission(account, sites \| uploads)` | own | a sign-in id, then `SignInProgress` as ever. The stored sign-in is replaced only by one of the same account |
-| method | `FindSites(account, words, next?)` | own | empty words: the followed ones. `[{id, name, address?}]`, `next?`; the errors of §22.3. A new question ends the one before |
-| method | `SiteLibraries(account, site, next?)` | own | `[{drive, name, address?, added?: {library, path?}, also_with?}]`, `next?` |
-| method | `LookAtAddress(account, address)` | own | `library{…, site, folder?}`, `site{…}`, `site_needs_permission`, `not_sharepoint`, `something_else`, `no_access`, `nothing`. **`folder` is new for `sites.rs`**, whose `library_at` drops the item it found |
-| method | `LibraryShortcuts(account)` | own | `[{item, name, drive, library, site?, folder, added?}]`, only those whose target was seen to be in a library |
-| method | `AddLibrary(account, drive, folder?)` | own | the new id, setup not finished; `already_added{library}`, `no_access`, `nothing` |
+| method | `FindSites(account, words, next)` | own | empty words: the followed ones. `[{id, name, address?}]`, `next?`. A new question ends the one before |
+| method | `SiteLibraries(account, site, next)` | own | `[{drive, name, address?, added?: {library, path?}, also_with?}]`, `next?` |
+| method | `LookAtAddress(account, address)` | own | `leads_to`: `library` with `library`, `site_name?` and `folder?`; `site` with `site`; `site_needs_permission`, `not_sharepoint`, `something_else`, `no_access`, `nothing` |
+| method | `LibraryShortcuts(account)` | own | `[{item, name, library, site?, folder}]`, only those whose target was seen to be in a library; `library` as in `SiteLibraries`, so it says what is added |
+| method | `AddLibrary(account, drive, folder, folder_name)` | own | `result`: `added` or `already_added` with `library`, its id; `no_access`, `nothing` |
 | methods | `ProposedSyncRoot`, `CheckSyncRoot`, `FinishSetupAs` with a library's id | own | as they are; the proposal is §22.5's |
-| method | `StopLibrary(library)` | own | `ok`, `failed{details}`; also ends an unfinished setup. It removes the record and the database, and no file but our own unfinished downloads and what is online only |
+| method | `StopLibrary(library)` | own | nothing, or an error; also ends an unfinished setup. It removes the record and the database, and no file but our own unfinished downloads and what is online only |
+| method | `CancelLibrary(library)` | own | `true`: the setup wasn't finished, and the library ended as with `StopLibrary`. `false`: it is set up by now, and stays |
 | method | `TryWritingAgain(library)` | own | §22.8 |
-| keys | `AccountStatus` | any | `waits_for_account`, `paused_with_account`; the states `library_no_access`, `library_not_found` |
-| keys | `SyncIssues`, group `upload_permission` | any | `upload_problem`, and whether the client ID is the user's own; the request's address and the details through `AccountProblem` |
+| method | `DismissReadOnly(library)` | own | **Got it** on the news of §22.8, which `LibraryDetails`' `read_only_news` says |
+| keys | `AccountStatus` | any | `waits_for_account`, `paused_with_account`, and `out_of_reach` (`no_access`, `not_found`) beside the state `waiting` with `drive_not_found` |
+| key | `AccountProblem` | own | `uploads`: for the group `upload_permission`, the same as `SitesAccess` says of sites. **Not given yet**: the engine has to tell the reasons apart first |
 | groups | `no_access`, `read_only_here`, `checked_out_there` | any, own | §22.7, §22.8 |
-| keys | `SafetyStop` | any | `for_everyone`; `retention_days` 93 |
-| keys | `ListRemoteOthers` | own | for a shortcut: that it leads to a library, and `added?` |
+
+- **`trouble`** is in the answer of every question to Microsoft, in the place of what was asked for: `reason` (`permission`, `not_signed_in`, `offline`, `throttled`, `no_answer`,
+  `replaced`), `permission?` (as `SitesAccess`), `retry_at?`, `details?`. These are §22.3's states of the list.
+- **A safety stop** says nothing more than an account's: every one of a library is for everyone, and `retention_days` is 93.
+- **A shortcut in the folders** (`ListRemoteOthers`) is one that leads to a library when `LibraryShortcuts` has its `item`: the folders come from the computer, without
+  asking anybody, and that has to be asked for.
 
 `Pause` of an account holds its libraries without changing what each was set to: one that was paused alone is still paused after the account goes on.
 
-**The window's part** (written 2026-12-31, not built): the rows and the button in the sidebar, the page that adds a library, the card for the
-permission, the card "Shared library", the menu's line, the shapes of the marks, and the words of §22.3, §22.4, §22.8 to §22.10, §22.12 and §22.13. They are drawn from
-made-up values in the tests, and the app shows none of it before the background service has the calls above; only the marks' shapes are there now. Decided while writing:
+**The window's part** (written 2026-12-31, not built): everything of §22.2 to §22.12 that is the window's, but for the row of a shortcut in "Files that can't sync" (§22.11), and connected to the
+calls above. With a background service that doesn't know them nothing of libraries shows. Decided while writing:
 
 - **The list of sites is one card**, with its headings as bands in it, as the lists of a safety stop and of the folders have them. A card for each heading would need a page that
   scrolls inside another more than once.
 - **A click on a row only goes to it.** What puts a folder on the computer is the button, or Enter on the row.
 - **A site's row says "Added" and has no button** once its only library is here; one with several keeps **Choose…**.
+- **What a failure says.** Adding: toast "Couldn't add this library." and the reason in §22.3's words. Stopping: the dialog stays, **Couldn't stop syncing {name}**, "Nothing was changed: something on
+  this computer failed. Try again; if it happens again, copy the details and report the problem." Cancelling the setup: toast "Asya Drive couldn't cancel the setup. Try again."
+- **Try again** in "Why {name} is only read here" (§22.8) closes it with the toast "Asya Drive tries with the next change.": whether it works is only known when something is sent.
+- **Once a library is added, its setup opens only while the page that asked for it still shows.** Who went somewhere else stays there; the library is in the sidebar with **Continue setup**.
+- **While the folder to start with is looked for** (§22.5) the boxes take no click; **Select all** and **Clear** end the search. **Start syncing** also waits until it is known whether there is such a folder.
+- **How many files are checked** for the 300,000 is counted from the folders as they are listed, and shows as soon as each at the top knows what it holds. With two banners on the page already the advice isn't there.
+- **Several cards in Settings have the same buttons**, so a screen reader hears the library's name with each.
 - **The card for the permission has at most two buttons**; what Microsoft said is behind **Show details** only where no words of ours say what it is.
 
 **Open:**

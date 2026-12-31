@@ -17,7 +17,9 @@
 //! its id, a few at a time, and what it says is recorded in one call; then the changes are read
 //! again, and the questions the answers brought are asked, until there are none. It is all one
 //! loop: no page is applied while questions are under way, which would make the answers too old.
-//! An item the drive gives no answer about rests by itself, longer each time; being offline,
+//! An item the drive gives no answer about rests by itself, longer each time. One of a library that the
+//! account may not see is no trouble of the drive's: it stays a question and is asked for again after
+//! [`crate::Timing::rest`], or when the user asks. Being offline,
 //! throttled or signed out ends the round, with the answers there are recorded.
 //!
 //! # The engine beside it
@@ -130,6 +132,8 @@ struct Feed {
     asked: bool,
     /// The items the drive gave no answer about: how often in a row, and when to ask again.
     unanswered: HashMap<ItemId, (u32, Instant)>,
+    /// The items of a library the account may not see, and when to ask again.
+    denied: HashMap<ItemId, Instant>,
     told: Told,
 }
 
@@ -179,6 +183,8 @@ struct Answers {
     given: Vec<(Question, Answer)>,
     /// No answer about these alone.
     none: Vec<ItemId>,
+    /// The account may not see these.
+    denied: Vec<ItemId>,
     /// Why the others were not asked.
     ended: Option<Ended>,
 }
@@ -197,6 +203,7 @@ pub(crate) async fn run(shared: Arc<Shared>, id: String, runtime: Runtime, tree:
         failures: 0,
         asked: false,
         unanswered: HashMap::new(),
+        denied: HashMap::new(),
         told: Told::default(),
     };
     tokio::select! {
@@ -302,7 +309,9 @@ impl Feed {
             });
             return Next::Wait(left);
         }
-        self.asked = false;
+        if std::mem::take(&mut self.asked) {
+            self.denied.clear();
+        }
         let number = self.number;
         self.tree.set_for_all(&self.shared, &self.id, |view| {
             view.reading = Some(number);
@@ -513,11 +522,19 @@ impl Feed {
             self.tree
                 .set_for_all(&self.shared, &self.id, |view| view.status = Some(status));
             let page = tokio::select! {
-                page = reached.page(&cursor) => page.map_err(|error| Ended::Provider {
-                    error,
-                    whole: cursor.link().is_none(),
-                })?,
+                page = reached.page(&cursor) => page,
                 () = taken_back(&mut self.session) => return Err(Ended::NoSession),
+            };
+            let page = match page {
+                Ok(page) => page,
+                Err(error) => {
+                    // A library can be taken away while its changes are read.
+                    if error.is_not_let_in() || error.trouble() == Trouble::NotThere {
+                        self.look_at_library(session).await?;
+                    }
+                    let whole = cursor.link().is_none();
+                    return Err(Ended::Provider { error, whole });
+                }
             };
             let news = page.as_ref().is_ok_and(has_news);
             let (step, status) = match self.tree.apply(drive.clone(), cursor, page).await {
@@ -565,7 +582,7 @@ impl Feed {
                                 return Ok(());
                             }
                             asked += 1;
-                            match self.ask(&reached, &drive).await? {
+                            match self.ask(session, &reached, &drive).await? {
                                 None => return Ok(()),
                                 Some(Relisting::Later) => {
                                     return Err(Ended::Rest(TreeProblem::ListedTooOften));
@@ -585,16 +602,24 @@ impl Feed {
 impl Feed {
     /// Asks the drive about the items it left out and records what it says; `None` when there was
     /// nothing to ask.
-    async fn ask(&mut self, reached: &Drive, drive: &DriveId) -> Result<Option<Relisting>, Ended> {
+    async fn ask(
+        &mut self,
+        session: &Session,
+        reached: &Drive,
+        drive: &DriveId,
+    ) -> Result<Option<Relisting>, Ended> {
         let now = Instant::now();
         let rest = self.shared.env.timing.rest;
         // Kept a while after it is due, so an item without an answer again waits longer.
         self.unanswered.retain(|_, (_, due)| *due + rest > now);
+        self.denied.retain(|_, due| *due > now);
         let resting: HashSet<ItemId> = self
             .unanswered
             .iter()
             .filter(|(_, (_, due))| *due > now)
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| id)
+            .chain(self.denied.keys())
+            .cloned()
             .collect();
         let database = self.tree.database().await.map_err(Ended::Database)?;
         let _turn = tokio::select! {
@@ -610,7 +635,8 @@ impl Feed {
             return Ok(None);
         }
         let count = questions.len();
-        let mut answers = answers(reached, questions, &mut self.session).await;
+        let is_library = self.shared.with(|state| state.library(&self.id).is_some());
+        let mut answers = answers(reached, questions, is_library, &mut self.session).await;
         let mut result = Ok(Some(Relisting::No));
         if !answers.given.is_empty() {
             for (question, _) in &answers.given {
@@ -640,6 +666,17 @@ impl Feed {
             self.unanswered
                 .insert(id, (failures.saturating_add(1), due));
         }
+        if !answers.denied.is_empty() {
+            debug!(library = %self.id, count = answers.denied.len(), "a library has items the account may not see");
+            let due = Instant::now() + rest;
+            let denied = answers.denied.into_iter().map(|id| (id, due));
+            self.denied.extend(denied);
+            // When it is the library itself, these say nothing of the items.
+            if let Err(ended) = self.look_at_library(session).await {
+                self.denied.clear();
+                return Err(ended);
+            }
+        }
         answers.ended.map_or(result, Err)
     }
 
@@ -657,10 +694,12 @@ impl Feed {
     }
 }
 
-/// Asks the drive about each of `questions`, a few at a time.
+/// Asks the drive about each of `questions`, a few at a time. In a library (`is_library`) that the account may not see
+/// an item is an answer of its own.
 async fn answers(
     drive: &Drive,
     questions: Vec<Question>,
+    is_library: bool,
     session: &mut tokio::sync::watch::Receiver<Option<Session>>,
 ) -> Answers {
     let mut answers = Answers::default();
@@ -686,6 +725,10 @@ async fn answers(
             Ok(answer) => {
                 in_a_row = 0;
                 answers.given.push((question, answer));
+            }
+            Err(error) if is_library && error.is_not_let_in() => {
+                in_a_row = 0;
+                answers.denied.push(question.id().clone());
             }
             Err(error) if matches!(error.trouble(), Trouble::NotThere | Trouble::Provider) => {
                 debug!(error = %chain(&error), "the drive did not say whether an item is there");
@@ -848,6 +891,7 @@ mod tests {
             failures: 0,
             asked: false,
             unanswered: HashMap::new(),
+            denied: HashMap::new(),
             told: Told::default(),
         };
         assert!(matches!(feed.round().await, Next::Session));

@@ -141,8 +141,9 @@ async fn a_library_is_no_account_and_answers_like_one() {
         refusal(proxy.stop_library(ACCOUNT).await),
         refusal(proxy.cancel_library(ACCOUNT).await),
         refusal(proxy.try_writing_again(ACCOUNT).await),
+        refusal(proxy.dismiss_read_only(ACCOUNT).await),
     ];
-    assert_eq!(refused, ["InvalidArgument"; 9]);
+    assert_eq!(refused, ["InvalidArgument"; 10]);
 }
 
 #[tokio::test]
@@ -163,8 +164,9 @@ async fn arguments_are_checked_before_the_core_sees_them() {
             refusal(proxy.stop_library(id).await),
             refusal(proxy.cancel_library(id).await),
             refusal(proxy.try_writing_again(id).await),
+            refusal(proxy.dismiss_read_only(id).await),
         ];
-        assert_eq!(refused, ["UnknownAccount"; 11], "{id}");
+        assert_eq!(refused, ["UnknownAccount"; 12], "{id}");
     }
     let long = "a".repeat(PASTED_ADDRESS_MAX + 1);
     let refused = [
@@ -295,7 +297,14 @@ async fn a_library_is_added_tried_again_and_stopped() {
         let known = &mut fake.state().libraries.list[0];
         known.summary.read_only = true;
         known.details.writing = Writing::CheckOut;
+        known.details.read_only_news = Some(true);
     }
+    let details = proxy.library_details(LIBRARY).await.unwrap();
+    assert_eq!(details.read_only_news, Some(true));
+    proxy.dismiss_read_only(LIBRARY).await.unwrap();
+    let details = proxy.library_details(LIBRARY).await.unwrap();
+    assert_eq!(details.read_only_news, None);
+    assert_eq!(details.writing, Writing::CheckOut);
     proxy.try_writing_again(LIBRARY).await.unwrap();
     let details = proxy.library_details(LIBRARY).await.unwrap();
     assert_eq!(details.writing, Writing::NotKnown);

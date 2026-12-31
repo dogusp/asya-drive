@@ -170,6 +170,7 @@
 //! | `StopLibrary` | method | `(s library) → ()` | own | end syncing a library, or its unfinished setup; every file stays but those that are online only, and nothing changes on the site |
 //! | `CancelLibrary` | method | `(s library) → b` | own | the same for a library whose setup is not finished; one that is set up by now stays. Whether it ended |
 //! | `TryWritingAgain` | method | `(s library) → ()` | own | count a library that took no changes as one that does, until an upload says otherwise |
+//! | `DismissReadOnly` | method | `(s library) → ()` | own | the user has read that the library takes no changes (`LibraryDetails`' `read_only_news`) |
 //! | `OpenSyncRoot` | method | `(s account, s activation_token) → s` | any | [`types::ShowResult`]: open the sync folder in the file manager |
 //! | `ShowInFolder` | method | `(s account, s path, s activation_token) → s` | any | [`types::ShowResult`]: show something in the sync folder there; it is never opened |
 //! | `AccountsChanged` | signal, to all | `()` | | the list of accounts or that of libraries changed: read `ListAccounts` and `ListLibraries` again |

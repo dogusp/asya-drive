@@ -15,9 +15,8 @@
 //!   account is not in the file is dropped, and with the same care as an account's record: the
 //!   file is set aside, and its database is not queued, as both may be a newer Asya Drive's.
 //!
-//! **Nothing makes such a record yet** but the core's own functions, which the interface does not reach. What runs for a library is
-//! [`crate::live::Library`]. No engine that writes to one is started before the engine knows read-only libraries, a loss of
-//! access that is no deletion, and the first upload that goes alone ([`crate::syncing::host`]).
+//! What runs for a library is [`crate::live::Library`]. Whether it takes changes is found out by its engine, or by a look at
+//! its columns, and kept here for the next one ([`crate::syncing::writing`]).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -119,6 +118,12 @@ pub(crate) struct LibraryRecord {
     /// Whether changes can reach it.
     #[serde(default, skip_serializing_if = "Writing::is_not_known")]
     pub(crate) writing: Writing,
+    /// The user wants to know again whether changes can reach it, and no upload has shown it since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) tries_again: bool,
+    /// When it was found out that it takes no changes, in seconds since 1970, until the user has read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) read_only_since: Option<i64>,
     /// See [`AccountRecord::database_id`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) database_id: Option<String>,
@@ -164,6 +169,8 @@ impl LibraryRecord {
             name: library.name.clone(),
             starts_with,
             writing: Writing::NotKnown,
+            tries_again: false,
+            read_only_since: None,
             database_id: None,
             tree_notice: None,
             folder: None,
@@ -201,6 +208,9 @@ impl LibraryRecord {
             let name = folder.name.as_deref().and_then(title);
             changed |= name != folder.name;
             folder.name = name;
+        }
+        if !self.writing.is_read_only() {
+            changed |= self.read_only_since.take().is_some();
         }
         changed |= tidy_database_id(&mut self.database_id);
         changed | tidy_folder(&mut self.folder)
@@ -308,6 +318,8 @@ pub(crate) mod tests {
             name: format!("Plans {n}"),
             starts_with: None,
             writing: Writing::NotKnown,
+            tries_again: false,
+            read_only_since: None,
             database_id: None,
             tree_notice: None,
             folder: None,
@@ -333,9 +345,11 @@ pub(crate) mod tests {
         whole.folder = Some(folder("/home/ada/Example/Team - Plans"));
         whole.paused = true;
         whole.writing = Writing::CheckOut;
+        whole.read_only_since = Some(1_790_000_000);
         let mut bare = library(2, &accounts[0]);
         bare.address = None;
         bare.site = None;
+        bare.tries_again = true;
         // The same library under another account is a folder of its own.
         let mut shared = library(3, &accounts[1]);
         shared.drive_id.clone_from(&whole.drive_id);

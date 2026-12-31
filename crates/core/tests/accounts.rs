@@ -796,10 +796,10 @@ async fn nothing_is_touched_before_the_start_and_calls_wait_for_it() {
     core.shutdown().await;
 }
 
-/// A library in the account file is kept through starts and writes, and goes with its account. Until libraries can
-/// be synced safely nothing is started for one: no database is made, and nobody sees it as an account.
+/// A library in the account file is kept through starts and writes, and goes with its account. Nobody sees it as an
+/// account.
 #[tokio::test]
-async fn a_library_is_kept_below_its_account_and_nothing_runs_for_it() {
+async fn a_library_is_kept_below_its_account() {
     let world = World::new(Some(KeyringState::Unlocked)).await;
     let mut daemon = world.core().await;
     let account = add(&world, &mut daemon, Account::Work).await;
@@ -827,14 +827,17 @@ async fn a_library_is_kept_below_its_account_and_nothing_runs_for_it() {
     assert_eq!(renamed.await.unwrap(), RenameResult::Ok);
     let written = world.account_file_json();
     assert_eq!(written["version"], 7);
-    assert_eq!(written["libraries"], serde_json::json!([library]));
+    // Beside what it was given it has only the number of its database, once that is made.
+    let mut kept = written["libraries"][0].clone();
+    kept.as_object_mut().unwrap().remove("database_id");
+    assert_eq!(kept, library);
     assert_eq!(daemon.core.list_accounts().await.unwrap().len(), 1);
-    assert!(matches!(
-        daemon.core.check_now(id.clone()).await,
-        Err(DaemonError::UnknownAccount(_))
-    ));
-    let databases = world.state_folder().join("state");
-    assert!(!databases.join(format!("{id}.sqlite3")).exists());
+    daemon.core.check_now(id.clone()).await.unwrap();
+    let database = world
+        .state_folder()
+        .join("state")
+        .join(format!("{id}.sqlite3"));
+    eventually(|| std::future::ready(database.exists())).await;
 
     let (result, _, _) = sign_out(&mut daemon, &account, WhenStoreUnreachable::Refuse).await;
     assert_eq!(result, SignOutResult::Ok);
@@ -842,12 +845,13 @@ async fn a_library_is_kept_below_its_account_and_nothing_runs_for_it() {
     assert_eq!(written["accounts"], serde_json::json!([]));
     assert_eq!(written.get("libraries"), None);
     assert_eq!(written["version"], 6);
-    // What is queued for the two is done, also when there never was a database.
+    // What is queued for the two is done.
     eventually(|| {
         let queued = world.account_file_json()["pending_database_deletions"].clone();
         async move { queued == serde_json::json!([]) }
     })
     .await;
+    assert!(!database.exists());
     daemon.stop().await;
 }
 

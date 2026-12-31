@@ -74,6 +74,7 @@
 //! only say which clients are the account's. Nothing is tried, and nothing is ever sent as another client than the one a token was given to.
 
 use std::{
+    fmt,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -131,13 +132,34 @@ pub(crate) struct SignedIn {
     pub(crate) refresh: SecretString,
 }
 
+/// The refresh token a session was made with, and the newest one it rotated to: what no error may show.
+#[derive(Clone)]
+pub(crate) struct Secrets {
+    refresh: SecretString,
+    rotated: Rotated,
+}
+
+impl fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Secrets").finish_non_exhaustive()
+    }
+}
+
+impl Secrets {
+    pub(crate) fn known(&self) -> Known {
+        let mut known = Known::default();
+        known.add(self.refresh.expose_secret());
+        if let Some(newest) = self.rotated.borrow().as_ref() {
+            known.add(newest.expose_secret());
+        }
+        known
+    }
+}
+
 /// A session the task uses, with the writer storing what it rotates.
 struct Held {
     session: Session,
-    /// The refresh token it was made with, and the newest one it rotated to: what no error may
-    /// show.
-    refresh: SecretString,
-    rotated: Rotated,
+    secrets: Secrets,
     /// Set once the session's identity check passed; the writer stores nothing before.
     verified: watch::Sender<bool>,
     /// Stops the writer; what it holds is dropped.
@@ -147,12 +169,7 @@ struct Held {
 impl Held {
     /// The refresh tokens an error of this session might show.
     fn known(&self) -> Known {
-        let mut known = Known::default();
-        known.add(self.refresh.expose_secret());
-        if let Some(newest) = self.rotated.borrow().as_ref() {
-            known.add(newest.expose_secret());
-        }
-        known
+        self.secrets.known()
     }
 }
 
@@ -182,10 +199,18 @@ fn hold(
         receiver,
         [writer.clone(), task.clone()],
     ));
-    Held {
-        session: signed_in.session,
+    let secrets = Secrets {
         refresh: signed_in.refresh,
         rotated: signed_in.rotated,
+    };
+    shared.with(|state| {
+        if let Some(live) = state.account_mut(id) {
+            live.secrets = Some(secrets.clone());
+        }
+    });
+    Held {
+        session: signed_in.session,
+        secrets,
         verified: sender,
         writer,
     }
@@ -396,7 +421,10 @@ impl Task {
             let next = if record.signed_out.is_some() {
                 self.held = None;
                 self.take_back();
-                self.update(|live| live.last_session = None);
+                self.update(|live| {
+                    live.last_session = None;
+                    live.secrets = None;
+                });
                 if !self.shared.offers(record.service()) {
                     // Signing in again would not help, and the account says so.
                     self.update(|live| live.last_error = Some(StorageError::ProviderNotOffered));

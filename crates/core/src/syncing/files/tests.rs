@@ -176,6 +176,7 @@ fn only_what_the_disk_has_came_down() {
         id: ItemId::new(path).unwrap(),
         path: PathBuf::from(path),
         bytes: 0,
+        size: Some(11),
         is_kept: false,
         is_same: None,
         was: LocalState {
@@ -196,6 +197,31 @@ fn only_what_the_disk_has_came_down() {
     for path in ["empty.txt", "folder", "nothing.txt"] {
         assert_eq!(came_down(dir.path(), file(path)), None, "{path}");
     }
+    // Only what is not here is still to come, and one whose size is not known makes the sum unknown.
+    let missing = |files: Vec<FileHere>| missing_of(dir.path(), files);
+    assert_eq!(missing(vec![file("here.txt")]), Some(0));
+    assert_eq!(
+        missing(vec![
+            file("here.txt"),
+            file("nothing.txt"),
+            file("gone.txt")
+        ]),
+        Some(22)
+    );
+    let unsized_file = |path| FileHere {
+        size: None,
+        ..file(path)
+    };
+    assert_eq!(missing(vec![unsized_file("here.txt")]), Some(0));
+    assert_eq!(
+        missing(vec![file("nothing.txt"), unsized_file("gone.txt")]),
+        None
+    );
+    let written_down = FileHere {
+        is_online: false,
+        ..file("nothing.txt")
+    };
+    assert_eq!(missing(vec![written_down]), Some(0));
 }
 
 /// The calls, with an account whose files are in a storage folder.

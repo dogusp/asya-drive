@@ -175,6 +175,19 @@ impl Script {
                 Some(refusal) => refusal,
                 None => self.change(&id, request),
             },
+            ("POST", "checkin") => match self.present_as(&id) {
+                None => not_there(),
+                Some(mut item) => {
+                    item["publication"] = json!({ "level": "published" });
+                    // Its tag is another one from now on.
+                    item["eTag"] = json!(format!("\"e{}\"", self.new_version()));
+                    self.changes.push(format!("check in {id}"));
+                    self.items
+                        .insert(id.to_uppercase(), ItemReply::Is(item.clone()));
+                    self.written.push(item);
+                    ResponseTemplate::new(204)
+                }
+            },
             ("DELETE", "") => {
                 if let Some(refusal) = self.refused(&id, request) {
                     refusal
@@ -365,9 +378,12 @@ impl Script {
         let mut item = self.put_bytes(&id, &parent, &name, bytes);
         if let Some(times) = about.get("fileSystemInfo") {
             item["fileSystemInfo"] = times.clone();
-            self.items
-                .insert(id.to_uppercase(), ItemReply::Is(item.clone()));
         }
+        if let Some(level) = self.new_files_are {
+            item["publication"] = json!({ "level": level });
+        }
+        self.items
+            .insert(id.to_uppercase(), ItemReply::Is(item.clone()));
         self.written.push(item.clone());
         answer(status, &item)
     }

@@ -2744,6 +2744,37 @@ async fn a_folder_nobody_has_after_a_failed_setup_is_moved_back() {
     }
 }
 
+/// The folder was made among the storage folders, where nobody finds it, and the host had not begun with it when its account
+/// went, or took another folder. Its files come out all the same, whatever marks they have.
+#[tokio::test]
+async fn a_folder_made_among_the_storage_folders_does_not_stay_there_when_its_account_goes() {
+    let world = World::new(MINE).await;
+    let folder = world.folder();
+    assert!(folder.storage.is_none());
+    // An ordinary folder is left as it is.
+    assert_eq!(shelf::as_left(&world.shared, folder.clone()), folder);
+    {
+        let mut asked = world.fake.asked();
+        asked.chooses = true;
+        asked.among = Some(world.place());
+    }
+    let running = world.running();
+    let reserved = running.reserve_left(&world.id, Some(&folder.marker));
+    assert!(reserved.is_some());
+    let left = world.shared.with(|state| state.leaving[0].folder.clone());
+    let storage = left.storage.clone().unwrap();
+    assert_eq!(
+        (storage.folder(), storage.step),
+        (world.place().as_path(), Step::Leave)
+    );
+    assert!(left.has_no_marks());
+    // It is written down until its files are out.
+    assert!(crate::file::LeavingFolder::of(&world.id, "Home", &left, None).is_some());
+    // The account's own record is as it was, for the case that it stays.
+    assert_eq!(world.folder(), folder);
+    world.end().await;
+}
+
 /// The state database has another folder, so it can't say which marks are ours. None is taken away for that.
 #[tokio::test]
 async fn no_mark_goes_while_the_state_database_does_not_know_the_folder() {

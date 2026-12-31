@@ -11,8 +11,11 @@
 //! - **A library is asked for once more when it is added:** its names and its address are Microsoft's, never the
 //!   caller's.
 
+pub(crate) mod wire;
+
 use std::{
     collections::{HashMap, VecDeque},
+    fmt,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -26,12 +29,14 @@ use asya_drive_onedrive::{
     self as onedrive, DriveId, Found, Graph, GraphLink, ItemAnswer, ItemId, ItemKind,
     LibrariesFrom, RemoteKind, SharePointAddress, SiteId, SitesFrom, SitesProblem,
 };
+use asya_drive_secrets::ExposeSecret as _;
 use tracing::{debug, info};
 use zbus::names::OwnedUniqueName;
 
 use crate::{
     Core, Running, account,
     cancel::Cancel,
+    details::Known,
     errors,
     libraries::{LibraryRecord, MAX_LIBRARIES},
     pending,
@@ -53,11 +58,14 @@ const LISTS: usize = 64;
 /// How many titles are remembered for one caller. One that is forgotten is read from the library's address.
 const TITLES: usize = 2000;
 
+/// How many of those who left the bus are remembered: far more than leave while one call waits to be carried out.
+const GONE: usize = 256;
+
 /// How many shortcuts of an account are looked at.
 const SHORTCUTS: u32 = 50;
 
 /// Whether an account may look for sites, and what helps when not (DESIGN §22.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SitesAccess {
     /// Whether it may.
     pub access: Access,
@@ -122,7 +130,7 @@ pub enum SitesError {
 }
 
 /// A site, to choose from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FoundSite {
     /// Its id, for [`Core::site_libraries`].
     pub id: String,
@@ -142,7 +150,7 @@ pub struct Sites {
 }
 
 /// A library, to choose from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FoundLibrary {
     /// Its drive's id, for [`Core::add_library`].
     pub drive: String,
@@ -157,7 +165,7 @@ pub struct FoundLibrary {
 }
 
 /// A library that is here already.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Added {
     /// Its id here.
     pub library: String,
@@ -175,7 +183,7 @@ pub struct Libraries {
 }
 
 /// Where an address leads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum AddressLeadsTo {
     /// To a library, or into one.
     Library {
@@ -201,7 +209,7 @@ pub enum AddressLeadsTo {
 }
 
 /// A folder in a library.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FoundFolder {
     /// Its id.
     pub id: String,
@@ -212,7 +220,7 @@ pub struct FoundFolder {
 }
 
 /// A shortcut in the user's `OneDrive` that leads to a library.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LibraryShortcut {
     /// The shortcut's id in the account's own drive.
     pub item: String,
@@ -240,7 +248,7 @@ pub enum AddedLibrary {
 }
 
 /// A library here, for the list in the window.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LibrarySummary {
     /// Its id. Every call that takes an account's takes it, but those about the sign-in, the storage and the name.
     pub id: String,
@@ -259,7 +267,7 @@ pub struct LibrarySummary {
 }
 
 /// What the library's page shows besides its state (DESIGN §22.6, §22.7).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LibraryDetails {
     /// Its address in the browser: one of an organisation's `SharePoint`, checked as it was stored.
     pub address: Option<String>,
@@ -267,6 +275,8 @@ pub struct LibraryDetails {
     pub organisation: Option<String>,
     /// Whether changes can reach it, and why not.
     pub writing: Writing,
+    /// It was found out that no change can reach it, and the user has not said to have read it.
+    pub read_only_news: bool,
     /// The folder that alone starts checked in its setup.
     pub starts_with: Option<StartsWith>,
     /// Why it cannot be reached though its account can. It stopped then, and nothing is deleted.
@@ -279,10 +289,15 @@ pub struct LibraryDetails {
 
 /// What the callers were shown.
 #[derive(Debug, Default)]
-pub(crate) struct Questions(HashMap<OwnedUniqueName, Shown>);
+pub(crate) struct Questions {
+    callers: HashMap<OwnedUniqueName, Shown>,
+    /// Who left the bus last. A call can be carried out after its caller is known to have left, and the bus gives no name a
+    /// second time: nothing is remembered for these any more.
+    gone: VecDeque<OwnedUniqueName>,
+}
 
 /// What one caller was shown.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Shown {
     /// The question about sites that runs, or ran last.
     asks: Option<Cancel>,
@@ -292,13 +307,77 @@ struct Shown {
     titles: VecDeque<(String, String)>,
 }
 
+/// What a question of an account's is asked with.
+struct Asked {
+    graph: Graph,
+    /// What no answer may show.
+    known: Hidden,
+}
+
+/// The secrets of an account as a question is asked, and where those are that it gets on the way.
+struct Hidden {
+    known: Known,
+    graph: Graph,
+}
+
+impl Hidden {
+    /// All of them, once the question was asked: the token for looking for sites is got with it, beside the account's own.
+    fn now(&self) -> Known {
+        let mut known = self.known.clone();
+        for token in self.graph.session().other_access_tokens() {
+            known.add(token.expose_secret());
+        }
+        known
+    }
+}
+
 /// How a list of `account`'s goes on.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct List {
     account: String,
     /// The site whose libraries these are; `None` for a list of sites.
     site: Option<String>,
     link: GraphLink,
+}
+
+/// `Debug` of what holds names, addresses and ids from outside: the fields that are none of these alone.
+macro_rules! says_only {
+    ($($what:ident { $($field:ident),* })*) => {$(
+        impl fmt::Debug for $what {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($what))
+                    $(.field(stringify!($field), &self.$field))*
+                    .finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+
+says_only! {
+    SitesAccess { access, own_client }
+    FoundSite {}
+    FoundLibrary { added }
+    Added { library }
+    FoundFolder {}
+    LibraryShortcut {}
+    LibrarySummary { id, account, state, setup_finished, read_only }
+    LibraryDetails { writing, read_only_news, out_of_reach, waits_for_account, paused_with_account }
+    Shown {}
+    List { account }
+}
+
+impl fmt::Debug for AddressLeadsTo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Library { .. } => "Library",
+            Self::Site(_) => "Site",
+            Self::SiteNeedsPermission => "SiteNeedsPermission",
+            Self::NotSharePoint => "NotSharePoint",
+            Self::SomethingElse => "SomethingElse",
+            Self::NoAccess => "NoAccess",
+            Self::Nothing => "Nothing",
+        })
+    }
 }
 
 /// Puts `value` at the end of `all`, of which `most` are kept.
@@ -333,8 +412,10 @@ impl Shown {
 }
 
 impl Questions {
-    fn of(&mut self, caller: &OwnedUniqueName) -> &mut Shown {
-        self.0.entry(caller.clone()).or_default()
+    /// What `caller` was shown; `None` when it has left the bus.
+    fn of(&mut self, caller: &OwnedUniqueName) -> Option<&mut Shown> {
+        let is_there = !self.gone.contains(caller);
+        is_there.then(|| self.callers.entry(caller.clone()).or_default())
     }
 
     /// The list `word` of `caller`, when it is one of `account`'s, and of `site`.
@@ -345,7 +426,7 @@ impl Questions {
         site: Option<&str>,
         word: &str,
     ) -> Result<GraphLink, DaemonError> {
-        let shown = self.0.get(caller);
+        let shown = self.callers.get(caller);
         let found = shown.and_then(|shown| {
             let mut lists = shown.lists.iter();
             lists.find(|(known, list)| {
@@ -358,18 +439,14 @@ impl Questions {
         })
     }
 
-    /// What `caller` was shown, unless it left the bus since it asked: nothing is remembered for it then.
-    fn still(&mut self, caller: &OwnedUniqueName) -> Option<&mut Shown> {
-        self.0.get_mut(caller)
-    }
-
     fn title(&self, caller: &OwnedUniqueName, id: &str) -> Option<String> {
-        self.0.get(caller)?.title(id)
+        self.callers.get(caller)?.title(id)
     }
 
     /// Forgets everything of `caller`, who left the bus, and ends what it asks.
     pub(crate) fn forget(&mut self, caller: &OwnedUniqueName) {
-        if let Some(asks) = self.0.remove(caller).and_then(|shown| shown.asks) {
+        push(&mut self.gone, caller.clone(), GONE);
+        if let Some(asks) = self.callers.remove(caller).and_then(|shown| shown.asks) {
             asks.cancel();
         }
     }
@@ -421,15 +498,6 @@ fn ends_already() -> DaemonError {
     DaemonError::Busy("the library is being removed already".to_owned())
 }
 
-/// Takes out library `id` again, which could not be written.
-fn take_back(shared: &Shared, id: &str) {
-    shared.with(|state| {
-        state
-            .libraries
-            .retain(|library| library.live.record.id != id);
-    });
-}
-
 /// Does `work` to its end, also when the caller stops waiting for it.
 async fn whole<T: Send + 'static>(
     shared: &Shared,
@@ -447,7 +515,7 @@ async fn whole<T: Send + 'static>(
 impl Running {
     /// Microsoft Graph for `account`, which has to be one of an organisation. Waits a moment for a session that is still
     /// being checked.
-    async fn graph(&self, account: &str) -> Result<Graph, SitesError> {
+    async fn graph(&self, account: &str) -> Result<Asked, SitesError> {
         let given = self.of_account(account, |live| {
             if !live.may_have_libraries() {
                 return Err(SitesError::Permission(Box::new(SitesAccess {
@@ -476,8 +544,21 @@ impl Running {
             // The task ended with its sender, or nothing came.
             Ok(Err(_)) | Err(_) => None,
         };
-        if let Some(graph) = session.and_then(|session| session.graph()) {
-            return Ok(graph);
+        let graph = session.as_ref().and_then(|session| session.graph());
+        if let Some((session, graph)) = session.zip(graph) {
+            let mut known = self.shared.with(|state| {
+                let secrets = state.account(account)?.secrets.as_ref()?;
+                Some(secrets.known())
+            });
+            // When there is none, the question itself says why.
+            if let Ok(access) = session.access_token().await {
+                known.get_or_insert_default().add(access.expose_secret());
+            }
+            let known = Hidden {
+                known: known.unwrap_or_default(),
+                graph: graph.clone(),
+            };
+            return Ok(Asked { graph, known });
         }
         Err(match self.of_account(account, |live| live.last_error)? {
             Some(StorageError::Offline) => SitesError::Offline,
@@ -486,8 +567,9 @@ impl Running {
         })
     }
 
-    /// What `error` means for a question about sites of `account`.
-    fn sites_error(&self, account: &str, error: onedrive::Error) -> SitesError {
+    /// What `error` means for a question about sites of `account`, asked with the secrets `hidden`.
+    fn sites_error(&self, account: &str, hidden: &Hidden, error: onedrive::Error) -> SitesError {
+        let known = &hidden.now();
         if let onedrive::Error::SitesPermission { problem, .. } = &error {
             let access = match problem {
                 SitesProblem::ConsentMissing => Access::ConsentMissing,
@@ -497,7 +579,7 @@ impl Running {
                 // Also for a reason added later: nothing but another look helps.
                 _ => Access::Blocked,
             };
-            let details = errors::of_a_question(&error.into());
+            let details = errors::of_a_question(&error.into(), known);
             let answer = self.of_account(account, |live| {
                 let own = &live.own;
                 let needs_address = access == Access::AdminApproval;
@@ -532,14 +614,14 @@ impl Running {
                 });
                 SitesError::NotSignedIn
             }
-            _ => SitesError::NoAnswer(errors::of_a_question(&error)),
+            _ => SitesError::NoAnswer(errors::of_a_question(&error, known)),
         }
     }
 
     async fn sites_access(&self, account: &str, again: bool) -> Result<SitesAccess, SitesError> {
         let asked = async {
-            let graph = self.graph(account).await?;
-            let failed = |error| self.sites_error(account, error);
+            let Asked { graph, known } = self.graph(account).await?;
+            let failed = |error| self.sites_error(account, &known, error);
             if again {
                 // A refusal is remembered for a while; a new token of the account's asks anew.
                 graph.session().refresh_now().await.map_err(failed)?;
@@ -572,9 +654,13 @@ impl Running {
                 .transpose()
         })?;
         let asks = Cancel::new();
-        let before = self
-            .shared
-            .with(|state| state.questions.of(caller).asks.replace(asks.clone()));
+        let before = self.shared.with(|state| {
+            let shown = state.questions.of(caller)?;
+            Some(shown.asks.replace(asks.clone()))
+        });
+        let Some(before) = before else {
+            return Err(SitesError::Replaced);
+        };
         if let Some(before) = before {
             before.cancel();
         }
@@ -584,9 +670,9 @@ impl Running {
             None => SitesFrom::Search(words),
         };
         let asked = async {
-            let graph = self.graph(account).await?;
+            let Asked { graph, known } = self.graph(account).await?;
             let page = graph.sites_page(from).await;
-            page.map_err(|error| self.sites_error(account, error))
+            page.map_err(|error| self.sites_error(account, &known, error))
         };
         let page = tokio::select! {
             page = asked => page?,
@@ -594,10 +680,10 @@ impl Running {
         };
         self.shared.with(|state| {
             // The caller may have left while Microsoft was asked: nothing is remembered for it then.
-            if asks.is_cancelled() {
-                return Err(SitesError::Replaced);
-            }
             let shown = state.questions.of(caller);
+            let Some(shown) = shown.filter(|_| !asks.is_cancelled()) else {
+                return Err(SitesError::Replaced);
+            };
             for site in &page.sites {
                 shown.name(site.id.as_str(), &site.name);
             }
@@ -624,12 +710,11 @@ impl Running {
     ) -> Result<Libraries, SitesError> {
         let id = SiteId::new(site).map_err(|_| argument("that isn't the id of a site"))?;
         let link = self.shared.with(|state| {
-            let questions = &mut state.questions;
-            questions.of(caller);
+            let questions = &state.questions;
             next.map(|word| questions.list(caller, account, Some(site), word))
                 .transpose()
         })?;
-        let graph = self.graph(account).await?;
+        let Asked { graph, known } = self.graph(account).await?;
         let from = match &link {
             Some(link) => LibrariesFrom::Link(link),
             None => LibrariesFrom::Site(&id),
@@ -642,12 +727,11 @@ impl Running {
             {
                 return Ok(Libraries::default());
             }
-            Err(error) => return Err(self.sites_error(account, error)),
+            Err(error) => return Err(self.sites_error(account, &known, error)),
         };
         self.shared.with(|state| {
             let mut next = None;
-            // Not for a caller that left meanwhile.
-            if let Some(shown) = state.questions.still(caller) {
+            if let Some(shown) = state.questions.of(caller) {
                 if let Some(title) = shown.title(site) {
                     for library in &page.libraries {
                         shown.name(library.drive.as_str(), &title);
@@ -682,11 +766,8 @@ impl Running {
         let Ok(address) = SharePointAddress::parse(address) else {
             return Ok(AddressLeadsTo::NotSharePoint);
         };
-        self.shared.with(|state| {
-            state.questions.of(caller);
-        });
-        let graph = self.graph(account).await?;
-        let failed = |error| self.sites_error(account, error);
+        let Asked { graph, known } = self.graph(account).await?;
+        let failed = |error| self.sites_error(account, &known, error);
         let nothing = match graph.library_at(&address).await.map_err(failed)? {
             Found::There(place) => {
                 let site = self.title_of(caller, &place.library);
@@ -715,7 +796,7 @@ impl Running {
             Ok(Found::There(site)) => {
                 let site = found_site(site);
                 self.shared.with(|state| {
-                    if let Some(shown) = state.questions.still(caller) {
+                    if let Some(shown) = state.questions.of(caller) {
                         shown.name(&site.id, &site.name);
                     }
                 });
@@ -748,13 +829,13 @@ impl Running {
         let Some(own) = own.and_then(|own| DriveId::new(&own).ok()) else {
             return Ok(Vec::new());
         };
-        let graph = self.graph(account).await?;
+        let Asked { graph, known } = self.graph(account).await?;
         // "Add shortcut to OneDrive" puts them at the top of the drive.
         let there = self.list_remote_others(account, None, None, SHORTCUTS);
         let there = there.await?.others.into_iter();
         let mut shortcuts = Vec::new();
         for other in there.filter(|other| other.kind == OtherKind::SharedFolder) {
-            let failed = |error| self.sites_error(account, error);
+            let failed = |error| self.sites_error(account, &known, error);
             let Ok(item) = ItemId::new(&other.id) else {
                 continue;
             };
@@ -807,9 +888,9 @@ impl Running {
         if let Some(already) = already {
             return Ok(AddedLibrary::Already(already.library));
         }
-        let graph = self.graph(account).await?;
+        let Asked { graph, known } = self.graph(account).await?;
         let found = graph.library(&drive).await;
-        let library = match found.map_err(|error| self.sites_error(account, error))? {
+        let library = match found.map_err(|error| self.sites_error(account, &known, error))? {
             Found::There(library) => library,
             Found::NoAccess => return Ok(AddedLibrary::NoAccess),
             Found::Nothing | Found::SomethingElse => return Ok(AddedLibrary::Nothing),
@@ -855,32 +936,39 @@ impl Running {
 
     fn library_details(&self, library: &str) -> Result<LibraryDetails, DaemonError> {
         self.of_library(library, |live, own| LibraryDetails {
-            out_of_reach: live.out_of_reach(),
-            waits_for_account: {
-                let facts = live.facts();
-                facts.signed_out.is_some() || facts.block.is_some()
-            },
-            paused_with_account: live.account.live.record.paused,
+            out_of_reach: live.shown_out_of_reach(),
+            waits_for_account: live.waits_for_account(),
+            paused_with_account: live.is_paused_with_account(),
             address: own.address.clone(),
             organisation: (live.account.own.identity.organisation()).map(str::to_owned),
             writing: own.writing,
+            read_only_news: own.read_only_since.is_some(),
             starts_with: own.starts_with.clone(),
         })
     }
 
-    async fn stop_library(&self, library: &str) -> Result<(), DaemonError> {
+    /// Ends `library`, with `only_unfinished` one alone whose setup is not finished; whether it ended.
+    async fn stop_library(
+        &self,
+        library: &str,
+        only_unfinished: bool,
+    ) -> Result<bool, DaemonError> {
         self.of_library(library, |_, _| ())?;
         let ends = self.shared.change(library, |state| {
             // Nobody ends it twice, nor while its account ends.
-            state
+            let live = state
                 .live(library)
                 .filter(crate::shared::Entry::startable)?;
+            // Looked at and marked in one step: a setup finishes before this, and it stays, or not at all.
+            if only_unfinished && live.folder().is_some() {
+                return Some(false);
+            }
             // Nothing starts or is set up in it any more.
             state.live_mut(library)?.signing_out = true;
-            Some(())
+            Some(true)
         });
-        if ends.is_none() {
-            return Err(ends_already());
+        if !ends.ok_or_else(ends_already)? {
+            return Ok(false);
         }
         // Nothing that waits is made any more.
         let taken_back = (self.shared).with(|state| state.changes.of_account(library));
@@ -891,28 +979,70 @@ impl Running {
         });
         stopped.await?.map_err(|error| {
             DaemonError::Failed(format!("cannot write the account file: {}", chain(&error)))
-        })
+        })?;
+        Ok(true)
     }
 
     async fn try_writing_again(&self, library: &str) -> Result<(), DaemonError> {
         self.of_library(library, |_, _| ())?;
-        let set = |writing| {
-            self.shared.update_library(library, |library| {
-                std::mem::replace(&mut library.writing, writing)
+        // Of one that takes changes nothing is to be found out.
+        let before = self.shared.update_library(library, |library| {
+            let is_read_only = library.writing.is_read_only();
+            is_read_only.then(|| {
+                library.tries_again = true;
+                let since = library.read_only_since.take();
+                (std::mem::take(&mut library.writing), since)
             })
-        };
-        let before = set(Writing::NotKnown).ok_or_else(unknown_account)?;
-        if !before.is_read_only() {
+        });
+        let Some((before, since)) = before.ok_or_else(unknown_account)? else {
             return Ok(());
-        }
+        };
         if let Err(error) = self.shared.persist().await {
-            set(before);
+            self.shared.update_library(library, |library| {
+                // Unless something was found out meanwhile.
+                if library.writing == Writing::NotKnown {
+                    library.writing = before;
+                    library.read_only_since = since;
+                    library.tries_again = false;
+                }
+            });
+            self.shared.persist_until_written();
             return Err(DaemonError::Failed(format!(
                 "cannot write the account file: {}",
                 chain(&error)
             )));
         }
         info!(library = %library, "changes to a library are tried again");
+        self.shared.accounts_changed();
+        let sync = (self.shared).with(|state| Some(Arc::clone(&state.live(library)?.live.sync)));
+        if let Some(sync) = sync {
+            sync.begins_anew(&self.shared);
+        }
+        Ok(())
+    }
+
+    async fn dismiss_read_only(&self, library: &str) -> Result<(), DaemonError> {
+        self.of_library(library, |_, _| ())?;
+        let since = self
+            .shared
+            .update_library(library, |library| library.read_only_since.take())
+            .ok_or_else(unknown_account)?;
+        if since.is_none() {
+            return Ok(());
+        }
+        if let Err(error) = self.shared.persist().await {
+            self.shared.update_library(library, |library| {
+                // Unless something was found out meanwhile.
+                if library.writing.is_read_only() {
+                    library.read_only_since = library.read_only_since.or(since);
+                }
+            });
+            self.shared.persist_until_written();
+            return Err(DaemonError::Failed(format!(
+                "cannot write the account file: {}",
+                chain(&error)
+            )));
+        }
         self.shared.accounts_changed();
         Ok(())
     }
@@ -964,13 +1094,19 @@ async fn keep(
         return Ok(AddedLibrary::Already(already));
     }
     if let Err(error) = shared.persist().await {
-        take_back(shared, &id);
+        signout::drop_library(shared, &id);
         // Whatever the file holds after the failure, it gets what is true.
         shared.persist_until_written();
         return Err(DaemonError::Failed(format!(
             "cannot write the account file: {}",
             chain(&error)
         )));
+    }
+    // Its account can be signed out while the file is written, and it with that; or another window ended it.
+    if shared.with(|state| state.library(&id).is_none()) {
+        return Err(DaemonError::Busy(
+            "the library was removed again while it was added".to_owned(),
+        ));
     }
     info!(library = %id, "a library was added; its setup is to be finished");
     account::start_library(shared, &id);
@@ -1116,7 +1252,18 @@ impl Core {
     /// As [`Core::library_details`]; [`DaemonError::Busy`] when it is ending already, [`DaemonError::Failed`] when the
     /// account file cannot be written: it goes on as before then.
     pub async fn stop_library(&self, library: &str) -> Result<(), DaemonError> {
-        self.ready().await?.stop_library(library).await
+        let ended = self.ready().await?.stop_library(library, false).await;
+        ended.map(drop)
+    }
+
+    /// Gives up the setup of `library`, which ends it as [`Core::stop_library`] does. One that is set up by now stays as
+    /// it is; whether it ended.
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::stop_library`].
+    pub async fn cancel_library(&self, library: &str) -> Result<bool, DaemonError> {
+        self.ready().await?.stop_library(library, true).await
     }
 
     /// Counts `library` as one that can be written to until an upload says otherwise: somebody changed the site's settings.
@@ -1126,6 +1273,17 @@ impl Core {
     /// As [`Core::library_details`]; [`DaemonError::Failed`] when the account file cannot be written.
     pub async fn try_writing_again(&self, library: &str) -> Result<(), DaemonError> {
         self.ready().await?.try_writing_again(library).await
+    }
+
+    /// The user has read that `library` takes no changes ([`LibraryDetails::read_only_news`]). It is told again only when that
+    /// is found out anew.
+    ///
+    /// # Errors
+    ///
+    /// As [`library_details`](Self::library_details), and [`DaemonError::Failed`] when it cannot be written down: it is news then
+    /// as before.
+    pub async fn dismiss_read_only(&self, library: &str) -> Result<(), DaemonError> {
+        self.ready().await?.dismiss_read_only(library).await
     }
 }
 
@@ -1151,8 +1309,12 @@ mod tests {
     fn a_list_goes_on_only_for_who_was_shown_it() {
         let mut questions = Questions::default();
         let (me, other) = (caller(1), caller(2));
-        let sites = questions.of(&me).goes_on(list("a", None)).unwrap();
-        let libraries = questions.of(&me).goes_on(list("a", Some("s"))).unwrap();
+        let sites = questions.of(&me).unwrap().goes_on(list("a", None)).unwrap();
+        let libraries = questions
+            .of(&me)
+            .unwrap()
+            .goes_on(list("a", Some("s")))
+            .unwrap();
         // As often as it is asked for: the answer can have been lost.
         for _ in 0..2 {
             assert!(questions.list(&me, "a", None, &sites).is_ok());
@@ -1195,10 +1357,179 @@ mod tests {
     fn a_caller_that_leaves_ends_its_question() {
         let mut questions = Questions::default();
         let asks = Cancel::new();
-        questions.of(&caller(1)).asks = Some(asks.clone());
+        questions.of(&caller(1)).unwrap().asks = Some(asks.clone());
         questions.forget(&caller(2));
         assert!(!asks.is_cancelled());
         questions.forget(&caller(1));
         assert!(asks.is_cancelled());
+        // A call of its that is only carried out now leaves nothing behind.
+        assert!(questions.of(&caller(1)).is_none() && questions.callers.is_empty());
+        for n in 10..10 + 2 * u32::try_from(GONE).unwrap() {
+            questions.forget(&caller(n));
+        }
+        assert_eq!(questions.gone.len(), GONE);
+    }
+
+    /// Logs and panics print these, and must not tell what the user has or where.
+    #[test]
+    fn what_is_printed_has_no_names_addresses_or_ids_from_outside() {
+        const SECRET: &str = "contoso-plans";
+        let text = || SECRET.to_owned();
+        let library = FoundLibrary {
+            drive: text(),
+            name: text(),
+            address: Some(text()),
+            added: Some(Added {
+                library: "0".to_owned(),
+                path: Some(text()),
+            }),
+            also_with: vec![text()],
+        };
+        let site = FoundSite {
+            id: text(),
+            name: text(),
+            address: Some(text()),
+        };
+        let folder = FoundFolder {
+            id: text(),
+            name: Some(text()),
+            path: Some(vec![text()]),
+        };
+        let access = SitesAccess {
+            access: Access::AdminApproval,
+            own_client: false,
+            consent_address: Some(text()),
+            details: Some(text()),
+        };
+        let mut shown = Shown::default();
+        shown.name(SECRET, SECRET);
+        let record = LibraryRecord {
+            name: text(),
+            site: Some(text()),
+            drive_id: text(),
+            address: Some(text()),
+            ..crate::libraries::tests::library(1, &crate::file::tests::record(1))
+        };
+        let printed = [
+            format!("{library:?} {site:?} {folder:?} {shown:?}"),
+            format!("{:?}", SitesError::Permission(Box::new(access))),
+            format!("{:?}", AddressLeadsTo::Site(site.clone())),
+            format!(
+                "{:?}",
+                AddressLeadsTo::Library {
+                    library: library.clone(),
+                    site: Some(text()),
+                    folder: Some(folder),
+                }
+            ),
+            format!(
+                "{:?}",
+                LibraryShortcut {
+                    item: text(),
+                    name: text(),
+                    library,
+                    site: Some(text()),
+                    folder: text(),
+                }
+            ),
+            format!(
+                "{:?}",
+                List {
+                    site: Some(text()),
+                    ..list("a", None)
+                }
+            ),
+            format!("{:?}", Library::new(record)),
+        ];
+        for printed in printed {
+            assert!(!printed.contains(SECRET), "{printed}");
+        }
+    }
+
+    /// Account 1 with its tasks, as far as a library sees them, and a new library below it.
+    async fn adding(session: &crate::testing::Session, folder: &std::path::Path) -> Adding {
+        let shared = crate::databases::tests::shared(session, folder).await;
+        let mut account = crate::shared::Account::new(crate::file::tests::record(1));
+        account.live.runtime = Some(crate::shared::Runtime::new());
+        let record = crate::libraries::tests::library(1, &account.to_record());
+        shared.with(|state| state.accounts = vec![account]);
+        let writes = shared.hold_writes().await;
+        let (with, new) = (Arc::clone(&shared), record.clone());
+        let kept = tokio::spawn(async move {
+            let drive = DriveId::new(&new.drive_id).unwrap();
+            keep(&with, new, &drive).await
+        });
+        while shared.with(|state| state.libraries.is_empty()) {
+            tokio::task::yield_now().await;
+        }
+        Adding {
+            shared,
+            id: record.id,
+            writes: Some(writes),
+            kept,
+        }
+    }
+
+    /// A library that is being added: its record waits to be written.
+    struct Adding {
+        shared: Arc<Shared>,
+        id: String,
+        writes: Option<tokio::sync::OwnedMutexGuard<()>>,
+        kept: tokio::task::JoinHandle<Result<AddedLibrary, DaemonError>>,
+    }
+
+    impl Adding {
+        /// Waits until its database may be deleted.
+        async fn until_closed(&self) {
+            let closed = async {
+                while !self
+                    .shared
+                    .with(|state| state.deletable_databases.contains(&self.id))
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), closed)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Its account starts while the new library is written, and it with that. When the write fails, nothing of it stays:
+    /// no task and no database.
+    #[tokio::test]
+    async fn a_library_that_cannot_be_written_ends_though_it_was_started() {
+        let session = crate::testing::Session::start();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut adding = adding(&session, &file.join("state")).await;
+        account::start_library(&adding.shared, &adding.id);
+        let stop = adding.shared.with(|state| {
+            let library = state.library(&adding.id).unwrap();
+            library.live.runtime.as_ref().unwrap().stop.clone()
+        });
+        adding.writes = None;
+        let kept = (&mut adding.kept).await.unwrap();
+        assert!(matches!(kept, Err(DaemonError::Failed(_))), "{kept:?}");
+        assert!(stop.is_cancelled());
+        assert!(adding.shared.with(|state| state.libraries.is_empty()));
+        adding.until_closed().await;
+        adding.shared.stop.cancel();
+    }
+
+    /// One that was ended while it was written is not said to be added, and does not start.
+    #[tokio::test]
+    async fn a_library_that_ends_while_it_is_written_is_not_added() {
+        let session = crate::testing::Session::start();
+        let dir = tempfile::tempdir().unwrap();
+        let mut adding = adding(&session, dir.path()).await;
+        signout::drop_library(&adding.shared, &adding.id);
+        adding.writes = None;
+        let kept = (&mut adding.kept).await.unwrap();
+        assert!(matches!(kept, Err(DaemonError::Busy(_))), "{kept:?}");
+        assert!(adding.shared.with(|state| state.libraries.is_empty()));
+        adding.until_closed().await;
+        adding.shared.stop.cancel();
     }
 }

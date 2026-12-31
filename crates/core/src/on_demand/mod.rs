@@ -362,8 +362,9 @@ pub(crate) enum Trouble {
     },
 }
 
-/// What a person reads at the place of the folder while Asya Drive does not run (DESIGN §20.7).
-pub(crate) fn note(storage: &Path, service: &str) -> String {
+/// What a person reads at the place of the folder while Asya Drive does not run (DESIGN §20.7). `drive` is what has the
+/// rest: "your OneDrive", or "the library".
+pub(crate) fn note(storage: &Path, drive: &str) -> String {
     format!(
         "Your files are not gone.\n\n\
          Asya Drive shows them in this folder while it runs, and it isn't running now.\n\
@@ -371,7 +372,7 @@ pub(crate) fn note(storage: &Path, service: &str) -> String {
          What was already downloaded is kept in this folder on this computer:\n\
          {}\n\
          Please don't change anything in it; an empty file there may be one that is online only.\n\
-         Everything else is in your {service}.\n\n\
+         Everything else is in {drive}.\n\n\
          If Asya Drive was removed, install it again and open it, and this folder is as it was.\n\
          To have an ordinary folder instead, run \"asya-drive-cli before-removal\" then.\n",
         storage.display()
@@ -406,7 +407,7 @@ mod note_tests {
     fn the_note_says_where_the_files_are_and_how_they_come_back() {
         let note = note(
             Path::new("/home/ada/.OneDrive (Asya Drive)"),
-            "Google Drive",
+            "your Google Drive",
         );
         let expected = "Your files are not gone.
 

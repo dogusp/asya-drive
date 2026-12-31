@@ -44,6 +44,7 @@ pub(crate) mod setup;
 pub(crate) mod shelf;
 pub(crate) mod shown;
 mod stops;
+pub(crate) mod writing;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -201,6 +202,15 @@ impl AccountSync {
     /// Whether something came since [`starts`](Self::starts), which the engine is then told.
     fn take_missed(&self) -> bool {
         self.missed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Has the engine start anew, as the account file says something else of it than it was told at its start.
+    pub(crate) fn begins_anew(self: &Arc<Self>, shared: &Shared) {
+        let sync = Arc::clone(self);
+        shared.spawn(async move {
+            drop(sync.hold().await);
+            sync.poke();
+        });
     }
 
     /// Whether there is an engine to be asked.

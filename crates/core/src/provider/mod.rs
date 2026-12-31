@@ -35,6 +35,16 @@ pub(crate) use self::{
 #[cfg(test)]
 pub(crate) use self::{identity::tests::google_identity, tests::google_client};
 
+/// The words for a drive, in the middle of a sentence unless they are one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DriveWords {
+    /// What has the files.
+    pub(crate) service: &'static str,
+    pub(crate) drive: &'static str,
+    /// There is no more room.
+    pub(crate) full: &'static str,
+}
+
 /// The providers there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Service {
@@ -75,11 +85,26 @@ impl Service {
         }
     }
 
-    /// What is full when there is no more room.
-    pub(crate) fn storage(self) -> &'static str {
+    /// What people read of one of its drives, or of a library of a site (DESIGN §22.13).
+    pub(crate) fn words(self, is_library: bool) -> DriveWords {
+        if is_library {
+            return DriveWords {
+                service: "SharePoint",
+                drive: "the library",
+                full: "The storage of this site is full",
+            };
+        }
         match self {
-            Self::OneDrive => PROVIDER_ONEDRIVE_NAME,
-            Self::Google => "Google storage",
+            Self::OneDrive => DriveWords {
+                service: self.name(),
+                drive: "your OneDrive",
+                full: "Your OneDrive is full",
+            },
+            Self::Google => DriveWords {
+                service: self.name(),
+                drive: "your Google Drive",
+                full: "Your Google storage is full",
+            },
         }
     }
 

@@ -294,6 +294,8 @@ pub struct Script {
     /// How requests for a drive's changes are answered, by the token they carry (empty for the
     /// whole drive). Without an entry: an empty drive, and no changes.
     pub delta: HashMap<&'static str, DeltaReply>,
+    /// The same for one drive, by its id and the token, before those for all.
+    pub delta_of: HashMap<(&'static str, &'static str), DeltaReply>,
     /// The requests for changes: the drive and the token.
     pub delta_requests: Vec<(String, String)>,
     /// When each of them came.
@@ -309,10 +311,13 @@ pub struct Script {
     pub contents: HashMap<String, Vec<u8>>,
     /// The ids whose content was asked for, once for each request.
     pub content_requests: Vec<String>,
+    /// What Graph says of a file that is uploaded: `published`, or `checkout` until it is checked in. `None`: nothing, as in
+    /// the drive of one person.
+    pub new_files_are: Option<&'static str>,
     /// How long a file's content takes to come.
     pub content_delay: Duration,
     /// What was changed on the drive by requests, in order: `new {name}`, `replace {id}`,
-    /// `folder {name}`, `change {id}`, `recycle {id}`.
+    /// `folder {name}`, `change {id}`, `check in {id}`, `recycle {id}`.
     pub changes: Vec<String>,
     /// The upload sessions that are open, by the last part of their address.
     uploads: HashMap<String, writing::Upload>,
@@ -364,6 +369,7 @@ impl Default for Script {
                 total: 5_368_709_120,
             },
             delta: HashMap::new(),
+            delta_of: HashMap::new(),
             delta_requests: Vec::new(),
             delta_times: Vec::new(),
             items: HashMap::new(),
@@ -371,6 +377,7 @@ impl Default for Script {
             item_times: Vec::new(),
             contents: HashMap::new(),
             content_requests: Vec::new(),
+            new_files_are: None,
             content_delay: Duration::ZERO,
             changes: Vec::new(),
             uploads: HashMap::new(),
@@ -736,7 +743,9 @@ impl Script {
         let plain = plain.strip_prefix("/v1.0/").unwrap_or_default();
         if let Some((status, body)) = self.answers.get(plain) {
             let is_sites_token = bearer.starts_with("fake-sites-token");
-            let needs_it = matches!(plain, "me/followedSites" | "sites") || plain.contains(":/");
+            let needs_it = matches!(plain, "me/followedSites" | "sites")
+                || plain.contains(":/")
+                || plain.ends_with("/list/columns");
             assert_eq!(is_sites_token, needs_it, "the wrong token for {plain}");
             return answer(*status, body);
         }
@@ -805,7 +814,10 @@ impl Script {
         self.delta_requests
             .push((drive.to_owned(), token.to_owned()));
         self.delta_times.push(Instant::now());
-        let reply = match self.delta.get(token) {
+        let of_drive = self.delta_of.iter();
+        let mut of_drive = of_drive.filter(|((of, at), _)| *of == drive && *at == token);
+        let reply = of_drive.next().map(|(_, reply)| reply);
+        let reply = match reply.or_else(|| self.delta.get(token)) {
             Some(reply) => reply.clone(),
             None if token.is_empty() => DeltaReply::Last(vec![root()], "no-changes"),
             None => return self.last_page(url, Vec::new(), token, told),
@@ -944,6 +956,18 @@ pub struct FakeMicrosoft {
 }
 
 impl FakeMicrosoft {
+    /// The token for looking for sites that it was last asked with.
+    pub async fn last_sites_token(&self) -> Option<String> {
+        let requests = self.server.received_requests().await?;
+        let mut tokens = requests.iter().rev().filter_map(|request| {
+            let sent = request.headers.get("authorization")?.to_str().ok()?;
+            let token = sent.strip_prefix("Bearer ")?;
+            let is_one = token.starts_with("fake-sites-token");
+            is_one.then(|| token.to_owned())
+        });
+        tokens.next()
+    }
+
     pub async fn start() -> Self {
         assert_eq!(
             PERSONAL_ACCOUNTS_TENANT.to_string(),
@@ -962,6 +986,11 @@ impl FakeMicrosoft {
             server: Arc::new(server),
             script,
         }
+    }
+
+    /// Its own address, which the links it gives have to carry.
+    pub fn address(&self) -> String {
+        self.server.uri()
     }
 
     /// Changes what it does.

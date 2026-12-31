@@ -180,6 +180,8 @@ fn never_goes_up(issue: &Issue) -> bool {
         | Group::Unreadable
         | Group::TooLarge
         | Group::NoPermission
+        | Group::NoAccess
+        | Group::ReadOnlyHere
         | Group::UploadPermission
         | Group::Refused
         | Group::Links

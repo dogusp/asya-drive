@@ -76,6 +76,9 @@ pub(crate) struct Told {
     pub(crate) files_at: Option<i64>,
     /// When it was said that nothing synced for a day.
     pub(crate) stuck_at: Option<i64>,
+    /// Since when the library took no changes, when that was told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) read_only: Option<i64>,
     /// The number of the safety stop that was last told.
     pub(crate) stop: Option<u64>,
     /// Of the groups that have a notification of their own: since when the newest file was that was told.

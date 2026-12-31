@@ -71,15 +71,17 @@ use asya_drive_ipc::{
     Backend, BoxFuture, DaemonError, Event, NamedFiles, OwnedFile,
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
-        ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, ChangeFilesAnswer, ChangeStep,
-        ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption,
-        FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FolderCheck, FolderTreeStatus,
-        FolderTreeSummary, FoundFolder, FreedUp, GooglePage, InstallKind, IssueGroup, IssuePage,
-        IssueSection, KeptVersion, LinkAnswer, NewVersion, Page, PastedAddress, PendingSelection,
-        RemoteFolderPage, RemoteOtherPage, Removal, RenameResult, RequestedPage, SafetyStop,
-        SecretStoreAvailability, SecretStoreState, Selection, SelectionAnswer, SelectionPreview,
-        Settings, SetupAnswer, ShowResult, StartAtLogin, StopAnswer, StopChoice, StopFilePage,
-        StopSort, SyncIssues, SyncProgress, SyncRootStatus, TellBy, UnusableItemPage,
+        ActivityPage, AddLibraryAnswer, AddressAnswer, AdoptResult, AlwaysKeptPage, Appearance,
+        ChangeFilesAnswer, ChangeStep, ClientCheck, ClientDraft, ConflictAnswer, ConflictPage,
+        DiagnosticsPreview, DriveAdoption, FilesAnswer, FilesHere, FilesMode, FilesNotOpened,
+        FolderCheck, FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp, GooglePage,
+        InstallKind, IssueGroup, IssuePage, IssueSection, KeptVersion, LibraryDetails,
+        LibraryShortcuts, LibrarySummary, LinkAnswer, NewVersion, Page, PastedAddress,
+        PendingSelection, Permission, RemoteFolderPage, RemoteOtherPage, Removal, RenameResult,
+        RequestedPage, SafetyStop, SecretStoreAvailability, SecretStoreState, Selection,
+        SelectionAnswer, SelectionPreview, Settings, SetupAnswer, ShowResult, SiteLibraryPage,
+        SitePage, SitesAccessAnswer, StartAtLogin, StartFolder, StopAnswer, StopChoice,
+        StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, TellBy, UnusableItemPage,
         WhenStoreUnreachable,
     },
 };
@@ -153,6 +155,7 @@ use crate::{
     new_version::NewVersions,
     provider::{ClientId, Service},
     shared::{Shared, SignInOp, SignOutOp, View},
+    sites::wire,
 };
 
 /// The most sign-ins that may run at once, for all connections together.
@@ -576,8 +579,19 @@ impl Running {
         let now = std::time::Instant::now();
         self.shared.with(|state| {
             let is_visible = state.visible(account).is_some();
-            if let Some(library) = state.library_mut(account).filter(|_| is_visible) {
-                if library.may_look(now, gap) {
+            let above = state.library(account).map(|library| library.account.clone());
+            if let Some(above) = above.filter(|_| is_visible) {
+                // What it waits for can be its account's: that is looked at with it. The two are one user of Microsoft's.
+                let above = state.account_mut(&above).ok_or_else(unknown_account)?;
+                if !above.may_ask(now) {
+                    debug!(library = %account, "CheckNow ignored: the provider asked to wait");
+                    return Ok(());
+                }
+                if above.may_check(now, gap) {
+                    above.wake(now, false);
+                }
+                let library = state.library_mut(account);
+                if let Some(library) = library.filter(|library| library.may_look(now, gap)) {
                     library.look(now);
                     library.live.sync.look();
                 }
@@ -2181,5 +2195,119 @@ impl Backend for Core {
                 .show_in_folder(&account, path, activation_token)
                 .await
         })
+    }
+
+    // The answers come from `sites`, where each question has a function of the same name on `Core` itself.
+
+    fn list_libraries(&self) -> BoxFuture<'_, Result<Vec<LibrarySummary>, DaemonError>> {
+        Box::pin(async move {
+            let libraries = Self::list_libraries(self).await?;
+            Ok(libraries.into_iter().map(Into::into).collect())
+        })
+    }
+
+    fn library_details(
+        &self,
+        library: String,
+    ) -> BoxFuture<'_, Result<LibraryDetails, DaemonError>> {
+        Box::pin(async move { Ok(Self::library_details(self, &library).await?.into()) })
+    }
+
+    fn sites_access(
+        &self,
+        account: String,
+        again: bool,
+    ) -> BoxFuture<'_, Result<SitesAccessAnswer, DaemonError>> {
+        Box::pin(async move { wire::access(Self::sites_access(self, &account, again).await) })
+    }
+
+    fn begin_permission(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        permission: Permission,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        Box::pin(async move {
+            let permission = wire::permission(permission).ok_or_else(|| {
+                DaemonError::InvalidArgument("this permission isn't known".to_owned())
+            })?;
+            Self::begin_permission(self, caller, &account, permission).await
+        })
+    }
+
+    fn find_sites(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        words: String,
+        next: Option<String>,
+    ) -> BoxFuture<'_, Result<SitePage, DaemonError>> {
+        Box::pin(async move {
+            let found = Self::find_sites(self, &caller, &account, &words, next.as_deref());
+            wire::sites(found.await)
+        })
+    }
+
+    fn site_libraries(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        site: String,
+        next: Option<String>,
+    ) -> BoxFuture<'_, Result<SiteLibraryPage, DaemonError>> {
+        Box::pin(async move {
+            let found = Self::site_libraries(self, &caller, &account, &site, next.as_deref());
+            wire::libraries(found.await)
+        })
+    }
+
+    fn look_at_address(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<AddressAnswer, DaemonError>> {
+        Box::pin(async move {
+            wire::address(Self::look_at_address(self, &caller, &account, &address).await)
+        })
+    }
+
+    fn library_shortcuts(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<LibraryShortcuts, DaemonError>> {
+        Box::pin(
+            async move { wire::shortcuts(Self::library_shortcuts(self, &caller, &account).await) },
+        )
+    }
+
+    fn add_library(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        drive: String,
+        starts_with: Option<StartFolder>,
+    ) -> BoxFuture<'_, Result<AddLibraryAnswer, DaemonError>> {
+        Box::pin(async move {
+            let starts_with = starts_with.map(Into::into);
+            wire::added(Self::add_library(self, &caller, &account, &drive, starts_with).await)
+        })
+    }
+
+    fn stop_library(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { Self::stop_library(self, &library).await })
+    }
+
+    fn cancel_library(&self, library: String) -> BoxFuture<'_, Result<bool, DaemonError>> {
+        Box::pin(async move { Self::cancel_library(self, &library).await })
+    }
+
+    fn try_writing_again(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { Self::try_writing_again(self, &library).await })
+    }
+
+    fn dismiss_read_only(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        Box::pin(async move { Self::dismiss_read_only(self, &library).await })
     }
 }

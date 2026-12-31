@@ -208,6 +208,8 @@ pub(crate) struct HostTokens {
     hosts: HashMap<String, Known>,
     /// Counts tokens, so a `401` for an old one does not throw away its successor.
     generation: u64,
+    /// The last token a host refused: what the host said of it may still be on its way to the user.
+    refused: Option<AccessToken>,
 }
 
 enum Known {
@@ -266,9 +268,19 @@ impl HostTokens {
     /// `host` refused the token of `generation`.
     pub(crate) fn rejected(&mut self, host: &str, generation: u64) {
         if matches!(self.hosts.get(host), Some(Known::Token { generation: kept, .. }) if *kept == generation)
+            && let Some(Known::Token { token, .. }) = self.hosts.remove(host)
         {
-            self.hosts.remove(host);
+            self.refused = Some(token);
         }
+    }
+
+    /// Every token there is, with the last one refused.
+    pub(crate) fn held(&self) -> Vec<AccessToken> {
+        let there = self.hosts.values().filter_map(|known| match known {
+            Known::Token { token, .. } => Some(token),
+            Known::Refused { .. } => None,
+        });
+        there.chain(&self.refused).cloned().collect()
     }
 
     /// `host` refused the token of `generation` and the one before it. That is remembered in place of
@@ -277,6 +289,7 @@ impl HostTokens {
     pub(crate) fn takes_none(&mut self, host: &str, generation: u64, error: &Error, now: Instant) {
         if matches!(self.hosts.get(host), Some(Known::Token { generation: kept, .. }) if *kept == generation)
         {
+            self.rejected(host, generation);
             self.refuse(host, error, now);
         }
     }
@@ -292,6 +305,7 @@ impl HostTokens {
 impl OtherTokens for HostTokens {
     fn clear(&mut self) {
         self.hosts.clear();
+        self.refused = None;
     }
 }
 
@@ -448,6 +462,8 @@ mod tests {
         assert!(tokens.get(HOST, now).is_some());
         tokens.rejected(HOST, second);
         assert!(tokens.get(HOST, now).is_none());
+        // What was refused is still a secret.
+        assert_eq!(tokens.held().len(), 1);
 
         let refused = Error::UploadPermission {
             problem: UploadProblem::AdminApproval,

@@ -20,8 +20,8 @@ use std::{
 };
 
 use asya_drive_engine::{
-    Engine, FolderProblem as Problem, GoogleDrive, Limits, OneDrive, Serving, Settings, State,
-    Supply, View,
+    Database, Engine, FolderProblem as Problem, GoogleDrive, Limits, OneDrive, Serving, Settings,
+    State, Supply, View, Waiting, Writes,
 };
 use asya_drive_ipc::{
     Event,
@@ -43,14 +43,16 @@ use super::{
     record::{FolderRecord, FolderState, Step},
     shelf::{self, Shelved},
     shown::{LIMIT_FILES, LIMIT_PERCENT, Wish, waits_for},
+    writing::{self, GivingBack, Question},
 };
 use crate::{
     Machine,
     cancel::either,
     file::{DatabaseEvent, TreeNoticeRecord},
+    libraries::Writing,
     on_demand::moves,
     provider::Drive as ProviderDrive,
-    shared::{Entry, Live, Runtime, Shared},
+    shared::{Live, Runtime, Shared},
     tree::{AccountTree, Figures, Settled, TreeError, unix_at},
     waiting::backoff,
 };
@@ -67,6 +69,9 @@ const TICK: Duration = Duration::from_secs(60);
 struct Host {
     shared: Arc<Shared>,
     id: String,
+    /// It hosts a library of a site. An id never becomes the other, so this is not looked up again: with the entry gone
+    /// the answer would be "no", and the engine would treat the site as the user's own drive.
+    is_library: bool,
     runtime: Runtime,
     tree: Arc<AccountTree>,
     sync: Arc<AccountSync>,
@@ -78,6 +83,17 @@ struct Host {
     looks: u32,
     /// Steps with the files of a folder with files on demand that failed in a row.
     moves: u32,
+    /// The files of a folder that is about to be forgotten get their write permission back, on a disk that is slow.
+    giving_back: Option<GivingBack>,
+}
+
+/// What an engine is told of where it works, as the account file has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The account's own drive.
+    Own,
+    /// A library: whether it takes changes, and whether the user wants that tried again.
+    Library { writing: Writing, tries_again: bool },
 }
 
 /// What the host does next.
@@ -97,6 +113,16 @@ struct Start {
     drive: ProviderDrive,
     keys: (DriveKey, RootKey),
     wish: Wish,
+    /// Read together with the wish.
+    place: Place,
+    /// What nobody could say yet of a library.
+    question: Question,
+}
+
+/// A drive as the engine takes it.
+enum EngineDrive {
+    OneDrive(OneDrive),
+    Google(GoogleDrive),
 }
 
 /// What was last shown, to see what is new.
@@ -107,6 +133,8 @@ struct Last {
     revision: Option<u64>,
     folder: Option<FolderProblem>,
     trash: Option<(TrashProblem, Option<String>)>,
+    /// Whether the drive takes changes, as the engine was told or said last.
+    writes: Writes,
 }
 
 /// Runs account `id`'s host until `runtime` or the daemon is stopped; an engine it has ends first.
@@ -119,16 +147,9 @@ pub(crate) async fn run(
 ) {
     let mut pokes = sync.pokes.subscribe();
     let mut session = runtime.session.subscribe();
-    let mut host = Host {
-        shared,
-        id,
-        runtime,
-        tree,
-        sync,
-        failures: 0,
-        tidied: false,
-        looks: 0,
-        moves: 0,
+    let Some(mut host) = Host::new(shared, id, runtime, tree, sync) else {
+        // It was removed before its task came to run.
+        return;
     };
     opening::listen(&host.shared, &host.id, &host.sync);
     let (stop, stop_all) = (host.runtime.stop.clone(), host.shared.stop.clone());
@@ -169,6 +190,68 @@ pub(crate) async fn run(
 }
 
 impl Host {
+    /// The host of `id`; `None` when there is no such account or library any more.
+    fn new(
+        shared: Arc<Shared>,
+        id: String,
+        runtime: Runtime,
+        tree: Arc<AccountTree>,
+        sync: Arc<AccountSync>,
+    ) -> Option<Self> {
+        let is_library = shared.with(|state| Some(state.live(&id)?.library.is_some()))?;
+        Some(Self {
+            shared,
+            id,
+            is_library,
+            runtime,
+            tree,
+            sync,
+            failures: 0,
+            tidied: false,
+            looks: 0,
+            moves: 0,
+            giving_back: None,
+        })
+    }
+
+    /// Where an engine works that is started for `wish`; `None` when the account or library is gone, or wants something else
+    /// by now. Both are read in one step.
+    fn place(&self, wish: &Wish) -> Option<Place> {
+        self.shared.with(|state| {
+            let live = state.live(&self.id)?;
+            let place = match live.library {
+                Some(library) => Place::Library {
+                    writing: library.writing,
+                    tries_again: library.tries_again,
+                },
+                None => Place::Own,
+            };
+            let is_so = live.wish() == *wish && live.library.is_some() == self.is_library;
+            is_so.then_some(place)
+        })
+    }
+
+    /// The seat, once nobody holds the engine up; `None` when somebody does again, or `wish` is out of date by then.
+    async fn seat_for(&self, wish: &Wish) -> Option<OwnedMutexGuard<()>> {
+        let mut holds = self.sync.holds.subscribe();
+        // The sender lives in `sync`: there is no error.
+        let _ = holds.wait_for(|holds| *holds == 0).await;
+        let seat = Arc::clone(&self.sync.seat).lock_owned().await;
+        let is_free = *self.sync.holds.borrow() == 0;
+        (is_free && self.place(wish).is_some()).then_some(seat)
+    }
+
+    /// The state database, for what starts for `wish` in `place`. Waiting for it can take long: `None` when that is not what
+    /// the account file says any more, and nothing may start.
+    async fn database_for(
+        &self,
+        wish: &Wish,
+        place: Place,
+    ) -> Result<Option<Arc<Database>>, TreeError> {
+        let database = self.tree.database().await?;
+        Ok(Some(database).filter(|_| self.place(wish) == Some(place)))
+    }
+
     /// Whether it is known which folders are still to leave and how many conflicts there are.
     fn knows_rest(&self) -> bool {
         self.shared.with(|state| {
@@ -245,18 +328,9 @@ impl Host {
             return Next::Wait(rest);
         }
         let mut holds = self.sync.holds.subscribe();
-        // The sender lives in `sync`: there is no error.
-        let _ = holds.wait_for(|holds| *holds == 0).await;
-        let seat = Arc::clone(&self.sync.seat).lock_owned().await;
-        if *self.sync.holds.borrow() > 0
-            || self
-                .shared
-                .with(|state| state.live(&self.id).map(|live| live.wish()))
-                .as_ref()
-                != Some(&wish)
-        {
+        let Some(seat) = self.seat_for(&wish).await else {
             return Next::Again;
-        }
+        };
         if binding {
             return self.bind(folder, drive, seat).await;
         }
@@ -282,26 +356,63 @@ impl Host {
         let Some(drive) = drive else {
             return Next::Wait(rest);
         };
-        let is_refused = (self.shared).with(|state| Some(is_refused(&state.live(&self.id)?)));
-        if supply.is_none() && is_refused != Some(false) {
-            warn!(library = %self.id, "a library does not sync both ways yet; nothing in it is synced");
-            return Next::Wait(rest);
-        }
         if !self.tidied {
             // What a crash right after a binding left, or a journal that could not be taken over then.
             self.tidied = true;
             let key = super::journal_key(&folder.marker, &wish.drive);
             self.forget_journals(key).await;
         }
+        // Somebody who wants no engine now does not wait for the drive's answer.
+        let question = tokio::select! {
+            question = self.asks_of(&drive, &wish, supply.is_some()) => question,
+            _ = holds.wait_for(|holds| *holds > 0) => return Next::Again,
+        };
+        // After the question, whose answer is written down.
+        let Some(place) = self.place(&wish) else {
+            return Next::Again;
+        };
         let start = Box::new(Start {
             seat,
             drive,
             keys: (drive_key, root.key),
             wish,
+            place,
+            question,
         });
         match supply {
             Some(supply) => Next::Serve(start, supply),
             None => Next::Start(start),
+        }
+    }
+
+    /// What a library that nobody has tried to write to wants filled in for every file, unless programs are only served.
+    async fn asks_of(&self, drive: &ProviderDrive, wish: &Wish, only_serves: bool) -> Question {
+        let is_open = wish.two_way && !only_serves && self.writing() == Some(Writing::NotKnown);
+        let of = match drive {
+            ProviderDrive::OneDrive { graph, id } => Some((graph.clone(), id.clone())),
+            ProviderDrive::Google(_) => None,
+        };
+        Question::first(&self.shared, &self.id, of.filter(|_| is_open)).await
+    }
+
+    /// Whether the library takes changes; `None` for an account.
+    fn writing(&self) -> Option<Writing> {
+        self.shared
+            .with(|state| Some(state.live(&self.id)?.library?.writing))
+    }
+
+    /// The drive as the engine works with it.
+    fn for_engine(&self, drive: ProviderDrive) -> EngineDrive {
+        match drive {
+            ProviderDrive::OneDrive { graph, id } => {
+                let drive = OneDrive::new(graph, id);
+                EngineDrive::OneDrive(if self.is_library {
+                    drive.of_a_site()
+                } else {
+                    drive.in_library(self.is_organisations())
+                })
+            }
+            ProviderDrive::Google(drive) => EngineDrive::Google(GoogleDrive::new(drive)),
         }
     }
 
@@ -407,9 +518,22 @@ impl Host {
         let excluded = folder.excluded.iter().flatten();
         let excluded: Vec<ItemId> = excluded.filter_map(|id| ItemId::new(id).ok()).collect();
         let path = folder.folder().to_owned();
+        let mut has_all = true;
+        if self.is_library {
+            // The database forgets the folder there was before, and of this one what it knew of its files.
+            let limit = self.shared.env.timing.engine_end;
+            let (tree, under_way) = (&self.tree, &mut self.giving_back);
+            let given =
+                writing::give_back(tree, (&self.id, &drive), &folder, limit, under_way).await;
+            let Some(given) = given else {
+                // A disk that does not answer. The seat is free meanwhile.
+                return Next::Wait(Some(self.next_backoff()));
+            };
+            has_all = given;
+        }
         let settled = match self
             .tree
-            .settle(drive, path, root, excluded, folder.merge)
+            .settle(drive.clone(), path, root, excluded, folder.merge)
             .await
         {
             Ok((settled, status)) => {
@@ -431,6 +555,10 @@ impl Host {
                 Next::Again
             }
             Settled::Bound => {
+                // Before it is written down that the binding is over: until then it is done again.
+                if let Err(error) = self.note_lost_writing(drive, has_all).await {
+                    return self.database_trouble(&error);
+                }
                 self.shared.update(&self.id, |live| {
                     // Unless the user chose another meanwhile.
                     if let Some(now) = live.record.folder.as_mut().filter(|now| **now == folder) {
@@ -466,6 +594,21 @@ impl Host {
         }
     }
 
+    /// Files in the folder just bound may have no write permission because the library takes no changes, or took none before,
+    /// and the database, which is new or began anew, does not know it: then it is told, so that they are given it back.
+    /// `has_all`: those that were known of have it again.
+    async fn note_lost_writing(&self, drive: DriveId, has_all: bool) -> Result<(), TreeError> {
+        let may_have_lost = self.shared.with(|state| {
+            let library = state.live(&self.id)?.library?;
+            Some(library.writing.is_read_only() || library.tries_again)
+        });
+        // Elsewhere no file loses it.
+        if !cfg!(unix) || !self.is_library || (has_all && may_have_lost != Some(true)) {
+            return Ok(());
+        }
+        writing::note_lost(&self.tree, drive).await
+    }
+
     /// Deletes what the engine kept of folders and drives the account synced before those of the journal
     /// `key`, which takes over what the user has still to be told. The caller has the seat, so no engine
     /// has any of them open.
@@ -480,7 +623,7 @@ impl Host {
     }
 
     /// How the engine runs, with its journal `key`, and both ways only if `two_way`.
-    fn settings(&self, key: &str, two_way: bool) -> Settings {
+    fn settings(&self, key: &str, two_way: bool, place: Place) -> Settings {
         let machine = &self.shared.env.machine;
         let mut settings = Settings::new(
             super::journal(&self.shared, &self.id, key),
@@ -491,6 +634,14 @@ impl Host {
             settings.limits = limits;
         }
         settings.two_way = two_way;
+        if let Place::Library {
+            writing,
+            tries_again,
+        } = place
+        {
+            settings.writes = writing::for_engine(writing);
+            settings.tries_writing_again = tries_again;
+        }
         settings.on_demand = (self.folder()).and_then(|folder| self.sync.shelf.on_demand(&folder));
         settings.large_files_wait = self.sync.large_wait();
         if let Some(quiet) = self.shared.env.timing.sync_quiet {
@@ -500,7 +651,7 @@ impl Host {
     }
 
     /// Whether the account's drive is one of an organisation, which has rules of its own.
-    fn is_library(&self) -> bool {
+    fn is_organisations(&self) -> bool {
         self.shared.with(|state| {
             state
                 .live(&self.id)
@@ -516,25 +667,31 @@ impl Host {
             drive,
             keys,
             wish,
+            place,
+            question,
         } = start;
         self.sync.starts();
         crate::life::network::apply(&self.shared);
-        let engine = match self.tree.database().await {
+        let mut last = Last::default();
+        let engine = match self.database_for(&wish, place).await {
             Err(error) => Err(chain(&error)),
-            Ok(database) => {
-                let is_library = self.is_library();
+            Ok(None) => return Ok(()),
+            Ok(Some(database)) => {
                 let marker = wish.folder.as_ref().map_or("", |folder| folder.1.as_str());
-                let settings =
-                    self.settings(&super::journal_key(marker, &wish.drive), wish.two_way);
+                let settings = self.settings(
+                    &super::journal_key(marker, &wish.drive),
+                    wish.two_way,
+                    place,
+                );
+                last.writes = settings.writes;
                 let runtime = tokio::runtime::Handle::current();
+                let drive = self.for_engine(drive);
                 tokio::task::spawn_blocking(move || match drive {
-                    ProviderDrive::OneDrive { graph, id } => {
-                        let drive = OneDrive::new(graph, id).in_library(is_library);
+                    EngineDrive::OneDrive(drive) => {
                         Engine::start(database, drive, keys, settings, runtime)
                             .map_err(|error| chain(&error))
                     }
-                    ProviderDrive::Google(drive) => {
-                        let drive = GoogleDrive::new(drive);
+                    EngineDrive::Google(drive) => {
                         Engine::start(database, drive, keys, settings, runtime)
                             .map_err(|error| chain(&error))
                     }
@@ -556,9 +713,9 @@ impl Host {
         self.shared
             .update(&self.id, |live| begins(live, Arc::clone(&view.borrow())));
         debug!(account = %self.id, "an account's sync engine started");
-        let mut last = Last::default();
         let ended = tokio::select! {
             () = self.has_to_end(&wish) => Ok(()),
+            () = question.later(&self.shared, &self.id) => Ok(()),
             said = self.follow((&mut view, &mut conflicts), &mut last) => Err(said),
         };
         let engine = self.sync.engine().take();
@@ -573,6 +730,7 @@ impl Host {
         }
         self.tree.engine_runs(false);
         let now = view.borrow().clone();
+        self.note_writes(&now, &mut last);
         self.shared.update(&self.id, |live| ends(live, &now));
         self.shared
             .emit(Event::SyncProgressChanged(self.id.clone()));
@@ -604,20 +762,21 @@ impl Host {
             drive,
             keys,
             wish,
+            place,
+            ..
         } = start;
-        let serving = match self.tree.database().await {
+        let serving = match self.database_for(&wish, place).await {
             Err(error) => Err(chain(&error)),
-            Ok(database) => {
-                let is_library = self.is_library();
+            Ok(None) => return Ok(()),
+            Ok(Some(database)) => {
                 let runtime = tokio::runtime::Handle::current();
+                let drive = self.for_engine(drive);
                 tokio::task::spawn_blocking(move || {
                     let serving = match drive {
-                        ProviderDrive::OneDrive { graph, id } => {
-                            let drive = OneDrive::new(graph, id).in_library(is_library);
+                        EngineDrive::OneDrive(drive) => {
                             Serving::start(&database, drive, keys, supply, &runtime)
                         }
-                        ProviderDrive::Google(drive) => {
-                            let drive = GoogleDrive::new(drive);
+                        EngineDrive::Google(drive) => {
                             Serving::start(&database, drive, keys, supply, &runtime)
                         }
                     };
@@ -779,8 +938,17 @@ impl Host {
         }
     }
 
+    /// Has the account file keep what the engine found out of whether the library takes changes. Only what is new: what the
+    /// user asked for meanwhile is not taken back.
+    fn note_writes(&self, now: &View, last: &mut Last) {
+        if std::mem::replace(&mut last.writes, now.writes) != now.writes && self.is_library {
+            writing::note(&self.shared, &self.id, now.writes);
+        }
+    }
+
     /// Shows `now`.
     async fn show(&self, now: &Arc<View>, last: &mut Last) {
+        self.note_writes(now, last);
         let before = last.view.replace(Arc::clone(now));
         let is_new = |same: fn(&View, &View) -> bool| {
             before.as_ref().is_none_or(|before| !same(before, now))
@@ -888,6 +1056,11 @@ impl Host {
         match state {
             // The account's own check finds out what is wrong, and tells the user.
             State::SignInAgain => self.runtime.wake.notify_one(),
+            // The feed asks as well, says so for as long as it lasts, and goes on by itself after it.
+            State::Waiting {
+                reason: Waiting::NoAccess | Waiting::NotFound,
+                ..
+            } => self.runtime.feed_soon.notify_one(),
             State::Database(said) => {
                 warn!(account = %self.id, error = %said, "an account's sync engine cannot use its database");
                 let drive = self
@@ -1117,14 +1290,6 @@ fn ends(live: &mut Live, now: &View) {
     note_last_sync(live, now);
 }
 
-/// Whether no engine may start for this one, whatever else is right: a library that is to be synced both ways. The engine
-/// does not know yet that a library can take no changes, or an upload only once it is checked in, so it writes to none
-/// (ARCHITECTURE §5). One that only downloads changes nothing there. **This is the only place that says so**, and it goes
-/// with what is missing.
-fn is_refused(live: &Entry<'_>) -> bool {
-    live.library.is_some() && live.is_two_way()
-}
-
 /// Notes when both sides were in step, which only goes on.
 fn note_last_sync(live: &mut Live, now: &View) {
     if let Some(folder) = &mut live.record.folder {
@@ -1171,14 +1336,15 @@ fn note_wait(synced: &mut super::Synced, state: &State, timing: &crate::Timing) 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
-    use asya_drive_engine::Waiting;
-
     use super::*;
-    use crate::shared::{Account, Library};
+    use asya_drive_state::Store;
+
+    use crate::libraries::tests::library;
+    use crate::shared::{Account, Library, State as All};
     use crate::syncing::{
         Synced,
         issues::tests::issue,
-        leaving::tests::Staged,
+        leaving::tests::{Staged, page},
         shown::tests::{stop, view},
     };
 
@@ -1209,27 +1375,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(60), wait)
             .await
             .unwrap();
-    }
-
-    /// Nothing is ever written to a library before the engine knows what one can refuse.
-    #[test]
-    fn no_engine_that_writes_starts_for_a_library() {
-        let mut account = Account::new(crate::file::tests::record(1));
-        let below = crate::libraries::tests::library(1, &account.to_record());
-        let mut library = Library::new(below);
-        for two_way in [false, true] {
-            let mut folder = crate::syncing::record::tests::folder("/home/ada/Plans");
-            folder.two_way = two_way;
-            library.live.record.folder = Some(folder.clone());
-            account.live.record.folder = Some(folder);
-            let of_library = Entry {
-                live: &library.live,
-                account: &account,
-                library: Some(&library),
-            };
-            assert_eq!(is_refused(&of_library), two_way);
-            assert!(!is_refused(&account.entry()));
-        }
     }
 
     /// What an engine says at its end can be of the folder before, and once folders come back what it said
@@ -1267,6 +1412,193 @@ mod tests {
             note(&mut live, Some(22), Some(8)),
             Some((Some(22), Some(22)))
         );
+    }
+
+    /// The library [`library`] makes below the staged account, with its folder bound in a database of its own.
+    struct StagedLibrary {
+        id: String,
+        drive: DriveId,
+        tree: Arc<AccountTree>,
+        sync: Arc<AccountSync>,
+    }
+
+    impl StagedLibrary {
+        async fn new(staged: &Staged, writing: Writing) -> Self {
+            let mut record = library(1, &crate::file::tests::record(1));
+            let folder = crate::syncing::record::tests::folder("/home/ada/Plans");
+            let (root, path) = (folder.root().unwrap(), folder.files().to_owned());
+            record.folder = Some(folder);
+            record.writing = writing;
+            let drive = DriveId::new(&record.drive_id).unwrap();
+            let live = Library::new(record);
+            let new = Self {
+                id: live.live.record.id.clone(),
+                drive,
+                tree: Arc::clone(&live.live.tree),
+                sync: Arc::clone(&live.live.sync),
+            };
+            staged.shared.with(|state| state.libraries.push(live));
+            new.tree.open(&staged.shared, &new.id).await.unwrap();
+            let write = |store: &mut Store, key| {
+                let cursor = store.cursor(key)?;
+                store.apply_delta_page(key, &cursor, &page())
+            };
+            new.tree.stage(new.drive.clone(), write).await;
+            let bound = new
+                .tree
+                .settle(new.drive.clone(), path, root, Vec::new(), true);
+            assert_eq!(bound.await.unwrap().0, Settled::Bound);
+            new
+        }
+
+        fn host(&self, staged: &Staged) -> Host {
+            let (tree, sync) = (Arc::clone(&self.tree), Arc::clone(&self.sync));
+            let shared = Arc::clone(&staged.shared);
+            Host::new(shared, self.id.clone(), Runtime::new(), tree, sync).unwrap()
+        }
+
+        /// Whether the database knows of files that may have no write permission.
+        async fn knows_of_lost_writing(&self) -> bool {
+            let (_, root) = self
+                .tree
+                .sync_root(self.drive.clone())
+                .await
+                .unwrap()
+                .unwrap();
+            let database = self.tree.database().await.unwrap();
+            let record = database.store().upload(root.key, "write-permission");
+            record.unwrap().is_some()
+        }
+
+        /// Has the folder bound again, to be merged, and waits until it is.
+        async fn is_bound_again(&self, staged: &Staged) {
+            let is_bound = || {
+                staged.shared.with(|all| {
+                    let folder = all.live(&self.id).unwrap().live.record.folder.clone();
+                    folder.unwrap().state == FolderState::Bound
+                })
+            };
+            staged.shared.update(&self.id, |live| {
+                let folder = live.record.folder.as_mut().unwrap();
+                folder.state = FolderState::Binding;
+                folder.merge = true;
+            });
+            let bound = async {
+                while !is_bound() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let limit = Duration::from_secs(60);
+            tokio::time::timeout(limit, bound).await.unwrap();
+        }
+    }
+
+    /// An engine for a library that is gone would treat the site as the user's own drive. Nothing starts once the account
+    /// file says something else than when the start was decided, however long the database was waited for.
+    #[tokio::test]
+    async fn nothing_starts_for_what_changed_while_the_database_was_waited_for() {
+        type Change = fn(&mut All);
+        let changes: [Change; 4] = [
+            |state| state.libraries.clear(),
+            |state| state.libraries[0].live.record.paused = true,
+            |state| state.libraries[0].writing = Writing::CheckOut,
+            |state| state.libraries[0].tries_again = true,
+        ];
+        for change in changes {
+            let staged = Staged::new(&[]).await;
+            staged
+                .shared
+                .with(|state| state.accounts[0].live.record.paused = false);
+            let plans = StagedLibrary::new(&staged, Writing::NotKnown).await;
+            let host = plans.host(&staged);
+            let wish = |state: &mut All| state.live(&plans.id).unwrap().wish();
+            let wish = staged.shared.with(wish);
+            let place = host.place(&wish).unwrap();
+            let expected = Place::Library {
+                writing: Writing::NotKnown,
+                tries_again: false,
+            };
+            assert_eq!(place, expected);
+            assert!(host.database_for(&wish, place).await.unwrap().is_some());
+
+            let writer = plans.tree.take_writer().await;
+            let mut waits = std::pin::pin!(host.database_for(&wish, place));
+            let early = tokio::time::timeout(Duration::from_millis(20), waits.as_mut()).await;
+            assert!(early.is_err(), "the database is somebody else's");
+            staged.shared.with(change);
+            drop(writer);
+            assert!(waits.await.unwrap().is_none());
+            // It is a library all the same.
+            assert!(host.is_library);
+            staged.end().await;
+        }
+    }
+
+    /// Who is gone before its task runs has no host, and is not taken for an account.
+    #[tokio::test]
+    async fn what_is_gone_has_no_host() {
+        let staged = Staged::new(&[]).await;
+        let plans = StagedLibrary::new(&staged, Writing::NotKnown).await;
+        staged.shared.with(|state| state.libraries.clear());
+        let (tree, sync) = (Arc::clone(&plans.tree), Arc::clone(&plans.sync));
+        let host = Host::new(
+            Arc::clone(&staged.shared),
+            plans.id.clone(),
+            Runtime::new(),
+            tree,
+            sync,
+        );
+        assert!(host.is_none());
+        staged.end().await;
+    }
+
+    /// Binding a folder anew forgets that its files have no write permission. It is known again after that when they may have
+    /// none: of a library that takes no changes, and when they could not be given it back before.
+    #[tokio::test]
+    async fn that_files_may_have_no_write_permission_outlives_a_new_binding() {
+        for (writing, was_known, expected) in [
+            (Writing::CheckOut, false, true),
+            (Writing::Possible, true, true),
+            (Writing::Possible, false, false),
+        ] {
+            let staged = Staged::new(&[]).await;
+            let plans = StagedLibrary::new(&staged, writing).await;
+            if was_known {
+                writing::note_lost(&plans.tree, plans.drive.clone())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(plans.knows_of_lost_writing().await, was_known);
+            staged.shared.spawn(run(
+                Arc::clone(&staged.shared),
+                plans.id.clone(),
+                Runtime::new(),
+                Arc::clone(&plans.tree),
+                Arc::clone(&plans.sync),
+            ));
+            plans.is_bound_again(&staged).await;
+            let expected = expected && cfg!(unix);
+            assert_eq!(plans.knows_of_lost_writing().await, expected, "{writing:?}");
+            staged.end().await;
+        }
+    }
+
+    /// A database that somebody still uses, on a disk that does not answer, can't be made anew, and nothing is lost by it.
+    #[tokio::test]
+    async fn a_database_in_use_is_made_anew_once_it_is_free() {
+        let staged = Staged::new(&[]).await;
+        let held = staged.tree.database().await.unwrap();
+        let refused = staged.tree.start_over(&staged.shared, &staged.id).await;
+        assert!(refused.is_err());
+        drop(held);
+        let made = staged.tree.start_over(&staged.shared, &staged.id).await;
+        made.unwrap();
+        assert!(staged.tree.view().is_ready());
+
+        let held = staged.tree.database().await.unwrap();
+        staged.tree.close(crate::tree::Closed::Removed).await;
+        drop(held);
+        staged.end().await;
     }
 
     /// A database that is made anew counts from the beginning.

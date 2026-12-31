@@ -548,6 +548,11 @@ async fn call_library_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
             outcome(proxy.try_writing_again(LIBRARY).await),
         ),
         (
+            "DismissReadOnly",
+            true,
+            outcome(proxy.dismiss_read_only(LIBRARY).await),
+        ),
+        (
             "CancelLibrary",
             true,
             outcome(proxy.cancel_library(LIBRARY).await),
@@ -1119,6 +1124,7 @@ const OWN_ONLY: &[&str] = &[
     "LibraryShortcuts",
     "AddLibrary",
     "TryWritingAgain",
+    "DismissReadOnly",
     "CancelLibrary",
     "StopLibrary",
 ];

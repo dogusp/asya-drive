@@ -143,6 +143,10 @@ pub(crate) struct FolderRecord {
     /// the storage folders and is not to stay there. Once they are on the way out it stays as it is. `None`: where the folder had been, or in the home folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) goes_to: Option<String>,
+    /// The folder in the home folder it belongs in when it has no place of its own: the one of its organisation, for a
+    /// library of a site. `None`: in the home folder itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) within: Option<String>,
 }
 
 /// When an inode was created.
@@ -187,6 +191,7 @@ impl FolderRecord {
             foreign_marks: false,
             own_marks: false,
             goes_to: None,
+            within: None,
         };
         record.is_valid().then_some(record)
     }
@@ -225,6 +230,18 @@ impl FolderRecord {
             storage.step = Step::Leave;
             self.foreign_marks = has_no_marks;
         }
+    }
+
+    /// Has the files moved away for good from the folder's own place, which is among the storage folders though nothing was
+    /// begun with it. It was made there for the user alone.
+    pub(crate) fn leaves_from_its_own_place(&mut self) {
+        self.storage = Some(Storage {
+            path: self.path.clone(),
+            step: Step::Leave,
+            mode: 0o700,
+        });
+        self.foreign_marks = true;
+        self.own_marks = false;
     }
 
     /// No file of it was ever online only, so a mark in it came from elsewhere.
@@ -302,6 +319,10 @@ impl FolderRecord {
         if self.storage.is_none() && self.when_opened && self.goes_to.take().is_some() {
             changed = true;
         }
+        if self.within.as_deref().is_some_and(|name| !is_name(name)) {
+            self.within = None;
+            changed = true;
+        }
         if self.free_up && !self.when_opened {
             self.free_up = false;
             changed = true;
@@ -362,6 +383,14 @@ fn is_plain(text: &str) -> bool {
         && !path
             .components()
             .any(|part| part == std::path::Component::ParentDir)
+}
+
+/// Whether `name` is one name, of no hidden folder.
+fn is_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && !name.contains('\\')
+        && asya_drive_ipc::types::is_relative_path(name)
+        && !name.contains('/')
 }
 
 /// A root as `asya-drive-local` knows it, from what the state database keeps; `None` for a time no
@@ -452,6 +481,20 @@ pub(crate) mod tests {
         record.goes_to = Some(place("/home/ada/Mine"));
         assert!(record.is_valid() && !record.tidy());
         assert!(record.goes_to.is_some());
+    }
+
+    /// It comes from other people's text, and a file goes there.
+    #[test]
+    fn the_folder_of_an_organisation_is_one_name() {
+        let mut record = folder("/home/ada/Example/Plans");
+        record.within = Some("Example".to_owned());
+        assert!(!record.tidy());
+        let text = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<FolderRecord>(&text).unwrap(), record);
+        for odd in ["", ".", "..", "/", "/etc", "a/b", "a\\b", ".ssh"] {
+            record.within = Some(odd.to_owned());
+            assert!(record.tidy() && record.within.is_none(), "{odd:?}");
+        }
     }
 
     #[test]

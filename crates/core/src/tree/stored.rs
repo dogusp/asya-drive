@@ -107,6 +107,8 @@ pub(crate) struct FileHere {
     pub(crate) id: ItemId,
     pub(crate) path: PathBuf,
     pub(crate) bytes: u64,
+    /// The size it has on the drive, when that is known.
+    pub(crate) size: Option<u64>,
     /// Something above it, or it itself, is always kept: it is not freed.
     pub(crate) is_kept: bool,
     /// What was synced is what the drive has, as far as anybody knows; `None` when the drive says nothing by which it
@@ -347,6 +349,7 @@ impl AccountTree {
                             id: item.id.clone(),
                             path: path.to_owned(),
                             bytes: item.local.size,
+                            size: item.size,
                             is_kept: is_kept || look.keeps.contains(&item.id),
                             is_same: item
                                 .hash

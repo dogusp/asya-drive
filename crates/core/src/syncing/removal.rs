@@ -23,7 +23,7 @@ use super::{
     AccountSync,
     record::{FolderRecord, FolderState},
     setup::blocking,
-    shelf,
+    shelf, writing,
 };
 use crate::{
     Running,
@@ -205,6 +205,7 @@ impl Running {
         for one in &all {
             self.is_unused(one).await?;
         }
+        self.give_writing_back().await;
         for one in &all {
             // Only of a folder that syncs the state database knows more than the account file.
             let done = if one.folder.state == FolderState::Bound {
@@ -233,6 +234,28 @@ impl Running {
         still.ends();
         self.quit();
         Ok(answer)
+    }
+
+    /// Gives the files of every library with a folder their write permission back, wherever they are: they are the user's
+    /// own from now on. Should Asya Drive stay after all, or be installed again, its engines take it away as before.
+    async fn give_writing_back(&self) {
+        let all: Vec<_> = self.shared.with(|state| {
+            let with_folder = state.libraries.iter().filter_map(|library| {
+                let live = &library.live;
+                let folder = live.record.folder.clone()?;
+                let tree = Arc::clone(&live.tree);
+                Some((
+                    live.record.id.clone(),
+                    library.drive_id.clone(),
+                    tree,
+                    folder,
+                ))
+            });
+            with_folder.collect()
+        });
+        for (id, drive, tree, folder) in &all {
+            writing::give_back_for_removal(&self.shared, (id, drive), tree, folder).await;
+        }
     }
 
     /// Fails when a program uses a file in the folder: Asya Drive stands between the two, and could write nothing for it

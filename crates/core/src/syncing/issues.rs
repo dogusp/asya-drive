@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use asya_drive_engine::{Group, Issue, NameReason, Way};
+use asya_drive_engine::{Group, Issue, NameReason, UploadProblem, Way};
 use asya_drive_ipc::types::{
     IssueCount, IssueGroup, IssueItem, IssuePage, IssueReason, IssueSection, is_relative_path,
 };
@@ -35,6 +35,8 @@ pub(crate) struct Filed {
     retry_at: Option<i64>,
     /// Where it is in the trash.
     trashed: Option<String>,
+    /// What is in the way of the permission it needs.
+    uploads: Option<UploadProblem>,
     /// Its place in the order of its group, and its name for the next page.
     id: String,
 }
@@ -92,6 +94,9 @@ fn group(group: Group) -> IssueGroup {
         Group::Encrypted => IssueGroup::Encrypted,
         Group::OnlineUnknown => IssueGroup::OnlineUnknown,
         Group::OnlineGone => IssueGroup::OnlineGone,
+        Group::NoAccess => IssueGroup::NoAccess,
+        Group::ReadOnlyHere => IssueGroup::ReadOnlyHere,
+        Group::CheckedOutThere => IssueGroup::CheckedOutThere,
         _ => IssueGroup::Unknown,
     }
 }
@@ -104,6 +109,7 @@ pub(crate) fn notice(group: IssueGroup) -> Option<Group> {
         IssueGroup::TookAlong => Group::TookAlong,
         IssueGroup::MaybeOvertaken => Group::MaybeOvertaken,
         IssueGroup::LeftDrive => Group::LeftDrive,
+        IssueGroup::CheckedOutThere => Group::CheckedOutThere,
         _ => return None,
     })
 }
@@ -192,6 +198,9 @@ pub(crate) fn key(group: IssueGroup) -> Option<&'static str> {
         IssueGroup::Encrypted => "encrypted",
         IssueGroup::OnlineUnknown => "online_unknown",
         IssueGroup::OnlineGone => "online_gone",
+        IssueGroup::NoAccess => "no_access",
+        IssueGroup::ReadOnlyHere => "read_only_here",
+        IssueGroup::CheckedOutThere => "checked_out_there",
         IssueGroup::Unknown => return None,
     })
 }
@@ -229,7 +238,10 @@ impl Filed {
             | IssueGroup::LinkInTrash
             | IssueGroup::LeftDrive
             | IssueGroup::OnlineUnknown
-            | IssueGroup::OnlineGone => IssueSection::Fix,
+            | IssueGroup::OnlineGone
+            | IssueGroup::NoAccess
+            | IssueGroup::ReadOnlyHere
+            | IssueGroup::CheckedOutThere => IssueSection::Fix,
             // A full drive is told louder than here, and from the start.
             IssueGroup::Quota => IssueSection::Waiting,
             IssueGroup::InUse | IssueGroup::Locked | IssueGroup::TryLater => {
@@ -283,6 +295,7 @@ pub(crate) fn file(issues: &[Issue], held: &[Held], held_since: i64) -> Vec<File
                 .trashed
                 .as_ref()
                 .map(|path| path.to_string_lossy().into_owned()),
+            uploads: issue.uploads,
         }
     });
     let held = held.iter().map(|held| {
@@ -300,6 +313,7 @@ pub(crate) fn file(issues: &[Issue], held: &[Held], held_since: i64) -> Vec<File
             since: held_since,
             retry_at: None,
             trashed: None,
+            uploads: None,
         }
     });
     let mut filed: Vec<Filed> = own.chain(held).collect();
@@ -317,20 +331,24 @@ pub(crate) fn file(issues: &[Issue], held: &[Held], held_since: i64) -> Vec<File
     filed
 }
 
-/// Those that are more than good to know. The files that are only here are no more once the user said to
+/// The groups whose files the user can leave here: only here, not to be seen any more on the drive, and changed here
+/// where nothing can be changed.
+const LEFT_HERE: [IssueGroup; 3] = [
+    IssueGroup::OnlyHere,
+    IssueGroup::NoAccess,
+    IssueGroup::ReadOnlyHere,
+];
+
+/// Those that are more than good to know. The files of [`LEFT_HERE`] are no more once the user said to
 /// leave them here (`seen`), until another joins them.
 fn told<'a>(filed: &'a [Filed], seen: &BTreeMap<String, i64>) -> impl Iterator<Item = &'a Filed> {
-    let is_only_here = |one: &Filed| one.group == IssueGroup::OnlyHere;
-    let newest = filed
-        .iter()
-        .filter(|one| is_only_here(one))
-        .map(|one| one.since)
-        .max();
-    let left = key(IssueGroup::OnlyHere).and_then(|key| seen.get(key));
-    let stay_here = newest <= left.copied();
+    let stay_here = LEFT_HERE.map(|group| {
+        let left = key(group).and_then(|key| seen.get(key));
+        (newest_of(filed, group) <= left.copied()).then_some(group)
+    });
     filed
         .iter()
-        .filter(move |one| !(stay_here && is_only_here(one)))
+        .filter(move |one| !stay_here.contains(&Some(one.group)))
 }
 
 /// How many there are of those that are more than good to know; each is counted once.
@@ -392,6 +410,9 @@ pub(crate) fn none_missing(filed: &[Filed], seen: &BTreeMap<String, i64>) -> u64
                 | IssueGroup::UploadPermission
                 | IssueGroup::Locked
                 | IssueGroup::Quota
+                | IssueGroup::NoAccess
+                | IssueGroup::ReadOnlyHere
+                | IssueGroup::CheckedOutThere
         )
     });
     u64::try_from(count.count()).unwrap_or(u64::MAX)
@@ -403,22 +424,36 @@ pub(crate) fn wait_for_space(filed: &[Filed]) -> u64 {
     u64::try_from(waiting.count()).unwrap_or(u64::MAX)
 }
 
+/// What is in the way of the permission that files here wait for, and what was said of it, as the newest of them has it.
+pub(crate) fn uploads(filed: &[Filed]) -> Option<(UploadProblem, Option<&str>)> {
+    let waits = |one: &&Filed| one.group == IssueGroup::UploadPermission;
+    let newest = filed.iter().filter(waits).max_by_key(|one| one.since)?;
+    Some((newest.uploads?, newest.detail.as_deref()))
+}
+
 /// The groups of "To fix" in which nothing waits to sync (DESIGN §5.3): they ask for an answer, or tell what
 /// happened. They are no files that can't sync, and each has a notification of its own.
-pub(crate) const APART: [IssueGroup; 6] = [
+pub(crate) const APART: [IssueGroup; 8] = [
     IssueGroup::LinkDeleted,
     IssueGroup::LinkInTrash,
     IssueGroup::LeftDrive,
     IssueGroup::Overtaken,
     IssueGroup::TookAlong,
     IssueGroup::ChangedInTrash,
+    IssueGroup::NoAccess,
+    IssueGroup::CheckedOutThere,
 ];
 
-/// Of each of [`APART`] that there is: how many, and since when the newest.
-pub(crate) fn apart(filed: &[Filed]) -> Vec<(IssueGroup, u64, i64)> {
+/// Of each of [`APART`] that there is: how many, and since when the newest. One from after `now` was filed while the clock
+/// was ahead, and would hide those that came since: it counts only when there is no other.
+pub(crate) fn apart(filed: &[Filed], now: i64) -> Vec<(IssueGroup, u64, i64)> {
     let of = |group: IssueGroup| {
-        let count = filed.iter().filter(|one| one.group == group).count();
-        let newest = newest_of(filed, group)?;
+        let of_group = || filed.iter().filter(|one| one.group == group);
+        let count = of_group().count();
+        let until_now = of_group()
+            .map(|one| one.since)
+            .filter(|since| *since <= now);
+        let newest = until_now.max().or_else(|| newest_of(filed, group))?;
         Some((group, u64::try_from(count).unwrap_or(u64::MAX), newest))
     };
     APART.into_iter().filter_map(of).collect()
@@ -798,7 +833,7 @@ pub(crate) mod tests {
             "changed_in_trash",
         ] {
             let filed = file(&[issue(name, "a", 0, None)], &[], 0);
-            assert_eq!(apart(&filed), [(filed[0].group, 1, 0)], "{name}");
+            assert_eq!(apart(&filed, 0), [(filed[0].group, 1, 0)], "{name}");
             for now in [0, LONG + 1] {
                 let counted = counted(&filed, &BTreeMap::new(), now);
                 assert_eq!(counted, (0, 1, 0), "{name}");
@@ -827,10 +862,18 @@ pub(crate) mod tests {
             0,
         );
         assert_eq!(
-            apart(&filed),
+            apart(&filed, 100),
             [
                 (IssueGroup::LinkDeleted, 1, 4),
                 (IssueGroup::Overtaken, 2, 9),
+            ]
+        );
+        // The clock was ahead when two of them were filed.
+        assert_eq!(
+            apart(&filed, 3),
+            [
+                (IssueGroup::LinkDeleted, 1, 4),
+                (IssueGroup::Overtaken, 2, 3),
             ]
         );
     }
@@ -858,6 +901,42 @@ pub(crate) mod tests {
         let seen = BTreeMap::from([("rename_here".to_owned(), 99)]);
         assert_eq!(counted(&filed, &seen, 30), (3, 0, 0));
         assert_eq!(counts(&[], Some(20)), (0, 0));
+    }
+
+    /// What a site's library does not let the user see or change stays here, and can be left so, each group by itself.
+    #[test]
+    fn what_a_library_refuses_is_told_until_it_is_left_here() {
+        let issues = [
+            issue("no_access", "a/x", 10, None),
+            issue("read_only_here", "a/y", 10, None),
+            issue("checked_out_there", "a/z", 10, None),
+        ];
+        let filed = file(&issues, &[], 0);
+        let groups: Vec<IssueGroup> = filed.iter().map(|one| one.group).collect();
+        for group in [
+            IssueGroup::NoAccess,
+            IssueGroup::ReadOnlyHere,
+            IssueGroup::CheckedOutThere,
+        ] {
+            assert!(groups.contains(&group), "{group:?}");
+        }
+        let seen = |all: &[&str]| -> BTreeMap<String, i64> {
+            all.iter().map(|key| ((*key).to_owned(), 10)).collect()
+        };
+        assert_eq!(counted(&filed, &seen(&[]), 30), (1, 2, 0));
+        assert_eq!(counted(&filed, &seen(&["read_only_here"]), 30), (0, 2, 0));
+        assert_eq!(counted(&filed, &seen(&["no_access"]), 30), (1, 1, 0));
+        // This one is a notice: it goes once the engine was told that it was read.
+        assert_eq!(
+            counted(&filed, &seen(&["checked_out_there"]), 30),
+            (1, 2, 0)
+        );
+        assert_eq!(
+            notice(IssueGroup::CheckedOutThere),
+            Some(Group::CheckedOutThere)
+        );
+        // Nothing of it is missing here.
+        assert_eq!(none_missing(&filed, &seen(&[])), 3);
     }
 
     #[test]
