@@ -30,10 +30,12 @@ use asya_drive_local::{
 };
 use asya_drive_portable::join_below;
 use asya_drive_state::{
-    BaseFacts, BaseKind, BaseUpdate, DeltaItem, Error as StateError, Interim, ItemId, ItemKind,
-    OwnChange, RemoteEntry, RemoteItem, Side, Tombstone,
+    BaseFacts, BaseKind, BaseUpdate, DeltaItem, Error as StateError, GivenName, Interim, ItemId,
+    ItemKind, OwnChange, RemoteEntry, RemoteItem, Side, Tombstone,
 };
-use asya_drive_sync::{Action, Choice, LocalPath, LocalRef, RemoteFolder, RemoteRef, Step};
+use asya_drive_sync::{
+    Action, Choice, LocalPath, LocalRef, RemoteFolder, RemoteId, RemoteRef, Step,
+};
 use tokio::{
     runtime::Handle,
     sync::{Notify, watch},
@@ -52,7 +54,13 @@ use crate::{
     under_way::{Keeper, folder_name, new_name},
     view::{Done, Transfer},
     worker::{Halt, Worker},
+    writes,
 };
+
+/// What the issue of a folder that takes nothing has for a version.
+const INTO: &str = "into";
+/// How many files of one folder are tried in one plan before the folder counts as refusing all of them.
+const REFUSALS: usize = 3;
 
 /// How long the change feed may take to let a change of ours be recorded. After that it is recorded
 /// all the same: a page that is older than the change costs a needless step at worst, and the next
@@ -72,6 +80,14 @@ struct About {
     path: PathBuf,
     /// Another one is tried at once.
     version: String,
+    /// The folder and the name it is to have on the drive, when it is to get one.
+    to: Option<(RemoteId, String)>,
+    /// What the file is called here that has that name there, when that is another one.
+    numbered: Option<String>,
+    /// The folder of a site's library that it is put into, or is in.
+    folder: Option<ItemId>,
+    /// It is new in it.
+    is_new: bool,
 }
 
 impl About {
@@ -84,6 +100,19 @@ impl About {
             key,
             path,
             version,
+            to: None,
+            numbered: None,
+            folder: None,
+            is_new: false,
+        }
+    }
+
+    /// The same for something in `folder` of a library, `is_new` there.
+    fn in_folder(self, folder: Option<ItemId>, is_new: bool) -> Self {
+        Self {
+            folder,
+            is_new,
+            ..self
         }
     }
 
@@ -93,6 +122,21 @@ impl About {
             waits_for_name: None,
             ..self
         }
+    }
+}
+
+/// Why a name that the drive's folder has already is refused, for the user: also when nothing here is called so.
+fn name_taken(service: &str, about: &About) -> String {
+    let own = about.to.as_ref().map(|(_, name)| name.as_str());
+    let is_called = |name: &str| about.path.file_name() == Some(name.as_ref());
+    match (&about.numbered, own) {
+        (Some(other), _) => format!(
+            "{service} has another item with this name. On this computer that one is called \u{201c}{other}\u{201d}."
+        ),
+        (None, Some(own)) if !is_called(own) => format!(
+            "It is called \u{201c}{own}\u{201d} on {service}, and another item there has this name."
+        ),
+        _ => format!("{service} has another item with this name."),
     }
 }
 
@@ -128,6 +172,8 @@ enum Change {
         seen: RemoteItem,
         from: PathBuf,
         interim: bool,
+        /// What it is called here from now on, when it gets another name on the drive.
+        here: Option<String>,
     },
     Delete(Box<Deletion>),
 }
@@ -427,10 +473,54 @@ impl<D: Drive> Worker<D> {
         if waits.any(|name| name.is_some_and(|name| self.is_stale(name))) {
             return Some(self.waits_for_feed(&about.key));
         }
+        if self.is_refusing(about) {
+            return Some(End::Waits);
+        }
         let now = self.now();
         self.issues
             .defers(&about.key, &about.version, now)
             .then_some(End::Waits)
+    }
+
+    /// Whether the folder that `about` is in took nothing the last time, and is not tried again yet. It is told once, and
+    /// not each file in it.
+    fn is_refusing(&mut self, about: &About) -> bool {
+        let Some(folder) = &about.folder else {
+            return false;
+        };
+        let key = content_key(folder.as_str());
+        let now = self.now();
+        self.issues.is_met_as(&key, Group::NoPermission)
+            || self.issues.is(&key, Group::NoPermission) && self.issues.defers(&key, INTO, now)
+    }
+
+    /// A folder of a library did not take something, for `what`: it is told, and tried again later. A new version of a file
+    /// may be refused for that file alone, so that says it of the folder only when it is the third.
+    fn refuses(&mut self, run: &mut Run<'_>, about: &About, what: String) -> End {
+        let Some(folder) = &about.folder else {
+            return self.refused(about, Refusal::NoPermission(what));
+        };
+        let refusals = run.refusals.entry(folder.clone()).or_default();
+        *refusals += 1;
+        if !about.is_new && *refusals < REFUSALS {
+            return self.refused(about, Refusal::NoPermission(what));
+        }
+        let now = self.now();
+        self.issues.meet(
+            content_key(folder.as_str()),
+            Group::NoPermission,
+            writes::folder_of(&about.path),
+            Some(what),
+            Some(INTO.to_owned()),
+            Retry::Later,
+            now,
+        );
+        End::Waits
+    }
+
+    /// The folder of a library, for [`About::in_folder`]; of any other drive each item is told by itself.
+    fn of_library(&self, folder: Option<ItemId>) -> Option<ItemId> {
+        folder.filter(|_| self.drive.is_library())
     }
 
     /// Whether the file or folder `who`, about to be made on the drive with the record `record`, may be
@@ -490,7 +580,8 @@ impl<D: Drive> Worker<D> {
         (parent, name): (&RemoteFolder, &str),
         brought: &mut Vec<(usize, Brought)>,
     ) -> Result<End, Halt> {
-        let about = About::new(None, from.path(), String::new());
+        let into = self.of_library(run.folder_id(parent));
+        let mut about = About::new(None, from.path(), String::new()).in_folder(into, true);
         if let Some(end) = self.has_to_wait(&about) {
             return Ok(end);
         }
@@ -521,6 +612,7 @@ impl<D: Drive> Worker<D> {
             folder,
             name: name.to_owned(),
         };
+        about.to = Some((convert::remote_id(&to.folder), to.name.clone()));
         let place = (&self.database, self.root);
         let mut keeper = Keeper::of_folder(place, &to, expected.identity, self.now());
         let change = Change::Folder {
@@ -563,7 +655,10 @@ impl<D: Drive> Worker<D> {
             (None, None) => return Ok(End::Not),
         };
         let id = run.there.tree.get(remote).id.as_str();
-        let about = About::new(Some(id), path, format!("{parent:?} {name}"));
+        let into = parent.as_ref().and_then(|parent| run.folder_id(parent));
+        let into = self.of_library(into);
+        let mut about =
+            About::new(Some(id), path, format!("{parent:?} {name}")).in_folder(into, true);
         if let Some(end) = self.has_to_wait(&about) {
             return Ok(end);
         }
@@ -577,14 +672,21 @@ impl<D: Drive> Worker<D> {
         let Some(seen) = self.as_seen(run, remote)? else {
             return Ok(End::Not);
         };
+        let item = run.there.tree.get(remote);
+        let place = folder.as_ref().map(convert::remote_id);
+        let place = place.or_else(|| item.parent.clone());
         // The name it was given here is none of the drive's.
-        let own = run
-            .there
-            .given
-            .name_there(&run.there.tree.get(remote).id, name);
+        let own = match &place {
+            Some(place) => run.there.name_to_send(item, name, place),
+            None => run.there.given.name_there(&item.id, name).to_owned(),
+        };
+        // A conflict name made from the drive's: only once the drive has it, it is worth something.
+        let here = Some(name.clone())
+            .filter(|_| own != *name && run.there.given.name_there(&item.id, name) != own);
+        about.to = place.map(|place| (place, own.clone()));
         let to = Relocation {
             folder: folder.filter(|folder| seen.parent.as_ref() != Some(folder)),
-            name: Some(own.to_owned()).filter(|name| seen.name.as_ref() != Some(name)),
+            name: Some(own).filter(|name| seen.name.as_ref() != Some(name)),
         };
         let known_as = step
             .id
@@ -614,6 +716,7 @@ impl<D: Drive> Worker<D> {
             seen,
             from,
             interim: *interim,
+            here,
         };
         run.sent.insert(index, Sent { about, change });
         if let Some(entry) = done {
@@ -651,10 +754,20 @@ impl<D: Drive> Worker<D> {
             about.key = content_key(id);
             about = about.of_no_name();
         }
+        let (folder, is_new) = match &to {
+            Ok(place) => (Some(place.folder.clone()), true),
+            Err(seen) => (seen.parent.clone(), false),
+        };
+        about = about.in_folder(self.of_library(folder), is_new);
         if let Some(end) = self.has_to_wait(&about) {
             return Ok(end);
         }
+        if run.is_trying {
+            // What the one under way shows is waited for, and the next plan knows it.
+            return Ok(End::Not);
+        }
         if let Ok(place) = &to {
+            about.to = Some((convert::remote_id(&place.folder), place.name.clone()));
             let record = new_name(place.folder.as_str(), &place.name);
             if let Some(end) = self.may_be_there(&about, state.identity, &record) {
                 return Ok(end);
@@ -746,6 +859,7 @@ impl<D: Drive> Worker<D> {
             progress,
         };
         run.sent.insert(index, Sent { about, change });
+        run.is_trying = self.is_untried();
         let (drive, runtime) = (Arc::clone(&self.drive), self.runtime.clone());
         let off = run.off.subscribe();
         if self.one_by_one {
@@ -1075,7 +1189,7 @@ impl<D: Drive> Worker<D> {
                 return Ok(End::Not);
             }
         };
-        let Some(sent) = run.sent.remove(&index) else {
+        let Some(mut sent) = run.sent.remove(&index) else {
             return Ok(End::Not);
         };
         let (entry, is_altered) = match wrote {
@@ -1093,6 +1207,15 @@ impl<D: Drive> Worker<D> {
                 }
                 if let (Refusal::QuotaFull, Change::File { file, .. }) = (&why, &sent.change) {
                     run.full = Some(run.full.map_or(file.size, |full| full.min(file.size)));
+                }
+                if let (Refusal::NameTaken, Some((folder, name))) = (&why, &sent.about.to) {
+                    let numbered = run.there.numbered(folder, name).map(str::to_owned);
+                    sent.about.numbered = numbered;
+                }
+                if let Refusal::NoPermission(what) = why
+                    && !matches!(sent.change, Change::Move { .. })
+                {
+                    return Ok(self.refuses(run, &sent.about, what));
                 }
                 return Ok(self.refused(&sent.about, why));
             }
@@ -1166,7 +1289,20 @@ impl<D: Drive> Worker<D> {
                 seen,
                 from,
                 interim,
+                here,
             } => {
+                if let (Some(here), Some(there)) = (here, &now.name)
+                    && here != *there
+                {
+                    // Without this the next plan takes the drive's name for a new one, and gives it to the file here.
+                    crate::step("write down a name here").map_err(Halt::Database)?;
+                    let name = GivenName {
+                        id: now.id.clone(),
+                        here,
+                        there: there.clone(),
+                    };
+                    self.database.store().set_given_name(self.root, &name)?;
+                }
                 let facts = self.moved_facts(step, &seen, &now, is_altered)?;
                 let done = (!interim).then_some(Done::MovedThere(from));
                 (Some(seen), facts, done)
@@ -1180,6 +1316,9 @@ impl<D: Drive> Worker<D> {
         update.facts = facts;
         if is_new_version && let Some(seen) = &seen {
             self.may_have_overtaken(&now.id, seen.ctag.as_ref(), now.ctag.as_ref())?;
+        }
+        if is_new_version {
+            self.was_tried_with(&now.id, seen.is_none())?;
         }
         let changes = [OwnChange {
             item: DeltaItem::Present(entry),
@@ -1391,7 +1530,7 @@ impl<D: Drive> Worker<D> {
                     return End::WaitsForFeed;
                 }
                 if why == Refusal::NameTaken {
-                    let detail = format!("{service} has another item with this name.");
+                    let detail = name_taken(service, about);
                     (Group::RenameHere, Some(detail), Retry::Soon)
                 } else {
                     let detail =

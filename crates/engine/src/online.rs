@@ -406,7 +406,13 @@ impl<D: Drive> Worker<D> {
             // A full disk ends no plan, so none of the others may be forgotten.
             match open.first_mut() {
                 Some(first) => first.1 = Err(halt),
-                None => ends.extend(indices.first().map(|index| (*index, Err(halt)))),
+                // Each step ends once. All have, so the halt is told in the place of the last; what that one did is in the
+                // base.
+                None => {
+                    if let Some(last) = ends.last_mut() {
+                        last.1 = Err(halt);
+                    }
+                }
             }
             ends.append(&mut open);
         }

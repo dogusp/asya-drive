@@ -1061,6 +1061,7 @@ impl<'a> Merge<'a> {
         merge.follow_new_ids();
         merge.read_wishes();
         merge.compare_contents();
+        merge.tell_what_stays();
         merge
     }
 
@@ -1778,12 +1779,17 @@ impl<'a> Merge<'a> {
     }
 
     /// Whether the user deleted something here that the remote side has in several folders, or that
-    /// is in a folder of that kind which was `deleted` with it.
+    /// is in a folder of that kind which was `deleted` with it. Of a drive that takes no changes
+    /// everything comes back that is still in a synced folder.
     fn is_put_back(&self, node: &Node<'_>, deleted: bool) -> bool {
-        self.options.mode == Mode::TwoWay
-            && node.l == Seen::Gone
-            && node.r == Seen::Present
-            && (deleted || self.remote.item(node.remote).pinned)
+        if node.l != Seen::Gone || node.r != Seen::Present {
+            return false;
+        }
+        match self.options.mode {
+            Mode::TwoWay => deleted || self.remote.item(node.remote).pinned,
+            Mode::DownloadOnly => false,
+            Mode::ReadOnly => self.remote.scope[at(node.remote)] == Scope::Synced,
+        }
     }
 
     /// What becomes of every item with a base, from what each side did to it. A change of
@@ -1823,7 +1829,7 @@ impl<'a> Merge<'a> {
                 self.evict(node, &mut current, unsure)
             } else if self.brought_back(*item, &mut current, put_back[at(*item)]) {
                 Fate::Keep
-            } else if self.options.mode == Mode::DownloadOnly
+            } else if self.options.mode != Mode::TwoWay
                 && current.has_remote()
                 && self.remote.scope[at(current.remote)] == Scope::Excluded
             {
@@ -2468,8 +2474,7 @@ impl<'a> Merge<'a> {
                 self.nodes[at(node)].fate = Fate::Leave;
                 self.report_node(node, Reason::InExcluded);
             }
-            if self.nodes[at(node)].fate == Fate::DeleteRemote
-                && self.options.mode == Mode::DownloadOnly
+            if self.nodes[at(node)].fate == Fate::DeleteRemote && self.options.mode != Mode::TwoWay
             {
                 self.nodes[at(node)].fate = Fate::Frozen;
             }
@@ -2778,6 +2783,31 @@ impl<'a> Merge<'a> {
         }
     }
 
+    /// Of a drive that takes no changes: tells what is only here, or was moved or renamed here.
+    fn tell_what_stays(&mut self) {
+        if self.options.mode != Mode::ReadOnly {
+            return;
+        }
+        for place in 1..self.order.len() {
+            let node = self.order[place];
+            let current = &self.nodes[at(node)];
+            if current.fate != Fate::Keep || !current.has_local() {
+                continue;
+            }
+            let is_only_here = !current.has_remote()
+                && if current.folder {
+                    // What is in it says so itself.
+                    self.kids[at(node)].is_empty()
+                } else {
+                    self.local.item(current.local).hash != LocalHash::Unreadable
+                };
+            let was_moved = current.has_remote() && current.moved_l && !current.moved_r;
+            if is_only_here || was_moved {
+                self.report_node(node, Reason::ReadOnly);
+            }
+        }
+    }
+
     fn folder_record(&self, node: &Node<'_>) -> Content {
         let same = node.base != NONE && {
             let known = &self.base[at(node.base)];
@@ -2909,6 +2939,11 @@ impl<'a> Merge<'a> {
             }
             (true, false) if equal == Some(true) => Content::Record,
             (true, false) if self.options.mode == Mode::DownloadOnly => Content::Nothing,
+            (true, false) if self.options.mode == Mode::ReadOnly => match equal {
+                // Its hash may say that nothing was edited at all.
+                None => return Err(Waits::Hash),
+                Some(_) => Content::KeepBoth,
+            },
             // What is here is not what the provider has, so an edit of it is no newer version of
             // that: it becomes a file of its own.
             (true, false) if self.base[at(node.base)].served_otherwise() => Content::KeepBoth,

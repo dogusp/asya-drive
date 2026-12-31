@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWrite;
 
 use crate::drive::{
-    ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken, PartialDownload, Place,
-    Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo, Wanted, Wrote, holds_only,
+    CheckIn, ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken,
+    PartialDownload, Place, Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo,
+    Wanted, Wrote, holds_only,
 };
 
 /// How long a request to delete a folder may count on the look into it.
@@ -31,6 +32,7 @@ pub struct OneDrive {
     graph: provider::Graph,
     drive: provider::DriveId,
     is_library: bool,
+    is_a_sites: bool,
 }
 
 impl OneDrive {
@@ -41,6 +43,7 @@ impl OneDrive {
             graph,
             drive,
             is_library: false,
+            is_a_sites: false,
         }
     }
 
@@ -49,6 +52,17 @@ impl OneDrive {
     #[must_use]
     pub fn in_library(self, is_library: bool) -> Self {
         Self { is_library, ..self }
+    }
+
+    /// It is a library of a `SharePoint` site, which others share, and not the account's own drive
+    /// ([`Drive::is_library`]).
+    #[must_use]
+    pub fn of_a_site(self) -> Self {
+        Self {
+            is_library: true,
+            is_a_sites: true,
+            ..self
+        }
     }
 
     /// The request that deletes `id`, without a look into it.
@@ -205,9 +219,42 @@ impl Drive for OneDrive {
         false
     }
 
-    /// What is gone from the account's own drive was deleted.
+    /// What is gone from the account's own drive was deleted, and of a site's library each item is asked for.
     fn hides_lost_access(&self) -> bool {
         false
+    }
+
+    fn is_library(&self) -> bool {
+        self.is_a_sites
+    }
+
+    async fn reach(&self) -> Result<(), DriveError> {
+        match self.graph.library(&self.drive).await.map_err(failure)? {
+            provider::Found::There(_) | provider::Found::SomethingElse => Ok(()),
+            provider::Found::NoAccess => Err(DriveError::LibraryClosed),
+            provider::Found::Nothing => Err(DriveError::LibraryNotFound),
+        }
+    }
+
+    async fn is_checked_out(&self, item: &ItemId) -> Result<bool, DriveError> {
+        let id = provider_id(item)?;
+        let said = self.graph.publication(&self.drive, &id).await;
+        let said = said.map_err(failure)?;
+        Ok(said.is_some_and(|said| said.level == provider::PublicationLevel::CheckedOut))
+    }
+
+    async fn check_in(&self, item: &ItemId) -> Result<CheckIn, DriveError> {
+        let id = provider_id(item)?;
+        let done = self.graph.check_in(&self.drive, &id).await;
+        Ok(match done.map_err(failure)? {
+            provider::CheckedIn::Done | provider::CheckedIn::AlreadyIn => CheckIn::Done,
+            provider::CheckedIn::Refused(provider::WriteRefusal::Gone) => CheckIn::Gone,
+            provider::CheckedIn::Refused(why) => CheckIn::Refused(match refusal(why) {
+                Refusal::NoPermission(what) | Refusal::Rejected(what) => Some(what),
+                _ => None,
+            }),
+            _ => CheckIn::Refused(None),
+        })
     }
 
     /// `If-Match` refuses to replace a version nobody here knows.
@@ -217,7 +264,15 @@ impl Drive for OneDrive {
 
     async fn ask(&self, item: &ItemId) -> Result<Answer, DriveError> {
         let id = provider::ItemId::new(item.as_str()).map_err(unusable_id)?;
-        match self.graph.item(&self.drive, &id).await.map_err(failure)? {
+        let answer = match self.graph.item(&self.drive, &id).await {
+            Err(provider::Error::Provider { details })
+                if self.is_a_sites && details.http_status == Some(403) =>
+            {
+                return Err(DriveError::NoAccess(details.code));
+            }
+            answer => answer.map_err(failure)?,
+        };
+        match answer {
             provider::ItemAnswer::Gone(_) => Ok(Answer::NotFound),
             provider::ItemAnswer::Present(item) => {
                 entry(*item).map(|entry| Answer::Item(DeltaItem::Present(entry)))

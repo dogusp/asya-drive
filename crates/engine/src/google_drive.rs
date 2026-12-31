@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
 use crate::drive::{
-    ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken, PartialDownload, Place,
-    Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo, Wanted, Wrote,
+    CheckIn, ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken,
+    PartialDownload, Place, Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo,
+    Wanted, Wrote,
 };
 
 /// The My Drive of a Google account.
@@ -486,6 +487,25 @@ impl Drive for GoogleDrive {
 
     fn trashes_each(&self) -> bool {
         true
+    }
+
+    fn is_library(&self) -> bool {
+        false
+    }
+
+    /// Never asked: it is no library.
+    fn reach(&self) -> impl Future<Output = Result<(), DriveError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    /// Nor this: nothing is checked out.
+    fn is_checked_out(&self, _: &ItemId) -> impl Future<Output = Result<bool, DriveError>> + Send {
+        std::future::ready(Ok(false))
+    }
+
+    /// Nor this.
+    fn check_in(&self, _: &ItemId) -> impl Future<Output = Result<CheckIn, DriveError>> + Send {
+        std::future::ready(Ok(CheckIn::Done))
     }
 
     fn hides_lost_access(&self) -> bool {

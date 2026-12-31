@@ -494,6 +494,7 @@ impl SyncRoot {
         }
         step("give a new file its permissions")?;
         sys::access_of_a_new_file(&dir, name, &ready.file)?;
+        self.take_writing(ready)?;
         self.prepare(&dir, ready)?;
         step("place a new file")?;
         sys::rename_new(&dir, ready.record.name.as_name(), &dir, name.as_os_str())
@@ -619,6 +620,7 @@ impl SyncRoot {
         self.expect_file(&dir, name, expected)?;
         step("copy the permissions")?;
         let attributes_lost = sys::access_of(&dir, name, &ready.file)?;
+        self.take_writing(ready)?;
         self.prepare(&dir, ready)?;
         step("keep writers out")?;
         let lease = match self.lease(&dir, name, &expected.identity)? {
@@ -655,6 +657,62 @@ impl SyncRoot {
             previous: ready.record.displaced(item, as_expected),
             attributes_lost,
         })
+    }
+
+    /// Takes the write permission from a file that is about to get its name, where files have none
+    /// ([`without_writing`](Self::without_writing)).
+    #[cfg_attr(
+        windows,
+        allow(
+            clippy::unnecessary_wraps,
+            clippy::unused_self,
+            reason = "the others' own needs both"
+        )
+    )]
+    fn take_writing(&self, ready: &ReadyFile) -> Result<(), Error> {
+        #[cfg(unix)]
+        if self.is_without_writing {
+            sys::let_write(&ready.file, false).during("set a file's permissions")?;
+        }
+        #[cfg(windows)]
+        let _ = (ready, self.is_without_writing);
+        Ok(())
+    }
+
+    /// Takes the write permission of the file `path` away from everybody, or gives its owner theirs back, when it is
+    /// `expected`, untouched; whether that changed anything. Its content and its time stay as they are. On Windows nothing
+    /// is done ([`without_writing`](Self::without_writing)).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotAFile`], [`Error::NotFound`], [`Error::Changed`], [`Error::Denied`], [`Error::Io`].
+    pub fn let_write(
+        &self,
+        path: &RelPath,
+        expected: &FileState,
+        may_write: bool,
+    ) -> Result<bool, Error> {
+        let (folder, name) = path.split().ok_or(Error::NotAFile)?;
+        let dir = self.folder(&folder)?;
+        self.expect_file(&dir, &name, expected)?;
+        #[cfg(unix)]
+        {
+            let file = crate::read::open_regular(&dir, &name)?;
+            let is_it = Stat::of(&file)
+                .during("read a file")?
+                .identity(self.fs_id())
+                == expected.identity;
+            if !is_it {
+                return Err(Error::Changed(Unexpected::Other));
+            }
+            step("change the write permission")?;
+            sys::let_write(&file, may_write).during("set a file's permissions")
+        }
+        #[cfg(windows)]
+        {
+            let _ = may_write;
+            Ok(false)
+        }
     }
 
     /// The last things before a checked file gets its name: it is as it was sealed, and on the disk

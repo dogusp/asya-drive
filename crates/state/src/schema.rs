@@ -236,6 +236,60 @@ mod tests {
         }
     }
 
+    /// Whoever comes from 1.0.0 has one of these: nothing in it changes, and names can be given in it.
+    #[test]
+    fn a_database_of_version_3_goes_on() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_with(&mut conn, &MIGRATIONS[..3]).unwrap();
+        assert_eq!(version(&conn).unwrap(), 3);
+        conn.execute_batch(
+            "INSERT INTO drive (drive_key, drive_id, hash_kind) VALUES (1, 'd', 'md5');
+             INSERT INTO sync_root (root_key, drive_key, remote_folder_id, local_path, fs_id, inode,
+                   marker_id, round, created_at, two_way, on_demand)
+               VALUES (1, 1, 'root', x'2f61', x'0000000000000001', 2, zeroblob(16), 3, 4, 1, 1);
+             INSERT INTO base_item (root_key, item_id, parent_id, name, kind, local_fs_id, local_inode,
+                   local_size, local_mtime_sec, local_mtime_nsec, online_version, removing)
+               VALUES (1, 'a', 'root', 'a.txt', 'file', x'0000000000000001', 5, 0, 6, 7, 'v', 'remote'),
+                      (1, 'b', 'root', 'a (2).txt', 'file', x'0000000000000001', 8, 9, 6, 7, NULL, NULL);",
+        )
+        .unwrap();
+        let all = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            let mut rows = Vec::new();
+            for table in ["drive", "sync_root", "base_item"] {
+                let mut statement = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                let columns = statement.column_count();
+                let read = statement
+                    .query_map([], |row| (0..columns).map(|at| row.get(at)).collect())
+                    .unwrap();
+                rows.extend(read.map(Result::unwrap));
+            }
+            rows
+        };
+        let before = all(&conn);
+        assert_eq!(before.len(), 4);
+        migrate(&mut conn).unwrap();
+        assert_eq!(version(&conn).unwrap(), LATEST);
+        assert_eq!(all(&conn), before);
+        let names = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM given_name", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(names(&conn), 0);
+        let give =
+            "INSERT INTO given_name (root_key, item_id, here, there) VALUES (1, 'b', ?1, 'a.txt')";
+        assert!(conn.execute(give, ["a.txt"]).is_err());
+        conn.execute(give, ["a (2).txt"]).unwrap();
+        assert_eq!(names(&conn), 1);
+        // They go with their folder.
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        conn.execute("DELETE FROM sync_root", []).unwrap();
+        assert_eq!(names(&conn), 0);
+        let damage: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(damage, "ok");
+    }
+
     /// What was put into the provider's trash, and what is about to be deleted, is known as before.
     #[test]
     fn a_database_of_version_2_goes_on() {

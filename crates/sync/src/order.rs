@@ -336,7 +336,7 @@ impl<'a> Order<'_, 'a> {
             || known.stay
             || self.barred.contains(&node)
             || self.released.contains_key(&node)
-            || side == Side::Remote && self.merge.options.mode == Mode::DownloadOnly
+            || side == Side::Remote && self.merge.options.mode != Mode::TwoWay
         {
             return false;
         }

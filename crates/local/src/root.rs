@@ -196,6 +196,8 @@ pub struct SyncRoot {
     same_names: SameNames,
     /// Opened in the middle of a cycle that did not finish.
     is_unfinished: bool,
+    /// Files get their names without write permission.
+    pub(crate) is_without_writing: bool,
 }
 
 impl SyncRoot {
@@ -258,6 +260,7 @@ impl SyncRoot {
             name_max,
             same_names,
             is_unfinished,
+            is_without_writing: false,
         })
     }
 
@@ -536,6 +539,17 @@ impl SyncRoot {
         #[cfg(windows)]
         self.tree.take_elsewhere_for_files();
         self
+    }
+
+    /// The same root, where every file that [`place`](Self::place) and [`replace`](Self::replace) give a name has no write
+    /// permission: what it is synced with takes no changes. Windows' read-only files cannot be renamed or replaced by
+    /// the programs that expect to, so there this changes nothing.
+    #[must_use]
+    pub fn without_writing(self) -> Self {
+        Self {
+            is_without_writing: true,
+            ..self
+        }
     }
 
     /// The same root, never using `openat2`: as under our systemd unit's filter.

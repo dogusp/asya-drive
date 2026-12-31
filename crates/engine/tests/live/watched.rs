@@ -9,8 +9,8 @@ use std::{
 };
 
 use asya_drive_engine::{
-    Drive, DriveError, FetchError, Fetched, GoogleDrive, Known, Overtaken, Place, Recycled,
-    Relocation, Restored, Source, Upload, UploadTo, Wanted, Wrote,
+    CheckIn, Drive, DriveError, FetchError, Fetched, GoogleDrive, Known, Overtaken, Place,
+    Recycled, Relocation, Restored, Source, Upload, UploadTo, Wanted, Wrote,
 };
 use asya_drive_state::{Answer, DeltaItem, ItemId};
 use tokio::{io::AsyncWrite, runtime::Handle};
@@ -101,6 +101,22 @@ impl Drive for Watched {
 
     fn trashes_each(&self) -> bool {
         self.drive.trashes_each()
+    }
+
+    fn is_library(&self) -> bool {
+        self.drive.is_library()
+    }
+
+    async fn reach(&self) -> Result<(), DriveError> {
+        self.drive.reach().await
+    }
+
+    async fn is_checked_out(&self, item: &ItemId) -> Result<bool, DriveError> {
+        self.drive.is_checked_out(item).await
+    }
+
+    async fn check_in(&self, item: &ItemId) -> Result<CheckIn, DriveError> {
+        self.drive.check_in(item).await
     }
 
     fn hides_lost_access(&self) -> bool {

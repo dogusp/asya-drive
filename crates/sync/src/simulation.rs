@@ -2107,7 +2107,7 @@ impl World<'_> {
                 self.users(1);
             }
             self.done.steps += 1;
-            let before = self.mode == Mode::DownloadOnly;
+            let before = self.mode != Mode::TwoWay;
             let drive = before.then(|| self.drive.tree());
             let counted = self.deleted.len();
             let end = self.step(&mut run, place, step);
@@ -3190,12 +3190,14 @@ impl World<'_> {
     fn compare(&self) -> Result<(), String> {
         self.check_contents()?;
         let (here, there) = (self.disk.tree(), self.drive.tree());
-        if self.mode == Mode::DownloadOnly {
+        if self.mode != Mode::TwoWay {
+            // Of a drive that takes no changes also what the user deleted or edited here is here again.
+            let comes_back = self.mode == Mode::ReadOnly;
             let deep = self.disk.entries.keys().any(|entry| self.too_deep(*entry));
             // What cannot be downloaded, because the user put something in its place, is reported.
             for (id, item) in &self.drive.items {
                 if item.kind == RemoteKind::File
-                    && !self.let_go.contains(&item.content)
+                    && (comes_back || !self.let_go.contains(&item.content))
                     && !here.values().any(|other| *other == Some(item.content))
                     && !self.is_in_told(id)
                     && !self.is_out(id)
@@ -3447,7 +3449,7 @@ pub fn run(bytes: &[u8], bug: Bug) -> Result<Seen, String> {
 ///
 /// As for [`run`].
 pub fn run_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
-    run_with(bytes, bug, folds, false)
+    run_with(bytes, bug, folds, false, None)
 }
 
 /// The same with files on demand: users who open what is online only, keep, fetch and free, and turn
@@ -3467,10 +3469,27 @@ pub fn run_online(bytes: &[u8], bug: Bug) -> Result<Seen, String> {
 ///
 /// As for [`run`].
 pub fn run_online_on(bytes: &[u8], bug: Bug, folds: bool) -> Result<Seen, String> {
-    run_with(bytes, bug, folds, true)
+    run_with(bytes, bug, folds, true, None)
 }
 
-fn run_with(bytes: &[u8], bug: Bug, folds: bool, online: bool) -> Result<Seen, String> {
+/// The same with a drive that takes no changes ([`Mode::ReadOnly`]), with files on demand if it is `online`:
+/// nothing is ever changed there, and at the end the drive's version of every file is here, whatever was
+/// done to it.
+///
+/// # Errors
+///
+/// As for [`run`].
+pub fn run_read_only(bytes: &[u8], bug: Bug, online: bool) -> Result<Seen, String> {
+    run_with(bytes, bug, false, online, Some(Mode::ReadOnly))
+}
+
+fn run_with(
+    bytes: &[u8],
+    bug: Bug,
+    folds: bool,
+    online: bool,
+    mode: Option<Mode>,
+) -> Result<Seen, String> {
     let mut script = Script { bytes };
     let kind = script.next();
     let shows = if online { script.next() } else { 0 };
@@ -3515,10 +3534,10 @@ fn run_with(bytes: &[u8], bug: Bug, folds: bool, online: bool) -> Result<Seen, S
         let_go: BTreeSet::new(),
         spared: BTreeSet::new(),
         busy: false,
-        mode: if kind & 0b1_1100 == 0b1_1100 {
-            Mode::DownloadOnly
-        } else {
-            Mode::TwoWay
+        mode: match mode {
+            Some(mode) => mode,
+            None if kind & 0b1_1100 == 0b1_1100 => Mode::DownloadOnly,
+            None => Mode::TwoWay,
         },
         odd: kind & 32 != 0 && kind & 64 != 0,
         personal: kind & 128 != 0,

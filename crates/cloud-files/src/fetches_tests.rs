@@ -244,6 +244,13 @@ fn a_file_that_is_about_to_be_known_is_waited_for() {
     drop(unanswered);
     assert_eq!(other.told(), [Told::Refused(FetchFailed::Stopped)]);
 
+    // He goes in the very moment in which the answer is taken in: nothing is fetched for nobody.
+    let door = Arc::new(Waits::default());
+    let as_door: Arc<dyn Door> = door.clone();
+    (fixture.fetches).join(wanted(LATER, "one", 3), (9, 9), as_door);
+    assert!(fixture.given.try_recv().is_err() && fixture.is_idle());
+    assert_eq!(door.told(), [Told::Refused(FetchFailed::Interrupted)]);
+
     let door = fixture.ask(wanted(LATER, "one", 3), 5);
     let (is_wanted, then) = next();
     fixture.fetches.end();

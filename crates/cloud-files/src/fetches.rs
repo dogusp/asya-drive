@@ -202,19 +202,17 @@ struct Asking {
 impl Asking {
     /// The answer came.
     fn go_on(mut self, is_known: bool) {
-        let is_wanted = self.takes_question();
         let Some(door) = self.door.take() else {
             return;
         };
-        if !is_wanted {
-            // Windows takes nothing for him any more, and he hears of it all the same.
-            door.refuse(FetchFailed::Interrupted);
-        } else if is_known {
+        if is_known {
             (self.fetches).join(self.wanted.clone(), self.question, door);
-        } else {
+        } else if self.takes_question() {
             // It was a moment ago, or never.
             self.fetches
                 .refuses(&self.wanted, &*door, FetchFailed::Changed);
+        } else {
+            door.refuse(FetchFailed::Interrupted);
         }
     }
 
@@ -286,10 +284,17 @@ impl Fetches {
         self.contents.when_known(file, &mark, is_wanted, then);
     }
 
-    /// The same, for a file that the database knows.
+    /// The same, for a file that the database knows. The question becomes a door of a download at one stroke: whoever takes
+    /// it back meanwhile finds one or the other.
     fn join(self: &Arc<Self>, wanted: Wanted, question: Question, door: Arc<dyn Door>) {
         let file = wanted.file;
         let mut table = held(&self.table);
+        if !table.asked.remove(&(file, question)) {
+            drop(table);
+            // Windows takes nothing for him any more, and he hears of it all the same.
+            door.refuse(FetchFailed::Interrupted);
+            return;
+        }
         if table.is_ended || table.held.contains(&file) {
             let why = if table.is_ended {
                 FetchFailed::Stopped

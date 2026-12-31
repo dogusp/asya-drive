@@ -8,6 +8,7 @@ mod acts;
 mod back;
 mod both_ways;
 mod googles;
+mod libraries;
 mod online;
 mod pairs;
 mod pins;

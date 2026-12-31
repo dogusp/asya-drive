@@ -356,7 +356,7 @@ impl<D: Drive> Worker<D> {
         match done {
             None => Err(Halt::Stop),
             Some(Ok(done)) => Ok(Some(done)),
-            Some(Err(DriveError::Failed(what))) => {
+            Some(Err(DriveError::Failed(what) | DriveError::NoAccess(what))) => {
                 tracing::warn!(what, "the drive did not do or say something");
                 Ok(None)
             }
@@ -364,15 +364,17 @@ impl<D: Drive> Worker<D> {
         }
     }
 
-    /// Where the drive's tree has what is called `name` in `folder`.
+    /// Where the drive's tree has the item `id`, which it calls `name`, in `folder`; under its name here, as that is what
+    /// the user knows it by.
     pub(crate) fn path_in_tree(
         &self,
+        id: &ItemId,
         folder: Option<&ItemId>,
         name: Option<&str>,
     ) -> Result<PathBuf, Halt> {
         let store = self.database.store();
         let tree = store.tree(self.key.0);
-        let mut names = vec![name.unwrap_or_default().to_owned()];
+        let mut names = vec![store.name_here(self.root, id, name.unwrap_or_default())?];
         let mut met = HashSet::new();
         let mut at = folder.cloned();
         while let Some(id) = at.take()
@@ -400,7 +402,7 @@ impl<D: Drive> Worker<D> {
             let DeltaItem::Trashed { item: gone, .. } = &item else {
                 continue;
             };
-            let path = self.path_in_tree(gone.parent.as_ref(), gone.name.as_deref())?;
+            let path = self.path_in_tree(&gone.id, gone.parent.as_ref(), gone.name.as_deref())?;
             let journal = (&mut self.journal, root.record().id);
             let id = gone.id.as_str();
             self.issues
@@ -520,7 +522,7 @@ impl<D: Drive> Worker<D> {
         let mut out: HashSet<ItemId> = HashSet::new();
         let mut is_answered = true;
         'items: for TookAlong { item, folders } in along {
-            let path = self.path_in_tree(item.parent.as_ref(), item.name.as_deref())?;
+            let path = self.path_in_tree(&item.id, item.parent.as_ref(), item.name.as_deref())?;
             let mut is_out = !folders.is_empty();
             for folder in folders {
                 if out.contains(&folder) {
@@ -564,6 +566,8 @@ impl<D: Drive> Worker<D> {
         found: &Found,
         two_way: bool,
     ) -> Result<CameBack, Halt> {
+        // The drive answers again.
+        self.nothing_comes_back(false);
         let mut back = Back::default();
         self.bring_documents_back(root, found, two_way, &mut back)?;
         self.bring_online_back(root, found, two_way, &mut back)?;
@@ -920,6 +924,13 @@ impl<D: Drive> Worker<D> {
         };
         self.begin(root)?;
         self.record_there(&[change], &update, None)
+    }
+
+    /// Whether the drive gives no answers now, so that no program is to wait for what would come out of its trash.
+    pub(crate) fn nothing_comes_back(&self, is_so: bool) {
+        if let Some(supply) = &self.supply {
+            supply.nothing_comes_back(is_so);
+        }
     }
 
     /// Whether programs that open what stands for the item `id` are to wait for it ([`Supply::when_known`]).

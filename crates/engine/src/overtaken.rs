@@ -165,10 +165,10 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Where the drive's tree has the item `id`.
-    fn known_path(&self, id: &ItemId) -> Result<PathBuf, Halt> {
+    pub(crate) fn known_path(&self, id: &ItemId) -> Result<PathBuf, Halt> {
         let item = self.database.store().tree(self.key.0).item(id)?;
         match item {
-            Some(item) => self.path_in_tree(item.parent.as_ref(), item.name.as_deref()),
+            Some(item) => self.path_in_tree(id, item.parent.as_ref(), item.name.as_deref()),
             None => Ok(PathBuf::new()),
         }
     }

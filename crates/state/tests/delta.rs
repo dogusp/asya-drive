@@ -1720,6 +1720,33 @@ fn fate(store: &Store, drive: DriveKey, item: &str) -> Fate {
     tree.settled(|tree| tree.fate(&id(item))).unwrap()
 }
 
+/// Whoever keeps what was found out about an absence has to tell it from a later one of the same item.
+#[test]
+fn an_absence_has_another_number_after_the_item_was_there_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, drive) = store_in(dir.path());
+    for page in first_enumeration() {
+        apply(&mut store, drive, &page);
+    }
+    let since = |store: &Store, item: &str| {
+        let tree = store.tree(drive);
+        tree.settled(|tree| tree.absent_since(&id(item))).unwrap()
+    };
+    assert_eq!(since(&store, "a-jpg"), None, "it is there");
+    assert_eq!(since(&store, "never"), None, "it was never listed");
+    apply(&mut store, drive, &last(vec![deleted("a-jpg")], "d2"));
+    let first = since(&store, "a-jpg");
+    assert!(first.is_some());
+    apply(&mut store, drive, &last(vec![], "d3"));
+    assert_eq!(since(&store, "a-jpg"), first, "nothing was said of it");
+    let back = file("a-jpg", "photos", "a.jpg", 500);
+    apply(&mut store, drive, &last(vec![back], "d4"));
+    assert_eq!(since(&store, "a-jpg"), None);
+    apply(&mut store, drive, &last(vec![deleted("a-jpg")], "d5"));
+    let second = since(&store, "a-jpg");
+    assert!(second.is_some() && second != first);
+}
+
 /// What a sequence did not say is no fact, however many follow: what went with a folder, and what
 /// a full enumeration did not list, is gone only when the drive says so of the item itself.
 #[test]

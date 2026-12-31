@@ -26,11 +26,11 @@ use crate::{
     database::Database,
     drive::{Drive, DriveError, Place, Upload, UploadTo},
     journal::{KeptFile, KeptIdentity},
-    overtaken,
     scan::Found,
     send::{NotSent, facts_of},
     there::There,
     worker::{Halt, Unanswered, Worker},
+    writes,
 };
 
 /// How long the record of a change stays that was not made when the drive was asked, in seconds: a
@@ -362,7 +362,7 @@ impl<D: Drive> Worker<D> {
         self.unanswered.clear();
         let names = self.database.store().uploads(self.root)?;
         for name in names {
-            if name.starts_with(overtaken::RECORD) {
+            if writes::is_apart(&name) {
                 continue;
             }
             let Some(kept) = self.kept(&name)? else {
@@ -441,6 +441,10 @@ impl<D: Drive> Worker<D> {
         if let To::Next { from, .. } = &kept.made.to {
             self.may_have_overtaken(&item.id, from.as_ref(), item.ctag.as_ref())?;
         }
+        if matches!(kept.made.what, What::File { .. }) {
+            let is_new = matches!(kept.made.to, To::New { .. });
+            self.was_tried_with(&item.id, is_new)?;
+        }
         let Some(update) = self.as_sent(&kept.made, &item)? else {
             // The base has it, or the file has a history the plan looks after.
             self.database.store().forget_upload(self.root, name)?;
@@ -456,7 +460,7 @@ impl<D: Drive> Worker<D> {
     pub(crate) fn has_unheard(&self, pair: &ConflictRecord) -> Result<bool, Halt> {
         let names = self.database.store().uploads(self.root)?;
         for name in names {
-            if name.starts_with(overtaken::RECORD) {
+            if writes::is_apart(&name) {
                 continue;
             }
             let Some(kept) = self.kept(&name)?.filter(|kept| !kept.is_known) else {
@@ -559,7 +563,7 @@ impl<D: Drive> Worker<D> {
         match said {
             None => Err(Halt::Stop),
             Some(Ok(said)) => Ok(said),
-            Some(Err(DriveError::Failed(what))) => {
+            Some(Err(DriveError::Failed(what) | DriveError::NoAccess(what))) => {
                 tracing::warn!(what, "the drive did not say what became of a change");
                 Ok(Said::Nothing(what))
             }

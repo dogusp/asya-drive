@@ -547,7 +547,7 @@ impl<D: Drive> Worker<D> {
     ) -> Result<(), Halt> {
         self.kept_here.clear();
         // Both sides are merged again first.
-        if self.settings.two_way != bound.two_way {
+        if self.goes_both_ways() != bound.two_way {
             return Ok(());
         }
         // The base is of another folder: binding it anew ends what was wanted there, and the user is told.

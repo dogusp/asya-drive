@@ -55,6 +55,8 @@ pub(crate) enum Message {
     Retry,
     /// [`Settings::large_files_wait`] is this from now on.
     LargeFilesWait(Option<u64>),
+    /// Whether the drive takes changes is to be found out again.
+    TryWritingAgain,
     /// The user has read what the issues of the group say that began until then.
     Dismiss(Group, i64),
     /// The watcher, by its number.
@@ -498,6 +500,14 @@ impl Engine {
         self.tell(Message::LargeFilesWait(from));
     }
 
+    /// Somebody may have given the account the right to change the library, or have ended that files are checked out in it:
+    /// it counts as one nobody has tried yet ([`Writes::Untried`](crate::Writes::Untried)), and the next upload shows
+    /// whether it takes changes. Both sides are merged first, and nothing is deleted on either. Of a drive that is
+    /// no [library](Drive::is_library) it counts as one that takes them.
+    pub fn try_writing_again(&self) {
+        self.tell(Message::TryWritingAgain);
+    }
+
     /// The user has read what the issues of
     /// [`Group::ChangedInTrash`](crate::Group::ChangedInTrash) say that began `until` then, in seconds
     /// since 1970: they are told no more. Every other issue stays until its cause is gone.
@@ -825,10 +835,18 @@ impl<D: Drive> Worker<D> {
                 self.news.here = true;
                 self.look_at_everything();
                 self.issues.retry_now();
+                self.ask_denied_again();
                 self.again = true;
             }
             Message::LargeFilesWait(from) => {
                 self.settings.large_files_wait = from;
+                self.again = true;
+            }
+            Message::TryWritingAgain => {
+                self.news.here = true;
+                self.tries_again = true;
+                self.look_at_everything();
+                self.issues.retry_now();
                 self.again = true;
             }
             Message::Dismiss(group, until) => {

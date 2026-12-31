@@ -12,7 +12,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use asya_drive_sync::simulation::{Bug, Seen, run, run_on, run_online, run_online_on};
+use asya_drive_sync::simulation::{
+    Bug, Seen, run, run_on, run_online, run_online_on, run_read_only,
+};
 use proptest::prelude::*;
 
 proptest! {
@@ -50,6 +52,18 @@ proptest! {
         bytes in proptest::collection::vec(any::<u8>(), 0..1000),
     ) {
         if let Err(error) = run_online_on(&bytes, Bug::None, true) {
+            return Err(TestCaseError::fail(error));
+        }
+    }
+
+    /// Of a drive that takes no changes nothing is changed, what is made here stays, and what the drive has
+    /// is here in the end, also what was deleted or edited here.
+    #[test]
+    fn a_drive_that_takes_no_changes_is_here_whole_and_nothing_is_lost(
+        bytes in proptest::collection::vec(any::<u8>(), 0..1000),
+        online in any::<bool>(),
+    ) {
+        if let Err(error) = run_read_only(&bytes, Bug::None, online) {
             return Err(TestCaseError::fail(error));
         }
     }
@@ -146,6 +160,21 @@ fn the_courses_reach_everything() {
     ] {
         assert!(count > 20, "{what}: {count}");
     }
+}
+
+/// The same bytes on every machine, with a drive that takes no changes.
+#[test]
+fn the_courses_end_with_a_drive_that_takes_no_changes() {
+    let seeds: Vec<u64> = (1..=2400).collect();
+    let mut conflicts = 0;
+    for seen in for_each(&seeds, |seed| {
+        run_read_only(&course(seed), Bug::None, seed % 2 == 0)
+            .unwrap_or_else(|error| panic!("{seed}: {error}"))
+    }) {
+        assert_eq!(seen.recycled, 0, "something was deleted there");
+        conflicts += seen.conflicts;
+    }
+    assert!(conflicts > 20, "{conflicts}");
 }
 
 /// Windows' and macOS' disks: the same courses, where `a` and `A` cannot both be in a folder.

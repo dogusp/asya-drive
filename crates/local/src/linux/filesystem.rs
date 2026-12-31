@@ -7,16 +7,38 @@ use rustix::io::Errno;
 use super::calls::folds_names;
 use crate::system::{FileSystem, Kind};
 
+/// What `statfs` says the file system of `fd` is.
+fn magic_of(fd: impl AsFd) -> Result<u32, Errno> {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the magic numbers are 32 bits, sign-extended on some architectures"
+    )]
+    let magic = rustix::fs::fstatfs(fd)?.f_type as u32;
+    Ok(magic)
+}
+
+/// Whether one `syncfs` puts all files of the file system of `fd` on its disk, with their attributes.
+pub(super) fn is_written_whole(fd: impl AsFd) -> Result<bool, Errno> {
+    magic_of(fd).map(writes_whole)
+}
+
+/// Those whose own `sync_fs` waits until their journal is on the disk, and those that have no disk. The kernel answers
+/// `syncfs` with success also where a file system has none or does nothing in it: `fuse_sync_fs` asks only a server of
+/// virtiofs, so on every other FUSE mount nothing is written (read in Linux 6.12: `fs/sync.c`, `fs/fuse/inode.c`, and the
+/// `sync_fs` of each of these).
+fn writes_whole(magic: u32) -> bool {
+    matches!(
+        magic,
+        // ext4, Btrfs, bcachefs, XFS, F2FS, tmpfs, ramfs.
+        0xef53 | 0x9123_683e | 0xca45_1a4e | 0x5846_5342 | 0xf2f5_2010 | 0x0102_1994 | 0x8584_58f6
+    )
+}
+
 impl FileSystem {
     pub(crate) fn of(fd: impl AsFd) -> Result<Self, Errno> {
         let fd = fd.as_fd();
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "the magic numbers are 32 bits, sign-extended on some architectures"
-        )]
-        let magic = rustix::fs::fstatfs(fd)?.f_type as u32;
-        let (mut kind, mut name) = classify(magic);
+        let (mut kind, mut name) = classify(magic_of(fd)?);
         // Linux cannot change only the spelling of a name there, which the other side may ask for.
         if cfg!(not(any(test, feature = "testing"))) && folds_names(fd) {
             (kind, name) = (Kind::Unsuitable, "a folder that ignores capitals");
@@ -79,5 +101,25 @@ mod tests {
         assert_eq!(classify(0x6573_5546).0, Kind::Remote);
         assert_eq!(classify(0x4d44).0, Kind::Unsuitable);
         assert_eq!(classify(0x1234_5678).0, Kind::Unsuitable);
+    }
+
+    /// The kernel says that all went well there and wrote nothing.
+    #[test]
+    fn no_file_system_that_may_do_nothing_is_written_as_a_whole() {
+        for magic in [0xef53, 0x9123_683e, 0x5846_5342, 0xf2f5_2010, 0x0102_1994] {
+            assert!(writes_whole(magic), "{magic:#x}");
+        }
+        // FUSE, NFS, SMB, 9p, OverlayFS, ZFS, one nobody knows.
+        for magic in [
+            0x6573_5546,
+            0x6969,
+            0xff53_4d42,
+            0x0102_1997,
+            0x794c_7630,
+            0x2fc1_2fc1,
+            0x1234_5678,
+        ] {
+            assert!(!writes_whole(magic), "{magic:#x}");
+        }
     }
 }

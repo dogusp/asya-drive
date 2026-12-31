@@ -54,6 +54,21 @@ pub(crate) fn create_folder(dir: impl AsFd, name: &Name, whose: For) -> Result<(
     rustix::fs::mkdirat(dir, name.as_os_str(), mode)
 }
 
+/// Takes the write permission of `file` away from everybody, or gives its owner theirs back; whether that changed anything.
+pub(crate) fn let_write(file: impl AsFd, may_write: bool) -> Result<bool, Errno> {
+    let mode = Mode::from_raw_mode(rustix::fs::fstat(&file)?.st_mode);
+    let wanted = if may_write {
+        mode | Mode::WUSR
+    } else {
+        mode - (Mode::WUSR | Mode::WGRP | Mode::WOTH)
+    };
+    if wanted == mode {
+        return Ok(false);
+    }
+    rustix::fs::fchmod(file, wanted)?;
+    Ok(true)
+}
+
 /// Removes the file `name`.
 pub(crate) fn remove(dir: impl AsFd, name: &Name) -> Result<(), Errno> {
     rustix::fs::unlinkat(dir, name.as_os_str(), AtFlags::empty())

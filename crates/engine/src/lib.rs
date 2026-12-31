@@ -32,6 +32,7 @@
 //!   runs, or a [`Serving`] while nothing is to be synced, and errors while there is neither.
 //!   What became of each file a program opened is told to [`Supply::tell_opened`].
 
+mod absence;
 mod conflicts;
 mod convert;
 mod database;
@@ -63,6 +64,7 @@ mod under_way;
 mod view;
 mod wait;
 mod worker;
+mod writes;
 
 #[cfg(test)]
 mod simulation;
@@ -86,8 +88,9 @@ pub use conflicts::{
 pub use convert::{kept_identity, kept_mark};
 pub use database::{Database, FeedTurn};
 pub use drive::{
-    ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken, PartialDownload, Place,
-    Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo, Wanted, Wrote,
+    CheckIn, ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken,
+    PartialDownload, Place, Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo,
+    Wanted, Wrote,
 };
 pub use engine::{Engine, StartError};
 pub use google_drive::GoogleDrive;
@@ -106,6 +109,7 @@ pub use view::{
     Activity, Answered, Done, FolderProblem, LinkAnswer, Phase, State, Stop, StopFile, StopReason,
     Transfer, TrashTrouble, Verdict, View, Waiting, Whose,
 };
+pub use writes::Writes;
 
 /// How a root is synced.
 #[derive(Clone)]
@@ -119,6 +123,10 @@ pub struct Settings {
     /// Whether changes made here go to the drive. When this is turned on for a folder that was only
     /// downloaded to, both sides are merged first, and nothing is deleted on either.
     pub two_way: bool,
+    /// Whether the drive takes changes: what [`View::writes`] said last, which whoever starts the engine keeps. With
+    /// [`Writes::Never`] nothing goes there whatever [`two_way`](Self::two_way) says, and what the drive has is always
+    /// here, also after it was deleted here.
+    pub writes: Writes,
     /// This computer's name in the names of conflict copies.
     pub device: String,
     /// More deletions than this need the user's word.
@@ -160,6 +168,7 @@ impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings")
             .field("two_way", &self.two_way)
+            .field("writes", &self.writes)
             .field("limits", &self.limits)
             .field("watch", &self.watch)
             .field("large_files_wait", &self.large_files_wait)
@@ -176,6 +185,7 @@ impl Settings {
             journal,
             trash,
             two_way: false,
+            writes: Writes::default(),
             device,
             limits: Limits::default(),
             watch: true,

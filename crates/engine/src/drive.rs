@@ -29,6 +29,16 @@ pub enum DriveError {
     /// The account may not use the drive at the moment, whatever is asked for, with what was said.
     #[error("the drive cannot be used: {0}")]
     Closed(String),
+    /// The account may not see what was asked for, with what was said. It is about that alone, and says that it is
+    /// there or was: never that it is gone.
+    #[error("no access: {0}")]
+    NoAccess(String),
+    /// The site no longer lets the account into the library ([`Drive::reach`]).
+    #[error("the library cannot be opened any more")]
+    LibraryClosed,
+    /// The library is not there, or the site does not show it ([`Drive::reach`]).
+    #[error("the library cannot be found")]
+    LibraryNotFound,
     /// Any other failure, with what was said. It is about what was asked for alone.
     #[error("the drive failed: {0}")]
     Failed(String),
@@ -243,6 +253,17 @@ pub enum Restored {
     Not,
 }
 
+/// How the checking in of a file ended ([`Drive::check_in`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckIn {
+    /// Others see the file, by this call or already.
+    Done,
+    /// The file is not there any more.
+    Gone,
+    /// It is still checked out, with what was said, if anything was.
+    Refused(Option<String>),
+}
+
 /// Whether somebody saved a file in the very moment its new version arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overtaken {
@@ -346,6 +367,26 @@ pub trait Drive: Send + Sync + 'static {
     /// deleted for good. Then neither says that the copy here is worth nothing: it stays, and the user is
     /// told ([`Group::LeftDrive`](crate::Group::LeftDrive)). An item its trash had is known to be deleted.
     fn hides_lost_access(&self) -> bool;
+
+    /// Whether it is the library of a site, which others share. There the account can lose the right to see something, or
+    /// to change it, without anybody deleting it: what the feed calls gone is asked for ([`ask`](Self::ask)) before
+    /// anything goes from here, and answered with [`DriveError::NoAccess`] when the account may not see it.
+    fn is_library(&self) -> bool;
+
+    /// Whether the library itself can still be opened: [`DriveError::LibraryClosed`] or
+    /// [`DriveError::LibraryNotFound`] when it cannot. Then nothing that is missing in it says anything. Asked
+    /// only of a [library](Self::is_library).
+    fn reach(&self) -> impl Future<Output = Result<(), DriveError>> + Send;
+
+    /// Whether the file `item` is checked out, so that others do not see what was uploaded. Asked only of a
+    /// [library](Self::is_library).
+    fn is_checked_out(
+        &self,
+        item: &ItemId,
+    ) -> impl Future<Output = Result<bool, DriveError>> + Send;
+
+    /// Checks in the file `item`, which the engine uploaded as a new one. The same call again is safe.
+    fn check_in(&self, item: &ItemId) -> impl Future<Output = Result<CheckIn, DriveError>> + Send;
 
     /// Whether a new version can overtake one that somebody saves in the same moment, because the drive
     /// has no request that prevents it. Then [`overtaken`](Self::overtaken) is asked after each.

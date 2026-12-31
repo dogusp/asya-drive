@@ -239,6 +239,10 @@ pub(crate) struct Run<'a> {
     pub(crate) wrote: HashMap<RemoteId, RemoteItem>,
     /// The drive had no space for a file of this size: none for larger ones either.
     pub(crate) full: Option<u64>,
+    /// An upload was begun that shows whether the drive takes any ([`Writes::Untried`](crate::Writes::Untried)).
+    pub(crate) is_trying: bool,
+    /// How many new versions of files each folder refused.
+    pub(crate) refusals: HashMap<ItemId, usize>,
     /// How many steps are left that are no transfers.
     changes: usize,
     /// Uploads that go on though the item did not get its new name or folder there.
@@ -268,6 +272,8 @@ impl<'a> Run<'a> {
             made: HashMap::new(),
             wrote: HashMap::new(),
             full: None,
+            is_trying: false,
+            refusals: HashMap::new(),
             changes: plan.steps.iter().filter(|step| is_change(step)).count(),
             loose: HashSet::new(),
             disk_full: false,
@@ -1599,6 +1605,14 @@ impl<D: Drive> Worker<D> {
                     }
                     Err(DriveError::Failed(what)) => {
                         tracing::warn!(what, "the drive did not confirm a deletion");
+                        Ok(End::Not)
+                    }
+                    Err(DriveError::NoAccess(what)) => {
+                        tracing::info!(what, "the account may not see what seemed to be deleted");
+                        if let Some(Ok(id)) = step.id.as_ref().map(|id| ItemId::new(id.as_str())) {
+                            self.is_denied(&id)?;
+                        }
+                        // The next plan leaves it here, and tells the user.
                         Ok(End::Not)
                     }
                     Err(error) => Err(Halt::Drive(error)),

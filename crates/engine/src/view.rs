@@ -62,6 +62,10 @@ pub enum Waiting {
     Throttled,
     /// It fails, with what was said.
     Failed(String),
+    /// The site no longer lets the account into the library. Nothing counts as deleted.
+    NoAccess,
+    /// The library is not there, or the site does not show it any more. Nothing counts as deleted.
+    NotFound,
 }
 
 /// Why the sync folder cannot be used ([`RootProblem`], without what it carries).
@@ -335,6 +339,9 @@ pub struct View {
     pub activity: Arc<Vec<Activity>>,
     /// Goes up when the drive has changes the change feed has not brought: read it now.
     pub feed_wanted: u64,
+    /// Whether the drive takes changes, as far as is known. It has to be kept, and given back as
+    /// [`Settings::writes`](crate::Settings::writes) at the next start.
+    pub writes: Writes,
 }
 
 impl View {
@@ -367,6 +374,7 @@ impl View {
             last_sync_revision: None,
             activity: Arc::default(),
             feed_wanted: 0,
+            writes: Writes::default(),
         }
     }
 }

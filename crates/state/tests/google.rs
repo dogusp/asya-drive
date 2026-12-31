@@ -585,5 +585,14 @@ fn names_given_here_are_kept_for_the_name_they_were_made_from() {
     store
         .set_given_names(root, std::slice::from_ref(&c))
         .unwrap();
-    assert_eq!(store.given_names(root).unwrap(), [c]);
+    assert_eq!(store.given_names(root).unwrap(), [c.clone()]);
+    // One alone, new and in the place of what it had.
+    store.set_given_name(root, &b).unwrap();
+    let other = GivenName {
+        here: "b (2).txt".to_owned(),
+        there: "b.txt".to_owned(),
+        ..c
+    };
+    store.set_given_name(root, &other).unwrap();
+    assert_eq!(store.given_names(root).unwrap(), [b, other]);
 }

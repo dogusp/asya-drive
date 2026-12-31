@@ -1305,3 +1305,41 @@ fn a_file_too_large_for_the_disk_is_refused_before_it_is_downloaded() {
     ));
     assert_eq!(world.names(), NOTHING);
 }
+
+#[cfg(unix)]
+#[test]
+fn files_get_their_names_without_write_permission_where_nothing_may_be_changed() {
+    let mut world = World::new();
+    world.root = world.root.without_writing();
+    let ready = world.ready("", "new");
+    world.root.place(&ready, &name("x")).unwrap();
+    let placed = world.state("x");
+    assert_eq!(placed.mode & 0o777, 0o444 & !umask());
+    assert_eq!((world.read("x").as_str(), placed.mtime), ("new", TIME));
+
+    // Also in the place of one that had it.
+    world.write("y", "old");
+    let old = world.state("y");
+    let ready = world.ready("", "next");
+    world.root.replace(&ready, &name("y"), &old).unwrap();
+    assert_eq!(world.state("y").mode & 0o222, 0);
+    assert_eq!(world.read("y"), "next");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_write_permission_goes_and_comes_and_the_content_and_its_time_stay() {
+    let world = World::new();
+    world.write("x", "mine");
+    let before = world.state("x");
+    assert!(!world.root.let_write(&rel("x"), &before, true).unwrap());
+    assert!(world.root.let_write(&rel("x"), &before, false).unwrap());
+    let without = world.state("x");
+    assert_eq!(without.mode, before.mode & !0o222);
+    assert!(without.same_content(&before));
+    let again = world.root.let_write(&rel("x"), &before, true);
+    assert!(matches!(again, Err(Error::Changed(_))), "{again:?}");
+    assert!(world.root.let_write(&rel("x"), &without, true).unwrap());
+    assert_eq!(world.state("x").mode & 0o200, 0o200);
+    assert_eq!(world.read("x"), "mine");
+}

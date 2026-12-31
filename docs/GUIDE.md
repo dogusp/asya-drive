@@ -284,6 +284,10 @@ A folder on Google Drive can hold several files with the same name, a folder on 
 others with a number, such as `Report (2).pdf`. On Google Drive they keep their name. Edit, move or delete one here and that very file changes there; give
 it another name here and it has that name on Google Drive too.
 
+A number belongs only to this computer, so its plain name is still taken on Google Drive. When you make a new `Report.pdf` here while only
+`Report (2).pdf` is left, the new file isn't uploaded, and Asya Drive tells you which file has the name: "On this computer that one is called
+“Report (2).pdf”." Rename either of the two, and both sync.
+
 ## Google's documents
 
 Docs, Sheets, Slides and the like have no file that could be downloaded. The folder holds a small link for each, which opens the document in your browser.

@@ -69,12 +69,12 @@ use tokio::{
 };
 
 use crate::{
-    Database, KeepAnswer, Settings, Verdict, by_system,
+    Database, KeepAnswer, Settings, Verdict, Writes, by_system,
     conflicts::{conflicts, keep_version},
     convert,
     drive::{
-        Drive, DriveError, FetchError, Fetched, Known, Overtaken, Place, Recycled, Refusal,
-        Relocation, Restored, Source, Upload, UploadTo, Wanted, Wrote,
+        CheckIn, Drive, DriveError, FetchError, Fetched, Known, Overtaken, Place, Recycled,
+        Refusal, Relocation, Restored, Source, Upload, UploadTo, Wanted, Wrote,
     },
     engine::{Message, Shared},
     issues::{Group, Issue},
@@ -342,6 +342,31 @@ struct Cloud {
     overtaken: Vec<(String, usize)>,
     /// Several computers use it.
     is_shared: bool,
+    /// It is the library of a site.
+    library: Option<SiteLibrary>,
+}
+
+/// What a site's library does that no other drive does.
+#[derive(Debug, Default)]
+struct SiteLibrary {
+    /// What the account may not see any more, as it is there. Its feed calls that gone.
+    denied: BTreeMap<String, Node>,
+    /// What the feed calls gone though it is there.
+    mistold: BTreeSet<String>,
+    /// The folders into which the account may put nothing.
+    refuses: BTreeSet<String>,
+    /// How often it refused something for one of these.
+    refused: usize,
+    /// It cannot be opened at all.
+    closed: Option<DriveError>,
+    /// Whoever uploads a file has it checked out.
+    checks_out: bool,
+    checked_out: BTreeSet<String>,
+    /// Nothing can be checked in.
+    keeps_out: bool,
+    /// How often it was asked to check something in, and whether something is checked out.
+    check_ins: usize,
+    looks: usize,
 }
 
 impl Cloud {
@@ -456,6 +481,57 @@ impl Cloud {
             when,
             trashed: None,
         });
+    }
+
+    /// The library that this is.
+    fn library(&mut self) -> &mut SiteLibrary {
+        self.library.as_mut().expect("a library")
+    }
+
+    /// How often an engine finished on the drive what it had begun there before: also one that only downloads by now does that.
+    fn finished(&self) -> usize {
+        self.ended + self.library.as_ref().map_or(0, |library| library.check_ins)
+    }
+
+    /// Somebody takes the account's access to the item `id` away, with all that is in it.
+    fn deny(&mut self, id: &str) {
+        let inside: Vec<String> = self
+            .nodes
+            .keys()
+            .filter(|one| self.inside(one, id))
+            .cloned()
+            .collect();
+        for one in inside {
+            let node = self.nodes[&one].clone();
+            self.lose(&one);
+            self.library().denied.insert(one, node);
+        }
+    }
+
+    /// The account may see again what it could not, as far as its folders are there.
+    fn allow_all(&mut self) {
+        let mut left = std::mem::take(&mut self.library().denied);
+        left.retain(|id, _| !self.nodes.contains_key(id));
+        while let Some(id) = left
+            .iter()
+            .find(|(_, node)| self.is_folder(&node.parent) && !self.taken(&node.parent, &node.name))
+            .map(|(id, _)| id.clone())
+        {
+            let mut node = left.remove(&id).unwrap();
+            node.changed = self.touch();
+            self.nodes.insert(id, node);
+        }
+        self.library().denied = left;
+    }
+
+    /// Whether the library lets nobody put something into `folder`.
+    fn is_refused_in(&mut self, folder: &str) -> bool {
+        let Some(library) = &mut self.library else {
+            return false;
+        };
+        let refuses = library.refuses.contains(folder);
+        library.refused += usize::from(refuses);
+        refuses
     }
 
     /// Whether something was made in the place of the item `id`, which is gone: what was here of it has a next version, wherever
@@ -767,6 +843,9 @@ impl Cloud {
                 self.done(&taken)
             }
             Some(_) => Wrote::Refused(Refusal::NameTaken),
+            None if self.is_refused_in(parent) => {
+                Wrote::Refused(Refusal::NoPermission("Access denied.".to_owned()))
+            }
             None => {
                 let id = self.make(to, id, None);
                 self.done(&id)
@@ -864,6 +943,16 @@ impl Cloud {
         if upload.size > self.space {
             return Wrote::Refused(Refusal::QuotaFull);
         }
+        let folder = match &upload.to {
+            UploadTo::New { place, .. } => Some(place.folder.as_str().to_owned()),
+            UploadTo::Replace(known) => {
+                let node = self.nodes.get(known.id.as_str());
+                node.map(|node| node.parent.clone())
+            }
+        };
+        if folder.is_some_and(|folder| self.is_refused_in(&folder)) {
+            return Wrote::Refused(Refusal::NoPermission("Access denied.".to_owned()));
+        }
         let id = match &upload.to {
             UploadTo::New { place: to, id } => {
                 let parent = to.folder.as_str();
@@ -909,6 +998,9 @@ impl Cloud {
             }
         };
         self.uploads += 1;
+        if let Some(library) = self.library.as_mut().filter(|library| library.checks_out) {
+            library.checked_out.insert(id.clone());
+        }
         if self.alters {
             self.nodes.get_mut(&id).unwrap().altered = true;
             return Wrote::Altered(Box::new(self.describe(&id)));
@@ -1161,6 +1253,47 @@ impl Drive for Fake {
         self.cloud().google
     }
 
+    fn is_library(&self) -> bool {
+        self.cloud().library.is_some()
+    }
+
+    async fn reach(&self) -> Result<(), DriveError> {
+        if let Some(Err(error)) = self.mood().refusal() {
+            return Err(error);
+        }
+        self.cloud().library().closed.clone().map_or(Ok(()), Err)
+    }
+
+    async fn is_checked_out(&self, item: &ItemId) -> Result<bool, DriveError> {
+        if let Some(Err(error)) = self.mood().refusal() {
+            return Err(error);
+        }
+        let mut cloud = self.cloud();
+        let library = cloud.library();
+        library.looks += 1;
+        Ok(library.checked_out.contains(item.as_str()))
+    }
+
+    async fn check_in(&self, item: &ItemId) -> Result<CheckIn, DriveError> {
+        let refused = |_| CheckIn::Refused(None);
+        self.change(refused, |cloud| {
+            cloud.library().check_ins += 1;
+            if !cloud.nodes.contains_key(item.as_str()) {
+                return CheckIn::Gone;
+            }
+            if cloud.library().keeps_out {
+                return CheckIn::Refused(Some("A column is empty.".to_owned()));
+            }
+            if cloud.library().checked_out.remove(item.as_str()) {
+                // Its tag is another one from now on.
+                let changed = cloud.touch();
+                cloud.nodes.get_mut(item.as_str()).unwrap().changed = changed;
+            }
+            CheckIn::Done
+        })
+        .await
+    }
+
     async fn ask(&self, item: &ItemId) -> Result<Answer, DriveError> {
         self.cloud().asked += 1;
         match self.mood() {
@@ -1171,6 +1304,21 @@ impl Drive for Fake {
             _ => {}
         }
         let cloud = self.cloud();
+        if let Some(library) = &cloud.library {
+            match &library.closed {
+                // As SharePoint says it of everything in it then.
+                Some(DriveError::LibraryClosed) => {
+                    return Err(DriveError::NoAccess("accessDenied".to_owned()));
+                }
+                Some(_) => return Ok(Answer::NotFound),
+                None if library.denied.contains_key(item.as_str())
+                    && !cloud.nodes.contains_key(item.as_str()) =>
+                {
+                    return Err(DriveError::NoAccess("accessDenied".to_owned()));
+                }
+                None => {}
+            }
+        }
         Ok(if cloud.nodes.contains_key(item.as_str()) {
             Answer::Item(DeltaItem::Present(cloud.describe(item.as_str())))
         } else if let Some((node, _)) = cloud.trash.get(item.as_str()) {
@@ -2112,6 +2260,7 @@ impl User {
                 if !self.may_write(&path) {
                     return;
                 }
+                insist(&path);
                 let file = by_system::open_at_once(
                     fs::OpenOptions::new().write(true).truncate(true),
                     &path,
@@ -2256,6 +2405,11 @@ fn news(cloud: &Cloud, since: Option<u64>) -> Vec<DeltaItem> {
     }
     for (id, node) in &cloud.nodes {
         if since.is_none_or(|since| node.changed > since) && !cloud.unlisted.contains(id) {
+            let library = cloud.library.as_ref().filter(|_| since.is_some());
+            if library.is_some_and(|library| library.mistold.contains(id)) {
+                items.push(DeltaItem::Deleted(tombstone(id, node)));
+                continue;
+            }
             items.push(DeltaItem::Present(cloud.describe(id)));
         }
     }
@@ -2360,6 +2514,8 @@ struct World {
     now: Arc<Mutex<i64>>,
     limits: Limits,
     two_way: bool,
+    /// What the program around the engine keeps of whether the drive takes changes.
+    writes: Writes,
     /// The watcher tells of what changes here, and only that is looked at.
     watched: bool,
     /// This computer's name.
@@ -2441,6 +2597,7 @@ impl Fake {
             comes_out_alone: false,
             overtaken: Vec::new(),
             is_shared: false,
+            library: None,
         })))
     }
 }
@@ -2458,6 +2615,14 @@ impl World {
             (cloud.google, cloud.takes_ids) = (true, true);
         }
         world.user.borrow_mut().google = true;
+        world
+    }
+
+    /// A computer with the library of a site.
+    fn library(seed: u64) -> Self {
+        let mut world = Self::with(seed, Fake::new());
+        world.fake.cloud().library = Some(SiteLibrary::default());
+        world.two_way = true;
         world
     }
 
@@ -2548,6 +2713,7 @@ impl World {
             now: Arc::new(Mutex::new(1_700_000_000)),
             limits: Limits::new(90, 10_000).unwrap(),
             two_way: false,
+            writes: Writes::Allowed,
             watched: false,
             device: "laptop",
             pages: Rc::new(RefCell::new(Pages::new(None))),
@@ -2569,6 +2735,7 @@ impl World {
         );
         settings.limits = self.limits;
         settings.two_way = self.two_way;
+        settings.writes = self.writes;
         settings.open_quiet = Duration::ZERO;
         settings.clock = Arc::new(move || *now.lock().unwrap());
         settings.on_demand = self.plain().map(|plain| plain.for_an_engine());
@@ -3295,7 +3462,7 @@ impl World {
         let holds_one = |path: &Path| {
             let mut left = issues
                 .iter()
-                .filter(|issue| issue.group == Group::LeftDrive);
+                .filter(|issue| matches!(issue.group, Group::LeftDrive | Group::NoAccess));
             left.any(|issue| issue.path.starts_with(path))
         };
         // The disk has one place for names the drive tells apart, and such a file keeps it until the user decides.
@@ -3546,6 +3713,54 @@ impl World {
         self.pages.borrow_mut().size = [usize::MAX, 1, 2, 3][self.script.below(4)];
     }
 
+    /// Changes go to the drive, as far as the user and the drive want that.
+    fn goes_both_ways(&self) -> bool {
+        self.two_way && self.writes != Writes::Never
+    }
+
+    /// Somebody changes what the account may do in the library.
+    fn use_library(&self, script: &mut Script) {
+        let mut cloud = self.fake.cloud();
+        if cloud.library.is_none() {
+            return;
+        }
+        let ids: Vec<String> = cloud.nodes.keys().cloned().collect();
+        let picked = (!ids.is_empty()).then(|| ids[script.below(ids.len())].clone());
+        cloud.library().closed = None;
+        let line = match (script.below(8), picked) {
+            (0 | 1, Some(id)) => {
+                cloud.deny(&id);
+                format!("library: no access to {id} any more")
+            }
+            (2, _) => {
+                cloud.allow_all();
+                "library: access to everything".to_owned()
+            }
+            (3, picked) => {
+                let folder = picked.filter(|id| cloud.is_folder(id));
+                let folder = folder.unwrap_or_else(|| ROOT.to_owned());
+                cloud.library().refuses.insert(folder.clone());
+                format!("library: nothing goes into {folder}")
+            }
+            (4, _) => {
+                cloud.library().refuses.clear();
+                "library: everything may be written".to_owned()
+            }
+            (5, _) => {
+                let why = if script.one_in(2) {
+                    DriveError::LibraryClosed
+                } else {
+                    DriveError::LibraryNotFound
+                };
+                cloud.library().closed = Some(why.clone());
+                format!("library: {why}")
+            }
+            _ => return,
+        };
+        drop(cloud);
+        self.user.borrow_mut().log.push(line);
+    }
+
     /// What the watcher tells `worker` of what was done here since.
     fn tell(&self, worker: &mut Worker<Fake>) {
         let mut user = self.user.borrow_mut();
@@ -3600,6 +3815,15 @@ impl World {
         // Not in every course, and in none of those below that are played for something else.
         let mut bins = Script(self.script.0 ^ 0xb7f);
         let uses_bin = bins.one_in(2);
+        let mut site = Script(self.script.0 ^ 0xc31);
+        if self.fake.cloud().library.is_some() {
+            self.two_way = true;
+            self.writes = [Writes::Allowed, Writes::Untried, Writes::Never][site.below(3)];
+            let checks_out = self.writes == Writes::Untried && site.one_in(2);
+            let keeps_out = site.one_in(3);
+            let mut cloud = self.fake.cloud();
+            (cloud.library().checks_out, cloud.library().keeps_out) = (checks_out, keeps_out);
+        }
         let mut worker = Some(self.worker());
         for _ in 0..rounds {
             for _ in 0..self.script.below(4) {
@@ -3635,6 +3859,7 @@ impl World {
                 let line = format!("user: both ways: {}", self.two_way);
                 self.user.borrow_mut().log.push(line);
             }
+            self.use_library(&mut site);
             self.use_on_demand(&mut demands);
             if uses_bin {
                 self.use_bin(&mut bins);
@@ -3663,11 +3888,12 @@ impl World {
             }
             let drive = {
                 let cloud = self.fake.cloud();
-                (cloud.nodes.clone(), cloud.ended)
+                (cloud.nodes.clone(), cloud.finished())
             };
             let mut one = worker.take().unwrap_or_else(|| self.worker());
             self.tell(&mut one);
             one.settings.large_files_wait = self.script.one_in(4).then_some(1000);
+            let went_both_ways = self.goes_both_ways();
             let mut events = self.events();
             if self.chooses && choices.one_in(2) {
                 events.push((1 + choices.below(60), Event::Chooses));
@@ -3713,9 +3939,13 @@ impl World {
                 |event: &Event| matches!(event, Event::User | Event::Drive | Event::Fed);
             self.check_questions(events.iter().any(|(_, event)| is_disturbing(event)))?;
             let is_used = |(_, event): &(usize, Event)| matches!(event, Event::Drive | Event::Fed);
-            if !self.two_way && !events.iter().any(is_used) {
+            // The answer was kept, or the program ended before that.
+            if result.is_ok() {
+                self.writes = one.view.writes;
+            }
+            if !went_both_ways && !events.iter().any(is_used) {
                 let cloud = self.fake.cloud();
-                if cloud.nodes != drive.0 && cloud.ended == drive.1 {
+                if cloud.nodes != drive.0 && cloud.finished() == drive.1 {
                     return Err("the engine changed the drive".to_owned());
                 }
             }
@@ -3764,7 +3994,7 @@ impl World {
         let is_told = self.pages.borrow().known == Some(self.fake.cloud().clock);
         // Of some things only the next full listing tells.
         let is_told = is_told && self.fake.cloud().untold.is_empty();
-        if !self.two_way || !is_told || worker.view.stop.is_some() {
+        if !self.goes_both_ways() || !is_told || worker.view.stop.is_some() {
             return Ok(());
         }
         self.agree_but_for(worker)
@@ -3784,7 +4014,7 @@ impl World {
         for record in store.conflicts(self.root, None, usize::MAX).unwrap() {
             if record.order.is_some() {
                 // What is left to do on the drive waits until changes go there again.
-                if self.two_way && worker.issues.list().is_empty() {
+                if self.goes_both_ways() && worker.issues.list().is_empty() {
                     return Err(format!("nobody does what the user wants: {record:?}"));
                 }
                 continue;
@@ -3866,6 +4096,11 @@ impl World {
             let mut cloud = self.fake.cloud();
             cloud.moods.clear();
             cloud.is_behind = false;
+            if let Some(library) = &mut cloud.library {
+                library.closed = None;
+                // With that everything here is told of, and nothing could be compared.
+                library.refuses.remove(ROOT);
+            }
         }
         self.closes_all();
         let mut worker = worker.unwrap_or_else(|| self.worker());
@@ -3984,6 +4219,8 @@ impl World {
                 })
                 // While only downloading nobody is asked about a page that is gone.
                 || node.is_document && !self.two_way;
+            // Of a library that takes nothing everything is here, whatever was done to it.
+            let changed_here = changed_here && self.writes != Writes::Never;
             let mut at = Some(id.as_str());
             let mut has_issue = false;
             while let Some(one) = at {
@@ -4010,7 +4247,7 @@ impl World {
             self.has_every_document(&cloud, &paths, &worker.issues.list())?;
             self.knows_what_was_deleted(&cloud, &worker.issues.list())?;
         }
-        if self.two_way {
+        if self.goes_both_ways() {
             drop(cloud);
             drop(user);
             let kept = self.database.store().uploads(self.root).unwrap();
@@ -4701,6 +4938,21 @@ proptest! {
         }
     }
 
+    /// Somebody takes access away and gives it back, closes the library or a folder of it, and wants files to be checked out.
+    #[test]
+    fn with_a_library_of_a_site_nothing_is_lost_and_both_sides_come_to_rest(seed in any::<u64>()) {
+        if let Err(problem) = play_in(World::library(seed), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
+    #[test]
+    fn with_a_library_and_files_on_demand_nothing_is_lost(seed in any::<u64>()) {
+        if let Err(problem) = play_in(World::library(seed).on_demand(), seed) {
+            return Err(TestCaseError::fail(problem));
+        }
+    }
+
     #[test]
     fn with_files_on_demand_nothing_is_lost_and_both_sides_come_to_rest(seed in any::<u64>()) {
         if let Err(problem) = play_in(World::new(seed).on_demand(), seed) {
@@ -4879,6 +5131,22 @@ fn play_two_in(first: World, seed: u64) -> Result<(), String> {
         "seed {seed}: {problem}\nfirst:\n{one}\nsecond:\n{other}"
     ))
 }
+
+/// The user gives themselves the permission to write to `path`, which a library that takes no changes took away.
+#[cfg(unix)]
+fn insist(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    let mode = permissions.mode();
+    if mode & 0o200 == 0 {
+        permissions.set_mode(mode | 0o200);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+}
+
+/// On Windows nothing takes it.
+#[cfg(windows)]
+fn insist(_: &Path) {}
 
 /// The course of `seed`; what went wrong, with all that happened.
 fn play(seed: u64) -> Result<(), String> {

@@ -162,9 +162,35 @@ pub(crate) fn is_conflict_of(name: &str, wanted: &str, folder: bool) -> bool {
         })
 }
 
+/// When `name` is a conflict name of the file `wanted`: the same one, made from `other`.
+#[must_use]
+pub fn conflict_name_of(name: &str, wanted: &str, other: &str) -> Option<String> {
+    if !is_conflict_of(name, wanted, false) {
+        return None;
+    }
+    let (_, extension) = split(wanted, false);
+    let (_, note) = name
+        .strip_suffix(extension)?
+        .strip_suffix(')')?
+        .rsplit_once(" (conflict, ")?;
+    with_note(other, &format!("conflict, {note}"), false, MAX_NAME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conflict_name_is_made_from_another_name() {
+        let of = |name| conflict_name_of(name, "a (2).txt", "a.txt");
+        let found = of("a (2) (conflict, my (old) laptop, 2026-12-15, 3).txt");
+        let expected = "a (conflict, my (old) laptop, 2026-12-15, 3).txt";
+        assert_eq!(found.as_deref(), Some(expected));
+        assert!(is_conflict_of(expected, "a.txt", false));
+        for other in ["a (2).txt", "a (3) (conflict, x).txt", "b.txt", "a.txt"] {
+            assert_eq!(of(other), None, "{other}");
+        }
+    }
 
     fn noted(name: &str, folder: bool, most: usize) -> Option<String> {
         with_note(name, "conflict, laptop, 2026-12-15", folder, most)

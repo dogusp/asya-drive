@@ -636,6 +636,12 @@ impl RemoteTree {
         &self.items[at(item.0)]
     }
 
+    /// All there are, with the folder at the top, by id.
+    #[must_use]
+    pub fn items(&self) -> &[RemoteItem] {
+        &self.items
+    }
+
     pub(crate) fn item(&self, item: u32) -> &RemoteItem {
         &self.items[at(item)]
     }

@@ -4,7 +4,7 @@
 
 #![no_main]
 
-use asya_drive_sync::simulation::{Bug, run, run_online, run_online_on};
+use asya_drive_sync::simulation::{Bug, run, run_online, run_online_on, run_read_only};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
@@ -16,5 +16,10 @@ fuzz_target!(|bytes: &[u8]| {
     }
     if let Err(error) = run_online_on(bytes, Bug::None, true) {
         panic!("with files on demand, ignoring capitals: {error}");
+    }
+    for online in [false, true] {
+        if let Err(error) = run_read_only(bytes, Bug::None, online) {
+            panic!("with a drive that takes no changes: {error}");
+        }
     }
 });

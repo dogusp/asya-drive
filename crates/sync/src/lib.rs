@@ -53,7 +53,7 @@ pub use input::{
     LocalFacts, LocalHash, LocalItem, LocalKind, LocalRef, LocalTree, OnlineMark, RemoteId,
     RemoteItem, RemoteKind, RemoteRef, RemoteTree, Scan, Side, Timestamp, Version,
 };
-pub use names::NameRules;
+pub use names::{NameRules, conflict_name_of};
 pub use plan::{
     Action, Adopt, BaseUpdate, Before, Check, Choice, Decision, Limits, LocalPath, Mode, OnDemand,
     Options, Plan, Question, Reason, RemoteFolder, Report, Resync, Step, StepId, Stop, StopReason,

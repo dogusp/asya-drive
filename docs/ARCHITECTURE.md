@@ -2210,6 +2210,13 @@ more:
   write permission, and nothing is uploaded, renamed or deleted there. A file changed here all the same is **never
   overwritten and never thrown away**: it stays, is reported, and the library's version comes beside it as a conflict copy.
   A file deleted here comes back.
+  The planner has a mode of its own for it (`Mode::ReadOnly`): whatever the drive has in a synced folder is here, and what is only
+  here, or was renamed or moved here, is told (`Reason::ReadOnly`). A file whose content may still be the synced one is hashed first,
+  so that a program that only touched it makes no conflict.
+  The write permission is a courtesy and no protection. It is taken from files that are as they were synced, never from the user's
+  own, and given back to the owner of the file when the library takes changes again; a record made first
+  (`write-permission`) makes both survive a crash. Two places have none of it: Windows, whose read-only files hinder other
+  programs in renaming and deleting, and files on demand, whose marks need the permission.
 - **How it is known.** Required columns are in Graph (`columnDefinition.required`), for `Sites.Read.All`; without that
   permission they are "not known" (`Graph::required_columns`), and one that only a content type requires is not seen. Required check-out
   and approval are not: [`list`](https://learn.microsoft.com/graph/api/resources/list) has no field for them. So a library counts as
@@ -2220,15 +2227,28 @@ more:
   has none, `Graph::publication` asks for it.
   It is checked in once ([`POST …/checkin`](https://learn.microsoft.com/graph/api/driveitem-checkin), with the account's own permission), the library becomes read-only, and the user is told, also when the check-in was
   refused. So the first upload to a library goes **alone**: at most one file is ever in that state.
+  The engine knows three states (`Writes`): `Untried`, `Allowed` and `Never`. It shows the present one in `View::writes`; the core keeps it and
+  gives it back at the next start. The upload is written down (`trial`) before the base learns of it, and so is each step after
+  it, so a crash anywhere goes on with the same step: the file is asked for, checked in, told of, and only then is the matter over.
+  "Read-only" stays in that record until an engine was started with `Never`, so an answer the core did not keep is not lost.
+  A new version of a file that was there before is **not** checked in by us, since others may be at work on it: it is told instead.
+  When the drive fails five times to say how the file stands, the next upload is the trial. "Try again" makes the
+  library `Untried` once more; both sides are then merged first, so what was missing here meanwhile is not deleted there.
 - **Read-only for this user, in whole or in places.** Graph has no field for it that every user may read. The first `403` to a write is
   `NoPermission`, as today, for that item. The items below a folder that refused are not tried one by one; the folder is
-  tried again later.
+  tried again later. One refusal of something new says it of the folder. A new version may be refused for that file alone, so
+  there it takes three in one plan. The issue is then the folder's (that of the library itself has an empty path). Renaming, moving and
+  deleting stay a matter of the item, and wait while the folder does.
 - **Access that is taken away must not look like a deletion.** What delta says of an item the user may no longer see is not
   documented, and may be `deleted`. For a library, an item reported deleted or missing is therefore asked for by its id before
   anything is removed here. A `403` is "no access": the local copy stays and is reported. Only `Gone` (§5, "One item") goes
   on, into the computer's trash and under the safety limit, as everywhere. SharePoint may answer
   `404` for both, and then the trash and the limit are what protects: **to be seen live**. When the library itself answers
   `403` or `404`, it stops, says so and deletes nothing.
+  The feed's word is never enough here: of what the base has, only what the library answered as gone counts as deleted
+  (`absence.rs`). An answer belongs to one absence, so it says nothing once the item was there again. "No access" is asked again
+  after a day, at each start, and when the user wants everything tried again. After the answers of a round, and after every
+  hundred that something is not there, the library itself is asked for; if it does not open, those answers do not count.
 - **Checked out by somebody else:** a write is refused as `Locked`; it waits, as today.
 - **Versions.** Every upload makes one, if the library keeps versions. We delete none and
   promise none, since an owner can switch them off.
@@ -2796,10 +2816,20 @@ user's files was taken.
   - **Update from 1.0.0:** what was synced keeps its name, and the reported ones come. When the user has a file `name (2).txt`
     of their own that was not synced yet, the two are one if they are equal, and else both are kept, as for any file.
   - **A crash** before the names are written gives the same names again; after it they are known.
+  - **A name stays reserved** while its file is in our own trash, or waits to be deleted here: a new file of that name gets
+    the next number, and nobody is renamed when the first is back. The same while the drive leaves a file out of its list. A
+    folder that is not synced takes no synced file's name; new files leave it free.
+  - **Conflict names.** When a numbered file gets one (`a (2) (conflict, …).txt` here), the drive gets it made from its own
+    name (`a (conflict, …).txt`). That is written down after the drive has answered and before the step is in the base: when
+    the program ends in between, the next plan sees a new name on the drive and gives it to the file here. **Two
+    exceptions**, in which the drive gets the number too: when another item of that folder has the other name already, and
+    for a conflict copy that is uploaded as a new file, since a new file has no other name.
+  - **What the user is told** names a file as it is called here. Only where the drive has to be searched it is the drive's
+    path, with the name here beside it.
   - **Still reported** (`NameReason`, same name): folders of one name, since everything in them would have another path on
     each computer. And a file that is moved, or made, here where the drive has another one of that name already, although
     that is called otherwise here: `crates/gdrive` makes no second item of a name. It stays here, and another name
-    helps.
+    helps. The message names the numbered file that has the name there, as nothing here is called so.
   - An item that is missing here is never taken to be another one of the same name.
 - **An item in several folders** is shown in one of them, the one it was in before if it still is there; that is a remark
   (`Group::SeveralFolders`), as are documents and encrypted files (`Group::is_synced`), and no problem.
@@ -3626,7 +3656,8 @@ Rules, each with tests that try to break it (§6 comes first):
      program does. Whoever shows the folder asks `Supply::when_known` before it touches a byte of the file (rule 17). It
      waits only for an item that is in the trash by our own request, only while an engine runs, and not after the engine
      found that the item stays there (`Supply::stays_gone`): every other file is answered at once. The wait takes no thread
-     of the mount's and no turn of a download, and it asks the engine to look at the folder.
+     of the mount's and no turn of a download, and it asks the engine to look at the folder. While the drive can't be
+     reached nobody waits: the first cycle that ends for that says so to the supply, until the drive answers again.
    - While a folder above the item stays in the trash, because somebody else put it there or Google does not give it
      back, the item is not asked for: Google would put it somewhere else, and it would look as if a folder of ours had
      taken it along.
@@ -3662,7 +3693,12 @@ Rules, each with tests that try to break it (§6 comes first):
    leaves is what it left before: an empty temporary file that the journal knows, or a marked file the base does not know
    yet, which the next plan records. One file that can't be made costs the others nothing. From eight files on, Linux writes
    the whole file system once (`syncfs`) in place of each file, which also reports what could not be written; the other
-   systems have no such call and write each file, once.
+   systems have no such call and write each file, once. **Only on a file system that is known to do it**: ext4, Btrfs,
+   bcachefs, XFS, F2FS, tmpfs and ramfs, read in the kernel's source (6.12). The kernel answers `syncfs` with success also
+   where nothing was written: `fuse_sync_fs` asks only a server of virtiofs, so on `fuseblk`, sshfs or gocryptfs nothing
+   happens. `statfs` says once for a group which one it is, and on any other each file is written by itself. ext4 and F2FS
+   also say yes after they shut down for an error, so one file gets an `fsync` after it, which tells that. (No sync folder
+   can be on FUSE, §8; this does not count on it.)
 
    Counted by reading the code, not measured: on Linux, seven waits for each file became five for a group in one folder, and one more
    for each further folder.

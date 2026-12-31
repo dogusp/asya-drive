@@ -170,6 +170,40 @@ fn a_file_that_came_back_is_waited_for_until_its_item_is_out_of_the_trash() {
     }
 }
 
+/// While the drive cannot be reached nothing comes out of its trash, so whoever opens the file is told so at once.
+#[test]
+fn nobody_waits_for_a_file_that_came_back_while_the_drive_is_not_reached() {
+    let at_once = Duration::from_secs(10);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (mut world, id, number, mut worker, away) = with_a_in_the_trash(745);
+    let supply = world.plain().unwrap().supply();
+    let (sender, _receiver) = mpsc::channel();
+    let (_stopper, stopping) = watch::channel(false);
+    let drive = Arc::new(world.fake.clone());
+    supply.connect(
+        (&world.database, &drive),
+        (world.drive, world.root),
+        runtime.handle(),
+        &sender,
+        &stopping,
+    );
+    fs::rename(&away, world.path("a")).unwrap();
+    world.feed();
+    world.fake.cloud().moods = vec![Mood::Offline];
+    let ended = worker.cycle();
+    assert!(matches!(ended, Err(Halt::Drive(_))), "{ended:?}");
+    supply.one_by_one.store(false, Ordering::Relaxed);
+    assert_eq!(asks_for(&world, "a").recv_timeout(at_once), Ok(false));
+    supply.one_by_one.store(true, Ordering::Relaxed);
+    a_day_goes_by(&world);
+    world.sync_with(&mut worker);
+    is_whole(&world, &worker, "a", (&id, number));
+}
+
 /// Also after a full listing, which says nothing of what is in the trash.
 #[test]
 fn a_full_listing_does_not_forget_who_put_it_into_the_trash() {
@@ -569,6 +603,29 @@ fn of_an_older_version_it_is_told_where_it_may_be() {
     assert!(world.path("old").exists());
     assert_eq!(world.fake.cloud().nodes[&id].content, Some(newer));
     assert_eq!(world.fake.cloud().uploads, 0);
+}
+
+/// The path is that on the drive, where the user has to look, and the name here is told beside it.
+#[test]
+fn of_an_older_version_of_a_numbered_file_both_names_are_told() {
+    let mut world = googles(746).on_demand();
+    world.put(ROOT, "a.txt");
+    let (id, _) = world.put(ROOT, "a.txt");
+    let mut worker = world.sync();
+    let item = known(&world, &id).unwrap();
+    assert_eq!(item.name, "a (2).txt");
+    fs::write(world.path("old"), "").unwrap();
+    let (_, _, state) = look(&world, "old");
+    let plain = world.plain().unwrap();
+    plain.set(state.identity, shows(&item, item.online.as_ref().unwrap()));
+    let newer = world.user.borrow_mut().new_content();
+    world.fake.cloud().edit(&id, newer);
+    world.sync_with(&mut worker);
+    let mut issues = worker.view.issues.iter();
+    let issue = issues.find(|issue| issue.path == Path::new("old")).unwrap();
+    let detail = issue.detail.as_deref().unwrap();
+    let both = "\u{201c}a.txt\u{201d} (here \u{201c}a (2).txt\u{201d})";
+    assert!(detail.contains(both), "{detail}");
 }
 
 /// Many come back in several cycles, and the user sees that something goes on.

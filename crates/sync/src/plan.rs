@@ -15,6 +15,11 @@ pub enum Mode {
     /// new, edited, moved or deleted here stays so, and what is edited on both sides is kept in
     /// both versions here.
     DownloadOnly,
+    /// Only this computer follows, for a drive that takes no changes. As
+    /// [`DownloadOnly`](Self::DownloadOnly), and the drive's version of each item is here: what was
+    /// deleted here comes back, and of a file that was edited here the drive's version comes beside the
+    /// user's, which becomes a file of its own. What is only here is told ([`Reason::ReadOnly`]).
+    ReadOnly,
 }
 
 /// Why the drive is being compared after a full enumeration, as the provider said.
@@ -730,6 +735,9 @@ pub struct Stop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reason {
+    /// The drive takes no changes ([`Mode::ReadOnly`]), and this is only here, or has another name or
+    /// place here. It stays so.
+    ReadOnly,
     /// The provider cannot hold its name; the provider's own check says why.
     LocalName,
     /// The sync folder cannot hold its name; `crates/local`'s own check says why.

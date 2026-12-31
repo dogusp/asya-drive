@@ -572,11 +572,240 @@ fn a_numbered_file_moved_to_another_of_its_name_stays_and_is_told() {
     assert_eq!(world.read("d/a (2).txt"), Some(second));
     assert_eq!(world.fake.cloud().nodes[&two].parent, ROOT);
     assert_eq!(told(&worker), [(Group::RenameHere, two.clone())]);
+    let detail = worker.view.issues[0].detail.as_deref().unwrap();
+    assert!(detail.contains("\u{201c}a.txt\u{201d}"), "{detail}");
     // Another name is the way out.
     fs::rename(world.path("d/a (2).txt"), world.path("d/b.txt")).unwrap();
     world.sync_with(&mut worker);
     assert_eq!(called(&world, &two), "b.txt");
     assert_eq!(world.fake.cloud().nodes[&two].parent, folder);
+    world.agree().unwrap();
+}
+
+/// Only a numbered file has the name there: the user sees none of that name here, so it is told which one it is.
+#[test]
+fn a_new_file_with_the_drives_name_of_a_numbered_one_names_that_one() {
+    let (mut world, [(one, _), (two, second)], mut worker) = with_two_of_a_name(320);
+    world.fake.cloud().remove(&one);
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["a (2).txt", "keep"]);
+    let mine = world.write("a.txt");
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a.txt"), Some(mine));
+    assert_eq!(world.read("a (2).txt"), Some(second));
+    assert_eq!(called(&world, &two), "a.txt");
+    let issue = &worker.view.issues[0];
+    assert_eq!(
+        (issue.group, issue.path.as_path()),
+        (Group::RenameHere, Path::new("a.txt"))
+    );
+    let detail = issue.detail.as_deref().unwrap();
+    assert!(detail.contains("\u{201c}a (2).txt\u{201d}"), "{detail}");
+    // Another name for either is the way out.
+    fs::rename(world.path("a (2).txt"), world.path("b.txt")).unwrap();
+    *world.now.lock().unwrap() += 25 * 3600;
+    world.sync_with(&mut worker);
+    assert_eq!(called(&world, &two), "b.txt");
+    world.agree().unwrap();
+    assert!(worker.view.issues.is_empty(), "{:?}", worker.view.issues);
+}
+
+/// What is told of a numbered file goes by its name here: under the drive's the user would look at another one.
+#[test]
+fn a_numbered_file_is_told_of_under_its_name_here() {
+    let (mut world, [_, (two, _)], mut worker) = with_two_of_a_name(321);
+    world.write("a (2).txt");
+    let theirs = world.user.borrow_mut().new_content();
+    let (fake, item) = (world.fake.clone(), two.clone());
+    at_step("the drive looked at the file", move || {
+        fake.cloud().edit(&item, theirs);
+    });
+    world.sync_with(&mut worker);
+    unhook();
+    assert_eq!(told(&worker), [(Group::Overtaken, two)]);
+    assert_eq!(worker.view.issues[0].path, Path::new("a (2).txt"));
+}
+
+/// While a numbered file is in our trash its number is nobody else's: neither has to get another name when it is back.
+#[test]
+fn the_number_of_a_file_in_the_trash_is_not_given_again() {
+    let mut world = googles(322).on_demand();
+    world.put(ROOT, "keep");
+    world.put(ROOT, "a.txt");
+    let (two, second) = world.put(ROOT, "a.txt");
+    let mut worker = world.sync();
+    let away = take_away(&world, "a (2).txt");
+    world.sync_with(&mut worker);
+    assert!(!is_there(&world, &two));
+    let (three, third) = world.put(ROOT, "a.txt");
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["a (3).txt", "a.txt", "keep"]);
+    fs::rename(&away, world.path("a (2).txt")).unwrap();
+    world.sync_with(&mut worker);
+    assert!(is_there(&world, &two) && is_there(&world, &three));
+    let names = ["a (2).txt", "a (3).txt", "a.txt", "keep"];
+    assert_eq!(world.names(), names);
+    world.agree().unwrap();
+    for (name, number) in [("a (2).txt", second), ("a (3).txt", third)] {
+        let bytes = world.plain().unwrap().read(&world.path(name)).unwrap();
+        assert_eq!(number_of(&bytes), Some(number), "{name}");
+    }
+    assert_eq!(world.fake.cloud().uploads, 0);
+}
+
+/// A numbered file is moved here to where the drive gets one that is really called so. It gets a conflict name, and the
+/// drive one made from its own name there, wherever the program ends meanwhile.
+#[test]
+fn a_conflict_name_tells_the_drive_nothing_of_a_number() {
+    let moments = [
+        "",
+        "move something there",
+        "write down a name here",
+        "record a step",
+    ];
+    for at in moments {
+        let (mut world, [_, (two, second)], mut worker) = with_two_of_a_name(323);
+        let folder = world.fake.cloud().add(ROOT, "d", None);
+        world.sync_with(&mut worker);
+        fs::rename(world.path("a (2).txt"), world.path("d/a (2).txt")).unwrap();
+        let (real, theirs) = world.put(&folder, "a (2).txt");
+        if at.is_empty() {
+            world.sync_with(&mut worker);
+        } else {
+            drop(worker);
+            let has_crashed = crash_at(&mut world, at, 1);
+            assert!(has_crashed || at == "record a step", "{at}");
+            worker = world.sync();
+        }
+        assert!(
+            worker.view.issues.is_empty(),
+            "{at}: {:?}",
+            worker.view.issues
+        );
+        assert_eq!(world.fake.cloud().nodes[&two].parent, folder, "{at}");
+        let own = called(&world, &two);
+        assert!(own.starts_with("a (conflict, "), "{at}: {own}");
+        assert_eq!(called(&world, &real), "a (2).txt", "{at}");
+        assert_eq!(world.read("d/a (2).txt"), Some(theirs), "{at}");
+        let here = world.names();
+        let mut conflicts = here.iter().filter(|name| name.contains("(conflict, "));
+        let conflict = conflicts.next().unwrap();
+        assert_eq!(world.read(conflict), Some(second), "{at}");
+        assert_eq!(conflicts.next(), None, "{at}");
+        if at.is_empty() {
+            assert!(conflict.starts_with("d/a (2) (conflict, "), "{conflict}");
+        }
+        world.agree().unwrap();
+        assert_eq!(world.fake.cloud().uploads, 0, "{at}");
+        // Nothing of it is left to do.
+        world.sync_with(&mut worker);
+        assert_eq!((world.names(), called(&world, &two)), (here, own), "{at}");
+    }
+}
+
+/// A folder comes with the name of a file that is synced. Folders keep their names, so the file here gives way, and stays
+/// what it is; also when the program ends in between, and when the file cannot be renamed at first.
+#[test]
+fn a_file_gives_way_to_a_folder_of_its_name() {
+    let moments = [
+        "",
+        "refused",
+        "write down the names here",
+        "record a step",
+        "write the journal",
+    ];
+    for at in moments {
+        let mut world = with_a_file(324);
+        let (id, number) = world.put(ROOT, "x");
+        let mut worker = world.sync();
+        let folder = world.fake.cloud().add(ROOT, "x", None);
+        let (_, inside) = world.put(&folder, "in");
+        match at {
+            "" => world.sync_with(&mut worker),
+            "refused" => {
+                world.feed();
+                refuse(&["rename an item"]);
+                drop(worker.cycle());
+                unhook();
+                assert_eq!(world.read("x"), Some(number), "it is where it was");
+                *world.now.lock().unwrap() += 25 * 3600;
+                world.sync_with(&mut worker);
+            }
+            at => {
+                drop(worker);
+                assert!(crash_at(&mut world, at, 1), "{at}");
+                worker = world.sync();
+            }
+        }
+        let mut names = world.names();
+        names.sort();
+        assert_eq!(names, ["keep", "x", "x (2)", "x/in"], "{at}");
+        assert_eq!(world.read("x (2)"), Some(number), "{at}");
+        assert_eq!(world.read("x/in"), Some(inside), "{at}");
+        assert_eq!(called(&world, &id), "x", "{at}");
+        assert_eq!(world.fake.cloud().uploads, 0, "{at}");
+        assert!(
+            worker.view.issues.is_empty(),
+            "{at}: {:?}",
+            worker.view.issues
+        );
+        world.agree().unwrap();
+        world.check().unwrap();
+    }
+}
+
+/// Where nothing goes to the drive the names are given all the same, and stay.
+#[test]
+fn files_of_one_name_come_to_a_folder_that_only_downloads() {
+    let mut world = World::google(325);
+    world.put(ROOT, "keep");
+    let (one, first) = world.put(ROOT, "a.txt");
+    let (two, second) = world.put(ROOT, "a.txt");
+    let mut worker = world.sync();
+    assert_eq!(world.names(), ["a (2).txt", "a.txt", "keep"]);
+    assert!(worker.view.issues.is_empty(), "{:?}", worker.view.issues);
+    world.agree().unwrap();
+    // The drive's changes find each, and the one that is left keeps its number.
+    let newer = world.user.borrow_mut().new_content();
+    world.fake.cloud().edit(&two, newer);
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a.txt"), Some(first));
+    assert_eq!(world.read("a (2).txt"), Some(newer));
+    world.fake.cloud().remove(&one);
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["a (2).txt", "keep"]);
+    world.agree().unwrap();
+    let cloud = world.fake.cloud();
+    assert_eq!(cloud.uploads, 0);
+    assert!(cloud.nodes[&two].history.contains(&second));
+}
+
+/// Names that differ only in capitals are one on Windows' and a Mac's disks, and two on Linux'.
+#[test]
+fn names_that_the_disk_takes_for_one_come_as_it_can_have_them() {
+    let mut world = with_a_file(326);
+    let (one, first) = world.put(ROOT, "a.txt");
+    let (two, second) = world.put(ROOT, "A.txt");
+    let mut worker = world.sync();
+    let is_one = world.path("KEEP").exists();
+    let other = if is_one { "A (2).txt" } else { "A.txt" };
+    let mut expected = ["a.txt", other, "keep"];
+    expected.sort_unstable();
+    assert_eq!(world.names(), expected);
+    assert_eq!(world.read("a.txt"), Some(first));
+    assert_eq!(world.read(other), Some(second));
+    assert!(worker.view.issues.is_empty(), "{:?}", worker.view.issues);
+    world.agree().unwrap();
+    // An edit goes to its own item, and none of the names there changes.
+    let mine = world.write(other);
+    world.sync_with(&mut worker);
+    {
+        let cloud = world.fake.cloud();
+        assert_eq!(cloud.nodes[&two].content, Some(mine));
+        assert_eq!(cloud.nodes[&one].content, Some(first));
+    }
+    assert_eq!(called(&world, &one), "a.txt");
+    assert_eq!(called(&world, &two), "A.txt");
     world.agree().unwrap();
 }
 

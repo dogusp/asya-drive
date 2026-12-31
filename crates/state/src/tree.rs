@@ -370,6 +370,26 @@ impl SettledTree<'_> {
         })
     }
 
+    /// Which absence of `id` this is, for whoever keeps what was found out about one: a number that is another
+    /// after the item was there again and went once more. `None` while it is there, or was never listed.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`], [`Error::Corrupt`].
+    pub fn absent_since(&self, id: &ItemId) -> Result<Option<i64>, Error> {
+        self.conn
+            .prepare_cached(
+                "SELECT seen_generation FROM remote_item \
+                 WHERE drive_key = ?1 AND item_id = ?2 AND state <> 'present'",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_row((self.drive.0, id), |row| row.get(0))
+                    .optional()
+            })
+            .map_err(|error| self.fail(error))
+    }
+
     /// The items the provider has to be asked about, by id, after `after`, at most `limit`: every
     /// one that a folder that is gone waits for, also those the base does not have.
     ///

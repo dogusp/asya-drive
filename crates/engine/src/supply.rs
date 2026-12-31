@@ -212,6 +212,8 @@ pub struct Supply {
     /// Items in the drive's trash that do not come out of it for now, though a file here stands for them: the drive or the
     /// user's settings say so. Nobody waits for them.
     stay_gone: Mutex<HashSet<String>>,
+    /// The last cycle ended because the drive gave no answer: nothing comes out of its trash before it does again.
+    is_cut_off: AtomicBool,
     standings: Mutex<Arc<Standings>>,
     cuts: Mutex<HashMap<FileKey, Cut>>,
     /// What the engine itself asked for, by item: it waits for its turn there. The number is the last request's.
@@ -302,7 +304,7 @@ impl Supply {
     /// Calls `then` with what [`knows`](Self::knows) says of the file: at once, but for a file that came back here while its
     /// item is still in the drive's trash, where Asya Drive had put it. The engine takes that out again, so the answer waits
     /// until it has, for at most [`BACK_WITHIN`] and as long as it `is_wanted`. An item that is gone for good, that somebody
-    /// else deleted, or that the drive does not give back is not waited for.
+    /// else deleted, or that the drive does not give back is not waited for, and none while the drive cannot be reached.
     ///
     /// It waits on no thread of the caller's and takes no turn of a download. `then` may be dropped uncalled when the
     /// program ends.
@@ -365,12 +367,18 @@ impl Supply {
 
     /// Whether the item `id` is on its way out of the drive's trash: Asya Drive put it there, and nothing says that it stays.
     async fn is_coming_back(&self, source: &Arc<dyn Source>, id: &str) -> bool {
-        if !self.is_still(source) || held(&self.stay_gone).contains(id) {
+        let is_cut_off = self.is_cut_off.load(Ordering::Relaxed);
+        if is_cut_off || !self.is_still(source) || held(&self.stay_gone).contains(id) {
             return false;
         }
         let (source, id) = (Arc::clone(source), id.to_owned());
         let asked = tokio::task::spawn_blocking(move || source.is_ours_in_trash(&id));
         asked.await.unwrap_or(false)
+    }
+
+    /// Whether the drive gives no answers now.
+    pub(crate) fn nothing_comes_back(&self, is_so: bool) {
+        self.is_cut_off.store(is_so, Ordering::Relaxed);
     }
 
     /// The item `id` stays in the drive's trash for now, or with `stays` false is asked for again.
@@ -811,6 +819,7 @@ impl Supply {
         held(&self.known).clear();
         held(&self.ours).clear();
         held(&self.stay_gone).clear();
+        self.nothing_comes_back(false);
         // Some of what was under way is only told now.
         held(&self.reasons).retain(|_, why| *why == NotOpened::NotServed);
     }

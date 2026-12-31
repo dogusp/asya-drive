@@ -15,7 +15,7 @@ use rustix::{
     io::Errno,
 };
 
-use super::{beneath::readable, people::Groups, stat::proc_path};
+use super::{beneath::readable, filesystem::is_written_whole, people::Groups, stat::proc_path};
 use crate::{
     item::Timestamp,
     name::{Name, SameNames},
@@ -64,11 +64,16 @@ const TOGETHER: usize = 8;
 
 /// Writes several files of one file system to the disk, with their attributes.
 pub(crate) fn sync_files(files: &[&File]) -> Result<(), Errno> {
-    match files {
+    if let Some(one) = files.first()
+        && files.len() >= TOGETHER
+        && is_written_whole(one)?
+    {
         // One write of the disk's own log instead of one for each. It fails when any of them could not be written.
-        [one, ..] if files.len() >= TOGETHER => rustix::fs::syncfs(*one),
-        _ => files.iter().try_for_each(|file| rustix::fs::fsync(*file)),
+        rustix::fs::syncfs(one)?;
+        // But ext4 and F2FS say that all went well when they shut down for an error before. This tells it.
+        return rustix::fs::fsync(one);
     }
+    files.iter().try_for_each(|file| rustix::fs::fsync(*file))
 }
 
 /// Whether nobody can be changing `file` without its times showing it: a write moves them at once here.

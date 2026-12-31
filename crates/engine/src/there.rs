@@ -15,6 +15,7 @@ use asya_drive_sync::{
 };
 
 use crate::{
+    absence::Absences,
     convert,
     given::{self, Given},
     issues::{Group, NameReason},
@@ -99,6 +100,33 @@ impl There {
             .map(|(id, _)| id)
     }
 
+    /// The files whose folder is `folder`, and folders in it, as they are here and there now.
+    fn within<'a>(&'a self, folder: &'a RemoteId) -> impl Iterator<Item = &'a RemoteItem> {
+        self.tree.items().iter().filter(move |item| {
+            item.parent.as_ref() == Some(folder)
+                && !matches!(item.existence, Existence::Deleted | Existence::NotFound)
+        })
+    }
+
+    /// What the drive is to call `item` in `folder` when it is to be called `name` here. A number of ours never goes there,
+    /// also not in a conflict name, unless something has that other name already.
+    pub(crate) fn name_to_send(&self, item: &RemoteItem, name: &str, folder: &RemoteId) -> String {
+        let own = self.given.name_there(&item.id, name);
+        let Some(conflict) = self.given.conflict_name_there(&item.id, name) else {
+            return own.to_owned();
+        };
+        let is_taken = self
+            .within(folder)
+            .any(|one| self.given.name_there(&one.id, &one.name) == conflict);
+        if is_taken { own.to_owned() } else { conflict }
+    }
+
+    /// What the file is called here that has `name` in `folder` on the drive, when that is another name.
+    pub(crate) fn numbered(&self, folder: &RemoteId, name: &str) -> Option<&str> {
+        self.within(folder)
+            .find_map(|item| self.given.here_of(item, name))
+    }
+
     /// The item of the base with this id.
     pub(crate) fn based(&self, id: &RemoteId) -> Option<&BaseItem> {
         let items = self.base.items();
@@ -164,10 +192,13 @@ pub(crate) struct Ways<'a> {
     pub(crate) rules: &'a dyn NameRules,
     /// [`Drive::hides_lost_access`](crate::Drive::hides_lost_access).
     pub(crate) hides_lost_access: bool,
+    /// What a [library](crate::Drive::is_library) answered of what is gone; `None` for any other drive.
+    pub(crate) absences: Option<&'a Absences>,
 }
 
 /// Reads them, `now`, from a drive with these `ways`. `asked` is what the drive said of items its tree
 /// has never had.
+#[allow(clippy::too_many_lines, reason = "all of it is read from one state")]
 pub(crate) fn read(
     store: &Store,
     root: &SyncRoot,
@@ -179,6 +210,7 @@ pub(crate) fn read(
         service,
         rules,
         hides_lost_access,
+        absences,
     } = ways;
     let mut missing_root = false;
     let there = store.tree(root.drive).settled(|tree| {
@@ -202,10 +234,13 @@ pub(crate) fn read(
         };
         let excluded = tree.exclusions()?;
         let returned = tree.returned()?;
-        let items = remote_items(tree, &top.id, &excluded, hides_lost_access)?;
+        let mut items = remote_items(tree, &top.id, &excluded, hides_lost_access)?;
         // Also what is in a folder that neither side knows any more.
         let base = store.base_items(root.key)?;
         let base: Vec<BaseItem> = base.iter().map(convert::base_item).collect();
+        if let Some(absences) = absences {
+            only_proven(tree, &mut items.0, &base, absences, now)?;
+        }
         let deleted = |side| {
             let files = store.recent_deletions(root.key, side, now.saturating_sub(LATELY));
             files.map(|files| usize::try_from(files).unwrap_or(usize::MAX))
@@ -245,8 +280,8 @@ pub(crate) fn read(
     )
     .map_err(input)?
     .deleted_lately(lately);
-    let mut items = complete(items, &base, asked);
     let (before, is_kept) = given;
+    let mut items = complete(items, &base, asked, &before);
     let given = if rules.names_repeat() {
         let top = convert::remote_id(&top);
         given::give(&mut items, &top, &base, &before, &is_kept, rules)
@@ -385,6 +420,42 @@ fn remote_items(
     }
 }
 
+/// Of what `base` has, only that is gone which the library said so of when it was asked for it: the rest is a question, or
+/// stays because the account may not see it any more.
+fn only_proven(
+    tree: &SettledTree<'_>,
+    items: &mut [RemoteItem],
+    base: &[BaseItem],
+    absences: &Absences,
+    now: i64,
+) -> Result<(), Error> {
+    let synced: HashSet<&RemoteId> = base.iter().map(|item| &item.id).collect();
+    for item in items {
+        if !matches!(
+            item.existence,
+            Existence::Deleted | Existence::Unlisted | Existence::Waiting
+        ) || !synced.contains(&item.id)
+        {
+            continue;
+        }
+        let Ok(id) = ItemId::new(item.id.as_str()) else {
+            continue;
+        };
+        let Some(since) = tree.absent_since(&id)? else {
+            continue;
+        };
+        let said = absences.of(item.id.as_str(), Some(since), now);
+        item.existence = match (item.existence, said) {
+            // Also in a folder that is gone and waits for it.
+            (_, Some(Existence::Lost)) => Existence::Lost,
+            (Existence::Deleted, None) => Existence::Unlisted,
+            (Existence::Deleted, Some(said)) => said,
+            (as_it_was, _) => as_it_was,
+        };
+    }
+    Ok(())
+}
+
 /// The folders above an item.
 struct Above<'a> {
     top: RemoteId,
@@ -484,11 +555,13 @@ fn odd_one(
     })
 }
 
-/// Adds what the drive said of items that are in the base and that its tree has never had.
+/// Adds what the drive said of items that are in the base and that its tree has never had. The base knows each by its name
+/// here, and gets the drive's `before` that one is given again.
 fn complete(
     mut items: Vec<RemoteItem>,
     base: &Base,
     asked: &HashMap<String, Existence>,
+    before: &Given,
 ) -> Vec<RemoteItem> {
     if asked.is_empty() {
         return items;
@@ -502,7 +575,7 @@ fn complete(
             Some(RemoteItem {
                 id: item.id.clone(),
                 parent: Some(item.parent.clone()),
-                name: item.name.clone(),
+                name: before.name_there(&item.id, &item.name).to_owned(),
                 kind: match item.kind {
                     Kind::Folder => RemoteKind::Folder,
                     Kind::File => RemoteKind::File,
@@ -603,4 +676,81 @@ pub(crate) fn base_path(base: &Base, id: &RemoteId) -> PathBuf {
         }
     }
     convert::below(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use asya_drive_state::GivenName;
+    use asya_drive_sync::{Identity, LocalFacts, Timestamp};
+
+    use super::*;
+
+    struct Plain;
+
+    impl NameRules for Plain {
+        fn fits_there(&self, _: &[u8], _: bool, _: bool) -> bool {
+            true
+        }
+
+        fn fits_here(&self, _: &str, _: bool) -> bool {
+            true
+        }
+
+        fn clash_key(&self, name: &str) -> String {
+            name.to_owned()
+        }
+
+        fn names_repeat(&self) -> bool {
+            true
+        }
+    }
+
+    /// The drive leaves out a file that has a number here. When it is listed again it is called as before.
+    #[test]
+    fn a_file_the_drive_leaves_out_for_a_while_keeps_its_name_here() {
+        let (top, id) = (RemoteId::new("top"), RemoteId::new("b"));
+        let who = |inode| Identity {
+            fs_id: 1,
+            inode,
+            birth: None,
+        };
+        let synced = BaseItem {
+            id: id.clone(),
+            parent: top.clone(),
+            name: "a (2).txt".to_owned(),
+            kind: Kind::File,
+            size: Some(1),
+            hash: None,
+            etag: None,
+            ctag: None,
+            local: LocalFacts {
+                identity: who(2),
+                size: 1,
+                mtime: Timestamp { sec: 1, nsec: 0 },
+            },
+            local_hash: None,
+            online: None,
+            altered: false,
+            interim: None,
+            removing: None,
+        };
+        let binding = Binding {
+            remote_root: top.clone(),
+            local_root: who(1),
+        };
+        let base = Base::new(binding, vec![synced]).unwrap();
+        let before = Given::kept(vec![GivenName {
+            id: ItemId::new("b").unwrap(),
+            here: "a (2).txt".to_owned(),
+            there: "a.txt".to_owned(),
+        }]);
+        for said in [Existence::Waiting, Existence::Lost, Existence::NotFound] {
+            let asked = HashMap::from([("b".to_owned(), said)]);
+            let mut items = complete(Vec::new(), &base, &asked, &before);
+            let kept = HashSet::new();
+            let given = given::give(&mut items, &top, &base, &before, &kept, &Plain);
+            assert_eq!(items[0].name, "a (2).txt", "{said:?}");
+            assert_eq!(given, before, "{said:?}");
+        }
+    }
 }

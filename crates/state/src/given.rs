@@ -86,4 +86,22 @@ impl Store {
             Ok(())
         })
     }
+
+    /// Writes down the name of one file given under `root`, in the place of the one it had.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownRoot`], [`Error::Unavailable`], [`Error::Corrupt`]; then the old one stays.
+    pub fn set_given_name(&mut self, root: RootKey, name: &GivenName) -> Result<(), Error> {
+        self.with_root(root, |transaction, path| {
+            transaction
+                .prepare_cached(
+                    "INSERT INTO given_name (root_key, item_id, here, there) VALUES (?1, ?2, ?3, ?4)
+                       ON CONFLICT (root_key, item_id) DO UPDATE SET here = excluded.here, there = excluded.there",
+                )
+                .and_then(|mut line| line.execute((root.0, &name.id, &name.here, &name.there)))
+                .map_err(|error| from_sqlite(path, error))?;
+            Ok(())
+        })
+    }
 }

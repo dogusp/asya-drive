@@ -78,6 +78,15 @@ pub enum Group {
     /// say why ([`Drive::hides_lost_access`](crate::Drive::hides_lost_access)); then the issue has a detail.
     /// What is here stays and does not sync. Told until the user has read it.
     LeftDrive,
+    /// Of a site's library: the account may not see it any more. What is here stays and does not sync. It was not
+    /// deleted, as far as anybody can know.
+    NoAccess,
+    /// The library takes no changes ([`Writes::Never`](crate::Writes::Never)): this is only here, or has another name
+    /// or place here, and stays so.
+    ReadOnlyHere,
+    /// It was uploaded to a library that wants every file checked out, and could not be checked in: nobody else sees it
+    /// before somebody does that. Told until the user has read it.
+    CheckedOutThere,
     /// A program has it open.
     InUse,
     /// Somebody has it open on the drive, or has checked it out there.
@@ -137,7 +146,11 @@ impl Group {
     pub fn is_notice(self) -> bool {
         matches!(
             self,
-            Self::ChangedInTrash | Self::Overtaken | Self::TookAlong | Self::MaybeOvertaken
+            Self::ChangedInTrash
+                | Self::Overtaken
+                | Self::TookAlong
+                | Self::MaybeOvertaken
+                | Self::CheckedOutThere
         )
     }
 
@@ -171,6 +184,7 @@ impl Group {
             Reason::LinkDeleted => Self::LinkDeleted,
             Reason::LinkCopy if both_ways => Self::LinkCopy,
             Reason::Lost => Self::LeftDrive,
+            Reason::ReadOnly => Self::ReadOnlyHere,
             Reason::OnlineUnknown => Self::OnlineUnknown,
             Reason::OnlineGone => Self::OnlineGone,
             _ => return None,

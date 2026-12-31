@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use asya_drive_state::{GivenName, ItemId};
 use asya_drive_sync::{
-    Base, BaseItem, Existence, NameRules, RemoteId, RemoteItem, RemoteKind, Side,
+    Base, BaseItem, Existence, NameRules, RemoteId, RemoteItem, RemoteKind, Side, conflict_name_of,
 };
 
 use crate::convert;
@@ -54,6 +54,19 @@ impl Given {
         }
     }
 
+    /// What `id` is called on the drive when it is to have a conflict name of its name here: that of its name there. A
+    /// number is nothing the drive should learn.
+    pub(crate) fn conflict_name_there(&self, id: &RemoteId, name: &str) -> Option<String> {
+        let names = self.0.get(id)?;
+        conflict_name_of(name, &names.here, &names.there)
+    }
+
+    /// What `item`, as the planner is shown it, is called here, when that is not the `name` it has on the drive.
+    pub(crate) fn here_of<'a>(&'a self, item: &RemoteItem, name: &str) -> Option<&'a str> {
+        let names = self.0.get(&item.id)?;
+        (names.here == item.name && names.there == name).then_some(&*names.here)
+    }
+
     /// `item` as the planner is shown it.
     pub(crate) fn as_shown(&self, mut item: RemoteItem) -> RemoteItem {
         if let Some(names) = self.0.get(&item.id)
@@ -88,11 +101,17 @@ impl Taken<'_> {
 /// 1. folders: they always keep theirs;
 /// 2. files that were synced here under their own name;
 /// 3. files that were given a name, as long as the drive's is the one it was made from;
-/// 4. the others under their own name, the lowest id first: an id never changes, so every computer that begins with these
+/// 4. files that are not there now and whose given name is remembered, and folders that are not synced: nobody new is to
+///    have a name that has to be given back when these come;
+/// 5. the others under their own name, the lowest id first: an id never changes, so every computer that begins with these
 ///    files chooses the same;
-/// 5. what is left, in the same order, with the first number that is free.
+/// 6. what is left, in the same order, with the first number that is free.
 ///
 /// So no file here is renamed because another one came or went, but for a folder that needs its name.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the names in their order, one after another"
+)]
 pub(crate) fn give(
     items: &mut [RemoteItem],
     top: &RemoteId,
@@ -112,6 +131,7 @@ pub(crate) fn give(
         found.ok().map(|found| &items[found])
     };
     let (mut files, mut others) = (Vec::new(), Vec::new());
+    let mut kept_free: Vec<(RemoteId, String)> = Vec::new();
     for (index, item) in items.iter_mut().enumerate() {
         let known = before.0.get(&item.id);
         let is_there = match item.existence {
@@ -122,14 +142,20 @@ pub(crate) fn give(
             if let Some(names) = known
                 && names.there == item.name
             {
-                if is_kept.contains(&item.id) {
+                // What the base has is still here under that name.
+                if is_kept.contains(&item.id) || based(&item.id).is_some() {
                     given.0.insert(item.id.clone(), names.clone());
+                    let folder = item.parent.clone();
+                    kept_free.extend(folder.map(|folder| (folder, names.here.clone())));
                 }
                 item.name.clone_from(&names.here);
             }
             continue;
         };
         match item.kind {
+            RemoteKind::Folder if item.excluded => {
+                kept_free.push((folder.clone(), item.name.clone()));
+            }
             RemoteKind::Folder => {
                 taken.take(folder, &item.name);
             }
@@ -182,6 +208,9 @@ pub(crate) fn give(
         given.0.insert(item.id.clone(), names.clone());
         false
     });
+    for (folder, name) in &kept_free {
+        taken.take(folder, name);
+    }
     // What does not come here needs no name; the planner only must not take it for another's.
     for index in &others {
         let item = &items[*index];
@@ -467,6 +496,49 @@ mod tests {
             assert_eq!(items[0].name, "x (2)");
             assert_eq!(now.0.len(), usize::from(is_ours));
         }
+    }
+
+    /// Its number is not given to somebody new, or one of the two would have to get another name when it is back.
+    #[test]
+    fn a_remembered_name_is_nobody_elses() {
+        let two = [item("a", "x"), item("b", "x")];
+        let (_, given) = names(&two, &[], &Given::default(), &LINUX);
+        let gone = RemoteItem {
+            existence: Existence::Deleted,
+            ..item("b", "x")
+        };
+        let top = RemoteId::new("top");
+        let kept: HashSet<_> = [RemoteId::new("b")].into_iter().collect();
+        // It is in our trash, or still here because its deletion waits.
+        for (kept, synced) in [
+            (kept, base(&[("a", "x")])),
+            (HashSet::new(), base(&[("a", "x"), ("b", "x (2)")])),
+        ] {
+            let mut items = [item("a", "x"), gone.clone(), item("c", "x")];
+            let given = give(&mut items, &top, &synced, &given, &kept, &LINUX);
+            let found: Vec<_> = items.iter().map(|item| &*item.name).collect();
+            assert_eq!(found, ["x", "x (2)", "x (3)"]);
+            // It comes back, and all three stay as they are called.
+            let all = [item("a", "x"), item("b", "x"), item("c", "x")];
+            let (found, _) = names(&all, &[("a", "x"), ("c", "x (3)")], &given, &LINUX);
+            assert_eq!(found, pairs(&[("a", "x"), ("b", "x (2)"), ("c", "x (3)")]));
+        }
+    }
+
+    /// Nothing of it is here. Only once it is synced the file has to give way.
+    #[test]
+    fn a_folder_that_is_not_synced_takes_no_synced_files_name() {
+        let left_out = RemoteItem {
+            excluded: true,
+            ..folder("f", "x")
+        };
+        let items = [item("a", "x"), left_out, item("b", "y")];
+        let (found, given) = names(&items, &[("a", "x")], &Given::default(), &LINUX);
+        assert_eq!(found, pairs(&[("a", "x"), ("b", "y"), ("f", "x")]));
+        assert_eq!(given, Given::default());
+        // One that is new gets a name at once that it can keep.
+        let (found, _) = names(&items, &[], &Given::default(), &LINUX);
+        assert_eq!(found[0].1, "x (2)");
     }
 
     proptest! {

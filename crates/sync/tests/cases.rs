@@ -182,6 +182,104 @@ fn download_only_never_changes_the_drive() {
     }
 }
 
+/// A drive that takes no changes: its version of every item is here, what the user did stays beside it, and
+/// they are told what is only here.
+#[test]
+fn of_a_drive_that_takes_no_changes_everything_comes_back_and_nothing_is_overwritten() {
+    let options = with(|options| options.mode = Mode::ReadOnly);
+    let both = "keep both 1 and a as a (conflict, laptop, 2026-12-22), forget 1 first";
+    for (what, before, there, here, expected) in [
+        ("nothing", "1 a=x", "=", "=", vec![]),
+        ("edited here", "1 a=x", "=", "1 a=new", vec![both]),
+        ("edited on both", "1 a=x", "1 a=new", "1 a=mine", vec![both]),
+        (
+            "edited there",
+            "1 a=x",
+            "1 a=new",
+            "=",
+            vec!["replace a with 1"],
+        ),
+        (
+            "renamed there",
+            "1 a=x",
+            "1 b=x",
+            "=",
+            vec!["move here a to b"],
+        ),
+        (
+            "deleted there",
+            "1 a=x",
+            "1 a=x !deleted",
+            "=",
+            vec!["trash a +0 Deleted"],
+        ),
+        ("created here", "", "=", "51 a=x", vec!["tell ReadOnly a"]),
+        (
+            "a folder with a file created here",
+            "",
+            "=",
+            "51 d/ | 52 d/a=x",
+            vec!["tell ReadOnly d/a"],
+        ),
+        (
+            "an empty folder created here",
+            "",
+            "=",
+            "51 d/",
+            vec!["tell ReadOnly d"],
+        ),
+        (
+            "renamed here",
+            "1 a=x",
+            "=",
+            "1 b=x",
+            vec!["tell ReadOnly b (1)"],
+        ),
+    ] {
+        let found = planned(before, there, here, &options);
+        assert_eq!(found, expected, "{what}");
+    }
+}
+
+/// What is missing here is downloaded again, with its folder, and never deleted there.
+#[test]
+fn what_was_deleted_here_comes_back_from_a_drive_that_takes_no_changes() {
+    let options = with(|options| options.mode = Mode::ReadOnly);
+    for (before, here, comes) in [
+        ("1 a=x", "", vec!["download 1 to a"]),
+        (
+            "1 d/ | 2 d/a=x",
+            "",
+            vec!["make here d for 1", "download 2 to d/a"],
+        ),
+        ("1 d/ | 2 d/a=x", "1 d/", vec!["download 2 to d/a"]),
+    ] {
+        let found = planned(before, "=", here, &options);
+        for step in comes {
+            let is_there = found.iter().any(|line| line.starts_with(step));
+            assert!(is_there, "{step} is not in {found:?}");
+        }
+        let changes = ["recycle", "upload", "update", "move there", "make there"];
+        let is_change = |line: &String| changes.iter().any(|word| line.starts_with(word));
+        assert!(!found.iter().any(is_change), "{found:?}");
+    }
+}
+
+/// What the user edited stays when the drive's own is deleted, and what is lost there stays too.
+#[test]
+fn what_is_gone_from_a_drive_that_takes_no_changes_takes_no_edit_with_it() {
+    let options = with(|options| options.mode = Mode::ReadOnly);
+    let found = planned("1 a=x", "1 a=x !deleted", "1 a=new", &options);
+    assert!(
+        !found.iter().any(|line| line.starts_with("trash")),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|line| line.contains("ReadOnly a")),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn a_file_deleted_there_and_edited_here_stays_in_download_only() {
     let found = planned("1 a=x", "1 a=x !deleted", "1 a=new", &download_only());

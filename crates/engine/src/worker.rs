@@ -21,6 +21,7 @@ use tokio::{runtime::Handle, sync::watch};
 
 use crate::{
     Settings,
+    absence::Absences,
     conflicts::Conflict,
     convert::{self, Rules},
     database::Database,
@@ -44,8 +45,11 @@ use crate::{
         Whose,
     },
     wait::{NEWS_EVERY, Wait},
+    writes::Writes,
 };
 
+/// After how many answers of a library that something is not there it is asked whether the library itself is.
+const ODD_AT_A_TIME: usize = 100;
 /// How often one cycle plans again after its questions were answered.
 const ROUNDS: usize = 16;
 /// How many things done are remembered to be shown.
@@ -241,6 +245,12 @@ pub(crate) struct Worker<D> {
     pub(crate) is_watched: bool,
     /// What the drive said of base items its tree has never had.
     asked: HashMap<String, Existence>,
+    /// What a site's library said of what its feed calls gone.
+    pub(crate) absences: Absences,
+    /// Whether the drive takes changes is to be found out again.
+    pub(crate) tries_again: bool,
+    /// Whoever started the engine knew that the drive takes none.
+    pub(crate) is_known_to_refuse: bool,
     /// Files whose listed version the drive no longer has, by id.
     pub(crate) stale: HashMap<String, Stale>,
     /// The feed had its time and did not tell what became of one of them: the drive is to be listed in
@@ -322,19 +332,29 @@ impl<D: Drive> Worker<D> {
     pub(crate) fn new(parts: Parts<D>) -> Self {
         let recent = Some(parts.settings.open_quiet);
         let on_demand = parts.settings.on_demand.clone();
+        let mut settings = parts.settings;
+        if settings.writes == Writes::Untried && !parts.drive.is_library() {
+            // Nobody would ever answer.
+            settings.writes = Writes::Allowed;
+        }
+        let is_known_to_refuse = settings.writes == Writes::Never;
+        let view = View {
+            writes: settings.writes,
+            ..View::new()
+        };
         Self {
             database: parts.database,
             drive: parts.drive,
             runtime: parts.runtime,
             key: parts.key,
             root: parts.key.1,
-            settings: parts.settings,
+            settings,
             journal: parts.journal,
             shared: parts.shared,
             sender: parts.sender,
             receiver: parts.receiver,
             stopping: parts.stopping,
-            view: View::new(),
+            view,
             shown: Instant::now(),
             issues: Issues::default(),
             issues_of: None,
@@ -362,6 +382,9 @@ impl<D: Drive> Worker<D> {
             look_at: LookAt::Everything,
             is_watched: false,
             asked: HashMap::new(),
+            absences: Absences::default(),
+            tries_again: false,
+            is_known_to_refuse,
             stale: HashMap::new(),
             wants_listing: false,
             unanswered: HashMap::new(),
@@ -405,7 +428,7 @@ impl<D: Drive> Worker<D> {
             }
         };
         let id = convert::root_record(&bound).id;
-        let both_ways = bound.two_way && self.settings.two_way;
+        let both_ways = bound.two_way && self.goes_both_ways();
         self.shared.desk().goes(both_ways);
         if let Err(halt) = self.load_issues(id) {
             tracing::warn!(?halt, "what was told and asked before is not known");
@@ -661,8 +684,9 @@ impl<D: Drive> Worker<D> {
         self.unreadable.clear();
         self.partials.clear();
         self.view.confirming = 0;
+        self.recall_trial()?;
         let mut bound = self.bound()?;
-        if bound.two_way && !self.settings.two_way {
+        if bound.two_way && !self.goes_both_ways() {
             // When it is turned on again, both sides are merged again.
             self.database.store().set_two_way(self.root, false)?;
             bound.two_way = false;
@@ -691,6 +715,7 @@ impl<D: Drive> Worker<D> {
         if self.system.is_some() {
             root = root.with_online_only();
         }
+        root = self.as_it_takes_changes(root);
         if !settled {
             return Err(Halt::Feed);
         }
@@ -724,6 +749,7 @@ impl<D: Drive> Worker<D> {
         self.looked_at = revision;
         let result = self.run(bound, &mut root);
         if matches!(result, Err(Halt::Drive(_))) {
+            self.nothing_comes_back(true);
             let still = std::mem::take(&mut self.orders);
             (self.looked_at, self.orders, self.hashless) = counts;
             // What ended in this cycle does not begin with an old count when it is asked for again.
@@ -835,7 +861,8 @@ impl<D: Drive> Worker<D> {
     /// Asks the drive everything that is open. An answer that a folder is gone makes questions of what was in it.
     fn ask_all(&mut self, bound: &asya_drive_state::SyncRoot) -> Result<(), Halt> {
         loop {
-            let open = self.open_questions(bound)?;
+            let mut open = self.open_questions(bound)?;
+            self.drop_denied(&mut open)?;
             if open.is_empty() {
                 return Ok(());
             }
@@ -884,6 +911,16 @@ impl<D: Drive> Worker<D> {
         self.read_marks(root, &found)?;
         self.follow_pins(bound, root, &mut found)?;
         self.learn(root, &found)?;
+        if let Some(next) = self.settle_trial(root)? {
+            self.issues.all_go_on();
+            return Ok((next, false));
+        }
+        if self.fit_permissions(root, &found)? {
+            // The files are not as they were found.
+            self.look_at_everything();
+            self.issues.all_go_on();
+            return Ok((Next::Now, false));
+        }
         self.tell_unknown(root, &found)?;
         if self.follow_conflicts(root, &found)? {
             self.issues.all_go_on();
@@ -902,7 +939,7 @@ impl<D: Drive> Worker<D> {
             looked = true;
             self.looked = true;
         }
-        if self.settings.two_way && !bound.two_way && found.is_whole() {
+        if self.goes_both_ways() && !bound.two_way && found.is_whole() {
             self.begin_both_ways(bound, root, &found)?;
             self.issues.all_go_on();
             return Ok((Next::Now, looked));
@@ -1043,7 +1080,9 @@ impl<D: Drive> Worker<D> {
     }
 
     /// The files the base has as they were synced, each with its document if it is a page.
-    fn known_files(&self) -> Result<HashMap<asya_drive_state::LocalState, Option<RemoteId>>, Halt> {
+    pub(crate) fn known_files(
+        &self,
+    ) -> Result<HashMap<asya_drive_state::LocalState, Option<RemoteId>>, Halt> {
         let store = self.database.store();
         let tree = store.tree(self.key.0);
         let mut known = HashMap::new();
@@ -1530,6 +1569,7 @@ impl<D: Drive> Worker<D> {
                 service: self.drive.service(),
                 rules: &self.rules(root),
                 hides_lost_access: self.drive.hides_lost_access(),
+                absences: self.drive.is_library().then_some(&self.absences),
             },
             &self.said(),
             self.now(),
@@ -1751,7 +1791,9 @@ impl<D: Drive> Worker<D> {
     ) -> Result<Options, Halt> {
         let on_demand = self.read_wishes(bound)?;
         Ok(Options {
-            mode: if bound.two_way {
+            mode: if self.takes_no_changes() {
+                Mode::ReadOnly
+            } else if bound.two_way {
                 Mode::TwoWay
             } else {
                 Mode::DownloadOnly
@@ -1924,7 +1966,8 @@ impl<D: Drive> Worker<D> {
             return Err(Halt::Stop);
         };
         // Made while no page can come between, so that the answers count.
-        let mut questions: Vec<(ItemId, Option<Asked>)> = Vec::new();
+        let mut questions: Vec<(ItemId, About)> = Vec::new();
+        let is_library = self.drive.is_library();
         {
             let store = self.database.store();
             store
@@ -1932,8 +1975,15 @@ impl<D: Drive> Worker<D> {
                 .settled(|tree| {
                     for id in ids {
                         match tree.fate(&id)? {
-                            Fate::Ask(question) => questions.push((id, Some(question))),
-                            Fate::Unknown => questions.push((id, None)),
+                            Fate::Ask(question) => {
+                                let since = tree.absent_since(&id)?;
+                                questions.push((id, About::Open(question, since)));
+                            }
+                            Fate::Unknown => questions.push((id, About::NeverListed)),
+                            Fate::Gone(_) if is_library => {
+                                let since = tree.absent_since(&id)?;
+                                questions.push((id, About::Gone(since)));
+                            }
                             _ => {}
                         }
                     }
@@ -1943,15 +1993,20 @@ impl<D: Drive> Worker<D> {
         }
         let drive = Arc::clone(&self.drive);
         let mut stopping = self.stopping.clone();
-        let (answers, trouble) = self.runtime.block_on(async {
+        let (answers, denied, trouble) = self.runtime.block_on(async {
             let mut answers = Vec::new();
+            let mut denied = Vec::new();
             let mut trouble = None;
+            // What was not simply there since the library itself was looked at last: before that it does not count.
+            let mut odd = 0_usize;
+            // How many of both count.
+            let mut sure = (0, 0);
             let mut asking = stream::iter(questions)
-                .map(|(id, question)| {
+                .map(|(id, about)| {
                     let drive = &drive;
                     async move {
                         let answer = drive.ask(&id).await;
-                        (id, question, answer)
+                        (id, about, answer)
                     }
                 })
                 .buffer_unordered(QUESTIONS_AT_A_TIME);
@@ -1965,9 +2020,17 @@ impl<D: Drive> Worker<D> {
                 };
                 match next {
                     None => break,
-                    Some((id, question, Ok(answer))) => answers.push((id, question, answer)),
+                    Some((id, about, Ok(answer))) => {
+                        odd += usize::from(is_gone(&answer));
+                        answers.push((id, about, answer));
+                    }
+                    Some((id, about, Err(DriveError::NoAccess(_)))) => {
+                        odd += 1;
+                        denied.push((id, about));
+                    }
                     // This one alone; the others may be answered.
                     Some((_, _, Err(DriveError::Failed(what)))) => {
+                        odd += 1;
                         tracing::warn!(what, "the drive did not say whether an item exists");
                     }
                     Some((_, _, Err(error))) => {
@@ -1975,10 +2038,26 @@ impl<D: Drive> Worker<D> {
                         break;
                     }
                 }
+                if is_library && odd >= ODD_AT_A_TIME {
+                    if let Err(halt) = reached(&*drive, &mut stopping).await {
+                        trouble = Some(halt);
+                        break;
+                    }
+                    (odd, sure) = (0, (answers.len(), denied.len()));
+                }
             }
-            (answers, trouble)
+            drop(asking);
+            if is_library && odd > 0 && trouble.is_none() {
+                trouble = reached(&*drive, &mut stopping).await.err();
+            }
+            if is_library && trouble.is_some() {
+                // Nobody looked whether the library itself was still there.
+                answers.truncate(sure.0);
+                denied.truncate(sure.1);
+            }
+            (answers, denied, trouble)
         });
-        let answered = self.record_said(bound, answers)?;
+        let answered = self.record_said(bound, answers)? | self.record_denied(denied);
         trouble.map_or(Ok(answered), Err)
     }
 
@@ -1987,14 +2066,30 @@ impl<D: Drive> Worker<D> {
     fn record_said(
         &mut self,
         bound: &asya_drive_state::SyncRoot,
-        answers: Vec<(ItemId, Option<Asked>, Answer)>,
+        answers: Vec<(ItemId, About, Answer)>,
     ) -> Result<bool, Halt> {
         let mut answered = false;
         let mut never_listed = false;
         let mut kept = Vec::new();
-        for (id, question, answer) in answers {
-            if let Some(question) = question {
+        // What the feed calls gone and the drive has all the same.
+        let mut are_back = Vec::new();
+        // What the drive's tree learns now that it is gone was asked for, and is not asked for again.
+        let mut went = Vec::new();
+        for (id, about, answer) in answers {
+            if let About::Open(question, _) = about {
+                if self.drive.is_library() && is_gone(&answer) {
+                    went.push(id);
+                }
                 kept.push((question, answer));
+            } else if let About::Gone(since) = about {
+                answered = true;
+                if is_gone(&answer) {
+                    self.absences
+                        .say(&id, since, Existence::Deleted, self.now());
+                } else {
+                    never_listed = true;
+                    are_back.push((id, since));
+                }
             } else {
                 answered = true;
                 let existence = if is_gone(&answer) {
@@ -2028,7 +2123,71 @@ impl<D: Drive> Worker<D> {
                 .map_err(NotNow::from)?;
             self.view.feed_wanted += 1;
         }
+        for id in went {
+            let since = self.absent_since(&id)?;
+            self.absences
+                .say(&id, since, Existence::Deleted, self.now());
+        }
+        for (id, since) in are_back {
+            self.absences
+                .say(&id, since, Existence::Waiting, self.now());
+        }
         Ok(answered)
+    }
+
+    /// Takes in what a library does not let the account see; whether that is anything.
+    fn record_denied(&mut self, denied: Vec<(ItemId, About)>) -> bool {
+        let is_any = !denied.is_empty();
+        for (id, about) in denied {
+            match about {
+                About::Open(_, since) | About::Gone(since) => {
+                    self.absences.say(&id, since, Existence::Lost, self.now());
+                }
+                About::NeverListed => {
+                    self.asked.insert(id.as_str().to_owned(), Existence::Lost);
+                }
+            }
+        }
+        is_any
+    }
+
+    /// A library does not let the account see `id`, which seemed to be gone.
+    pub(crate) fn is_denied(&mut self, id: &ItemId) -> Result<(), Halt> {
+        let since = self.absent_since(id)?;
+        let about = since.map_or(About::NeverListed, |since| About::Gone(Some(since)));
+        self.record_denied(vec![(id.clone(), about)]);
+        Ok(())
+    }
+
+    fn absent_since(&self, id: &ItemId) -> Result<Option<i64>, Halt> {
+        let store = self.database.store();
+        let tree = store.tree(self.key.0);
+        Ok(tree
+            .settled(|tree| tree.absent_since(id))
+            .map_err(NotNow::from)?)
+    }
+
+    /// The user wants everything to be tried again: also what a library does not let the account see.
+    pub(crate) fn ask_denied_again(&mut self) {
+        self.absences.ask_again();
+        self.asked
+            .retain(|_, existence| *existence != Existence::Lost);
+    }
+
+    /// Takes those of `ids` out that a library did not let the account see lately.
+    fn drop_denied(&self, ids: &mut Vec<ItemId>) -> Result<(), Halt> {
+        if !self.drive.is_library() {
+            return Ok(());
+        }
+        let mut left = Vec::with_capacity(ids.len());
+        for id in ids.drain(..) {
+            let since = self.absent_since(&id)?;
+            if !self.absences.is_denied(id.as_str(), since, self.now()) {
+                left.push(id);
+            }
+        }
+        *ids = left;
+        Ok(())
     }
 
     /// What the plan cannot sync, and what the user should know of the rest.
@@ -2052,9 +2211,12 @@ impl<D: Drive> Worker<D> {
             );
         }
         for report in &plan.reports {
-            let Some(group) = Group::of(report.reason, bound.two_way) else {
+            let Some(mut group) = Group::of(report.reason, bound.two_way) else {
                 continue;
             };
+            if group == Group::LeftDrive && self.drive.is_library() {
+                group = Group::NoAccess;
+            }
             let path = match (report.local, report.remote) {
                 (Some(local), _) => here.path(local),
                 (None, Some(remote)) => remote_path(there, remote),
@@ -2104,6 +2266,8 @@ impl<D: Drive> Worker<D> {
             Reason::OnlyCase => "Another item in this folder differs only in capitals.".to_owned(),
             Reason::TakenThere => format!("{service} has another item with this name."),
             Reason::HoldsUnsynced => "The folder holds files that don't sync.".to_owned(),
+            // The library was asked, and said so.
+            Reason::Lost if self.drive.is_library() => String::new(),
             Reason::Lost => format!(
                 "{service} does not show it any more: it was deleted there for good, or you have no \
                  access to it any more."
@@ -2135,18 +2299,26 @@ impl<D: Drive> Worker<D> {
     /// version history there has it, and no request of ours reads that (§7).
     fn newer_than(&self, mark: &asya_drive_sync::OnlineMark) -> Option<String> {
         let id = ItemId::new(mark.id.as_str()).ok()?;
-        let (item, names) = {
+        let (item, names, here) = {
             let store = self.database.store();
             let tree = store.tree(self.key.0);
-            (tree.item(&id).ok()??, tree.path_of(&id).ok()??)
+            let (item, names) = (tree.item(&id).ok()??, tree.path_of(&id).ok()??);
+            let there = names.last()?;
+            let here = store.name_here(self.root, &id, there).ok()?;
+            let here = Some(here).filter(|here| here != there);
+            (item, names, here)
         };
         let now = convert::remote_item(&item, Existence::Present, false).version()?;
         if item.state != asya_drive_state::ItemState::Present || now == mark.version {
             return None;
         }
         let (service, path) = (self.drive.service(), names.join("/"));
+        // The path is where to look on the drive.
+        let here = here.map_or_else(String::new, |here| {
+            format!(" (here \u{201c}{here}\u{201d})")
+        });
         Some(format!(
-            "It stands for an older version of \u{201c}{path}\u{201d}, which was changed since. If {service} still has \
+            "It stands for an older version of \u{201c}{path}\u{201d}{here}, which was changed since. If {service} still has \
              that version, it is in the version history of that file there."
         ))
     }
@@ -2301,6 +2473,17 @@ impl<D: Drive> Worker<D> {
     }
 }
 
+/// What a question to the drive is about.
+#[derive(Debug)]
+enum About {
+    /// An item whose absence nobody vouched for, and which absence that is.
+    Open(Asked, Option<i64>),
+    /// One the drive's feed calls gone, and which absence that is.
+    Gone(Option<i64>),
+    /// One the drive's tree has never had.
+    NeverListed,
+}
+
 /// Where the files of a stop are deleted, as the planner says it.
 fn side_of(deletes: Whose) -> Side {
     match deletes {
@@ -2340,6 +2523,14 @@ fn settles(action: &Action) -> bool {
         action,
         Action::RecordLocal { .. } | Action::RenewOnline { .. }
     )
+}
+
+/// Whether the library `drive` itself can still be opened.
+async fn reached<D: Drive>(drive: &D, stopping: &mut watch::Receiver<bool>) -> Result<(), Halt> {
+    tokio::select! {
+        reached = drive.reach() => reached.map_err(Halt::Drive),
+        _ = stopping.wait_for(|stop| *stop) => Err(Halt::Stop),
+    }
 }
 
 /// Whether the drive says that the item is gone.
@@ -2387,9 +2578,11 @@ pub(crate) fn halted(halt: &Halt, pause: Duration) -> State {
         Halt::Drive(DriveError::Offline) => waiting(Waiting::Offline),
         Halt::Drive(DriveError::Throttled(_)) => waiting(Waiting::Throttled),
         Halt::Drive(DriveError::SignInAgain) => State::SignInAgain,
-        Halt::Drive(DriveError::Closed(what) | DriveError::Failed(what)) => {
-            waiting(Waiting::Failed(what.clone()))
-        }
+        Halt::Drive(DriveError::LibraryClosed) => waiting(Waiting::NoAccess),
+        Halt::Drive(DriveError::LibraryNotFound) => waiting(Waiting::NotFound),
+        Halt::Drive(
+            DriveError::Closed(what) | DriveError::Failed(what) | DriveError::NoAccess(what),
+        ) => waiting(Waiting::Failed(what.clone())),
         Halt::DiskFull => State::DiskFull,
         Halt::Folder(problem) => State::Folder(problem.clone()),
         Halt::Database(what) => State::Database(what.clone()),
