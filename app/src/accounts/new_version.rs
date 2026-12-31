@@ -156,6 +156,7 @@ pub const fn installed(kind: InstallKind) -> &'static str {
         InstallKind::Flatpak => "Installed as a Flatpak",
         InstallKind::RpmDnf | InstallKind::RpmZypper => "Installed from an .rpm package",
         InstallKind::Deb => "Installed from a .deb package",
+        InstallKind::AppImage => "Started from the .AppImage",
         InstallKind::Windows => "Installed with the Windows installer",
         InstallKind::Macos => "Installed from the .dmg",
         InstallKind::Source => "A development build",
@@ -167,8 +168,8 @@ pub const fn installed(kind: InstallKind) -> &'static str {
 const fn how_to_update(kind: InstallKind) -> &'static str {
     match kind {
         InstallKind::Flatpak => {
-            "Update it in your software app, or with this command. It may arrive there a little \
-             later. Your accounts and files stay as they are."
+            "Download the .flatpak there into a folder of its own, and install it with this command in that \
+             folder. Your accounts and files stay as they are."
         }
         InstallKind::RpmDnf | InstallKind::RpmZypper => {
             "Download the .rpm files for your system there into a folder of their own, and install \
@@ -179,6 +180,10 @@ const fn how_to_update(kind: InstallKind) -> &'static str {
             "Download the .deb files for your system there into a folder of their own, and install \
              them together with this command in that folder. Your accounts and files stay as they \
              are."
+        }
+        InstallKind::AppImage => {
+            "Quit Asya Drive in Settings, General, then put the new .AppImage in the place of the old one and open \
+             it. Your accounts and files stay as they are."
         }
         InstallKind::Windows => {
             "Download the .exe there and open it. Your accounts and files stay as they are. Windows \
@@ -350,11 +355,12 @@ mod tests {
 
     const DAY: i64 = 86_400;
 
-    const KINDS: [InstallKind; 8] = [
+    const KINDS: [InstallKind; 9] = [
         InstallKind::Flatpak,
         InstallKind::RpmDnf,
         InstallKind::RpmZypper,
         InstallKind::Deb,
+        InstallKind::AppImage,
         InstallKind::Windows,
         InstallKind::Macos,
         InstallKind::Source,
@@ -694,6 +700,8 @@ mod tests {
         let line = |kind| view(Shown::Newer(&release, kind), &clock()).line;
         assert!(line(InstallKind::RpmZypper).contains("the .rpm files"));
         assert!(line(InstallKind::Deb).contains("the .deb files"));
+        assert!(line(InstallKind::Flatpak).contains("the .flatpak"));
+        assert!(line(InstallKind::AppImage).contains("the new .AppImage"));
         assert!(line(InstallKind::Windows).contains("the .exe"));
         assert!(line(InstallKind::Macos).contains("the .dmg"));
     }
@@ -718,6 +726,7 @@ mod tests {
                 "Installed from an .rpm package",
                 "Installed from an .rpm package",
                 "Installed from a .deb package",
+                "Started from the .AppImage",
                 "Installed with the Windows installer",
                 "Installed from the .dmg",
                 "A development build",

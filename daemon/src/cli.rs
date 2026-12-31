@@ -4,8 +4,25 @@
 use std::ffi::OsString;
 
 /// Asks for the daemon proper, which is the child of the one that starts it again after an error ([`crate::watch`]). How the
-/// one before ended may follow. It is for Asya Drive itself, on Windows and a Mac, so the help doesn't name it.
+/// one before ended may follow. It is for Asya Drive itself, where [`starts_again_itself`], so the help doesn't name it.
 pub const WATCHED: &str = "--watched";
+
+/// Whether nothing of the system starts the daemon again after an error, so that it does so itself: on Windows, on a Mac, and in the
+/// `AppImage`, which has no systemd unit.
+#[must_use]
+pub fn starts_again_itself() -> bool {
+    cfg!(not(target_os = "linux")) || is_an_appimage()
+}
+
+#[cfg(target_os = "linux")]
+fn is_an_appimage() -> bool {
+    asya_drive_portable::appimage::is_one()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_an_appimage() -> bool {
+    false
+}
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +62,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, U
         return Ok(Command::Run);
     };
     let command = match first.to_str() {
-        Some(WATCHED) if cfg!(not(target_os = "linux")) => {
+        Some(WATCHED) if starts_again_itself() => {
             let ended = arguments.next();
             Command::Watched(ended.map(|ended| ended.to_string_lossy().into_owned()))
         }
@@ -136,11 +153,12 @@ mod tests {
         assert_eq!(parse_strs(&["--version"]), Ok(Command::Version));
     }
 
-    /// systemd starts the daemon again on Linux, so there it is no option.
+    /// systemd starts an installed daemon again on Linux, so there it is no option.
     #[test]
     fn the_watched_daemon_is_only_where_nothing_else_starts_it_again() {
         let (plain, told) = (parse_strs(&[WATCHED]), parse_strs(&[WATCHED, "signal: 9"]));
-        if cfg!(target_os = "linux") {
+        assert!(starts_again_itself() || cfg!(target_os = "linux"));
+        if !starts_again_itself() {
             assert_eq!(plain, Err(UsageError::Unknown(WATCHED.to_owned())));
             assert_eq!(told, Err(UsageError::Unknown(WATCHED.to_owned())));
         } else {

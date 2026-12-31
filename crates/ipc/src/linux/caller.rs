@@ -22,9 +22,10 @@
 //! bus that gives no pidfd. The check runs on every call: nothing is cached, so a process that
 //! changed (an `exec`) is judged as it is now.
 //!
-//! In the Flatpak each sandbox has its own pid namespace; the token handshake (`Hello`/`Prove`)
-//! that admits our window and CLI there comes with the Flatpak (ROADMAP), so until then every
-//! sandboxed caller is refused.
+//! In the Flatpak each sandbox has its own pid namespace, and the credentials are those of its
+//! `xdg-dbus-proxy`, so none of this can be asked there. A daemon in the Flatpak admits exactly the
+//! callers that proved with the [handshake](super::handshake) that they belong to it, and those are its
+//! own window and CLI. A native daemon knows no handshake and refuses every sandboxed caller.
 
 use std::{
     io,
@@ -42,7 +43,8 @@ use zbus::{
     proxy::CacheProperties,
 };
 
-use crate::{Admitted, DaemonError, OWN_PROGRAMS, OwnedFile, files::Sent};
+use super::handshake::{Handshake, KeyPlace};
+use crate::{Admitted, BUS_NAME, DaemonError, OWN_PROGRAMS, OwnedFile, files::Sent};
 
 /// The namespaces a caller must share with the daemon.
 const NAMESPACES: [&str; 3] = ["pid", "mnt", "user"];
@@ -53,6 +55,8 @@ pub struct CallerPolicy {
     own: Arc<[PathBuf]>,
     /// The daemon's own security label as the bus reports it, read once.
     own_label: Arc<OnceCell<Option<Vec<u8>>>>,
+    /// In the Flatpak and the AppImage: who proved to belong to it, which then decides alone.
+    handshake: Option<Handshake>,
 }
 
 /// Why a caller is not admitted.
@@ -80,6 +84,9 @@ pub enum Refusal {
     /// The caller's root holds `/.flatpak-info`: it is a Flatpak sandbox.
     #[error("the caller is a Flatpak sandbox")]
     Flatpak,
+    /// The daemon runs in the Flatpak or the AppImage, and the caller did not prove that it belongs to it.
+    #[error("the caller did not prove that it belongs to this Asya Drive")]
+    NotProven,
     /// The caller's process ended while it was checked.
     #[error("the caller's process ended while it was checked")]
     ProcessGone,
@@ -103,7 +110,8 @@ struct Facts {
 impl CallerPolicy {
     /// The rule for an installed daemon: our own programs are [`OWN_PROGRAMS`] in the folder
     /// of the daemon's own executable (`/usr/bin` for the packages, `target/debug` for a build
-    /// tree, where the window built beside it is its own).
+    /// tree, where the window built beside it is its own). In the Flatpak and the AppImage they are the callers that
+    /// prove it, wherever their executable is.
     ///
     /// # Errors
     ///
@@ -113,9 +121,18 @@ impl CallerPolicy {
         let folder = executable
             .parent()
             .ok_or_else(|| io::Error::other("the daemon's executable has no folder"))?;
-        Ok(Self::from_programs(
-            OWN_PROGRAMS.iter().map(|name| folder.join(name)),
-        ))
+        let mut policy = Self::from_programs(OWN_PROGRAMS.iter().map(|name| folder.join(name)));
+        policy.handshake = KeyPlace::of_this_program().map(|place| Handshake::new(place, BUS_NAME));
+        Ok(policy)
+    }
+
+    /// The rule of the Flatpak, with the key in `place`. For tests.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn proving(place: KeyPlace) -> Self {
+        let mut policy = Self::from_programs([]);
+        policy.handshake = Some(Handshake::new(place, BUS_NAME));
+        policy
     }
 
     /// The rule with `programs` as our own: for tests, which run as their own test binary.
@@ -129,7 +146,13 @@ impl CallerPolicy {
         Self {
             own: programs.into_iter().collect(),
             own_label: Arc::new(OnceCell::new()),
+            handshake: None,
         }
+    }
+
+    /// The handshake to serve beside the daemon's object, in the Flatpak and the AppImage.
+    pub(crate) fn handshake(&self) -> Option<&Handshake> {
+        self.handshake.as_ref()
     }
 
     /// The executables counted as our own.
@@ -168,6 +191,13 @@ impl CallerPolicy {
         connection: &Connection,
         sender: &UniqueName<'_>,
     ) -> Result<Admitted, Refusal> {
+        if let Some(handshake) = &self.handshake {
+            return if handshake.is_proven(sender) {
+                Ok(Admitted::Own)
+            } else {
+                Err(Refusal::NotProven)
+            };
+        }
         let bus = DBusProxy::builder(connection)
             .cache_properties(CacheProperties::No)
             .build()

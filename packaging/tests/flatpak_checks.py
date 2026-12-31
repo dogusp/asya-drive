@@ -3,11 +3,10 @@
 """Checks the installed Flatpak, as the user it is installed for, in the container of
 flatpak.Containerfile (containers/build-flatpak.sh runs it): the permissions are exactly
 ARCHITECTURE §9's, the exported files are right, both programs run in the sandbox, and the
-session bus starts the daemon in its sandbox.
-
-One check states a gap: the window does not accept the daemon yet, because the handshake that
-proves it inside a sandbox is not built (ARCHITECTURE §4, `Hello` and `Prove`). It fails when the
-window starts accepting it, so that this file and the documents are changed with it.
+session bus starts the daemon in its sandbox. Then the handshake (ARCHITECTURE §4, "The Flatpak
+handshake"), through the real xdg-dbus-proxy, which no other test has: the window and the command line,
+each in a sandbox of its own, accept the daemon and are answered by it; a second start hands over to
+the window that is open; and a program that is not in the sandbox is refused.
 
 The window is hidden or shown on the desktop, as screen.py says.
 
@@ -45,6 +44,8 @@ PERMISSIONS = {
     ("System Bus Policy", "org.freedesktop.login1"): {"talk"},
 }
 FAILED: list[str] = []
+# What the window logs once the daemon proved itself.
+ACCEPTED = r'passed the check.*verification="?Handshake'
 
 
 def check(name: str, passed: bool, detail: str = "") -> None:
@@ -85,17 +86,33 @@ def window_command(on: str | None) -> tuple[list[str], dict[str, str]]:
              "--env=ASYA_DRIVE_LOG=info,asya_drive=debug", APP_ID], environment)
 
 
-def window_log(seconds: float, on: str | None) -> str:
+def wait_for(log: Path, pattern: str, seconds: float) -> bool:
+    """Whether the file has a line with `pattern` before the time is over. It is opened anew: the
+    window writes through the other handle, and shares its position."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if re.search(pattern, log.read_text(errors="replace")):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def window_log(on: str | None) -> str:
     command, environment = window_command(on)
-    with tempfile.TemporaryFile("w+") as log:
+    with tempfile.NamedTemporaryFile("w+") as log:
         window = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                   env={**os.environ, **environment})
-        time.sleep(seconds)
+        wait_for(Path(log.name), ACCEPTED, 30)
         running = window.poll() is None
+        # A second start finds the open window, which proves that it belongs to this Flatpak.
+        second = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                                env={**os.environ, **environment})
+        check("a second start hands over to the open window and ends",
+              second.returncode == 0 and "was asked to show itself" in second.stdout + second.stderr,
+              (second.stdout + second.stderr)[-2000:])
         run("flatpak", "kill", APP_ID)
         window.wait(20)
-        log.seek(0)
-        text = log.read()
+        text = Path(log.name).read_text(errors="replace")
     check("the window runs in the sandbox", running, "" if running else text[-2000:])
     return text
 
@@ -140,12 +157,29 @@ def main(version: str) -> int:
     check("the daemon knows that it came as a Flatpak",
           '"flatpak"' in answer.stdout, (answer.stdout + answer.stderr).strip())
 
-    log = window_log(15, on)
-    refused = re.findall(r"NotOurs\((\w+)", log)
-    accepted = re.search(r'passed the check.*verification="(\w+)"', log)
-    check("KNOWN GAP: the window does not accept the daemon in a sandbox yet (ARCHITECTURE §4)",
-          bool(refused) and accepted is None,
-          f"refused: {sorted(set(refused))}, accepted: {accepted and accepted.group(1)}")
+    # A program outside may see the version, and nothing else.
+    answer = run("dbus-send", "--session", "--print-reply", f"--dest={bus}",
+                 f"/{bus.replace('.', '/')}", f"{bus}1.ListAccounts")
+    check("a caller that is not in the sandbox is refused",
+          answer.returncode != 0 and "Error.NotAllowed" in answer.stderr,
+          (answer.stdout + answer.stderr).strip())
+    key = Path(os.environ["XDG_RUNTIME_DIR"]) / "app" / APP_ID / "handshake-key"
+    check("the key is the user's alone", key.is_file() and key.stat().st_mode & 0o777 == 0o600,
+          str(key))
+    cli = ["flatpak", "run", "--user", "--command=asya-drive-cli", APP_ID]
+    for command in (["accounts"], ["settings"]):
+        answer = run(*cli, *command)
+        check(f"the command line in its own sandbox is answered: {' '.join(command)}",
+              answer.returncode == 0, (answer.stdout + answer.stderr).strip())
+
+    # A call that only our own programs may make. The window then starts the daemon again.
+    answer = run(*cli, "quit")
+    check("the command line can quit the daemon", answer.returncode == 0,
+          (answer.stdout + answer.stderr).strip())
+
+    log = window_log(on)
+    check("the window accepts the daemon", re.search(ACCEPTED, log) is not None,
+          str(sorted(set(re.findall(r"failed the check.*", log)))))
     if FAILED:
         print(log)
     print(f"{len(FAILED)} failed" if FAILED else "every check passed")

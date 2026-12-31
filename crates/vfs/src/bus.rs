@@ -393,12 +393,13 @@ enum Attempt {
 impl Mounter {
     /// Through the daemon's own connection to the session bus. `check` is how this program checks who owns a name:
     /// [`OwnerCheck::for_this_program`]. What comes back from the mounting program is served by the daemon, so nobody else
-    /// may be asked: it has to be the main process of its own unit, [`MOUNT_UNIT`].
+    /// may be asked: it has to be the main process of its own unit, [`MOUNT_UNIT`], or prove in the `AppImage` that it is of the
+    /// same one.
     #[must_use]
     pub fn new(connection: &Connection, check: OwnerCheck) -> Self {
         Self {
             connection: connection.clone(),
-            check: check.of(MOUNT_NAME, MOUNT_UNIT),
+            check: check.of(MOUNT_NAME, MOUNT_PATH, MOUNT_UNIT),
         }
     }
 

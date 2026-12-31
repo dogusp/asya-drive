@@ -364,3 +364,32 @@ async fn a_portal_that_quits_ends_its_questions() {
         "{result:?}"
     );
 }
+
+/// The `AppImage` has no unit: it stands in the desktop's own list.
+#[tokio::test]
+async fn an_appimage_is_in_the_desktops_list() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("autostart");
+    let autostart = Autostart::of_appimage("/home/ada/Asya Drive.AppImage".into(), folder.clone());
+    assert!(!autostart.may_ask_the_user());
+    assert_eq!(autostart.state().await.unwrap(), StartAtLogin::Off);
+    autostart.set(true).await.unwrap();
+    assert_eq!(autostart.state().await.unwrap(), StartAtLogin::On);
+    let entry = folder.join("io.github.dogusp.AsyaDrive.Daemon.desktop");
+    let text = std::fs::read_to_string(&entry).unwrap();
+    assert!(text.contains("--background-service"), "{text}");
+    // Moved, and started from there.
+    let moved = Autostart::of_appimage("/opt/Asya Drive.AppImage".into(), folder.clone());
+    assert_eq!(moved.state().await.unwrap(), StartAtLogin::On);
+    assert!(std::fs::read_to_string(&entry).unwrap().contains("/opt/"));
+    moved.set(false).await.unwrap();
+    assert_eq!(moved.state().await.unwrap(), StartAtLogin::Off);
+    assert!(!entry.exists());
+    // A list that can't be read is no "off".
+    std::fs::create_dir(&entry).unwrap();
+    let result = moved.state().await;
+    assert!(
+        matches!(result, Err(AutostartError::System(_))),
+        "{result:?}"
+    );
+}

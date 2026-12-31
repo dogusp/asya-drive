@@ -19,12 +19,24 @@
 //! the interface itself mark each use they make. Starting the daemon goes to the bus alone
 //! ([`start_daemon`], `StartServiceByName`), never to the owner.
 //!
+//! # In the Flatpak
+//!
+//! Neither side can look at the other's process there. The daemon serves `io.github.dogusp.AsyaDrive.Handshake1`
+//! ([`HANDSHAKE_INTERFACE`]) beside its interface, and nowhere else; [`OwnerCheck::for_this_program`] uses it to have
+//! the owner prove that it belongs to the same Flatpak, and to prove the same of this program ([`Handshake`]).
+//!
+//! | Member | Signature | Meaning |
+//! | --- | --- | --- |
+//! | `Hello` | `(ay random) → (ay random, ay proof)` | 32 random bytes for 32 of the daemon's and its HMAC-SHA256 |
+//! | `Prove` | `(ay proof) → ()` | the caller's HMAC-SHA256, within 30 seconds, one try for each `Hello`; this connection's calls are answered from then on |
+//!
 //! # Features
 //!
 //! - `test-support`: the constructors tests use to trust their own unit folders and a fake
 //!   system bus (`OwnerCheck::systemd_trusting`, `OwnerCheck::with_timeout`,
 //!   `UnitFiles::trusting`, `SystemBus::at`), to take the test program for the daemon's own
-//!   caller (`CallerPolicy::trusting`), and a fake core (`testing::FakeBackend`,
+//!   caller (`CallerPolicy::trusting`), to give the handshake a key of their own
+//!   (`OwnerCheck::handshake`, `CallerPolicy::proving`, `KeyPlace::at`), and a fake core (`testing::FakeBackend`,
 //!   `DaemonInterface::for_tests`). Enabled only from dev-dependencies.
 //! - `dev-unchecked-daemon`: together with debug assertions (both are needed, since packagers can
 //!   turn debug assertions on in a release build), lets [`OwnerCheck::for_this_program`] skip the
@@ -241,6 +253,10 @@ pub use direct::{
 pub use error::{DaemonError, Error};
 pub use files::{BorrowedFile, OwnedFile, lend};
 pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, NamedFiles, emit};
+#[cfg(target_os = "linux")]
+pub use sys::appimage::{NotOffered, offer_services};
+#[cfg(target_os = "linux")]
+pub use sys::handshake::{HANDSHAKE_INTERFACE, Handshake, HandshakeError, KeyPlace, Recognise};
 #[cfg(target_os = "linux")]
 pub use sys::owner::{FileDistrust, SYSTEM_UNIT_FOLDERS, SystemBus, UNIT, UnitFiles};
 pub use sys::{

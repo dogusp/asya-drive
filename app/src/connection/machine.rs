@@ -224,6 +224,9 @@ pub enum Distrust {
     /// The owner runs in another sandbox than the window.
     #[error("It runs in another sandbox than this window, so Asya Drive can't check it.")]
     OutOfSight,
+    /// In the Flatpak: the owner did not prove that it belongs to it.
+    #[error("It didn't prove it belongs to Asya Drive.")]
+    NotProven,
     /// The check did not finish within its bound.
     #[error("The check didn't finish in time: systemd or the message bus didn't answer.")]
     TimedOut,
@@ -313,6 +316,7 @@ impl Distrust {
             | Self::NotMainProcess
             | Self::UntrustedFile(_)
             | Self::AnotherProgram(_)
+            | Self::NotProven
             | Self::OtherUser => Body::Isnt,
             Self::NotActive(_)
             | Self::NoSystemd
@@ -1397,6 +1401,7 @@ mod tests {
             Just(Distrust::ManagerNotVouched),
             Just(Distrust::NoProcessFd),
             Just(Distrust::OutOfSight),
+            Just(Distrust::NotProven),
             Just(Distrust::TimedOut),
             Just(Distrust::OtherBus),
             ".*".prop_map(|path| Distrust::untrusted_file(&path)),

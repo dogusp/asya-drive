@@ -2,7 +2,7 @@
 
 Files that tie the daemon `asya-drived` and the window `asya-drive` into a Linux session, and the
 generator of the third-party licence notices; and what builds the packages: the .rpm spec, the
-Debian packaging, the Flatpak manifest and the containers they are built and tested in ("Building
+Debian packaging, the Flatpak manifest, the AppImage and the containers they are built and tested in ("Building
 the packages", below).
 
 | File | What it is | Installed by native packages as |
@@ -28,6 +28,7 @@ way distributions handle every user of Qt's private API, and are rebuilt when Qt
 | openSUSE `.rpm` | the same for `libQt6Gui6` and `qt6-declarative-imports`. rpm adds a stricter one by itself: openSUSE versions Qt's private symbols by patch release (`Qt_6.12.1_PRIVATE_API`), Fedora by minor |
 | Debian and Ubuntu `.deb` | `Depends: qt6-base-private-abi (= <Qt version built against>)`, the virtual package `libqt6core6t64` provides (Debian 13: `qt6-base-private-abi (= 6.8.2)`), and `qt6-declarative-private-abi` in the same version: the QML compiled into the window uses the QML engine's private interface |
 | Flatpak | none: the KDE runtime pins Qt |
+| AppImage | none: it brings the Qt it was built with |
 
 The Qt must be built with both Wayland and X11 support; the build stops otherwise (Debian's and
 Fedora's are).
@@ -57,10 +58,10 @@ the rest), so no fixed-size PNGs are shipped. Packages that install icons refres
 run both through file triggers, so the packages need no scriptlets of their own.
 
 The AppStream metainfo (`metainfo/io.github.dogusp.AsyaDrive.metainfo.xml`, installed to
-`share/metainfo/`) is what software centres and Flathub show. It says only what the app does today:
+`share/metainfo/`) is what software centres show. It says only what the app does today:
 its description changes in the same change as a feature. Its releases are `CHANGELOG.md`'s, written
-by `package.py bump` and compared by `package.py check`. Screenshots come with the first release that has the Flatpak:
-those of `docs/pictures` (docs/DEVELOPMENT.md, "The pictures"), at addresses that name the release's tag. The package builds run
+by `package.py bump` and compared by `package.py check`. Its screenshots are
+those of `docs/pictures` (docs/DEVELOPMENT.md, "The pictures"), at addresses that name the release's tag (`bump` changes it, `check` looks). The package builds run
 `appstreamcli validate` on it, the Flatpak build Flathub's linter.
 
 Every package (native and Flatpak) installs two licence files under
@@ -167,7 +168,7 @@ owns it:
 ## Building the packages
 
 ```bash
-packaging/run.sh --out /some/new/folder fedora debian13      # or opensuse, ubuntu26.04, flatpak
+packaging/run.sh --out /some/new/folder fedora debian13      # or opensuse, ubuntu26.04, flatpak, appimage
 ```
 
 It packages a **commit** (`--commit`, HEAD by default), never uncommitted changes, and works only in
@@ -226,7 +227,7 @@ missing from the Debian dependencies, or when the spec's `License:` is not what
 `THIRD-PARTY-LICENSES` lists.
 
 **What a build says of itself** (2026-12-30, docs/DESIGN.md §21): each package sets
-`ASYA_DRIVE_INSTALL_KIND` (`flatpak`, `rpm_dnf`, `rpm_zypper` or `deb`) for `build-programs.sh`, which refuses
+`ASYA_DRIVE_INSTALL_KIND` (`flatpak`, `rpm_dnf`, `rpm_zypper`, `deb` or `appimage`) for `build-programs.sh`, which refuses
 to build without it and adds the version's day from `CHANGELOG.md` as `ASYA_DRIVE_RELEASED`. The builds of the
 `.exe` and the `.dmg` set both themselves (`windows`, `macos`; the day comes from `bundle.py version`). A plain
 `cargo build` sets neither and is "built from the source code".
@@ -331,10 +332,23 @@ The Flatpak (`io.github.dogusp.AsyaDrive`, sync-folder mode) has no systemd unit
 activation file without `SystemdService=`, so the host's session bus starts the daemon in the
 sandbox when the window asks for it; at login the Background portal will (M6).
 
-**It is not usable yet** (2026-12-22): the window refuses the daemon, because inside a sandbox it
-cannot check it through systemd. The handshake that proves it there (`Hello` and `Prove`,
-ARCHITECTURE §4) has to be built first; `tests/flatpak_checks.py` states this gap as a check that
-fails when the window starts accepting the daemon. No permission would close it.
+Inside a sandbox the window can't check the daemon through systemd: the two prove to each other that they belong to the
+same Flatpak (`Hello` and `Prove`, ARCHITECTURE §4). `tests/flatpak_checks.py` checks that through the real proxy.
+
+## AppImage
+
+`packaging/run.sh --out DIR appimage` makes `Asya-Drive-<version>-x86_64.AppImage` and its `.zsync` (ARCHITECTURE §9, "The
+AppImage"), then tries it on Debian. `packaging/appimage` has:
+
+| File | What it is |
+| --- | --- |
+| `AppRun` | the start: the window, or with `--background-service`, `--mount-service` or `cli` another program |
+| `lay_out.py` | puts the programs, the parts of Qt and the libraries they need into the folder, and stops at a library on no list |
+| `build.txt`, `sources.txt`, `fetch.sh` | what the build image fetches, what a release offers the source of, and what fetches and checks both |
+| `SOURCES.txt`, `licences/` | the notice in the AppImage, and the licence texts that no package brings |
+
+A new Qt changes `build.txt` with `.github/ports/qt.txt`. A new version of the AppImage's start (`runtime`) changes `sources.txt`,
+`SOURCES.txt` and `licences/runtime`: look again at what is linked into it.
 
 ## Releasing
 
@@ -355,11 +369,11 @@ Only the owner releases (CLAUDE.md). Nothing below happens by itself.
    "Release X.Y.Z: <headline>", push, wait for CI.
 2. Tag that commit `vX.Y.Z` and push the tag.
 3. Actions, Release, Run workflow: choose the tag, type the version. It builds and tests every
-   package again, signs for macOS and makes a **draft** release with the packages, the two source archives, Qt's source for the `.exe` and the `.dmg`, and `SHA256SUMS`.
+   package again, signs for macOS and makes a **draft** release with the packages, the two source archives, the source of Qt for the packages that bring it and of the AppImage's start, and `SHA256SUMS`.
 4. Install the drafts' packages on real machines. Then publish the draft on GitHub, or delete it.
 5. `python3 -I packaging/package.py bump X.Y+1.0-dev`, commit, push.
 
-**The Flatpak** is offered on GitHub beside the other packages once it is usable ("Flatpak" above), and is not submitted to
+**The Flatpak** is offered on GitHub beside the other packages, and is not submitted to
 Flathub (the owner, 2026-12-31): its rules accept no manifest written with AI help.
 
 **Not signed:** the .rpm and .deb files are downloads with checksums, not a repository: they do not

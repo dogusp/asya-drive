@@ -41,8 +41,8 @@ futures-util.workspace = true
 # zbus's own log lines, capped at `info` by our filter (ARCHITECTURE §12).
 zbus = { workspace = true, features = ["tracing"] }
 
-[target.'cfg(windows)'.dependencies]
-# The terminal and the reports of crashes.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# The terminal and the reports of crashes on Windows; the AppImage's own file on Linux.
 asya-drive-portable.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

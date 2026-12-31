@@ -3752,7 +3752,7 @@ TestCase {
         compare(find("openVersion").text, "Open its page")
         compare(find("openVersion").variant, Button.Primary)
         compare(find("checkVersion").text, "Check again")
-        compare(find("command").text, "flatpak update io.github.dogusp.AsyaDrive")
+        compare(find("command").text, "flatpak install --user ./io.github.dogusp.AsyaDrive-*.flatpak")
         compare(card.color, Theme.accentTint)
         compare(spoken.length, 2)
         verify(spoken[0].startsWith("Asking GitHub… It learns"))

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Builds the installed programs, offline, from the crates in vendor/. Every package build runs this
-# one script (rpm/asya-drive.spec, debian/rules, the Flatpak manifest), so they all build the same
+# one script (rpm/asya-drive.spec, debian/rules, the Flatpak manifest, containers/build-appimage.sh), so they all build the same
 # way. Run in the top folder of an unpacked source tree. The compilers' flags come from the
 # caller's environment (CFLAGS, CXXFLAGS, RUSTFLAGS): the distribution's hardening is kept.
 # CARGO_TARGET_DIR and CARGO_BUILD_JOBS work as they do for cargo. ASYA_DRIVE_INSTALL_KIND names the
@@ -15,8 +15,8 @@ set -eu
 # Built in: Settings > About and `asya-drive-cli new-version` say by it how a newer version is installed
 # (docs/DESIGN.md §21).
 case "${ASYA_DRIVE_INSTALL_KIND:-}" in
-    flatpak | rpm_dnf | rpm_zypper | deb) ;;
-    *) echo "build-programs.sh: ASYA_DRIVE_INSTALL_KIND has to be flatpak, rpm_dnf, rpm_zypper or deb" >&2; exit 1 ;;
+    flatpak | rpm_dnf | rpm_zypper | deb | appimage) ;;
+    *) echo "build-programs.sh: ASYA_DRIVE_INSTALL_KIND has to be flatpak, rpm_dnf, rpm_zypper, deb or appimage" >&2; exit 1 ;;
 esac
 # The day this version was released, from its heading in the changelog; none for a development version.
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"

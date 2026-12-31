@@ -7,7 +7,7 @@
 #
 # Usage: packaging/run.sh --out DIR [--commit REV] [--jobs N] [--no-test] TARGET...
 #
-#   TARGET      fedora, opensuse, debian13, ubuntu26.04 or flatpak
+#   TARGET      fedora, opensuse, debian13, ubuntu26.04, flatpak or appimage
 #   --out       where sources and packages go; DIR/TARGET must not exist yet
 #   --commit    the commit to package (default HEAD): uncommitted changes are never packaged
 #   --jobs      how many compilers run at once (default 4)
@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         --no-test) test=no; shift ;;
-        fedora | opensuse | debian13 | ubuntu26.04 | flatpak) targets+=("$1"); shift ;;
+        fedora | opensuse | debian13 | ubuntu26.04 | flatpak | appimage) targets+=("$1"); shift ;;
         *) echo "run.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -91,6 +91,8 @@ base_image() {
         opensuse) echo registry.opensuse.org/opensuse/tumbleweed:latest ;;
         debian13) echo docker.io/library/debian:trixie ;;
         ubuntu26.04) echo docker.io/library/ubuntu:26.04 ;;
+        # Rocky Linux 9, by its content: what the AppImage carries of it is what was looked at.
+        appimage) echo docker.io/rockylinux/rockylinux@sha256:7b2eba7b6bf1c5c93f343c5f03a582e4e32ffd7c19187010c6aa2a848bce295a ;;
     esac
 }
 
@@ -211,6 +213,19 @@ installed_test() {
     remove_containers
 }
 
+# The AppImage on another distribution than it was built on, as a user starts it: nothing is installed.
+# Privileged: an AppImage mounts itself.
+appimage_test() {
+    local image=localhost/asya-drive-package-test-appimage user=()
+    supervise podman build --pull=newer --quiet --tag "$image" --build-arg "BASE=$(base_image debian13)" \
+        --file "$here/containers/test-appimage.Containerfile" "$here/containers"
+    [ ${#screen[@]} -eq 0 ] || user=("--userns=keep-id:uid=1001,gid=1001" --user root)
+    supervise podman run --rm --name "$(test_container appimage)" --timeout "$test_timeout" \
+        "${options[@]}" --privileged "${user[@]}" "${screen[@]}" \
+        --volume "$out/appimage:/packages:ro" --volume "$here/tests:/tests:ro" "$image" \
+        python3 -I /tests/appimage_checks.py "$(cat "$sources/VERSION")"
+}
+
 for target in "${targets[@]}"; do
     echo "== $target"
     mkdir "$out/$target"
@@ -218,6 +233,7 @@ for target in "${targets[@]}"; do
         fedora | opensuse) kind=rpm context="$sources" ;;
         debian13 | ubuntu26.04) kind=deb context="$sources" ;;
         flatpak) kind=flatpak context="$here/containers" ;;
+        appimage) kind=appimage context="$here/appimage" ;;
     esac
     image="localhost/asya-drive-package-build-$target"
     supervise podman build --pull=newer --tag "$image" --build-arg "BASE=$(base_image "$target")" \
@@ -240,7 +256,13 @@ for target in "${targets[@]}"; do
             "$image" bash /packaging/containers/build-flatpak.sh
     else
         supervise "${run[@]}" --network=none "$image" bash "/packaging/containers/build-$kind.sh"
-        [ "$test" = no ] || installed_test "$target" "$kind"
+        if [ "$test" = no ]; then
+            :
+        elif [ "$kind" = appimage ]; then
+            appimage_test
+        else
+            installed_test "$target" "$kind"
+        fi
     fi
     sums="$(cd "$out/$target" && find . -maxdepth 1 -type f -printf '%P\0' \
         | LC_ALL=C sort -z | xargs -0 sha256sum)"

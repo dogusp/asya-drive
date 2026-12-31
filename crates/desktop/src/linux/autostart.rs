@@ -5,9 +5,11 @@
 //! - In the Flatpak, the Background portal is asked; the desktop may ask the user, and may refuse.
 //!   The user's answer counts whenever it comes: the portal cannot take back its question, so an
 //!   answer that nobody waits for any more is still listened for ([`Autostart::granted`]).
+//! - In the AppImage, an entry in the desktop's own list of what starts at login is written or removed.
 
-use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
+use std::{collections::HashMap, fmt, io, path::PathBuf, sync::Arc, time::Duration};
 
+use asya_drive_portable::appimage;
 use tokio::sync::{Semaphore, oneshot, watch};
 use zbus::{Connection, OwnedVariant, Variant};
 
@@ -17,6 +19,8 @@ use crate::{
     bus::Service,
     portal::{Options, Portal, PortalOutcome},
 };
+
+use super::entry::LoginEntry;
 
 /// The daemon's systemd user unit.
 pub const UNIT: &str = "asya-drived.service";
@@ -50,6 +54,8 @@ pub struct Autostart {
 enum Route {
     Systemd(Service),
     Portal(Portal),
+    /// `None`: its file is not known.
+    Entry(Option<LoginEntry>),
 }
 
 impl fmt::Debug for Autostart {
@@ -57,6 +63,7 @@ impl fmt::Debug for Autostart {
         f.write_str(match self.route {
             Route::Systemd(_) => "Autostart(systemd)",
             Route::Portal(_) => "Autostart(portal)",
+            Route::Entry(_) => "Autostart(entry)",
         })
     }
 }
@@ -66,6 +73,11 @@ impl Autostart {
     #[must_use]
     pub fn new(session: Connection, surroundings: Surroundings) -> Self {
         let route = match surroundings {
+            Surroundings::Native if appimage::is_one() => {
+                Route::Entry(appimage::file().zip(LoginEntry::usual_folder()).map(
+                    |(file, folder)| LoginEntry::new(file, appimage::BACKGROUND_SERVICE, folder),
+                ))
+            }
             Surroundings::Native => Route::Systemd(Service {
                 connection: session,
                 name: "org.freedesktop.systemd1",
@@ -79,6 +91,20 @@ impl Autostart {
                 response_timeout: ANSWER_TIMEOUT,
             }),
         };
+        Self::by(route)
+    }
+
+    /// For the AppImage `file`, with the desktop's list in `folder`. [`Autostart::new`] finds both itself.
+    #[must_use]
+    pub fn of_appimage(file: PathBuf, folder: PathBuf) -> Self {
+        Self::by(Route::Entry(Some(LoginEntry::new(
+            file,
+            appimage::BACKGROUND_SERVICE,
+            folder,
+        ))))
+    }
+
+    fn by(route: Route) -> Self {
         let (told, heard) = watch::channel(StartAtLogin::Untold);
         Self {
             route,
@@ -97,13 +123,14 @@ impl Autostart {
                 portal.call_timeout = call;
                 portal.response_timeout = answer;
             }
+            Route::Entry(_) => {}
         }
         self
     }
 
     /// What the Background portal said last, and every change of it, also when the user answers
     /// long after [`Autostart::set`] gave up. The daemon stores it and shows it in the settings.
-    /// It stays [`StartAtLogin::Untold`] natively, where [`Autostart::state`] asks systemd.
+    /// It stays [`StartAtLogin::Untold`] everywhere else, where [`Autostart::state`] knows it.
     #[must_use]
     pub fn granted(&self) -> watch::Receiver<StartAtLogin> {
         self.heard.clone()
@@ -116,16 +143,22 @@ impl Autostart {
         matches!(self.route, Route::Portal(_))
     }
 
-    /// Whether the daemon starts at login.
+    /// Whether the daemon starts at login. An AppImage that was moved since then is written into the desktop's list anew, so that
+    /// it does.
     ///
     /// # Errors
     ///
-    /// [`AutostartError::NotInstalled`], [`AutostartError::Masked`] or
-    /// [`AutostartError::Systemd`].
+    /// [`AutostartError::NotInstalled`], [`AutostartError::Masked`], [`AutostartError::Systemd`] or
+    /// [`AutostartError::System`].
     pub async fn state(&self) -> Result<StartAtLogin, AutostartError> {
         match &self.route {
             Route::Portal(_) => Ok(*self.heard.borrow()),
             Route::Systemd(manager) => unit_state(manager).await,
+            Route::Entry(entry) => Ok(if aside(entry.as_ref(), LoginEntry::is_on).await? {
+                StartAtLogin::On
+            } else {
+                StartAtLogin::Off
+            }),
         }
     }
 
@@ -139,8 +172,22 @@ impl Autostart {
         match &self.route {
             Route::Systemd(manager) => set_unit(manager, on).await,
             Route::Portal(portal) => self.ask_portal(portal, on).await,
+            Route::Entry(entry) if on => aside(entry.as_ref(), LoginEntry::turn_on).await,
+            Route::Entry(entry) => aside(entry.as_ref(), LoginEntry::turn_off).await,
         }
     }
+}
+
+/// Does `work` with the entry where waiting for the disk stops nothing else.
+async fn aside<T: Send + 'static>(
+    entry: Option<&LoginEntry>,
+    work: fn(&LoginEntry) -> io::Result<T>,
+) -> Result<T, AutostartError> {
+    let entry = entry.cloned().ok_or(AutostartError::NotInstalled)?;
+    tokio::task::spawn_blocking(move || work(&entry))
+        .await
+        .unwrap_or_else(|error| Err(io::Error::other(error)))
+        .map_err(AutostartError::System)
 }
 
 /// The state of the unit's file, as systemd names it.

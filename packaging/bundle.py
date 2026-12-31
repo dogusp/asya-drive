@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What the builds of the .exe and the .dmg have in common (packaging/windows/build.sh, packaging/macos/build.sh).
+"""What the builds of the .exe, the .dmg and the AppImage have in common (packaging/windows/build.sh,
+packaging/macos/build.sh, packaging/containers/build-appimage.sh).
 
     bundle.py version                               the version in the forms they need, one `name=value` a line
-    bundle.py licences <windows|macos> <Qt> <sources> <folder>
+    bundle.py licences <windows|macos|appimage> <Qt> <sources> <folder>
                                                     fills <folder> with every licence text and notice of the package
 
 <Qt> is the unpacked Qt that is built with, <sources> the folder with the archives of its source
@@ -104,7 +105,7 @@ def texts_of(archive: Path, notices: set[str]) -> tuple[dict[str, bytes], dict[s
 def licences(root: Path, system: str, qt: Path, sources: Path, folder: Path) -> None:
     """Fills `folder`, which must not exist."""
     if FOR_ALL_SYSTEMS not in (root / "THIRD-PARTY-LICENSES").read_text(encoding="utf-8"):
-        raise BundleError("THIRD-PARTY-LICENSES is not for Windows and macOS yet: run packaging/licenses/generate.py")
+        raise BundleError("THIRD-PARTY-LICENSES is not for packages with their own Qt yet: run packaging/licenses/generate.py")
     lists = [path for path in sorted((qt / "sbom").glob("*.spdx")) if not path.name.endswith(".source.spdx")]
     contents = [path.read_text(encoding="utf-8") for path in lists]
     named, parts = named_licences(contents), parts_of(contents)
@@ -140,11 +141,11 @@ def licences(root: Path, system: str, qt: Path, sources: Path, folder: Path) -> 
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Parts of the packages for Windows and macOS.")
+    parser = argparse.ArgumentParser(description="Parts of the packages that bring their own Qt.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version")
     command = commands.add_parser("licences")
-    command.add_argument("system", choices=("windows", "macos"))
+    command.add_argument("system", choices=("windows", "macos", "appimage"))
     for name in ("qt", "sources", "folder"):
         command.add_argument(name, type=Path)
     options = parser.parse_args(argv)

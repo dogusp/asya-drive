@@ -1105,6 +1105,13 @@ impl Refusals {
     }
 }
 
+impl DaemonInterface {
+    /// Who may call it.
+    pub(crate) fn policy(&self) -> &CallerPolicy {
+        &self.policy
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 impl DaemonInterface {
     /// The same object for the one caller of a connection of its own.
@@ -1115,11 +1122,6 @@ impl DaemonInterface {
             policy,
             refusals: Arc::clone(&self.refusals),
         }
-    }
-
-    /// Who may call it.
-    pub(crate) fn policy(&self) -> &CallerPolicy {
-        &self.policy
     }
 
     /// Tells the core that `caller` is gone.

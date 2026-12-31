@@ -480,7 +480,7 @@ font, icon set or Wayland protocol is added to `ASSETS` in the script.
 
 `packaging/run.sh --out /some/new/folder fedora` builds the .rpm packages of the last commit in a
 container, checks them, and installs, upgrades and removes them in another; `opensuse`,
-`debian13`, `ubuntu26.04` and `flatpak` do the same for theirs. It needs podman and installs nothing
+`debian13`, `ubuntu26.04`, `flatpak` and `appimage` do the same for theirs. It needs podman and installs nothing
 on this machine (`packaging/README.md`, "Building the packages"). A change users will notice also
 gets a line under "Unreleased" in `CHANGELOG.md`.
 

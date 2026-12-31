@@ -15,6 +15,8 @@ tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time
 tracing.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Whether this is the AppImage, and its file.
+asya-drive-portable.workspace = true
 futures-util.workspace = true
 getrandom = "0.4.4"
 zbus.workspace = true

@@ -8,15 +8,14 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Asya Drive</name>
-  <summary>OneDrive and Google Drive client in early development</summary>
+  <summary>Your OneDrive and Google Drive as folders on this computer</summary>
   <description>
     <p>
       Asya Drive is a free cloud drive client for Linux, the same on every distribution and desktop.
       It works with OneDrive (personal, work and school accounts) and Google Drive.
     </p>
     <p>
-      This is an early development version. It keeps a folder on this computer in step with your
-      cloud drive, both ways: what you add, change or delete on one side is added, changed or deleted on
+      It keeps a folder on this computer in step with your cloud drive, both ways: what you add, change or delete on one side is added, changed or deleted on
       the other too.
     </p>
     <ul>
@@ -36,6 +35,24 @@
   <developer id="io.github.dogusp">
     <name>The Asya Drive contributors</name>
   </developer>
+  <screenshots>
+    <screenshot type="default">
+      <caption>All your drives in one window</caption>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.0.0/docs/pictures/main-window-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Choose which folders are kept on this computer</caption>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.0.0/docs/pictures/choose-folders-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A file that changed in two places is kept in both versions</caption>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.0.0/docs/pictures/conflicts-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>When very much would be deleted at once, it stops and asks</caption>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.0.0/docs/pictures/safety-stop-light.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">io.github.dogusp.AsyaDrive.desktop</launchable>
   <url type="homepage">https://github.com/dogusp/asya-drive</url>
   <url type="bugtracker">https://github.com/dogusp/asya-drive/issues</url>

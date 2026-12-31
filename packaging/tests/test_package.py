@@ -97,6 +97,10 @@ class Repository(unittest.TestCase):
         for folder in ("crates/desktop/icons", "crates/desktop/src/tray"):
             shutil.copytree(ROOT / folder, self.root / folder)
         shutil.copytree(ROOT / "app/qml", self.root / "app/qml", dirs_exist_ok=True)
+        # Only that they are there is looked at.
+        (self.root / "docs/pictures").mkdir(parents=True)
+        for picture in (ROOT / "docs/pictures").iterdir():
+            (self.root / "docs/pictures" / picture.name).touch()
 
     def edit(self, name, old, new):
         path = self.root / name
@@ -124,6 +128,19 @@ class Repository(unittest.TestCase):
         self.assertEqual(package.check(self.root, "v7.1.0"), [])
         self.assertEqual(package.metainfo_releases((self.root / package.METAINFO).read_text())[:2],
                          [("7.1.0", "2027-02-15"), ("7.0.0", "2027-01-15")])
+
+    def test_the_pictures_are_those_of_the_release(self):
+        def tags():
+            text = (self.root / package.METAINFO).read_text()
+            return set(package.re.findall(rf"<image>{package.re.escape(package.PICTURES)}/([^/]+)/", text))
+
+        self.between_releases()
+        before = tags()
+        self.assertEqual(len(before), 1, "a development version shows the last release's")
+        package.bump(self.root, "7.0.0", "2027-01-15")
+        self.assertEqual(tags(), {"v7.0.0"})
+        (self.root / "docs/pictures/main-window-light.png").unlink()
+        self.assertEqual(len(package.check(self.root)), 1)
 
     def test_nothing_to_release_is_refused(self):
         self.between_releases()
@@ -155,7 +172,7 @@ class Repository(unittest.TestCase):
                 original = (self.root / name).read_text()
                 self.edit(name, old, new)
                 self.assertEqual(len(package.check(self.root)),
-                                 2 if name == "CHANGELOG.md" else 1)
+                                 3 if name == "CHANGELOG.md" else 1)
                 (self.root / name).write_text(original)
 
 

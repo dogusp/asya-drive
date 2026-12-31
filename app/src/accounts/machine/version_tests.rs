@@ -273,7 +273,10 @@ fn a_newer_version_stays_until_a_check_says_otherwise() {
     let card = daemon.card();
     assert!(card.newer);
     assert_eq!(card.title, "Asya Drive 1.2.0 is out");
-    assert_eq!(card.command, "flatpak update io.github.dogusp.AsyaDrive");
+    assert_eq!(
+        card.command,
+        "flatpak install --user ./io.github.dogusp.AsyaDrive-*.flatpak"
+    );
     // Another tab, another page, another connection, a check that was ended or did not work.
     daemon.input(Input::Tab(tabs::SYNC));
     daemon.act(Action::Back);

@@ -1,6 +1,6 @@
 //! The way to the daemon on Linux: the session bus, and what a failed check of the daemon's owner says there.
 
-use asya_drive_ipc::{Error, OwnerError, Route, open_route};
+use asya_drive_ipc::{Error, HandshakeError, OwnerError, Route, open_route};
 use zbus::Connection;
 
 use super::{Distrust, detail};
@@ -53,6 +53,9 @@ pub(super) fn distrust(error: &OwnerError) -> Distrust {
         OwnerError::ManagerNotVouched => Distrust::ManagerNotVouched,
         OwnerError::NoProcessFd => Distrust::NoProcessFd,
         OwnerError::OutOfSight => Distrust::OutOfSight,
+        OwnerError::Handshake(HandshakeError::NotProven) => Distrust::NotProven,
+        // The Flatpak's: which half of the handshake failed says more than that it did.
+        OwnerError::Handshake(source) => Distrust::could_not_check(&asya_drive_log::chain(source)),
         OwnerError::TimedOut => Distrust::TimedOut,
         OwnerError::SystemBus(source) => Distrust::system_bus(&detail(source)),
         OwnerError::OtherBus => Distrust::OtherBus,
@@ -162,6 +165,18 @@ mod tests {
                 B,
                 "It runs in another sandbox than this window, so Asya Drive can't check it."
                     .to_owned(),
+            ),
+            (
+                OwnerError::Handshake(HandshakeError::Unknown),
+                B,
+                "Asya Drive couldn't check it: \u{2068}it does not know how this Asya Drive's \
+                 programs recognise each other\u{2069}"
+                    .to_owned(),
+            ),
+            (
+                OwnerError::Handshake(HandshakeError::NotProven),
+                A,
+                "It didn't prove it belongs to Asya Drive.".to_owned(),
             ),
             (
                 OwnerError::TimedOut,

@@ -23,13 +23,13 @@ pub const VARIABLES: [&str; 7] = [
     "QT_VULKAN_LIB",
 ];
 
-/// Whether this program is in a package that brings its own Qt: the ones for Windows and macOS, whose builds say so. On Linux Qt
-/// is the system's, and its administrator may well have put parts of it elsewhere.
+/// Whether this program is in a package that brings its own Qt: the ones for Windows and macOS, and the `AppImage`, whose builds say so. In every
+/// other package for Linux Qt is the system's, and its administrator may well have put parts of it elsewhere.
 #[must_use]
 pub fn is_in_the_package() -> bool {
     matches!(
         option_env!("ASYA_DRIVE_INSTALL_KIND"),
-        Some("windows" | "macos")
+        Some("windows" | "macos" | "appimage")
     )
 }
 
@@ -106,7 +106,7 @@ mod tests {
         let kind = option_env!("ASYA_DRIVE_INSTALL_KIND").unwrap_or("source");
         assert_eq!(
             super::is_in_the_package(),
-            ["windows", "macos"].contains(&kind)
+            ["windows", "macos", "appimage"].contains(&kind)
         );
     }
 }

@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_ID = "io.github.dogusp.AsyaDrive"
 MAINTAINER = "The Asya Drive contributors <dogusp@users.noreply.github.com>"
 METAINFO = f"packaging/metainfo/{APP_ID}.metainfo.xml"
-RELEASES = "https://github.com/dogusp/asya-drive/releases/download"
+PICTURES = "https://raw.githubusercontent.com/dogusp/asya-drive"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.]+))?")
 # The systems a .deb is built for: the suffix of its version and the release's code name. Each one
@@ -165,6 +165,13 @@ def check(root: Path, tag: str | None = None) -> list[str]:
     if listed != released:
         problems.append(f"{METAINFO}: its releases {listed} are not CHANGELOG.md's {released}")
 
+    # Software centres load them from a release's tag, which has to be there.
+    start = f"{PICTURES}/v{released[0][0] if released else None}/"
+    wrong = [address for address in re.findall(r"<image>(.*?)</image>", (root / METAINFO).read_text())
+             if not address.startswith(start) or not (root / address.removeprefix(start)).is_file()]
+    if wrong:
+        problems.append(f"{METAINFO}: no pictures of the newest release: {wrong}")
+
     if tag is not None:
         if suffix is not None:
             problems.append(f"{version} is a development version: it cannot be released")
@@ -242,6 +249,9 @@ def bump(root: Path, version: str, date: str) -> None:
                      f"## [Unreleased]\n\n## [{release}] - {date}")
         entry = f'    <release version="{release}" date="{date}"/>\n'
         metainfo = root / METAINFO
+        # The pictures are those of this release: its tag holds them.
+        metainfo.write_text(re.sub(rf"^(\s*<image>{re.escape(PICTURES)}/)[^/]+/", rf"\g<1>v{release}/",
+                                   metainfo.read_text(), flags=re.MULTILINE))
         if "  <releases/>\n" in metainfo.read_text():
             replace_once(metainfo, r"^  <releases/>\n", f"  <releases>\n{entry}  </releases>\n")
         else:
@@ -371,13 +381,6 @@ def sources(root: Path, target: Path, revision: str) -> None:
         manifest = f"{APP_ID}.yml"
         text = render((packaging / "flatpak" / manifest).read_text(), values, manifest)
         (flatpak / manifest).write_text(text)
-        if parse_version(version)[1] is None:
-            # What goes to Flathub: the same manifest, reading the archive from the release.
-            local, url = f"path: {source}\n", f"url: {RELEASES}/v{version}/{source}\n"
-            if text.count(local) != 1:
-                raise PackageError(f"{manifest}: expected one {local.strip()!r}")
-            (flatpak / "flathub").mkdir()
-            (flatpak / "flathub" / manifest).write_text(text.replace(local, url))
         (flatpak / "cargo-sources.json").write_text(
             json.dumps(cargo_sources((tree / "Cargo.lock").read_text()), indent=1) + "\n")
         shutil.copy(out / source, flatpak / source)

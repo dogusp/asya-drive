@@ -27,7 +27,13 @@
 //! until the name's owner changes.
 //!
 //! A daemon started by hand at a terminal (`target/debug/asya-drived`) runs in the terminal's
-//! scope, not in [`UNIT`], and is refused. Development builds alone have a way around that,
+//! scope, not in [`UNIT`], and is refused.
+//!
+//! In the Flatpak none of this can be asked: the owner is in a sandbox of its own, and its credentials are
+//! its `xdg-dbus-proxy`'s. There the owner proves with the [handshake](super::handshake) that it belongs to
+//! the same Flatpak, and the check proves the same of this program to it.
+//!
+//! Development builds alone have a way around that,
 //! [`OwnerCheck::for_this_program`] with [`DEVELOPMENT_VARIABLE`]: it exists only in a debug
 //! build made with the `dev-unchecked-daemon` feature.
 
@@ -45,7 +51,8 @@ use zbus::{
     proxy::{CacheProperties, MethodFlags},
 };
 
-use crate::{BUS_NAME, error::error_name};
+use super::handshake::{HandshakeError, KeyPlace, Recognise};
+use crate::{BUS_NAME, OBJECT_PATH, error::error_name};
 
 /// The systemd user unit the daemon must run in, as packages install it.
 pub const UNIT: &str = "asya-drived.service";
@@ -77,8 +84,9 @@ const ACTIVATING_POLL: Duration = Duration::from_millis(50);
 /// How the owner of the daemon's name is checked, or that of another of our services ([`OwnerCheck::of`]).
 #[derive(Debug, Clone)]
 pub struct OwnerCheck {
-    /// Whose owner is checked, and the unit it has to be in.
+    /// Whose owner is checked, where it serves its object, and the unit it has to be in.
     name: &'static str,
+    path: &'static str,
     unit: &'static str,
     how: How,
     timeout: Duration,
@@ -88,6 +96,8 @@ pub struct OwnerCheck {
 enum How {
     /// Through the user's systemd manager, vouched for by the system's.
     Systemd(Systemd),
+    /// With the handshake of the Flatpak's or the AppImage's programs, whose key is there.
+    Handshake(KeyPlace),
     /// Not at all: a developer's own daemon. Never in a release build.
     #[cfg(all(debug_assertions, feature = "dev-unchecked-daemon"))]
     Unchecked,
@@ -151,6 +161,8 @@ impl SystemBus {
 pub enum Verification {
     /// Its process is the main process of [`UNIT`], loaded from files only root can change.
     SystemdUnit,
+    /// It proved that it belongs to the same Flatpak or AppImage as this program.
+    Handshake,
     /// Not checked: a development build asked to accept any owner ([`DEVELOPMENT_VARIABLE`]).
     UncheckedForDevelopment,
 }
@@ -221,9 +233,12 @@ pub enum OwnerError {
     #[error("the session bus gives no pidfd for the owner of the daemon's name")]
     NoProcessFd,
     /// The owner runs where this program cannot see it: one of the two is in a sandbox of its own, as in
-    /// a Flatpak, where the handshake has to take this check's place (ARCHITECTURE §4).
+    /// a Flatpak whose service was started in place of the installed one (ARCHITECTURE §4).
     #[error("the owner of the daemon's name runs in another sandbox than this program")]
     OutOfSight,
+    /// In the Flatpak or the AppImage: the owner did not prove that it belongs to it, or did not take this program's proof.
+    #[error("the owner of the daemon's name and this program did not recognise each other")]
+    Handshake(#[source] HandshakeError),
     /// No systemd user manager answers on the session bus.
     #[error("no systemd user manager on the session bus")]
     NoSystemd,
@@ -302,6 +317,7 @@ impl OwnerCheck {
     fn from_rules(files: UnitFiles, system: SystemBus) -> Self {
         Self {
             name: BUS_NAME,
+            path: OBJECT_PATH,
             unit: UNIT,
             how: How::Systemd(Systemd { files, system }),
             timeout: CHECK_TIMEOUT,
@@ -316,11 +332,30 @@ impl OwnerCheck {
         Self::from_rules(files, system)
     }
 
-    /// The same check for another service of ours: the owner of `name`, which has to be the main process of `unit`. The
-    /// daemon checks the program that mounts for it this way.
+    /// The check of the Flatpak's programs, with the key in `place`. For tests; a program in the Flatpak gets it from
+    /// [`OwnerCheck::for_this_program`].
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
-    pub fn of(mut self, name: &'static str, unit: &'static str) -> Self {
+    pub fn handshake(place: KeyPlace) -> Self {
+        Self::from_key(place)
+    }
+
+    fn from_key(place: KeyPlace) -> Self {
+        Self {
+            name: BUS_NAME,
+            path: OBJECT_PATH,
+            unit: UNIT,
+            how: How::Handshake(place),
+            timeout: CHECK_TIMEOUT,
+        }
+    }
+
+    /// The same check for another service of ours: the owner of `name`, which has to be the main process of `unit`, or, with the
+    /// handshake, to serve it at `path`. The daemon checks the program that mounts for it this way.
+    #[must_use]
+    pub fn of(mut self, name: &'static str, path: &'static str, unit: &'static str) -> Self {
         self.name = name;
+        self.path = path;
         self.unit = unit;
         self
     }
@@ -340,13 +375,14 @@ impl OwnerCheck {
     pub fn unchecked_for_development() -> Self {
         Self {
             name: BUS_NAME,
+            path: OBJECT_PATH,
             unit: UNIT,
             how: How::Unchecked,
             timeout: CHECK_TIMEOUT,
         }
     }
 
-    /// The check this program makes: [`OwnerCheck::systemd`], unless this is a debug build
+    /// The check this program makes: [`OwnerCheck::systemd`], or in the Flatpak and the AppImage the handshake; unless this is a debug build
     /// made with the `dev-unchecked-daemon` feature and its environment has
     /// [`DEVELOPMENT_VARIABLE`] set to `1`, which accepts any owner and logs a warning saying
     /// so. Read it once, when the program starts.
@@ -359,11 +395,14 @@ impl OwnerCheck {
     /// running program's environment.
     #[must_use]
     pub fn for_this_program() -> Self {
-        Self::from_environment(std::env::var_os(DEVELOPMENT_VARIABLE).as_deref())
+        Self::from_environment(
+            std::env::var_os(DEVELOPMENT_VARIABLE).as_deref(),
+            KeyPlace::of_this_program(),
+        )
     }
 
-    /// [`OwnerCheck::for_this_program`] with the variable's value given.
-    fn from_environment(value: Option<&std::ffi::OsStr>) -> Self {
+    /// [`OwnerCheck::for_this_program`] with the variable's value and the place of the key given.
+    fn from_environment(value: Option<&std::ffi::OsStr>, key: Option<KeyPlace>) -> Self {
         let asked = value.is_some_and(|value| value == "1");
         #[cfg(all(debug_assertions, feature = "dev-unchecked-daemon"))]
         if asked {
@@ -379,14 +418,14 @@ impl OwnerCheck {
                 "ignored: only development builds can skip the check of the daemon's owner"
             );
         }
-        Self::systemd()
+        key.map_or_else(Self::systemd, Self::from_key)
     }
 
     /// Whether this check checks anything ([`OwnerCheck::for_this_program`] in a development
     /// build may not).
     #[must_use]
     pub fn is_checked(&self) -> bool {
-        matches!(self.how, How::Systemd(_))
+        matches!(self.how, How::Systemd(_) | How::Handshake(_))
     }
 
     /// Checks who owns [`BUS_NAME`] (or the name given to [`OwnerCheck::of`]) on `connection`'s
@@ -425,15 +464,28 @@ impl OwnerCheck {
             return Ok(known.clone());
         }
         let bus_id = connection.server_guid().clone();
-        #[cfg_attr(
-            not(all(debug_assertions, feature = "dev-unchecked-daemon")),
-            expect(
-                clippy::infallible_destructuring_match,
-                reason = "the other variant exists only in development builds"
-            )
-        )]
         let systemd = match &self.how {
             How::Systemd(systemd) => systemd,
+            How::Handshake(place) => {
+                Recognise {
+                    owner: &owner,
+                    service: self.name,
+                    path: self.path,
+                }
+                .introduce(connection, place)
+                .await
+                .map_err(|error| match error {
+                    HandshakeError::Gone => OwnerError::NotRunning,
+                    other => OwnerError::Handshake(other),
+                })?;
+                return Ok(CheckedOwner {
+                    name: owner,
+                    owned: self.name,
+                    verification: Verification::Handshake,
+                    bus: bus_id,
+                    manager: None,
+                });
+            }
             #[cfg(all(debug_assertions, feature = "dev-unchecked-daemon"))]
             How::Unchecked => {
                 tracing::warn!(
@@ -782,7 +834,7 @@ mod tests {
             Some("true"),
         ] {
             assert!(
-                OwnerCheck::from_environment(value.map(OsStr::new)).is_checked(),
+                OwnerCheck::from_environment(value.map(OsStr::new), None).is_checked(),
                 "{value:?}"
             );
         }
@@ -791,7 +843,7 @@ mod tests {
     #[cfg(all(debug_assertions, feature = "dev-unchecked-daemon"))]
     #[test]
     fn a_development_build_skips_the_check_when_asked() {
-        assert!(!OwnerCheck::from_environment(Some(OsStr::new("1"))).is_checked());
+        assert!(!OwnerCheck::from_environment(Some(OsStr::new("1")), None).is_checked());
         assert!(!OwnerCheck::unchecked_for_development().is_checked());
     }
 
@@ -800,7 +852,17 @@ mod tests {
     #[cfg(not(all(debug_assertions, feature = "dev-unchecked-daemon")))]
     #[test]
     fn a_build_without_the_development_feature_never_skips_the_check() {
-        assert!(OwnerCheck::from_environment(Some(OsStr::new("1"))).is_checked());
+        assert!(OwnerCheck::from_environment(Some(OsStr::new("1")), None).is_checked());
+    }
+
+    #[test]
+    fn a_program_with_a_key_uses_the_handshake_and_every_other_asks_systemd() {
+        let place = KeyPlace::at("/run/user/1000/app/io.github.dogusp.AsyaDrive");
+        let inside = OwnerCheck::from_environment(None, Some(place.clone()));
+        assert!(inside.is_checked());
+        assert!(matches!(inside.how, How::Handshake(used) if used == place));
+        let outside = OwnerCheck::from_environment(None, None);
+        assert!(matches!(outside.how, How::Systemd(_)));
     }
 
     #[test]

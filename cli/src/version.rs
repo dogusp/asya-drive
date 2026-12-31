@@ -175,8 +175,8 @@ fn newer(version: &str, released_at: Option<i64>, kind: InstallKind, page: &str)
 fn how(kind: InstallKind) -> &'static str {
     match kind {
         InstallKind::Flatpak => {
-            "Update it in your software app, or with this command. It may arrive there a little later. Your \
-             accounts and files stay as they are."
+            "Download the .flatpak there into a folder of its own, and install it with this command in that \
+             folder. Your accounts and files stay as they are."
         }
         InstallKind::RpmDnf | InstallKind::RpmZypper => {
             "Download the .rpm files for your system there into a folder of their own, and install them \
@@ -185,6 +185,10 @@ fn how(kind: InstallKind) -> &'static str {
         InstallKind::Deb => {
             "Download the .deb files for your system there into a folder of their own, and install them \
              together with this command in that folder. Your accounts and files stay as they are."
+        }
+        InstallKind::AppImage => {
+            "Quit Asya Drive with `quit`, then put the new .AppImage in the place of the old one and open \
+             it. Your accounts and files stay as they are."
         }
         InstallKind::Windows => {
             "Download the .exe there and open it. Your accounts and files stay as they are. Windows may warn \
@@ -287,6 +291,7 @@ mod tests {
             InstallKind::RpmDnf,
             InstallKind::RpmZypper,
             InstallKind::Deb,
+            InstallKind::AppImage,
             InstallKind::Windows,
             InstallKind::Macos,
         ] {

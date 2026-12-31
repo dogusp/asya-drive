@@ -1,0 +1,31 @@
+The source of Asya Drive and of what comes with it
+==================================================
+
+Asya Drive is free software under the GNU General Public License, version 3 or later (LICENSE.txt). You may use,
+study, change and share it. Its source, with everything needed to build this package (the folder "packaging"):
+
+    https://github.com/dogusp/asya-drive
+
+The page of the release this package is from has the source of that very version, and beside the package the source of
+Qt (qtbase-everywhere-src-*.tar.xz, qtdeclarative-everywhere-src-*.tar.xz) and of the program at the start of this
+AppImage (appimage-*):
+
+    https://github.com/dogusp/asya-drive/releases
+
+Qt is used under the GNU Lesser General Public License, version 3 (Qt/LGPL-3.0-only.txt). It is here as shared
+libraries, unchanged, in the folders "lib", "plugins" and "qml" beside this one. You can unpack the AppImage
+(--appimage-extract), put your own build of the same Qt version in their place and start AppRun: Asya Drive will use it.
+The folder Qt has the licences of all its parts, and Qt/parts says which part has which, and who wrote it. ICU, which
+Qt uses, is in the same folder (icu.txt).
+
+The AppImage starts with a small program of the AppImage project that opens the rest (type2-runtime 20251108, MIT).
+libfuse 3.15.0 is linked into it, which is under the GNU Lesser General Public License, version 2.1
+(runtime/libfuse.txt), with a small change of that project (patches/libfuse in its source); squashfuse, zstd, zlib,
+mimalloc and musl too (runtime). Its source has the script that builds it (scripts/build-runtime.sh), so you can change libfuse and
+build it again; to use yours, pack the unpacked folder with "appimagetool --runtime-file". You may take the program apart
+to repair such a change.
+
+The libraries of Rocky Linux that are here are named in the file libraries.txt, each with its package and licence; the texts
+are in the folder "libraries". Their source is at https://download.rockylinux.org.
+
+The Rust crates, fonts and icons that are part of the programs are in THIRD-PARTY-LICENSES.txt.

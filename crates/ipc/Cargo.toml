@@ -33,6 +33,17 @@ zbus.workspace = true
 # The user that the daemon and its callers have to run as.
 rustix = { workspace = true, features = ["process"] }
 
+# The handshake of the Flatpak's and the AppImage's programs (src/linux/handshake.rs), from the RustCrypto project like the hashes and
+# ciphers of the other crates: random values, HMAC-SHA256, and the key wiped from memory after its use.
+[target.'cfg(target_os = "linux")'.dependencies]
+# Whether this is the AppImage, and its file.
+asya-drive-portable.workspace = true
+getrandom = "0.4.4"
+hmac = { version = "0.13.0", default-features = false, features = ["zeroize"] }
+rustix = { workspace = true, features = ["fs", "process"] }
+sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
+zeroize = "1.9.2"
+
 # Without a bus: a connection of its own for each client.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }

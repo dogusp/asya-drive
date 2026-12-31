@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The start of the AppImage: the window, or with one of these words the program behind it. It sets no variables: they would
+# reach every program that Asya Drive starts. crates/portable/src/appimage.rs has the same two words for the services.
+here="$(dirname "$(readlink -f "$0")")/usr/bin"
+case "${1:-}" in
+    --background-service) program=asya-drived ;;
+    --mount-service) program=asya-drive-mount ;;
+    cli) program=asya-drive-cli ;;
+    *) exec "$here/asya-drive" "$@" ;;
+esac
+shift
+exec "$here/$program" "$@"

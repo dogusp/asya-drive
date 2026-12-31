@@ -66,8 +66,11 @@ impl StatusNotifierItem {
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
-    fn icon_theme_path(&self) -> &'static str {
-        ""
+    fn icon_theme_path(&self) -> String {
+        // Only an AppImage has its icons elsewhere than the desktop's own.
+        asya_drive_portable::appimage::icons()
+            .and_then(|folder| folder.into_os_string().into_string().ok())
+            .unwrap_or_default()
     }
 
     #[zbus(property(emits_changed_signal = "const"))]

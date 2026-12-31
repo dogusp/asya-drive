@@ -19,7 +19,9 @@
 //! 3. Name taken: the owner is **checked** before anything is sent to it
 //!    ([`check_owner`]): it must be this very program (the same executable file), run by the
 //!    same user, unsandboxed, outside any container, under the same security label. A launch
-//!    token lets its holder take the focus, so it goes only to our own window. Then `Activate`
+//!    token lets its holder take the focus, so it goes only to our own window. In the Flatpak,
+//!    where neither can see the other's process, the owner proves with the Flatpak's handshake
+//!    that it belongs to it ([`Handshake`]), which every window there serves. Then `Activate`
 //!    on the owner's unique name (so a new owner cannot slip in between), with this start's
 //!    launch ids, not allowing the bus to start anything. An answer is [`Claim::HandedOver`]:
 //!    the caller exits with status 0 and shows nothing.
@@ -50,7 +52,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use asya_drive_ipc::CallerPolicy;
+use asya_drive_ipc::{CallerPolicy, Handshake, KeyPlace, Recognise};
 use futures_util::StreamExt as _;
 use tokio::time::timeout_at;
 use tracing::{debug, info, warn};
@@ -247,6 +249,13 @@ async fn claim_with(
         Ok(Err(error)) => return Claim::Alone(Alone::Refused(error.to_string())),
         Err(_) => return Claim::Alone(late()),
     }
+    if let Some(place) = KeyPlace::of_this_program() {
+        match timeout_at(deadline, serve_handshake(&connection, place)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Claim::Alone(Alone::Refused(error.to_string())),
+            Err(_) => return Claim::Alone(late()),
+        }
+    }
     match timeout_at(deadline, takes_calls(&connection)).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => return Claim::Alone(Alone::Refused(error.to_string())),
@@ -257,6 +266,13 @@ async fn claim_with(
         Ok(Settled::HandedOver) => Claim::HandedOver,
         Err(reason) => Claim::Alone(reason),
     }
+}
+
+/// Serves the Flatpak's handshake for the application id beside the window's object.
+async fn serve_handshake(connection: &Connection, place: KeyPlace) -> zbus::Result<()> {
+    Handshake::new(place, APP_ID)
+        .serve(connection, OBJECT_PATH)
+        .await
 }
 
 /// How long one `Ping` of [`takes_calls`] is waited for before the next: one that came too early
@@ -518,7 +534,8 @@ pub struct NotOurWindow {
 /// own check of its callers ([`CallerPolicy`]: the same user, a pidfd from the bus, the same
 /// security label, the same pid, mount and user namespaces, no `/.flatpak-info`), and then that
 /// its executable is the very file this start runs (`/proc/<pid>/exe` and `/proc/self/exe` on
-/// the same device with the same inode). Everything that cannot be read refuses.
+/// the same device with the same inode). Everything that cannot be read refuses. In the Flatpak
+/// the owner proves that it belongs to it instead.
 ///
 /// # Errors
 ///
@@ -533,6 +550,11 @@ pub async fn check_owner(
         cgroup,
         reason,
     };
+    if let Some(place) = KeyPlace::of_this_program() {
+        return check_by_key(connection, owner, &place)
+            .await
+            .map_err(|reason| refuse(None, None, reason));
+    }
     let pidfd = match process_fd(connection, owner).await {
         Ok(pidfd) => pidfd,
         Err(reason) => return Err(refuse(None, None, reason)),
@@ -561,6 +583,22 @@ pub async fn check_owner(
         ));
     }
     Ok(())
+}
+
+/// Has `owner` prove with the key in `place` that it is a window of this Asya Drive.
+async fn check_by_key(
+    connection: &Connection,
+    owner: &OwnedUniqueName,
+    place: &KeyPlace,
+) -> Result<(), String> {
+    Recognise {
+        owner,
+        service: APP_ID,
+        path: OBJECT_PATH,
+    }
+    .check(connection, place)
+    .await
+    .map_err(|error| asya_drive_log::chain(&error))
 }
 
 /// The pidfd the bus gives for `owner`.
@@ -765,6 +803,35 @@ mod tests {
             closes.activate(HashMap::new()).await,
             Err(fdo::Error::Failed(message)) if message == "the window is closing"
         ));
+    }
+
+    /// In the Flatpak a window that serves the handshake is recognised, by those with the same key only, and one
+    /// that doesn't is not.
+    #[tokio::test]
+    async fn a_window_with_the_same_key_is_recognised() {
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+        let folder = tempfile::tempdir().unwrap();
+        let place = KeyPlace::at(folder.path());
+        let window = bus.connect().await.unwrap();
+        let without = bus.connect().await.unwrap();
+        serve_handshake(&window, place.clone()).await.unwrap();
+        let start = bus.connect().await.unwrap();
+        let name = |connection: &Connection| connection.unique_name().unwrap().clone();
+
+        check_by_key(&start, &name(&window), &place).await.unwrap();
+        // An object server, so that the call is answered at all.
+        without
+            .object_server()
+            .at(OBJECT_PATH, Application::new(Arc::new(|_| Err(Closing))))
+            .await
+            .unwrap();
+        takes_calls(&without).await.unwrap();
+        assert!(check_by_key(&start, &name(&without), &place).await.is_err());
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = KeyPlace::at(elsewhere.path());
+        serve_handshake(&without, other.clone()).await.unwrap();
+        assert!(check_by_key(&start, &name(&without), &place).await.is_err());
+        check_by_key(&start, &name(&without), &other).await.unwrap();
     }
 
     #[test]

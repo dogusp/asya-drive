@@ -1,4 +1,4 @@
-# The source of the Qt that the packages for Windows and macOS carry, as the LGPL asks: qt.txt's version and modules.
+# The source of the Qt that the AppImage and the packages for Windows and macOS carry, as the LGPL asks: qt.txt's version and modules.
 # The build takes the licence texts out of these archives, and a release offers them beside the packages.
 #
 # <SHA-256> <address under https://download.qt.io/official_releases/>

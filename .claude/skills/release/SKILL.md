@@ -1,6 +1,6 @@
 ---
 name: release
-description: How Asya Drive is versioned, built in CI and released: GitHub Actions, Flatpak, .rpm, .deb, .exe and .dmg, changelog, tags. Read before changing CI or cutting a release.
+description: How Asya Drive is versioned, built in CI and released: GitHub Actions, Flatpak, AppImage, .rpm, .deb, .exe and .dmg, changelog, tags. Read before changing CI or cutting a release.
 ---
 
 # CI and releases
@@ -70,7 +70,7 @@ description: How Asya Drive is versioned, built in CI and released: GitHub Actio
     above it in the script.
   - `shellcheck` on the scripts of `packaging/` and `tools/desktop-tests/`.
 - `packages` (`packages.yml`, also called by the release workflow): `packaging/run.sh` for Fedora,
-  openSUSE, Debian 13, Ubuntu 26.04 and the Flatpak, side by side: built offline from one set of
+  openSUSE, Debian 13, Ubuntu 26.04, the Flatpak and the AppImage, side by side: built offline from one set of
   sources, linted, installed, upgraded and removed in containers. It keeps no package: only the
   release workflow asks for that. The same script runs locally; what it does and the files it
   uses are in `packaging/README.md`.
@@ -148,10 +148,10 @@ light and dark. The files the user had must still be there after the removal.
 - Every package installs `LICENSE` and `THIRD-PARTY-LICENSES` together (`packaging/README.md`).
 
 ## Packages
-- Flatpak (`packaging/flatpak/`, KDE runtime): built and checked in CI, in no release until the handshake of
-  ARCHITECTURE §4 is built. Then it is offered on GitHub, as Asya Mail's, and **not submitted to Flathub** (the owner, 2026-12-31),
+- AppImage (`packaging/appimage/`): one file with its own Qt and a `.zsync` beside it, for every other distribution, with
+  files on demand (ARCHITECTURE §9).
+- Flatpak (`packaging/flatpak/`, KDE runtime): offered on GitHub, as Asya Mail's, and **not submitted to Flathub** (the owner, 2026-12-31),
   which accepts no manifest written with AI help.
 - `.rpm` (`packaging/rpm/`: Fedora, openSUSE) and `.deb` (`packaging/debian/`: Debian 13, Ubuntu
   26.04), each built against its system's own Qt: `asya-drive-daemon` (with the systemd user unit
-  and the D-Bus activation file), `asya-drive` and `asya-drive-cli`; the only packages with files on
-  demand (FUSE, phase 3).
+  and the D-Bus activation file), `asya-drive` and `asya-drive-cli`; with files on demand (FUSE).

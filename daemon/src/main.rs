@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     let hardened = hardening::keep_memory_private();
 
     let (watches, ended) = match cli::parse(std::env::args_os().skip(1)) {
-        Ok(Command::Run) => (cfg!(not(target_os = "linux")), None),
+        Ok(Command::Run) => (cli::starts_again_itself(), None),
         Ok(Command::Watched(ended)) => (false, ended),
         Ok(Command::Help) => return print(&cli::help()),
         Ok(Command::Version) => return print(&format!("asya-drived {VERSION}\n")),

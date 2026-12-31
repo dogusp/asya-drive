@@ -265,7 +265,7 @@ class NamesAgree(unittest.TestCase):
 class Scripts(unittest.TestCase):
     def test_bash_can_read_them(self):
         for name in ("packaging/windows/build.sh", "packaging/windows/test.sh", "packaging/macos/build.sh",
-                     "packaging/macos/test.sh", ".github/ports/qt.sh"):
+                     "packaging/macos/test.sh", ".github/ports/qt.sh", "packaging/run.sh", "packaging/collect.sh"):
             with self.subTest(name=name):
                 self.assertTrue((ROOT / name).stat().st_mode & 0o100, "it can't be run")
                 read_ = subprocess.run(["bash", "-n", str(ROOT / name)], capture_output=True, text=True, check=False)

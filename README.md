@@ -71,10 +71,11 @@ Download the package for your computer from the [latest release](https://github.
 | --- | --- |
 | Debian 13, Ubuntu 26.04 | `.deb` |
 | Fedora 45, openSUSE Tumbleweed | `.rpm` |
+| Another Linux, x86-64, not older than 2022 | `.AppImage`, or `.flatpak` (without files on demand) |
 | Windows 10 (1809) or newer | `.exe` |
 | macOS 14.4 or newer, Apple silicon and Intel | `.dmg` |
 
-A Flatpak for other distributions comes [later](docs/ROADMAP.md#later). Until then you can [build it yourself](#building-it).
+How to install, update and remove each one is in the [guide](docs/GUIDE.md#installing).
 
 ## Privacy
 

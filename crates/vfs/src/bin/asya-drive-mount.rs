@@ -36,6 +36,12 @@ fn serve() -> Result<(), Box<dyn std::error::Error>> {
         };
         let connection = zbus::Connection::session().await?;
         let check = asya_drive_ipc::OwnerCheck::for_this_program();
+        // In the AppImage no unit says to the daemon that this is ours; it asks for a proof.
+        if let Some(place) = asya_drive_ipc::KeyPlace::of_this_program() {
+            asya_drive_ipc::Handshake::new(place, asya_drive_vfs::MOUNT_NAME)
+                .serve(&connection, asya_drive_vfs::MOUNT_PATH)
+                .await?;
+        }
         asya_drive_vfs::serve_mounts(&connection, check, IDLE, stop).await?;
         connection.graceful_shutdown().await;
         Ok(())

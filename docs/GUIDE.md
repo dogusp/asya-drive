@@ -27,8 +27,8 @@ How to use Asya Drive, from the first sign-in to the day something goes wrong. [
 
 ## Installing
 
-There is no release to download yet. [README](../README.md#installing) lists the packages that are being prepared, and
-[packaging](../packaging/README.md) shows how to build one yourself.
+The packages are on the page of the [latest release](https://github.com/dogusp/asya-drive/releases/latest);
+[README](../README.md#installing) says which one is for your computer, and [packaging](../packaging/README.md) how to build one yourself.
 
 Every file of a release has its SHA-256 in `SHA256SUMS` beside it. Asya Drive has no paid certificate, so Windows and macOS warn you once for
 each version you download.
@@ -76,7 +76,11 @@ when you log in.
 Asya Drive keeps your sign-in in a keyring that offers the Secret Service, such as GNOME Keyring, KWallet or KeePassXC. GNOME and
 KDE Plasma bring one. Without a keyring no account can be added, and Asya Drive says so.
 
-Before you remove the packages, run `asya-drive-cli before-removal`: it makes folders with online-only files ordinary ones, and says first how
+**The `.rpm` and `.deb` files** belong together: download those for your system into a folder of their own and install them there with
+`sudo dnf install ./asya-drive*.rpm`, `sudo zypper install ./asya-drive*.rpm` or `sudo apt install ./asya-drive*.deb`. A newer version is
+installed in the same way over the old one.
+
+Before you remove them, run `asya-drive-cli before-removal`: it makes folders with online-only files ordinary ones, and says first how
 many there are. Without the command line, choose **Keep everything on this computer** in the window. Each user of the computer does this for
 their own folders; the packages can't do it for them. Your accounts and settings stay for the next time, **Start at login** too.
 
@@ -89,6 +93,32 @@ their own folders; the packages can't do it for them. Your accounts and settings
 - **Without installing it again,** copy what you need out of the hidden folder (`Ctrl+H` shows it in most file managers). An empty file in there is
   usually one that was online only; get it from the drive's web page. Copy rather than move, so that Asya Drive finds everything if you do install
   it again.
+
+#### The AppImage
+
+One file for most other distributions of 2022 and later, 64-bit. Nothing is installed.
+
+- **Starting it:** put it where it can stay, for example `~/Applications`. Allow it to run, in your file manager's properties of the file or with
+  `chmod +x Asya-Drive-*.AppImage`, and open it.
+- **If it doesn't open** and a terminal says something about FUSE, install your distribution's package `fuse3`. Files that download when you open
+  them need it too. Without FUSE, run `./Asya-Drive-*.AppImage --appimage-extract` once, and from then on start `AppRun` in the folder
+  `squashfs-root`, which has to stay there.
+- **You may move or rename the file.** Open it once afterwards, so that Asya Drive starts at login from the new place.
+- **The command line** is in the same file: `./Asya-Drive-*.AppImage cli status`.
+- **Updating:** quit Asya Drive (Settings › General), put the new file in the place of the old one and open it. Tools such as AppImageUpdate can do it
+  with a small download; Asya Drive never updates itself.
+- **Removing:** run `./Asya-Drive-*.AppImage cli before-removal` if files download when you open them. Turn **Start at login** off, quit, and delete
+  the file.
+- **One Asya Drive at a time:** where a package or the Flatpak is installed, that one's background service is used, and the AppImage doesn't accept it.
+
+#### The Flatpak
+
+For every distribution with Flatpak. It has everything but files that download when you open them.
+
+- **Installing and updating:** `flatpak install --user ./io.github.dogusp.AsyaDrive-*.flatpak` in the folder with the file. It isn't on Flathub, so
+  `flatpak update` finds nothing new.
+- **The command line:** `flatpak run --command=asya-drive-cli io.github.dogusp.AsyaDrive status`.
+- **Removing:** `flatpak uninstall --user io.github.dogusp.AsyaDrive`. Your files stay in their folders.
 
 ## Adding an account
 
@@ -162,7 +192,7 @@ opened, a notification says why.
 
 Explorer on Windows and Finder on a Mac have such choices on a right click too. For Dolphin and GNOME Files there are add-ons in packages of their own.
 
-- **On Linux** it needs the .rpm or .deb package. While Asya Drive is stopped, the folder is empty but for a note that says so.
+- **On Linux** it needs the .rpm, the .deb or the AppImage; the Flatpak can't do it. While Asya Drive is stopped, the folder is empty but for a note that says so.
 - **On a Mac** macOS chooses the folder. You find it in the sidebar of Finder. The first time, open it there and choose
   **Enable** at the top of the window: until then macOS shows nothing in it. Asya Drive notices it by itself.
 

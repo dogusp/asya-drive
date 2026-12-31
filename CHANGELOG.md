@@ -6,6 +6,12 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ## [Unreleased]
 
+### Added
+
+- An AppImage: one file with everything in it, for Linux distributions without a package of ours. Files that download when you open them work in
+  it too. It starts at login if you want it, also after you moved the file and opened it once.
+- A Flatpak, to download here; it is not on Flathub. It has everything but files that download when you open them.
+
 ### Changed
 
 - Files with the same name in one folder of Google Drive all come to this computer: one under its own name, the others with a number, such as

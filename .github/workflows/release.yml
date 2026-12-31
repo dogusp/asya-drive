@@ -13,8 +13,7 @@
 # 5. the environment `release`, which only a tag `v*` can use: the job that has the certificate for macOS and the one that may
 #    write are in it.
 #
-# The steps for the owner are in packaging/README.md, "Releasing". Flathub is not touched: its
-# packages are built from a pull request in Flathub's own repository.
+# The steps for the owner are in packaging/README.md, "Releasing". The packages are offered on GitHub only, the Flatpak too.
 
 name: Release
 
@@ -229,20 +228,22 @@ jobs:
           pattern: package-*
           path: ${{ runner.temp }}/packages
 
-      # The .rpm spec and the Flathub manifest name these two archives at the release's address.
+      # The .rpm spec names the source archive at the release's address; the other one has its crates.
       - name: Get the sources
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sources
           path: ${{ runner.temp }}/sources
 
-      # The .exe and the .dmg carry Qt, whose licence asks for its source beside them.
-      - name: Get Qt's source
-        run: .github/ports/qt.sh sources "$RUNNER_TEMP/sources"
+      # The .exe, the .dmg and the AppImage carry Qt, whose licence asks for its source beside them. So does that of a library in
+      # the small program at the start of the AppImage.
+      - name: Get the source of Qt and of the AppImage's start
+        run: |
+          .github/ports/qt.sh sources "$RUNNER_TEMP/sources"
+          packaging/appimage/fetch.sh packaging/appimage/sources.txt "$RUNNER_TEMP/sources"
 
       # Each package job wrote the checksums of its own files; they are checked after the way
-      # here, and one list of all files goes with the release. The Flatpak stays out: its window does
-      # not accept its own daemon yet (packaging/README.md, "Flatpak").
+      # here, and one list of all files goes with the release.
       - name: Collect the files and their checksums
         run: packaging/collect.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/sources" "$RUNNER_TEMP/release"
 

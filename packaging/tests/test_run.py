@@ -7,6 +7,7 @@ Run: python3 -I -m unittest discover -s packaging/tests -p 'test_*.py'
 """
 
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -242,6 +243,22 @@ class Containers(Harness):
         self.nothing_is_left(pid)
         for target in ("fedora", "debian13", "flatpak"):
             self.assertTrue((self.out / target / "SHA256SUMS").exists())
+
+    def test_the_appimage_is_built_without_a_network_and_tried_on_another_system(self):
+        self.make_sources()
+        result = self.run_to_its_end("appimage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bases = [re.search(r"--build-arg BASE=(\S+)", call)[1] for call in self.calls("build")]
+        self.assertEqual(len(bases), 2)
+        self.assertIn("rockylinux@sha256:", bases[0])
+        self.assertIn("debian", bases[1])
+        build, test = self.calls("run")
+        self.assertIn("--network=none", build)
+        self.assertNotIn("--privileged", build)
+        # It mounts itself, and is given nothing that it could change.
+        self.assertIn("--privileged", test)
+        self.assertIn(f"--volume {self.out}/appimage:/packages:ro", test)
+        self.assertTrue(test.endswith("/tests/appimage_checks.py 0.1.0"), test)
 
     def test_a_step_that_fails_ends_the_run(self):
         self.make_sources()

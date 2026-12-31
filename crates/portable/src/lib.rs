@@ -1,7 +1,9 @@
 //! What Rust's standard library does in one way on Unix and in another on Windows, and more than one
 //! crate needs: reading at a position, and names from bytes; and the calls of Windows' own that more than
-//! one crate makes (ARCHITECTURE §8, "Windows and macOS").
+//! one crate makes (ARCHITECTURE §8, "Windows and macOS"). On Linux: whether this is the AppImage.
 
+#[cfg(target_os = "linux")]
+pub mod appimage;
 #[cfg(windows)]
 pub mod windows;
 

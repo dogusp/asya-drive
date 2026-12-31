@@ -5,14 +5,13 @@
 #
 # Usage: packaging/collect.sh PACKAGES SOURCES RELEASE
 #   PACKAGES  the folders of the package jobs; each folder with packages holds the SHA256SUMS its job wrote
-#   SOURCES   the source archives, *.tar.xz
+#   SOURCES   the source archives, *.tar.xz and *.tar.gz
 #   RELEASE   where the files go; must not exist yet
 #
 # GitHub puts a dot in the place of a `~` in the name of a file of a release: they get that name here, so that the
 # list names what people download.
 #
-# Every file is checked against the list of its job. The Flatpak and the debug packages stay out
-# (packaging/README.md).
+# Every file is checked against the list of its job. The debug packages stay out.
 set -euo pipefail
 
 [ $# -eq 3 ] || { echo "usage: $0 PACKAGES SOURCES RELEASE" >&2; exit 2; }
@@ -20,6 +19,7 @@ packages=$1 sources=$2 release=$3
 
 mkdir "$release"
 cp "$sources"/*.tar.xz "$release/"
+find "$sources" -maxdepth 1 -type f -name '*.tar.gz' -exec cp {} "$release/" \;
 
 lists=$(find "$packages" -type f -name SHA256SUMS | sort)
 [ -n "$lists" ] || { echo "collect.sh: no SHA256SUMS in $packages" >&2; exit 1; }
@@ -28,7 +28,8 @@ while IFS= read -r list; do
 done <<< "$lists"
 
 files=$(find "$packages" -type f \
-    \( -name '*.rpm' -o -name '*.deb' -o -name '*.exe' -o -name '*.dmg' \) \
+    \( -name '*.rpm' -o -name '*.deb' -o -name '*.exe' -o -name '*.dmg' \
+    -o -name '*.flatpak' -o -name '*.AppImage' -o -name '*.AppImage.zsync' \) \
     -not -name '*debuginfo*' -not -name '*debugsource*' -not -name '*dbgsym*' | sort)
 [ -n "$files" ] || { echo "collect.sh: no package in $packages" >&2; exit 1; }
 while IFS= read -r file; do

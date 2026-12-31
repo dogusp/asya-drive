@@ -18,8 +18,6 @@ EXPECTED = {
         "only Flathub asks for that",
     "appstream-screenshots-not-mirrored-in-ostree":
         "the mirror is Flathub's own",
-    "metainfo-missing-screenshots":
-        "they come with the first release that has the Flatpak (packaging/README.md)",
 }
 
 # This holds only while nothing has been released: from the first version on it fails.

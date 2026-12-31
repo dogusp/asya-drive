@@ -670,7 +670,7 @@ jobs:
       - name: Shellcheck the packaging and desktop-test scripts
         run: |
           shellcheck packaging/*.sh packaging/containers/*.sh packaging/debian/*.{postinst,prerm,postrm} \
-            packaging/windows/*.sh packaging/macos/*.sh .github/ports/*.sh \
+            packaging/windows/*.sh packaging/macos/*.sh .github/ports/*.sh packaging/appimage/{AppRun,*.sh} \
             tools/desktop-tests/*.sh tools/desktop-tests/scripts/*.sh
 
   packages:

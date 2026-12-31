@@ -5,7 +5,7 @@
 # packages to be kept (`keep`): packages of a build nobody has tested must not be lying around to
 # be taken for a release.
 #
-# The five targets run side by side; each compiles the two programs once, in release mode, as the
+# The six targets run side by side; each compiles the programs once, in release mode, as the
 # package does, so there is nothing a cache could give them.
 
 name: Packages
@@ -66,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [fedora, opensuse, debian13, ubuntu26.04, flatpak]
+        target: [fedora, opensuse, debian13, ubuntu26.04, flatpak, appimage]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,9 +90,9 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: packaging/run.sh --out "$RUNNER_TEMP/out" --jobs "$(nproc)" "$TARGET"
 
-      # Packages of their own: a file manager's add-on can't be in a Flatpak.
+      # Packages of their own: a file manager's add-on can't be in a Flatpak or an AppImage.
       - name: Build the add-ons for the file managers
-        if: matrix.target != 'flatpak'
+        if: matrix.target != 'flatpak' && matrix.target != 'appimage'
         env:
           TARGET: ${{ matrix.target }}
         run: packaging/file-managers.sh --out "$RUNNER_TEMP/out" --jobs "$(nproc)" "$TARGET"

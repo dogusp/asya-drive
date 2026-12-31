@@ -10,6 +10,7 @@ use zbus::{
     proxy::CacheProperties,
 };
 
+use super::handshake::Handshake;
 use crate::{BUS_NAME, DaemonInterface, Error, OBJECT_PATH};
 
 /// Whether `caller` is still on the bus. The bus answers `NameHasOwner` in order with its
@@ -62,6 +63,7 @@ impl Registration {
             .remove::<DaemonInterface, _>(OBJECT_PATH)
             .await
             .map_err(Error::Release)?;
+        Handshake::withdraw(&self.connection, OBJECT_PATH).await;
         if released {
             Ok(())
         } else {
@@ -78,6 +80,8 @@ impl Registration {
 /// in the background and never answers one that comes before. The name is asked for without queueing and without allowing replacement: owning it is the lock that keeps one
 /// daemon per session, and no other program can take it over.
 ///
+/// In the Flatpak and the AppImage [`crate::HANDSHAKE_INTERFACE`] is served beside it, before the name is asked for.
+///
 /// # Errors
 ///
 /// [`Error::AlreadyRunning`] when another connection owns the name (the object is removed again
@@ -87,6 +91,7 @@ pub async fn serve(
     connection: &Connection,
     daemon: DaemonInterface,
 ) -> Result<Registration, Error> {
+    let handshake = daemon.policy().handshake().cloned();
     let objects = connection.object_server();
     let refused = objects
         .at(OBJECT_PATH, daemon)
@@ -100,6 +105,13 @@ pub async fn serve(
         )));
     }
     if let Err(error) = takes_calls(connection).await {
+        remove_object(connection).await;
+        return Err(Error::Register(error));
+    }
+
+    if let Some(handshake) = handshake
+        && let Err(error) = handshake.serve(connection, OBJECT_PATH).await
+    {
         remove_object(connection).await;
         return Err(Error::Register(error));
     }
@@ -175,4 +187,5 @@ async fn remove_object(connection: &Connection) {
         .object_server()
         .remove::<DaemonInterface, _>(OBJECT_PATH)
         .await;
+    Handshake::withdraw(connection, OBJECT_PATH).await;
 }

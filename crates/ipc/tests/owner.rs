@@ -619,7 +619,11 @@ async fn another_service_is_checked_by_its_own_name_and_unit() {
     const NAME: &str = "io.github.dogusp.AsyaDrive.Mount";
     let (_bus, systemd, daemon, client) = daemon_on_bus().await;
     let known = systemd.check().check(&client, None).await.unwrap();
-    let mount = systemd.check().of(NAME, "asya-drive-mount.service");
+    let mount = systemd.check().of(
+        NAME,
+        "/io/github/dogusp/AsyaDrive/Mount",
+        "asya-drive-mount.service",
+    );
     let nobody = mount.check(&client, None).await;
     assert!(matches!(nobody, Err(OwnerError::NotRunning)), "{nobody:?}");
 

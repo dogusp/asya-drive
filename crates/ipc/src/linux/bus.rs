@@ -13,6 +13,7 @@ use zbus::{
     proxy::CacheProperties,
 };
 
+use super::appimage::offer_services;
 use crate::{
     BUS_NAME, Error, Started,
     error::{BUS_ERRORS, error_name},
@@ -21,13 +22,18 @@ use crate::{
 /// The way to the daemon: the session bus.
 pub type Route = Connection;
 
-/// The way to this user's daemon.
+/// The way to this user's daemon. In the AppImage the bus can start the daemon from then on ([`offer_services`]).
 ///
 /// # Errors
 ///
 /// [`Error::SessionBus`] when the session bus cannot be reached.
 pub async fn open_route() -> Result<Route, Error> {
-    Connection::session().await.map_err(Error::SessionBus)
+    let connection = Connection::session().await.map_err(Error::SessionBus)?;
+    if let Err(problem) = offer_services(&connection).await {
+        // A daemon that runs already is reached all the same, and one that doesn't is said to be missing.
+        tracing::warn!(error = ?problem, "the session bus can't start this AppImage's services");
+    }
+    Ok(connection)
 }
 
 /// dbus-daemon's errors for a program it could not start.

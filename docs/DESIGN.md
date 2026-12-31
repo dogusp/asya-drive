@@ -807,13 +807,12 @@ pause before a screen reader hears what a choice of folders does).
   Ctrl+S) would otherwise hold them up too. A second signal within the 3 seconds (an impatient
   second Ctrl+C) changes nothing; closing takes some tens of milliseconds, at most about a second
   when the bus does not answer the release of the name.
-- **Flatpak** (recorded 2026-12-15, built with the Flatpak package, ROADMAP). Inside the sandbox
-  the bus gives the holder's credentials as the sandbox's and `/proc/<pid>/exe` cannot be compared
-  with a host file, so the check above cannot prove the holder. There, the second start proves it
-  with the app-private runtime folder instead: the window writes a random 32-byte key to
-  `$XDG_RUNTIME_DIR/app/io.github.dogusp.AsyaDrive/` (0600, only this app's sandboxes see that
-  folder), and a second start sends a random challenge and accepts the holder only if it answers
-  with the challenge's HMAC-SHA-256 under that key, before any launch id is sent.
+- **Flatpak** (recorded 2026-12-15, written 2026-12-31). Inside the sandbox
+  the bus gives the holder's credentials as those of the sandbox's proxy, so the check above cannot
+  prove the holder. There the window serves the same handshake as the daemon (ARCHITECTURE §4, "The Flatpak
+  handshake") for its application id, and a second start accepts the holder only if it proves with it
+  that it belongs to this Flatpak, before any launch id is sent. The AppImage does the same, as each start has a mount of its own. Whoever starts second proves nothing: showing
+  the window is no secret.
 - **How the launch ids reach the window system** (2026-12-15, decided when single instance was
   built; it closes the open point §16 had). The first thing `main` does, while the process still
   has one thread, is read `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID` and remove both from the
@@ -948,9 +947,9 @@ These rules apply to every "What the daemon provides" table below. Names there a
   cannot place: no pidfd, a sandbox other than our own app, or (natively) another pid namespace,
   such as a CLI run inside toolbox or distrobox, which is told to run on the host. In the Flatpak
   each sandbox has its own pid namespace, so our window and CLI identify themselves once per
-  connection by proving they hold the random token the daemon wrote at start to
+  connection by proving they hold the key of this login in
   `$XDG_RUNTIME_DIR/app/io.github.dogusp.AsyaDrive/` (a mutual `Hello`/`Prove` handshake that never
-  sends the token itself, ARCHITECTURE §4). Of the callers it admits:
+  sends the key itself, ARCHITECTURE §4). The AppImage does the same with a key of its own (ARCHITECTURE §9). Of the callers it admits:
   - **own**: our own window and CLI only. This guards against mistakes and against other sandboxed
     apps; it is **not** a wall against the user's own unsandboxed programs, which can run
     `asya-drive-cli` like the user can.
@@ -1065,7 +1064,7 @@ These rules apply to every "What the daemon provides" table below. Names there a
   | `OtherUser`, `NoUnit`, `WrongUnit`, `Transient`, `NoUnitFile`, `UnitGone` | A | It wasn't started by your session's systemd as asya-drived.service. |
   | `NotMainProcess` | A | It runs inside asya-drived.service but isn't the service's own program. |
   | `UntrustedFile { path }` | A | Its service file isn't one your system installed, or someone other than root can change it: {path}. |
-  | (the Flatpak handshake, not built yet) | A | It didn't prove it belongs to Asya Drive. |
+  | `Handshake(NotProven)`, in the Flatpak and the AppImage | A | It didn't prove it belongs to Asya Drive. |
   | `NotActive { state }` | B | asya-drived.service isn't running right now (systemd says {state}), so Asya Drive can't check it. |
   | `NoSystemd` | B | This session has no systemd user manager, so Asya Drive can't check it. |
   | `SystemdTooOld` | B | Your systemd is older than version 253, so Asya Drive can't check it. |
@@ -1074,6 +1073,7 @@ These rules apply to every "What the daemon provides" table below. Names there a
   | `OutOfSight` | B | It runs in another sandbox than this window, so Asya Drive can't check it. |
   | `TimedOut` | B | The check didn't finish in time: systemd or the message bus didn't answer. |
   | `SystemBus(error)` | B | Asya Drive couldn't ask the system's message bus: {error} |
+  | `Handshake(…)`, any other | B | Asya Drive couldn't check it: {what of the handshake failed} |
   | `Bus(error)`, `Systemd(error)` | B | Asya Drive couldn't check it: {error} |
   | `Internal(text)` | B | Asya Drive couldn't check it: {text} |
   | `OtherBus` | B | Asya Drive couldn't check it: the check was made on another connection to the message bus. |
@@ -3475,7 +3475,7 @@ pass. The rules of §4.5 apply (callers, broadcasts, bounds).
 
 | Kind | Name | Caller | Carries | Defined in |
 | --- | --- | --- | --- | --- |
-| method | `Hello(nonce)`, `Prove(mac)` | any | the handshake that marks a Flatpak connection as ours | ARCHITECTURE §4 |
+| method | `Hello(random)`, `Prove(proof)`, in the Flatpak and the AppImage only and on an interface of their own, `Handshake1` | any | the handshake that marks a Flatpak connection as ours | ARCHITECTURE §4 |
 | property | `Version` | any | the daemon's version (M0) | §9.5 |
 | property | `Providers` | any | one entry, OneDrive | §7.8 |
 | property | `Accounts` | any | `[{id, name, provider, kind, email, state, setup_finished}]`, order added; M1's states: `setup_not_finished`, `signed_out`, `keyring_locked`, `secret_store_missing`, `no_default_keyring` (2026-12-15); invalidation only | §7.8 |
@@ -5176,7 +5176,8 @@ buttons, **Open its page** primary. It stays while the window is open; nothing i
 
 | Package | Its sentence | Command |
 | --- | --- | --- |
-| Flatpak | Update it in your software app, or with this command. It may arrive there a little later. Your accounts and files stay as they are. | `flatpak update io.github.dogusp.AsyaDrive` |
+| Flatpak | Download the .flatpak there into a folder of its own, and install it with this command in that folder. Your accounts and files stay as they are. | `flatpak install --user ./io.github.dogusp.AsyaDrive-*.flatpak` |
+| AppImage | Quit Asya Drive in Settings, General, then put the new .AppImage in the place of the old one and open it. Your accounts and files stay as they are. | |
 | `.rpm`, Fedora | Download the .rpm files for your system there into a folder of their own, and install them together with this command in that folder. Your accounts and files stay as they are. | `sudo dnf install ./asya-drive*.rpm` |
 | `.rpm`, openSUSE | the same | `sudo zypper install ./asya-drive*.rpm` |
 | `.deb` | the same with ".deb files" | `sudo apt install ./asya-drive*.deb` |
@@ -5192,7 +5193,7 @@ buttons, **Open its page** primary. It stays while the window is open; nothing i
 - **Check** and **Cancel** are one button. For `keyGuard` after it changed, presses on the card's buttons do nothing, so that a
   double click doesn't cancel and a late **Cancel** doesn't ask again. `Esc` works at once.
 - **Under the version** the `caption` names the package: "Installed as a Flatpak", "Installed from an .rpm package", "… from a .deb
-  package", "Installed with the Windows installer", "Installed from the .dmg", "A development build".
+  package", "Started from the .AppImage", "Installed with the Windows installer", "Installed from the .dmg", "A development build".
 - **Open the page** without a version leads to the list of releases. When the browser can't be opened: the toast and the copying of
   §9.5's links.
 
@@ -5214,7 +5215,7 @@ sentence, the command and the address of the page. A newer version is no failure
 | --- | --- | --- | --- |
 | method | `CheckNewVersion()` | own | `result`: `newest`, `newer`, `ahead`, `none`, `offline`, `limited` (`retry_at?`), `failed` (`details`); `version` and `released_at` (unix seconds) where there is one. At most 15 seconds, one at a time; another call joins it. It is the only thing that makes this request |
 | method | `CancelNewVersion()` | own | ends it; the answer is then `cancelled` |
-| property | `InstallKind` | any | `flatpak`, `rpm_dnf`, `rpm_zypper`, `deb`, `windows`, `macos`, `source`; set when the package is built, not guessed from the path |
+| property | `InstallKind` | any | `flatpak`, `rpm_dnf`, `rpm_zypper`, `deb`, `appimage`, `windows`, `macos`, `source`; set when the package is built, not guessed from the path |
 | property | `ReleasedAt` | any | the release's date, set at the build; absent in a development build |
 
 - The request is `GET` on GitHub's "latest release" of the project over TLS, `User-Agent` "asya-drive" without a version (GitHub asks for

@@ -19,11 +19,13 @@ class Collect(unittest.TestCase):
         self.release = self.root / "release"
         (self.root / "sources").mkdir()
         (self.root / "sources" / "asya-drive-1.0.0.tar.xz").write_text("source")
+        (self.root / "sources" / "appimage-zlib.tar.gz").write_text("source of a part")
         # As the jobs leave them: two folders for a Linux system, the files themselves for the others.
         self.job("package-fedora/fedora", "asya-drive-1.fc.rpm", "asya-drive-debuginfo-1.fc.rpm")
         self.job("package-fedora/file-managers-fedora", "asya-drive-dolphin-1.fc.rpm")
         self.job("package-debian13/debian13", "asya-drive_1~debian13.deb", "asya-drive-dbgsym_1.deb", "asya-drive_1.dsc")
         self.job("package-flatpak/flatpak", "asya-drive.flatpak")
+        self.job("package-appimage/appimage", "Asya-Drive.AppImage", "Asya-Drive.AppImage.zsync")
         self.job("package-windows", "asya-drive-setup.exe")
         self.job("package-macos", "asya-drive.dmg")
 
@@ -55,7 +57,8 @@ class Collect(unittest.TestCase):
         expected = {
             "asya-drive-1.0.0.tar.xz", "asya-drive-1.fc.rpm", "asya-drive-dolphin-1.fc.rpm",
             "asya-drive_1.debian13.deb",  # as GitHub calls it
-            "asya-drive-setup.exe", "asya-drive.dmg",
+            "asya-drive-setup.exe", "asya-drive.dmg", "asya-drive.flatpak",
+            "Asya-Drive.AppImage", "Asya-Drive.AppImage.zsync", "appimage-zlib.tar.gz",
         }
         self.assertEqual({path.name for path in self.release.iterdir()}, expected | {"SHA256SUMS"})
         lines = (self.release / "SHA256SUMS").read_text().splitlines()

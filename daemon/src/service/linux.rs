@@ -14,9 +14,11 @@ use asya_drive_core::{
 };
 use asya_drive_desktop::{Browser, Surroundings, tray::TrayBus};
 use asya_drive_ipc::{
-    BUS_NAME, CallerPolicy, Error as IpcError, Event, OwnerCheck, Registration, emit, serve,
+    BUS_NAME, CallerPolicy, Error as IpcError, Event, OwnerCheck, Registration, emit,
+    offer_services, serve,
 };
 use asya_drive_log::chain;
+use asya_drive_portable::appimage;
 use asya_drive_secrets::SecretStore;
 use futures_util::StreamExt as _;
 use tokio::task::JoinHandle;
@@ -117,7 +119,8 @@ impl Setup {
             desktop: Some(DesktopSetup {
                 system: Some(zbus::connection::Builder::system()),
                 tray: TrayBus::Session,
-                window: own.with_file_name(WINDOW),
+                // The AppImage's file, not the window in it: that one is gone when this daemon ends, and the window with it.
+                window: appimage::file().unwrap_or_else(|| own.with_file_name(WINDOW)),
                 surroundings: Surroundings::detect(),
             }),
         })
@@ -165,6 +168,10 @@ async fn start(bus: zbus::connection::Builder<'_>, setup: Setup) -> Result<Start
         .build()
         .await
         .map_err(IpcError::SessionBus)?;
+    // It may have been started at login, before any window: the program that mounts is started by the bus too.
+    if let Err(problem) = offer_services(&connection).await {
+        warn!(error = %chain(&problem), "the session bus can't start this AppImage's services");
+    }
     let mut machine = setup.here.machine(&connection).await;
     if let Some(desktop) = setup.desktop {
         // Nothing is mounted before the core starts, which is after the name below is the daemon's.

@@ -91,6 +91,9 @@ pub enum InstallKind {
     RpmZypper,
     /// A `.deb`.
     Deb,
+    /// The `AppImage`.
+    #[serde(rename = "appimage")]
+    AppImage,
     /// The installer for Windows.
     Windows,
     /// The `.dmg`.
@@ -112,6 +115,7 @@ impl InstallKind {
             Self::RpmDnf => "rpm_dnf",
             Self::RpmZypper => "rpm_zypper",
             Self::Deb => "deb",
+            Self::AppImage => "appimage",
             Self::Windows => "windows",
             Self::Macos => "macos",
             Self::Source => "source",
@@ -127,6 +131,7 @@ impl InstallKind {
             Self::RpmDnf,
             Self::RpmZypper,
             Self::Deb,
+            Self::AppImage,
             Self::Windows,
             Self::Macos,
             Self::Source,
@@ -140,11 +145,11 @@ impl InstallKind {
     #[must_use]
     pub fn update_command(self) -> Option<&'static str> {
         match self {
-            Self::Flatpak => Some("flatpak update io.github.dogusp.AsyaDrive"),
+            Self::Flatpak => Some("flatpak install --user ./io.github.dogusp.AsyaDrive-*.flatpak"),
             Self::RpmDnf => Some("sudo dnf install ./asya-drive*.rpm"),
             Self::RpmZypper => Some("sudo zypper install ./asya-drive*.rpm"),
             Self::Deb => Some("sudo apt install ./asya-drive*.deb"),
-            Self::Windows | Self::Macos | Self::Source | Self::Unknown => None,
+            Self::AppImage | Self::Windows | Self::Macos | Self::Source | Self::Unknown => None,
         }
     }
 }
@@ -206,6 +211,7 @@ mod tests {
             "rpm_dnf",
             "rpm_zypper",
             "deb",
+            "appimage",
             "windows",
             "macos",
             "source",
@@ -216,7 +222,7 @@ mod tests {
             assert_eq!(over_the_bus::<_, String>(&kind), name);
             assert_eq!(over_the_bus::<_, InstallKind>(&name), kind);
         }
-        for name in ["", "rpm", "Flatpak", "snap"] {
+        for name in ["", "rpm", "Flatpak", "AppImage", "app_image", "snap"] {
             assert_eq!(InstallKind::from_name(name), InstallKind::Unknown);
         }
         assert_eq!(InstallKind::default(), InstallKind::Source);

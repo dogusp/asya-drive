@@ -104,9 +104,8 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
   as the event loop ends, so a start at that moment opens its own window. `SIGTERM` and `SIGINT` close the
   window through the same path. `Open` and `ActivateAction` answer "not supported". The desktop
   entry has no `DBusActivatable`: the bus never starts the window. In the Flatpak the holder
-  cannot be proven from the host's `/proc`; there the second start proves it with a key in the
-  app-private runtime folder and an HMAC challenge (recorded 2026-12-15, built with the Flatpak;
-  DESIGN §4.1).
+  cannot be proven from `/proc`; there it answers the second start with the Flatpak's handshake
+  (below), which every window in the Flatpak serves (2026-12-31; DESIGN §4.1).
   The interface lives in `crates/ipc`: commands as methods, state as properties, events as signals.
   It is served at `/io/github/dogusp/AsyaDrive/Daemon` as `io.github.dogusp.AsyaDrive.Daemon1`; the
   trailing number is its major version, and a change that breaks clients becomes `Daemon2`, served
@@ -125,17 +124,12 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
   under no confining security label (such as a `snap.*` AppArmor profile); everything else is
   refused, including a CLI run inside toolbox or distrobox, which gets a clear message to run it on
   the host. In the Flatpak every `flatpak run` has its own pid namespace, so our window and CLI
-  cannot be recognised by pid: at start the daemon writes a random 128-bit token, mode 0600, to
-  `$XDG_RUNTIME_DIR/app/io.github.dogusp.AsyaDrive/`, which only our app's sandboxes and the host can
-  read. The token itself never crosses the bus: once per connection the window or CLI calls
-  `Hello(caller_nonce)`, the daemon answers with its own nonce and HMAC-SHA256(token, "daemon" ‖
-  both nonces ‖ both unique names), which the caller checks, and the caller then calls
-  `Prove(HMAC-SHA256(token, "caller" ‖ the same))`, which marks that connection as ours. Both sides
-  learn that the other holds the token, and whoever owns the name learns nothing it can replay.
+  cannot be recognised by pid. They share a key instead, in a folder that Flatpak gives to our app's
+  sandboxes only, and each side proves to the other that it holds it: "The Flatpak handshake", below.
   The bus proxy is the first boundary there (other apps cannot see our name
-  without `--talk-name`); apps with `--socket=session-bus` that cannot present the token are
+  without `--talk-name`); apps with `--socket=session-bus` that do not hold the key are
   refused. "Own window and CLI" means, natively, that the caller's executable is one of our
-  installed binaries, and in the Flatpak a connection that presented the token: a guard against
+  installed binaries, and in the Flatpak a connection that proved to hold the key: a guard against
   mistakes and against other sandboxed apps, not against the user's own unsandboxed programs, which
   can run our CLI. The methods that can hand data out or remove files or the safety net (approving a
   stopped mass deletion, changing the safety limits, adding an account or a sync root, moving or
@@ -187,11 +181,11 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
   below. Every failure to read, every `EACCES` or `ENOENT`, and a session without a systemd user
   manager mean "not ours": the check fails closed, and the window then sends the owner nothing and
   says why (`docs/DESIGN.md` §4.5). In the Flatpak the window cannot see another sandbox's cgroup or
-  processes, so the token proves the owner instead: the handshake above is mutual, and the daemon's
-  answer to the window's nonce shows it holds the token, which only our app's sandboxes can read.
+  processes, so the handshake proves the owner instead: the daemon's answer to the window's random
+  value shows that it holds the key, which only our app's sandboxes can read.
   What this defends against: the bus proxy already keeps filtered apps away from our name, and a
   program that can own it anyway (an unsandboxed one, or an app with `--socket=session-bus` or
-  write access to home) can also read the token and the user's files, so it is out of scope; the
+  write access to home) can also read the key and the user's files, so it is out of scope; the
   check catches stray programs that happen to own the name and makes sure nothing secret goes to
   them. The daemon's own checks of its callers (above) fail closed the same way: a caller that made
   itself non-dumpable, so its namespaces or `/.flatpak-info` cannot be read, is not treated as ours.
@@ -306,10 +300,45 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     `UnitFiles::trusting`, `SystemBus::at`) exist only with the `test-support` feature, which only
     dev-dependencies enable. The real path (the session and system buses, the real managers) is run
     in the systemd desktop test (`tools/desktop-tests`).
-  - **The Flatpak handshake** (`Hello`/`Prove` above) is not built yet; it lands with the Flatpak
-    (ROADMAP), when its open details are settled: the token file's name, the nonce length, the
-    exact, length-prefixed byte layout of each HMAC input, the D-Bus signatures and error names,
-    how the window knows it runs sandboxed, and the `hmac` and `sha2` crates it needs.
+- **The Flatpak handshake** (`crates/ipc/src/linux/handshake.rs`; designed 2026-12-15, settled and written 2026-12-31).
+  - **When it is used:** in the AppImage (§9), and when `/.flatpak-info` is there, at the root of the sandbox, where nothing inside can write. Then
+    `OwnerCheck::for_this_program` and `CallerPolicy::installed` use it in place of systemd and `/proc`. Everywhere else neither of
+    them does, the daemon does not serve it, and nothing is different from before.
+  - **The key** is 32 random bytes in `/run/user/<uid>/app/io.github.dogusp.AsyaDrive/handshake-key`, mode 0600. Flatpak binds that folder into
+    every sandbox of the app, always below `/run/user/<uid>`, and gives it to another app only when that one asks for
+    `xdg-run/app/io.github.dogusp.AsyaDrive` by name. The key is made by the first program that needs it, whole or not at all (written
+    beside it, then linked, which never replaces a file), and stays until the user's runtime folder goes at logout. The design had
+    the daemon write a new one at each start; that was wrong: a second daemon, which finds the name taken only after its start, would
+    have replaced the key under the first. A file that is a link, of another length or user, or readable by others is no key.
+  - **The interface** is one of its own, `io.github.dogusp.AsyaDrive.Handshake1`, on the daemon's object:
+    `Hello(ay random) → (ay random, ay proof)`, then `Prove(ay proof)`. Both random values have 32 bytes. A proof is HMAC-SHA256 with the key
+    over seven parts, each after its length as 8 bytes, big-endian: `Asya Drive handshake 1`, `owner` or `caller` (who made it), the
+    well-known name it is about, the caller's unique name, the owner's, the caller's random value, the owner's. So a proof is worth nothing for
+    another connection, a second time, for the other direction, or for the window's name in place of the daemon's; and a program between
+    the two gets nowhere, as the two count in the names they see. `Hello` is good for one `Prove`, within 30 seconds; at most 64 may
+    be between the two. A wrong proof gets `NotAllowed`, a value of another length `InvalidArgument`.
+  - **What a stranger learns** that owns the name: that a window is there, and 32 random bytes. The rule that nothing reaches an
+    unchecked owner has this one exception. The caller's proof goes only to an owner that proved itself first.
+  - **A name for the caller.** `xdg-dbus-proxy` lets a program in a sandbox send a signal to one connection only when that connection has, or
+    had, a name the app may talk to; that it called us gives no more than the right to be seen. The daemon's signals for one
+    connection (the steps of a sign-in and of a sign-out, the end of a change that waited) would be dropped silently. So the caller takes
+    `io.github.dogusp.AsyaDrive.Client.c<its unique name>` before `Prove`; the app may have every name below its id. The bus tells the daemon's
+    proxy of it before `Prove` arrives.
+  - **What else follows from the proxy:** the credentials of a connection are the proxy's, with its pid, so they are asked for nothing here, not even
+    the user: only this user's programs can read the key.
+  - **The daemon starts again:** the window sees a new owner of the name and does it once more. A key deleted meanwhile is made again
+    by the next `Hello`. When none can be made (no folder), the daemon warns and goes on syncing, and its window says that it was refused.
+  - **An owner that does not know it** (a native daemon installed beside the Flatpak, or a stray program) is `HandshakeError::Unknown`, one that
+    answers wrongly `NotProven`, one that does not answer costs the owner check's five seconds. The other way round, a native window refuses the
+    Flatpak's daemon as before: it is in no unit of ours.
+  - **Crates:** `hmac`, `sha2`, `getrandom` and `zeroize` (the key is wiped from memory after each use), which the other crates use already.
+  - **Sources**, read on 2026-12-31 on the `main` of flatpak and of xdg-dbus-proxy: `flatpak-run.c` (`/run/user/%d`, "We always use
+    /run/user/UID"), `flatpak-context.c` (`flatpak_context_add_bus_filters`: `--own=<app id>.*`; the exports of
+    `xdg-run`), `flatpak-proxy.c` (`get_dbus_method_handler`, `flatpak_proxy_client_update_unique_id_policy`, "The proxy will return the credentials (like pid)
+    of the proxy").
+  - **Tests:** `crates/ipc/tests/handshake.rs` on a private bus: a stranger with the name, made-up and reflected proofs, a program
+    between the two, a replay, a restart, a second daemon, a daemon without it, one that never answers, a deleted key, and that the key is in no
+    message. The proxy itself is only in the Flatpak's own test (`packaging/tests/flatpak_checks.py`).
 - **The interface in M1** (decided 2026-12-15). Still `Daemon1`: every change since M0 adds
   members, keys and values, which a client reads as `Unknown` when it does not know them. Records
   are `a{sv}` and choices snake-case strings (`crates/ipc/src/types.rs`). Constant properties
@@ -354,7 +383,6 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     name people and tenants; `AccountChanged` is sent when the answer changes.
   - `ListAccounts` fails with `Failed` like every other call when the core could not start: an
     empty list would say "no accounts".
-  - Not built yet: the Flatpak handshake (`Hello`, `Prove`).
 - **The folder tree on the interface** (M2, decided 2026-12-22). Signatures in the member table of
   `crates/ipc/src/lib.rs`, records in `types.rs`; still `Daemon1`.
 
@@ -795,7 +823,9 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
   - **Network and sleep**: a network that is back, and a computer that wakes up, have every account ask its
     drive at once. "Offline" is a hint: it never keeps anything from trying.
   - **Quit** answers first; the daemon stops after `Quitting` was sent, with success, so that systemd does
-    not start it again. The next call to its name does.
+    not start it again. The next call to its name does. A window that is open closes then and still saves the
+    name being typed and a choice that waits, so the daemon answers until every connection that sent `ReportView`
+    has left, 3 seconds at most (2026-12-31; before, a name could be lost when quitting from the tray).
   - **Save diagnostics** (2026-12-29; `crates/core/src/diagnostics/`, §10 "Diagnostics"): `PrepareDiagnostics`
     gives the texts of the report, `SaveDiagnostics` writes the archive of those very texts into the descriptor
     of the file the user chose, which has to be a regular file. A report belongs to the connection that
@@ -3991,7 +4021,7 @@ Everything goes through freedesktop standards, and through the portal when runni
 | Sleep | logind on the system bus: `PrepareForSleep`, and a delay inhibitor while transfers run | the same (`--system-talk-name=org.freedesktop.login1`) |
 | Tray icon | StatusNotifierItem, registered under the daemon's unique bus name | the same (`--talk-name=org.kde.StatusNotifierWatcher`) |
 | Light/dark | the Settings portal (`color-scheme`) | the same |
-| Open a folder, show a file in its folder | the OpenURI portal's `OpenFile` / `OpenDirectory`, passing an fd opened inside the sync root; without a portal `org.freedesktop.FileManager1` | the portal only |
+| Open a folder, show a file in its folder | the daemon: `org.freedesktop.FileManager1` (the portal refuses it, below); the window: the OpenURI portal's `OpenFile` / `OpenDirectory`, without a portal `org.freedesktop.FileManager1` | the portal only, passing an fd opened inside the sync root |
 
 - **Trash directories on other mounts** follow the Trash spec strictly: `$topdir/.Trash` only if it
   is a real directory with the sticky bit and not a symbolic link; `$topdir/.Trash-$uid` only if
@@ -4164,10 +4194,24 @@ Everything goes through freedesktop standards, and through the portal when runni
     replies of the wrong shape, calls never answered) runs against a programmable fake Secret
     Service on the private bus (`crates/secrets/tests/support`), whose key exchange is written
     again from the spec rather than borrowed from the client.
+- **The portal refuses the daemon outside Flatpak** (found 2026-12-31), so the daemon doesn't ask it there: a page goes to `xdg-open`, a folder to
+  `org.freedesktop.FileManager1`, at once and without an attempt that fails first (`portal_refuses_us` in `crates/desktop/src/linux/mod.rs`).
+  - **The cause.** To tell what kind of program calls, the portal opens `/proc/<pid>/root` and looks for `.flatpak-info` in it. When it can't open
+    that, it refuses every call ("Portal operation not allowed: Unable to open /proc/…/root"), as the caller might be a sandboxed app that ended
+    (`open_flatpak_info` in `src/xdp-app-info-flatpak.c` of xdg-desktop-portal 1.22.2; the same in 1.14.4, 1.16.0, 1.18.4 and 1.20.3).
+    The kernel lets only somebody who may trace a process follow that link (proc(5), ptrace(2)), and `PR_SET_DUMPABLE` 0 ends that for the
+    user's other programs. The unit's hardening has no part in it. Seen on Fedora 45: the link of the running daemon can't be read by its own user.
+  - **Why it stays so.** The same attribute guards `/proc/<pid>/mem` and `ptrace`, so a daemon the portal could look at is one whose tokens
+    any program of the user could read (§12). The attribute is for all of `/proc/<pid>` or nothing. The portal does remember a caller, so a
+    call before the protection is taken would help, but only until the portal is started again, and it would leave the daemon open while it starts.
+    The registry for programs outside a sandbox (`org.freedesktop.host.portal.Registry`) makes the same check first.
+  - **Nothing is lost:** both ways are freedesktop standards, start the program outside the daemon's unit and pass the focus on. In the Flatpak
+    the portal sees the sandbox's proxy, not the daemon, and is asked as before. The window keeps no tokens and asks the portal.
 - **The sign-in browser** (`crates/desktop`, `Browser`, decided 2026-12-15 with M1): the daemon
-  opens the sign-in address through the OpenURI portal (`OpenURI` with `ask` false and a
-  `handle_token`, waiting for the request's `Response`), which works inside and outside Flatpak
-  and lets the desktop pick the browser and focus it. Where no portal answers (window-manager
+  opens the sign-in address in Flatpak through the OpenURI portal (`OpenURI` with `ask` false and a
+  `handle_token`, waiting for the request's `Response`), which lets the desktop pick the browser and
+  focus it. Outside it, where the portal refuses the daemon (above), and for a program the portal serves
+  where none answers (window-manager
   sessions without `xdg-desktop-portal`, a portal without an OpenURI backend, a portal error), it
   runs `xdg-open`, the freedesktop way of opening a URL, as a transient systemd user unit of its
   own (`app-io.github.dogusp.AsyaDrive-xdg\x2dopen@<random>.service` in `app.slice`, `Type=exec`,
@@ -4285,6 +4329,7 @@ nothing to do with what `crates/desktop` asks. `unsafe` stays inside those files
 | Watching | inotify | `ReadDirectoryChangesW` | FSEvents |
 | Trash | freedesktop trash | Recycle Bin (`IFileOperation`) | Trash (`trashItemAtURL`) |
 | Start at login | systemd user unit, portal | the user's `Run` key | a file in `~/Library/LaunchAgents` |
+| Again after a crash | systemd (`Restart=on-failure`) | a process of our own | a process of our own |
 | Network, metered or not | NetworkManager, portal | the connectivity hint | `nw_path_monitor` |
 | Sleep | logind | suspend and resume notification | `IORegisterForSystemPower` |
 | Tray | StatusNotifierItem | notification area | menu bar |
@@ -4455,6 +4500,29 @@ On a Mac a daemon below `/Volumes`, as on the disk image, or in macOS' passing p
 entry of an installed one alone. So an Asya Drive kept on another disk doesn't start at login either. The first account
 turns start at login on once Asya Drive is installed.
 
+**After a crash** (`daemon/src/watch.rs`, 2026-12-31). On Linux systemd starts the daemon again. On Windows and a Mac `asya-drived` does it
+itself: what a login or a client starts is a small process that opens nothing of the user's, starts the daemon proper as its child
+(`--watched`, which only Asya Drive uses) and waits for its end. So it doesn't matter who started the daemon, or whether it starts at login.
+
+- **Again** after a failure, a signal or an end by force. **Not** after status 0 (Quit, the end of the session, an installer that asks), 2, 3
+  and 4, as in the systemd unit. It ends with the daemon and with its status.
+- **The bound is the unit's:** waits of 5, 11, 24 and 54 seconds, then 2 minutes, and at most 5 starts in 10 minutes. Then it gives up, and an
+  open window says "Asya Drive stopped", as in the waits. After 10 good minutes the waits begin anew. A program that is gone is not waited for.
+- **One daemon for each user,** as before: a second one finds the place taken and ends with 3, and what watched over it ends too. That is so also
+  when **Start again** was faster than the wait. As with systemd, `quit` during a wait finds no daemon to stop, and it comes back.
+- **What a client sees** when the daemon fails at once is its own limit for starting (the window's: 30 seconds), in which it is tried again, no longer
+  the first failure.
+- **Installers:** the process runs the same file as the daemon, so the Windows installer sees both, also during a wait, asks the daemon to quit and
+  ends by force what is left. Nothing is registered anywhere, so nothing is left behind. On a Mac launchd ends the process at logout, which passes
+  that on and waits.
+- **When it is ended itself,** the daemon goes on, and nobody starts it again until the next start. On a Mac, where launchd started it at login,
+  launchd ends the daemon with it (`AbandonProcessGroup` is not set).
+- **Why not the systems' own ways.** launchd's `KeepAlive` with `SuccessfulExit` (launchd.plist(5)) holds only for a job that launchd runs, which the
+  daemon a window starts isn't. It has a pause that never grows (`ThrottleInterval`) and no bound, and makes no exception for some statuses.
+  Windows' `RegisterApplicationRestart` is about unhandled exceptions and programs that hang, not an error status or an end by force, only offers
+  the user a restart, and does nothing in the first 60 seconds (Microsoft's reference); the reports of crashes it hangs on are off here (§12). A
+  task of the Task Scheduler (`RestartOnFailure`) has one fixed interval, starts again only what it started, and stays when the app goes.
+
 **Notifications** (`crates/desktop`, 2026-12-30): toasts on Windows, `UNUserNotificationCenter` on a Mac. What both have
 in common is in one place (`board.rs`): the order, what replaces what, at most 64, and that only one that is still on
 the screen, and only a button it has, is answered. Of an error only the number is kept, as its text could hold what
@@ -4594,6 +4662,7 @@ milestone W2 is done when a crash at every single step loses nothing on NTFS and
 | Package | Mode | Notes |
 | --- | --- | --- |
 | **Flatpak** `io.github.dogusp.AsyaDrive`, on GitHub (not on Flathub: the owner, 2026-12-31) | sync folders | Qt from the current KDE runtime branch (a library, not the desktop) |
+| **AppImage** (x86-64, glibc 2.34 and newer), on GitHub (2026-12-31) | sync folders and files on demand | one file with its own Qt; nothing is installed |
 | **.rpm** (Fedora, openSUSE) and **.deb** (Debian, Ubuntu) | sync folders and files on demand | the systemd user unit, the D-Bus activation file; FUSE |
 | **.exe** (Windows 10 1809 and newer, x86-64) | sync folders and files on demand | Inno Setup, for one user, with its own Qt |
 | **.dmg** (macOS 14.4 and newer, both processors) | sync folders | an app with its own Qt; the File Provider extension is built but left out (below) |
@@ -4615,7 +4684,8 @@ KDE's runtime adds permissions of its own to every app: talking to three names o
 Flathub's linter refuses `--no-talk-name` (tried 2026-12-30). The package's check knows these and no others.
 
 Notifications, background running, trash, metered network and the light/dark preference go through
-portals and need no permission. Flathub's linter is run on this list before the first submission.
+portals and need no permission. Flathub's linter is run on this list with every build: it knows what goes wrong in a Flatpak, also
+in one that isn't offered there.
 
 **How the packages are made** (2026-12-22; the files and the steps are in `packaging/README.md`):
 
@@ -4683,11 +4753,49 @@ portals and need no permission. Flathub's linter is run on this list before the 
 - **The Flatpak exports an activation file**, without `SystemdService=`: the host's session bus
   then starts the daemon in the app's sandbox when the window asks for it. This needs no
   permission. The Background portal stays the way to start it at login (M6).
-- **The Flatpak does not work yet** (2026-12-22): it builds, its programs start and the bus starts
-  the daemon, but inside a sandbox the window cannot check the daemon through systemd and refuses
-  it. That needs the `Hello`/`Prove` handshake (§4), not a wider permission.
+- **In the Flatpak the window recognises the daemon by a handshake** (2026-12-31, §4, "The Flatpak handshake"), not by a wider permission. Until
+  then the Flatpak was built and checked, and in no release. It is a file on GitHub, so nothing updates it by itself: a new one is
+  downloaded and installed over it, as with the .rpm and the .deb (DESIGN §21).
+- **In the Flatpak a new version is installed with `flatpak install --user ./io.github.dogusp.AsyaDrive-*.flatpak`**, over the old one:
+  Flatpak takes a bundle of an installed app with another commit as its update (`flatpak_dir_install_bundle`, read on 2026-12-31).
+  `flatpak update` has no remote to ask.
 - **CI builds, checks, installs, upgrades and removes every package** on each push and publishes
   none of them. The release workflow makes a draft only, and only the owner can start it.
+
+**The AppImage** (designed and written 2026-12-31, neither built nor tried yet; `packaging/appimage`): `Asya-Drive-<version>-x86_64.AppImage`,
+for distributions without a package of ours. It is one file, and its programs run from a mount that each start makes anew and that is gone with that
+program. So nothing keeps a path inside it, and whatever has to start Asya Drive later starts the file (`crates/portable/src/appimage.rs`).
+
+- **The build says that it is one** (`ASYA_DRIVE_INSTALL_KIND=appimage`), not `$APPIMAGE`: every program started from another AppImage, a
+  terminal's shell too, inherits that variable. `$APPIMAGE` is believed only for the file's place, and only when our own program lies in `$APPDIR`.
+- **The window recognises the daemon by the handshake of the Flatpak** (§4). The check through systemd needs a unit file that only root can write; the
+  check of our own programs needs one common file, and each start has another mount. The key is in `$XDG_RUNTIME_DIR/asya-drive` (0700), which no sandbox is given.
+  It keeps other sandboxed programs out, not the user's own unsandboxed ones: those can read the key, as they could run `asya-drive-cli`.
+  The daemon asks the mounting program for the same proof, with that service's own name.
+- **The bus starts the daemon and the mounting program** though nothing is installed: D-Bus reads services of one session from
+  `$XDG_RUNTIME_DIR/dbus-1/services` (dbus-daemon(1), "transient services"; dbus-broker's launcher reads the same folder). Each start writes the two there and has the bus
+  read them (`ReloadConfig`), as the folder isn't watched. They start the link `$XDG_RUNTIME_DIR/asya-drive/program`, which leads to the file and is replaced in one step.
+  All of it is gone at logout. When the bus already starts another Asya Drive, a package or the Flatpak, ours is not written: that folder comes before all others.
+- **Start at login** is an entry in `~/.config/autostart` (freedesktop's Autostart specification), as there is no unit to enable. It names the
+  file, with `TryExec`, so a file that is gone starts nothing and gives no error. The next start of a moved or renamed file writes the new place into it;
+  an entry that the desktop's settings turned off stays off. Without a desktop nothing reads the entry; a server uses the .rpm or the .deb.
+- **After a crash** the daemon's own parent starts it again, as on Windows and macOS (§8), since no systemd unit does.
+- **Files on demand** need the system's `fusermount3`, as in the native packages. The daemon says so when it is missing (`no_fuse`, DESIGN §20.7), and
+  everything else works. The AppImage itself needs `fusermount3` or `fusermount` to open. Where there is none, it can be unpacked once with
+  `--appimage-extract`; `AppRun` in that folder then stands for the file. `--appimage-extract-and-run` is not for Asya Drive: it removes the
+  folder under the daemon.
+- **An update** replaces the file after Asya Drive was quit. A running one keeps the file it was started from open, and a file replaced meanwhile counts from the next
+  start on. The `.zsync` file beside it lets tools such as AppImageUpdate fetch only what changed, when the user starts them; Asya Drive never does.
+- **Removing it** is deleting the file, after `cli before-removal`, turning off "Start at login" and quitting. An entry left behind does nothing.
+- **Built** on Rocky Linux 9, for glibc 2.34 is the oldest that Qt's own build for Linux (6.12.1) runs with, from the same sources and by the same script as the other packages, without a
+  network. `lay_out.py` takes the parts of Qt that the window uses and follows what each needs. It stops at a library that is on none of its two lists: what every desktop has and
+  its graphics driver shares stays the system's, the rest is carried. The programs find them by their own path (`DT_RPATH`, which counts for libraries without one too); `AppRun`
+  sets no variable, as it would reach every program that Asya Drive starts. The window clears Qt's variables, as in the `.exe`.
+- **Licences:** the program at the start of an AppImage has libfuse linked into it (LGPL 2.1). Its source and that of everything in it is offered with the release, as Qt's is.
+- **Sources**, read on 2026-12-31: type2-runtime 20251108 (`runtime.c`), dbus-daemon(1), dbus-broker's `launcher.c`, glibc's `dl-load.c`, the Desktop Entry and Autostart
+  specifications.
+- **Tests:** `crates/ipc/src/linux/appimage.rs` on a private bus, `crates/desktop/src/linux/entry.rs`, `packaging/tests/test_appimage.py`, and `packaging/tests/appimage_checks.py` with
+  the built file on Debian.
 
 **The .exe and the .dmg** (written 2026-12-30, neither built nor tried yet; the files and the steps are in `packaging/README.md`):
 
@@ -4733,7 +4841,7 @@ portals and need no permission. Flathub's linter is run on this list before the 
   Both would be secrets of the environment `release`, for a job that only signs what another machine built: cargo runs other people's code.
 - **A packaged window uses the Qt it came with.** With that exception, and on Windows in any case, Qt's variables (`QT_PLUGIN_PATH` and its
   like) would let any program put a library into our window, whose wishes the daemon believes. On Windows and macOS the window takes them out of
-  its environment before Qt starts, and refuses `-platformpluginpath` (`app/cpp/own_qt.*`). On Linux Qt is the system's, and the network guard judges it.
+  its environment before Qt starts, and refuses `-platformpluginpath` (`app/cpp/own_qt.*`), and in the AppImage too. In the other packages for Linux Qt is the system's, and the network guard judges it.
 - **The File Provider extension is in every package** (2026-12-31). macOS takes it with a signature without a certificate too: tried with a real
   drive. The build stops when it is missing, as without it no file on demand can be shown.
 - **A Mac has no uninstaller:** the app is dragged away. The guide says what comes before (`before-removal`) and what stays.
