@@ -627,7 +627,14 @@ impl OneDrive {
 /// An upload's error: what concerns this file alone is a refusal.
 fn not_sent(error: provider::Error) -> Result<Wrote, DriveError> {
     if matches!(error, provider::Error::UploadPermission { .. }) {
-        tracing::info!(details = ?error.details_text(), "a large file needs a permission");
+        // Without Microsoft's own words, which can quote an address.
+        let said = error.details();
+        tracing::info!(
+            code = ?error.code(),
+            status = ?said.and_then(|said| said.http_status),
+            numbers = ?said.map(|said| &said.error_codes),
+            "a large file needs a permission"
+        );
     }
     match error {
         provider::Error::UploadPermission { problem, .. } => {

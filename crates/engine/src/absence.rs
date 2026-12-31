@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use asya_drive_state::ItemId;
 use asya_drive_sync::Existence;
 
-/// How long an item without access is not asked for again, in seconds: nothing tells when somebody gives it back.
+/// How long an item is not asked for again that the account may not see, or that is there though the drive's list leaves it
+/// out, in seconds: nothing tells when that changes.
 const DENIED_FOR: i64 = 24 * 60 * 60;
 
 /// How long an item has not been found before it counts as gone, in seconds.
@@ -37,11 +38,6 @@ impl Said {
         self.until
             .is_none_or(|until| (self.at..until).contains(&now))
     }
-
-    /// Whether the item was not found once, and is to be asked for again before anybody knows more.
-    fn is_pending(&self) -> bool {
-        self.existence == Existence::Waiting && self.until.is_some()
-    }
 }
 
 /// The answers, by the item's id.
@@ -62,9 +58,10 @@ impl Absences {
     }
 
     /// The drive said `existence` of `id`, whose absence is the one of `since`. [`Existence::Lost`] is that the account may
-    /// not see it.
+    /// not see it, and [`Existence::Waiting`] that it is there.
     pub(crate) fn say(&mut self, id: &ItemId, since: Option<i64>, existence: Existence, at: i64) {
-        let until = (existence == Existence::Lost).then(|| at.saturating_add(DENIED_FOR));
+        let is_for_now = matches!(existence, Existence::Lost | Existence::Waiting);
+        let until = is_for_now.then(|| at.saturating_add(DENIED_FOR));
         self.keep(id, since, existence, at, until);
     }
 
@@ -138,23 +135,35 @@ impl Absences {
 
     /// Whether `id` was not found once and is asked for again later.
     pub(crate) fn is_pending(&self, id: &str) -> bool {
-        self.said.get(id).is_some_and(Said::is_pending)
+        self.first.contains_key(id)
+            && (self.said.get(id)).is_some_and(|said| said.existence == Existence::Waiting)
+    }
+
+    /// The items the drive does not show at the moment though they may be there, or are.
+    pub(crate) fn unseen(&self) -> impl Iterator<Item = &str> {
+        let said = self.said.iter();
+        said.filter(|(_, said)| said.existence == Existence::Waiting)
+            .map(|(id, _)| id.as_str())
     }
 
     /// When the first item that was not found once is to be asked for again, after `now`.
     pub(crate) fn pending_until(&self, now: i64) -> Option<i64> {
-        let pending = self.said.values().filter(|said| said.is_pending());
+        let pending = self.said.iter().filter(|(id, _)| self.is_pending(id));
         pending
-            .filter_map(|said| said.until)
+            .filter_map(|(_, said)| said.until)
             .filter(|until| *until > now)
             .min()
     }
 
-    /// Everything without access is asked for again. What was only not found is not: no wish of the user shortens
-    /// [`GONE_AFTER`].
+    /// Everything without access is asked for again, and what is there though no list has it. What was only not found is
+    /// not: no wish of the user shortens [`GONE_AFTER`].
     pub(crate) fn ask_again(&mut self) {
-        self.said
-            .retain(|_, said| said.existence != Existence::Lost);
+        let first = &self.first;
+        self.said.retain(|id, said| match said.existence {
+            Existence::Lost => false,
+            Existence::Waiting => first.contains_key(id),
+            _ => true,
+        });
     }
 }
 
@@ -189,6 +198,29 @@ mod tests {
         );
         absences.ask_again();
         assert_eq!(absences.of("a", Some(4), 10), None);
+    }
+
+    /// The drive has it, though its list leaves it out: that may end without a word, too.
+    #[test]
+    fn what_is_there_and_left_out_of_the_list_is_asked_for_again() {
+        let ids = ["a", "b"].map(|id| ItemId::new(id).unwrap());
+        let mut absences = Absences::default();
+        absences.say(&ids[0], Some(3), Existence::Waiting, 10);
+        let last = 10 + DENIED_FOR - 1;
+        assert_eq!(absences.of("a", Some(3), last), Some(Existence::Waiting));
+        assert_eq!(absences.of("a", Some(3), last + 1), None);
+        assert!(!absences.is_pending("a"), "it is no first time");
+        assert_eq!(absences.pending_until(10), None);
+        assert_eq!(absences.not_found(&ids[1], Some(3), 10), Some(10));
+        let unseen: std::collections::BTreeSet<&str> = absences.unseen().collect();
+        assert_eq!(unseen, ["a", "b"].into());
+        // The wish of the user ends only what somebody said of it, and not the time of the other.
+        absences.ask_again();
+        assert_eq!(absences.of("a", Some(3), 10), None);
+        assert!(absences.is_pending("b"));
+        // Not found from then on, it has all the time.
+        assert_eq!(absences.not_found(&ids[0], Some(3), last), Some(last));
+        assert!(absences.is_pending("a"));
     }
 
     #[test]
@@ -250,6 +282,8 @@ mod tests {
     enum Event {
         NotFound,
         Denied,
+        /// It is there, and no list has it.
+        There,
         Found,
         /// The program ends and starts again.
         Start,
@@ -260,6 +294,7 @@ mod tests {
         prop_oneof![
             4 => Just(Event::NotFound),
             1 => Just(Event::Denied),
+            1 => Just(Event::There),
             1 => Just(Event::Found),
             1 => Just(Event::Start),
             1 => Just(Event::AskAgain),
@@ -293,7 +328,7 @@ mod tests {
                         let is_long = missing[which].is_some_and(|first| now - first >= GONE_AFTER);
                         prop_assert_eq!(is_gone, is_long);
                     }
-                    Event::Denied | Event::Found => {
+                    Event::Denied | Event::There | Event::Found => {
                         missing[which] = None;
                         if absences.is_found(id.as_str()) {
                             kept.remove(id.as_str());
@@ -301,6 +336,11 @@ mod tests {
                         if matches!(event, Event::Denied) {
                             absences.say(id, Some(1), Existence::Lost, now);
                             prop_assert!(absences.is_denied(id.as_str(), Some(1), now));
+                        }
+                        if matches!(event, Event::There) {
+                            absences.say(id, Some(1), Existence::Waiting, now);
+                            prop_assert!(!absences.is_pending(id.as_str()));
+                            prop_assert_eq!(absences.of(id.as_str(), Some(1), now + DENIED_FOR), None);
                         }
                     }
                     Event::Start => absences = Absences::begin(kept.clone()),

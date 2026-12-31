@@ -449,10 +449,14 @@ impl Naming<'_, '_> {
             && (!self.local_there(node) && !self.can_come_here(node, folder)
                 || self.two_way() && !self.remote_there(node) && !self.remote_open(folder))
         {
+            if self.two_way() && !self.remote_there(node) && !self.remote_open(folder) {
+                self.merge.tell_unseen_folder(folder);
+            }
             return Settled::Stays(None);
         } else if has_remote && too_long {
             return Settled::Stays(Some(Reason::PathTooLong));
         } else if !has_remote && self.two_way() && !self.remote_open(folder) {
+            self.merge.tell_unseen_folder(folder);
             self.block_remote(node, None);
         }
         let text = String::from_utf8_lossy(&name).into_owned();

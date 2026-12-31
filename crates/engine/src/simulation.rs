@@ -3506,6 +3506,65 @@ impl World {
         Ok(())
     }
 
+    /// What the user edited, moved or made here of, or in, what the library did not find once and is to be asked for again:
+    /// it waits, and that has to be told.
+    fn changed_where_unseen(&self, worker: &Worker<Fake>) -> BTreeSet<PathBuf> {
+        let is_only_read = worker.takes_no_changes();
+        if !self.two_way && !is_only_read {
+            return BTreeSet::new();
+        }
+        let (items, excluded) = {
+            let store = self.database.store();
+            let excluded = store.tree(self.drive).exclusions().unwrap();
+            (store.base_items(self.root).unwrap(), excluded)
+        };
+        let by_id: BTreeMap<&str, _> = items.iter().map(|item| (item.id.as_str(), item)).collect();
+        let is_left_out = |id: &str| {
+            let above =
+                std::iter::successors(by_id.get(id), |item| by_id.get(item.parent.as_str()));
+            let mut ids = above.flat_map(|item| [&item.id, &item.parent]);
+            ids.any(|id| excluded.contains(id))
+        };
+        let (mut changed, mut folders, mut known) = (BTreeSet::new(), Vec::new(), BTreeSet::new());
+        for id in worker.absences.missing().filter(|id| !is_left_out(id)) {
+            let (Some(item), Some(was)) = (by_id.get(id), self.base_place(id)) else {
+                continue;
+            };
+            let full = |path: &Path| self.user.borrow().root.join(path);
+            let there = || full(&was).exists().then(|| was.clone());
+            let Some(path) = self.synced_path(id).or_else(there) else {
+                continue;
+            };
+            let is_edited = item.kind == BaseKind::File
+                && item.online.is_none()
+                && item.local_hash.as_ref().is_some_and(|before| {
+                    fs::read(full(&path))
+                        .is_ok_and(|bytes| QuickXorHash::of(&bytes).to_string() != *before)
+                });
+            if item.kind == BaseKind::Folder {
+                folders.push(path.clone());
+            }
+            // One that moved with its folder did not move itself.
+            if is_edited || path.file_name() != was.file_name() {
+                changed.insert(path.clone());
+            }
+            known.insert(path);
+        }
+        if !is_only_read {
+            // What is only here in a library that takes no changes is told by itself.
+            let synced: BTreeSet<u64> =
+                items.iter().map(|item| item.local.identity.inode).collect();
+            changed.extend(self.map().into_keys().filter(|path| {
+                let is_new = by_system::number(&self.user.borrow().root.join(path))
+                    .is_ok_and(|number| !synced.contains(&number));
+                is_new
+                    && !known.contains(path)
+                    && folders.iter().any(|folder| path.starts_with(folder))
+            }));
+        }
+        changed
+    }
+
     /// Whether both sides have the same, but for what the user was told of or left out.
     fn agree_but_for(&self, worker: &Worker<Fake>) -> Result<(), String> {
         let mut issues = worker.issues.list();
@@ -3530,18 +3589,8 @@ impl World {
                 path.starts_with(&keeper) || is_file && keeper.starts_with(&path)
             })
         };
-        // The planner tells that a file waits for a name once no step is left that could clear the way, and one that
-        // is tried again later is such a step. The user knows of the one that has the name.
-        let is_told_later = |path: &Path| {
-            let is_group = |group: Group| move |issue: &&Issue| issue.group == group;
-            issues.iter().any(|issue| is_group(Group::TryLater)(&issue))
-                && (issues.iter().filter(is_group(Group::NameTakenHere))).any(|issue| {
-                    path.ancestors()
-                        .any(|path| place_of(path) == place_of(&issue.path))
-                })
-        };
         // What a library did not find once is asked for again before it goes, with the folders it is in. Of another item
-        // that has its name by now nobody can say more.
+        // that has its name by now nobody can say more. What the user changed there meanwhile they have to know of.
         let missing = worker.absences.missing();
         let missing: Vec<PathBuf> = missing
             .flat_map(|id| [self.base_place(id), self.synced_path(id)])
@@ -3551,9 +3600,11 @@ impl World {
             let mut places = missing.iter();
             places.any(|place| path.starts_with(place) || place.starts_with(path))
         };
+        let changed = self.changed_where_unseen(worker);
         let mut here = self.map();
         here.retain(|path, _| {
-            !is_told(path) && !is_told_later(path) && !holds_one(path) && !is_missing(path)
+            let is_excused = is_missing(path) && !changed.contains(path);
+            !is_told(path) && !holds_one(path) && !is_excused
         });
         let cloud = self.fake.cloud();
         let mut there = BTreeMap::new();

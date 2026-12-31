@@ -144,6 +144,17 @@ const NOT_FOUND: &str = "\
         PRIMARY KEY (root, id)
     ) STRICT, WITHOUT ROWID;";
 
+/// Which documents of each root the user was asked about because their page was deleted here, and when each had been changed
+/// last by then, in milliseconds since 1970; nothing where the drive did not say. The answer is about that version alone,
+/// also when it comes after a start.
+const ASKED_LINK: &str = "\
+    CREATE TABLE IF NOT EXISTS asked_link (
+        root BLOB NOT NULL CHECK (length(root) = 16),
+        id TEXT NOT NULL,
+        changed INTEGER,
+        PRIMARY KEY (root, id)
+    ) STRICT, WITHOUT ROWID;";
+
 /// When each root was bound to its folder, as the database had it ([`SyncRoot::created_at`]), the last time an engine ran
 /// on this journal ([`Journal::runs_for`]).
 ///
@@ -538,8 +549,8 @@ impl Journal {
                     return Err(Attempt::Unreadable("it is another program's".to_owned()));
                 }
                 connection.execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {SCHEMA} {STOPS} {STAYING} {TRASHED} {LISTED} {NOT_FOUND} {BOUND} {UNKNOWN} {SET_UNKNOWN} \
-                     PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {VERSION}; COMMIT;"
+                    "BEGIN IMMEDIATE; {SCHEMA} {STOPS} {STAYING} {TRASHED} {LISTED} {NOT_FOUND} {ASKED_LINK} {BOUND} \
+                     {UNKNOWN} {SET_UNKNOWN} PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {VERSION}; COMMIT;"
                 ))?;
             }
             (APPLICATION_ID, VERSION) => {
@@ -559,7 +570,8 @@ impl Journal {
                 )?;
                 let unknown = if knew_questions { "" } else { SET_UNKNOWN };
                 connection.execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {STOPS} {STAYING} {TRASHED} {LISTED} {NOT_FOUND} {BOUND} {UNKNOWN} {unknown} COMMIT;"
+                    "BEGIN IMMEDIATE; {STOPS} {STAYING} {TRASHED} {LISTED} {NOT_FOUND} {ASKED_LINK} {BOUND} {UNKNOWN} \
+                     {unknown} COMMIT;"
                 ))?;
                 remove_unreadable::<Entry>(&connection, "temp_file")?;
                 remove_unreadable::<(String, Issue)>(&connection, "issue")?;
@@ -696,6 +708,7 @@ impl Journal {
         }
         if known.is_some() {
             transaction.execute("DELETE FROM staying WHERE root = ?1", [root.to_bytes()])?;
+            transaction.execute("DELETE FROM asked_link WHERE root = ?1", [root.to_bytes()])?;
         }
         transaction.execute(
             "INSERT OR REPLACE INTO bound (root, at) VALUES (?1, ?2)",
@@ -1000,6 +1013,45 @@ impl Journal {
                     .prepare_cached("DELETE FROM not_found WHERE root = ?1 AND id = ?2")?
                     .execute((root, id))?,
             };
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The documents of `root` the user was asked about, and when each had been changed last by then.
+    pub(crate) fn asked_links(
+        &self,
+        root: RootId,
+    ) -> Result<HashMap<String, Option<i64>>, JournalError> {
+        let rows: HashMap<String, Option<i64>> = self
+            .connection
+            .prepare_cached("SELECT id, changed FROM asked_link WHERE root = ?1")?
+            .query_map([root.to_bytes()], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Writes down that the user of `root` is asked about each document of `asked`, and when that was changed last; those
+    /// that are `over` are forgotten. All of it or nothing.
+    pub(crate) fn note_asked_links(
+        &mut self,
+        root: RootId,
+        asked: &[(&str, Option<i64>)],
+        over: &[&str],
+    ) -> Result<(), JournalError> {
+        let root = root.to_bytes();
+        let transaction = self.connection.transaction()?;
+        for (id, changed) in asked {
+            transaction
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO asked_link (root, id, changed) VALUES (?1, ?2, ?3)",
+                )?
+                .execute((root, id, changed))?;
+        }
+        for id in over {
+            transaction
+                .prepare_cached("DELETE FROM asked_link WHERE root = ?1 AND id = ?2")?
+                .execute((root, id))?;
         }
         transaction.commit()?;
         Ok(())
@@ -1481,6 +1533,40 @@ mod tests {
         drop(journal);
         let journal = Journal::open(&path).unwrap();
         assert!(journal.not_found(root()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_a_document_was_when_the_user_was_asked_outlives_a_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let another = RootId::from_bytes([9; 16]);
+        let known = |journal: &Journal, root: RootId| {
+            let known: std::collections::BTreeMap<_, _> =
+                journal.asked_links(root).unwrap().into_iter().collect();
+            known.into_iter().collect::<Vec<_>>()
+        };
+        {
+            let mut journal = Journal::open(&path).unwrap();
+            let asked = [("a", Some(3)), ("b", None)];
+            journal.note_asked_links(root(), &asked, &[]).unwrap();
+            journal.note_asked_links(another, &asked[..1], &[]).unwrap();
+        }
+        let mut journal = Journal::open(&path).unwrap();
+        let expected = [("a".to_owned(), Some(3)), ("b".to_owned(), None)];
+        assert_eq!(known(&journal, root()), expected);
+        journal
+            .note_asked_links(root(), &[("b", Some(7))], &["a"])
+            .unwrap();
+        assert_eq!(known(&journal, root()), [("b".to_owned(), Some(7))]);
+        assert_eq!(known(&journal, another), expected[..1]);
+        // A journal from before this was written down.
+        journal
+            .connection
+            .execute_batch("DROP TABLE asked_link;")
+            .unwrap();
+        drop(journal);
+        let journal = Journal::open(&path).unwrap();
+        assert!(known(&journal, root()).is_empty());
     }
 
     #[test]

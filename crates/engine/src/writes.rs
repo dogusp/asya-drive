@@ -61,6 +61,8 @@ pub enum Writes {
 const TRIAL: &str = "trial";
 /// The record that files lost their write permission here.
 const PERMISSIONS: &str = "write-permission";
+/// [`Taken::Partly`] as it is written down.
+const PARTLY: &str = "\"partly\"";
 /// How often the drive may fail to check a file in, and how often to say how it stands before the user is told.
 const TRIES: u32 = 5;
 /// After how many seconds it is asked again the first time, and at most.
@@ -68,6 +70,9 @@ const FIRST_PAUSE: i64 = 60;
 pub(crate) const LONGEST_PAUSE: i64 = 3600;
 /// How long nothing is tried after every file was tried in vain, in seconds.
 const REST: i64 = 10 * 60;
+/// How many of the files that went up earlier are asked about in one cycle, and after how many seconds the next ones are.
+const EARLIER_AT_A_TIME: usize = 30;
+const EARLIER_AGAIN: i64 = 10;
 /// How often it is asked whether a library that takes changes still shows them to others, in seconds.
 const LOOK_EVERY: i64 = 24 * 3600;
 
@@ -130,8 +135,10 @@ pub(crate) struct Trying {
     fresh: Vec<ItemId>,
     /// When it is asked again.
     next_look: i64,
-    /// When the write permission is given or taken again after that failed.
+    /// When the write permission is given or taken again after that failed, or was not possible everywhere.
     fits_at: i64,
+    /// Not everything could be seen then: it is not waited for once it can be.
+    fits_when_known: bool,
 }
 
 /// Whether `at` is still to come. One further away than `longest` was set while the clock was ahead.
@@ -177,7 +184,12 @@ impl<D: Drive> Worker<D> {
         } else {
             writes
         };
-        self.settings.writes = writes;
+        if self.settings.writes != writes {
+            self.settings.writes = writes;
+            // Every file here may get its write permission back, or lose it, also in a folder that is only watched.
+            self.look_at_everything();
+            (self.trying.fits_at, self.trying.fits_when_known) = (0, false);
+        }
         if self.view.writes != writes {
             self.view.writes = writes;
             self.show();
@@ -299,7 +311,9 @@ impl<D: Drive> Worker<D> {
 
     /// When the drive is asked again about what was sent, without news.
     pub(crate) fn trial_until(&self) -> Option<i64> {
-        self.trying.asks_at
+        let is_any_left = self.takes_no_changes() && !self.trying.earlier.is_empty();
+        let goes_on = || is_any_left.then(|| self.now().saturating_add(EARLIER_AGAIN));
+        self.trying.asks_at.or_else(goes_on)
     }
 
     /// Writes down that the file `id` was uploaded, when that shows something, or is to be asked about. `is_out` when the
@@ -394,9 +408,11 @@ impl<D: Drive> Worker<D> {
         }
         self.trying.asks_at = None;
         let Some(trial) = self.record::<Trial>(TRIAL)? else {
+            self.ask_about_the_earlier(root)?;
             return self.look_at_the_newest(root);
         };
         if trial.stage == Stage::Over {
+            self.ask_about_the_earlier(root)?;
             return Ok(None);
         }
         if is_ahead(trial.next_at, self.now(), LONGEST_PAUSE) {
@@ -426,7 +442,6 @@ impl<D: Drive> Worker<D> {
                 if file.is_new && self.is_untried() {
                     self.trying = Trying {
                         next_look: self.now().saturating_add(LOOK_EVERY),
-                        fits_at: self.trying.fits_at,
                         ..Trying::default()
                     };
                     self.set_writes(Writes::Allowed);
@@ -450,21 +465,6 @@ impl<D: Drive> Worker<D> {
         let is_news = trial.takes_none && !self.takes_no_changes();
         if trial.takes_none {
             self.set_writes(Writes::Never);
-            // Of those from before somebody may have checked one out by hand since: they are told, and stay as they are.
-            for id in self.trying.earlier.clone() {
-                if matches!(self.how_it_stands(id.as_str())?, Said::CheckedOut)
-                    && !trial.files.iter().any(|file| file.id == id.as_str())
-                {
-                    trial.files.push(Tried {
-                        id: id.as_str().to_owned(),
-                        is_new: false,
-                    });
-                }
-            }
-            if !self.trying.earlier.is_empty() {
-                self.keep_record(TRIAL, &trial)?;
-                self.trying.earlier.clear();
-            }
         }
         let drive = Arc::clone(&self.drive);
         while let Some(file) = trial.files.first().cloned() {
@@ -472,13 +472,16 @@ impl<D: Drive> Worker<D> {
                 trial.files.remove(0);
                 continue;
             };
+            let mut said = None;
             // A new version of a file that was there is not published by us: others may still be at work on it.
             let is_seen = if file.is_new {
                 crate::step("check a file in").map_err(Halt::Database)?;
                 match self.wait_for(drive.check_in(&id))? {
                     Some(CheckIn::Done | CheckIn::Gone) => true,
                     Some(CheckIn::Refused(what)) => {
-                        tracing::info!(?what, "a file cannot be checked in");
+                        // The service's own words may name the file or its site: they are for the user alone.
+                        tracing::info!("a file cannot be checked in");
+                        said = what;
                         false
                     }
                     None if trial.tries.saturating_add(1) < TRIES => {
@@ -492,10 +495,7 @@ impl<D: Drive> Worker<D> {
                 false
             };
             if !is_seen {
-                let (path, now) = (self.known_path(&id)?, self.now());
-                let journal = (&mut self.journal, root.record().id);
-                self.issues
-                    .happened(journal, Group::CheckedOutThere, id.as_str(), &path, now)?;
+                self.tell_checked_out(root, &id, said)?;
             }
             trial.files.remove(0);
             (trial.tries, trial.next_at) = (0, 0);
@@ -514,6 +514,44 @@ impl<D: Drive> Worker<D> {
         trial.stage = Stage::Over;
         self.keep_record(TRIAL, &trial)?;
         Ok(Some(Next::Now))
+    }
+
+    /// Once a library checks new files out: asks about those that went up earlier, a few in each cycle and the newest first.
+    /// Somebody may have checked one out by hand since, so they are told, and stay as they are. None is asked about twice,
+    /// also when the drive cannot be reached in between.
+    fn ask_about_the_earlier(&mut self, root: &SyncRoot) -> Result<(), Halt> {
+        if !self.takes_no_changes() {
+            return Ok(());
+        }
+        for _ in 0..EARLIER_AT_A_TIME {
+            let Some(id) = self.trying.earlier.last().cloned() else {
+                break;
+            };
+            if matches!(self.how_it_stands(id.as_str())?, Said::CheckedOut) {
+                self.tell_checked_out(root, &id, None)?;
+            }
+            self.trying.earlier.pop();
+        }
+        Ok(())
+    }
+
+    /// Tells that others do not see the file `id`, with what the drive `said` when it was to be checked in.
+    fn tell_checked_out(
+        &mut self,
+        root: &SyncRoot,
+        id: &ItemId,
+        said: Option<String>,
+    ) -> Result<(), Halt> {
+        let (path, now) = (self.known_path(id)?, self.now());
+        let journal = (&mut self.journal, root.record().id);
+        self.issues.happened_as(
+            journal,
+            Group::CheckedOutThere,
+            id.as_str(),
+            &path,
+            (said, now),
+        )?;
+        Ok(())
     }
 
     /// The drive failed to say or do something of the first file of `trial`: it is asked again later.
@@ -605,38 +643,47 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Takes the write permission of the files in `found` that are as they were synced, or gives it back, when that is not
-    /// done yet. Whether a file changed by it.
+    /// done yet. Whether a file changed by it. It is done to whatever was found, and over only when everything could be seen.
     pub(crate) fn fit_permissions(&mut self, root: &SyncRoot, found: &Found) -> Result<bool, Halt> {
-        if !cfg!(unix) || !self.drive.is_library() || !found.is_whole() {
+        if !cfg!(unix) || !self.drive.is_library() {
             return Ok(false);
         }
         let now = self.now();
         let is_taken_away = self.loses_writing();
         match (is_taken_away, self.record::<Taken>(PERMISSIONS)?) {
             (false, None) | (true, Some(Taken::Whole)) => return Ok(false),
-            _ if is_ahead(self.trying.fits_at, now, LONGEST_PAUSE) => return Ok(false),
             // It was written down before the first download of this cycle.
             _ => {}
         }
-        let known = self.known_files()?;
         let own = Synced::read(&self.database, self.root)?;
-        let files = found.files().filter(|(path, file)| {
-            if is_taken_away {
-                // The user's own keep theirs.
-                known.contains_key(&convert::kept_file(file))
-            } else {
-                own.has(path, file)
-            }
-        });
+        // While the base has nothing of a folder with files, or a round did not end, some are not known as synced yet.
+        let is_all_known = found.is_whole()
+            && !root.is_unfinished()
+            && (!own.files.is_empty() || found.files().next().is_none());
+        if is_ahead(self.trying.fits_at, now, LONGEST_PAUSE)
+            && !(self.trying.fits_when_known && is_all_known)
+        {
+            return Ok(false);
+        }
+        let known = self.known_files()?;
         let mut end = Permissions::default();
-        for (path, file) in files {
+        for (path, file) in found.files() {
             if self.is_stopping() {
                 return Err(Halt::Stop);
             }
-            end.note(root.let_write(&path, &file, !is_taken_away));
+            let is_meant = if is_taken_away {
+                // The user's own keep theirs.
+                known.contains_key(&convert::kept_file(&file))
+            } else {
+                own.has(&path, &file) || is_listed(&self.database, self.key.0, &path)?
+            };
+            if is_meant {
+                end.note(root.let_write(&path, &file, !is_taken_away));
+            }
         }
-        if end.has_failed {
+        if end.has_failed || !is_all_known {
             self.trying.fits_at = now.saturating_add(LONGEST_PAUSE);
+            self.trying.fits_when_known = !is_all_known;
             return Ok(end.is_any);
         }
         crate::step("end what files lose their write permission for").map_err(Halt::Database)?;
@@ -669,6 +716,11 @@ impl<D: Drive> Worker<D> {
         Ok(root.without_writing())
     }
 
+    /// Whether files here may be without their write permission because of us.
+    pub(crate) fn has_taken_writing(&self) -> Result<bool, Halt> {
+        Ok(cfg!(unix) && self.drive.is_library() && self.record::<Taken>(PERMISSIONS)?.is_some())
+    }
+
     /// The file `path`, seen as `file`, becomes the user's own: a version that conflicts, or one the drive has no more. It
     /// is one they can write to then.
     pub(crate) fn is_the_users_own(
@@ -677,7 +729,7 @@ impl<D: Drive> Worker<D> {
         path: &RelPath,
         file: &FileState,
     ) -> Result<(), Halt> {
-        if !cfg!(unix) || !self.drive.is_library() || self.record::<Taken>(PERMISSIONS)?.is_none() {
+        if !self.has_taken_writing()? {
             return Ok(());
         }
         crate::step("give a write permission back").map_err(Halt::Database)?;
@@ -801,6 +853,20 @@ pub fn give_writing_back(
     Ok(is_all)
 }
 
+/// Has the database know that files of the root `key` may have lost their write permission: for a root it was just given, or
+/// given anew, whose files may have lost it before. Nothing changes where it is known. **This blocks.**
+///
+/// # Errors
+///
+/// The database's.
+pub fn note_writing_lost(database: &Database, key: RootKey) -> Result<(), asya_drive_state::Error> {
+    let mut store = database.store();
+    if store.upload(key, PERMISSIONS)?.is_none() {
+        store.keep_upload(key, PERMISSIONS, PARTLY)?;
+    }
+    Ok(())
+}
+
 /// The folder a file at `path` is in, as the user knows it.
 pub(crate) fn folder_of(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new(""))
@@ -832,6 +898,15 @@ mod tests {
         assert!(is_apart(TRIAL) && is_apart(PERMISSIONS) && is_apart("o00"));
         // Those of folders, new files and next versions.
         assert!(!["f0", "n0", "r0"].iter().any(|name| is_apart(name)));
+    }
+
+    #[test]
+    fn what_is_noted_from_outside_is_read_as_the_engines_own() {
+        assert_eq!(serde_json::to_string(&Taken::Partly).unwrap(), PARTLY);
+        assert_eq!(
+            serde_json::from_str::<Taken>(PARTLY).unwrap(),
+            Taken::Partly
+        );
     }
 
     #[test]

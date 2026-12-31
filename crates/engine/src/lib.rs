@@ -109,7 +109,7 @@ pub use view::{
     Activity, Answered, Done, FolderProblem, LinkAnswer, Phase, State, Stop, StopFile, StopReason,
     Transfer, TrashTrouble, Verdict, View, Waiting, Whose,
 };
-pub use writes::{Writes, give_writing_back};
+pub use writes::{Writes, give_writing_back, note_writing_lost};
 
 /// How a root is synced.
 #[derive(Clone)]

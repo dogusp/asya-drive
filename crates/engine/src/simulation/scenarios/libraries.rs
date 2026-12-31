@@ -346,6 +346,78 @@ fn what_the_feed_calls_gone_and_is_there_stays() {
     assert!(worker.view.issues.is_empty(), "{:?}", told(&worker));
 }
 
+/// It is there when it is asked for, and no list has it. That answer does not hold for ever.
+#[test]
+fn what_is_there_and_no_list_has_is_asked_for_again_after_a_day() {
+    let mut world = World::library(40);
+    let (id, number) = world.put(ROOT, "a");
+    world.put(ROOT, "b");
+    let mut worker = world.sync();
+    {
+        let mut cloud = world.fake.cloud();
+        cloud.library().mistold.insert(id.clone());
+        let changed = cloud.touch();
+        cloud.nodes.get_mut(&id).unwrap().changed = changed;
+    }
+    world.feed();
+    world.fake.cloud().unlisted.insert(id.clone());
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a"), Some(number));
+    let asked = world.fake.cloud().asked;
+    later(&mut world, &mut worker, 1);
+    assert_eq!(world.fake.cloud().asked, asked, "not in every cycle");
+    // What the user does with it meanwhile they know to wait.
+    let mine = world.write("a");
+    world.sync_with(&mut worker);
+    assert_eq!(told(&worker), [(Group::TryLater, "a".to_owned())]);
+    assert_eq!(world.read("a"), Some(mine));
+    later(&mut world, &mut worker, 25);
+    assert!(world.fake.cloud().asked > asked);
+    assert_eq!(world.read("a"), Some(mine));
+    assert!(!world.trashed().contains(&number));
+}
+
+/// For all these hours nothing goes up, and nobody would know why.
+#[test]
+fn what_was_changed_here_while_a_library_does_not_show_it_is_told() {
+    let mut world = World::library(41);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (_, inside) = world.put(&folder, "inside");
+    let (edited, _) = world.put(ROOT, "edited");
+    let (moved, moved_content) = world.put(ROOT, "moved");
+    let (untouched, _) = world.put(ROOT, "untouched");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    for id in [&folder, &edited, &moved, &untouched] {
+        world.fake.cloud().hide(id, usize::MAX);
+    }
+    world.sync_with(&mut worker);
+    assert_eq!(told(&worker), [], "nothing of the user's waits");
+
+    let mine = world.write("edited");
+    let new = world.write("d/new");
+    fs::rename(world.path("moved"), world.path("renamed")).unwrap();
+    world.sync_with(&mut worker);
+    let expected = ["d", "edited", "renamed"].map(|path| (Group::TryLater, path.to_owned()));
+    assert_eq!(told(&worker), expected);
+    let detail = worker.view.issues[0].detail.as_deref().unwrap();
+    assert!(detail.contains("does not show this item"), "{detail}");
+    assert_eq!(world.fake.cloud().uploads, 0);
+
+    world.fake.cloud().allow_all();
+    world.sync_with(&mut worker);
+    assert_eq!(told(&worker), []);
+    {
+        let cloud = world.fake.cloud();
+        assert_eq!(cloud.nodes[&edited].content, Some(mine));
+        assert_eq!(cloud.nodes[&moved].name, "renamed");
+        assert_eq!(cloud.map()[Path::new("d").join("new").as_path()], Some(new));
+    }
+    assert_eq!(world.read("d/inside"), Some(inside));
+    assert_eq!(world.read("renamed"), Some(moved_content));
+    world.check().unwrap();
+}
+
 /// Every item of a library that is closed looks as if it was gone.
 #[test]
 fn a_library_that_cannot_be_opened_stops_and_deletes_nothing() {
@@ -604,6 +676,9 @@ fn a_file_that_stays_checked_out_is_told_of() {
         assert_eq!(worker.view.writes, expected);
         assert_eq!(world.read(name), Some(mine));
         assert_eq!(told(&worker), [(Group::CheckedOutThere, name.to_owned())]);
+        // What the service said of it is for the user.
+        let said = worker.view.issues[0].detail.as_deref();
+        assert_eq!(said, is_new.then_some("A column is empty."));
         let check_ins = world.fake.cloud().library().check_ins;
         assert_eq!(check_ins, usize::from(is_new));
         world.sync_with(&mut worker);
@@ -1004,6 +1079,49 @@ fn a_library_that_begins_to_check_files_out_is_noticed() {
     }
 }
 
+/// Many went up before that. Each is asked about once, a few at a time, and the rest of the work does not wait for them.
+#[test]
+fn what_went_up_earlier_is_asked_about_in_parts_and_only_once() {
+    let mut world = World::library(42);
+    world.write("first");
+    let mut worker = world.sync();
+    for at in 0..65 {
+        world.write(&format!("earlier {at}"));
+    }
+    world.sync_with(&mut worker);
+    {
+        let mut cloud = world.fake.cloud();
+        assert_eq!(cloud.library().looks, 1);
+        cloud.library().checks_out = true;
+        cloud.library().tells_at_once = true;
+        // Whoever asks how a file stands does not reach the drive.
+        cloud.library().says_instead = Some(Err(DriveError::Offline));
+    }
+    world.write("last");
+    let is_offline = (0..8).any(|_| {
+        world.feed();
+        worker.cycle() == Err(Halt::Drive(DriveError::Offline))
+    });
+    assert!(is_offline);
+    assert_eq!(worker.view.writes, Writes::Never);
+    let (_, new) = world.put(ROOT, "new there");
+    world.fake.cloud().library().says_instead = None;
+    let looks = world.fake.cloud().library().looks;
+    // The first of these cycles only takes the write permission of the files, where there is one.
+    for asked in [30, 60] {
+        world.feed();
+        worker.cycle().unwrap();
+        assert_eq!(world.fake.cloud().library().looks, looks + asked);
+    }
+    assert_eq!(world.read("new there"), Some(new), "the plan goes on");
+    assert!(worker.trial_until().is_some(), "the others come soon");
+    world.sync_with(&mut worker);
+    later(&mut world, &mut worker, 1);
+    assert_eq!(world.fake.cloud().library().looks, looks + 65, "each once");
+    assert_eq!(worker.trial_until(), None);
+    assert_eq!(told(&worker), []);
+}
+
 /// Every file that the answers say is checked out is seen to, wherever the program ends.
 #[test]
 fn files_that_are_checked_out_later_are_all_seen_to_after_a_crash() {
@@ -1091,6 +1209,108 @@ fn a_file_that_becomes_the_users_own_can_be_written_to() {
     }
     assert!(!may_write(&world.path("edited")), "the library's own");
     assert!(!may_write(&world.path("keep")));
+}
+
+/// A folder that is synced no more leaves what the user changed in it, and only that.
+#[cfg(unix)]
+#[test]
+fn what_stays_of_a_folder_that_is_left_out_can_be_written_to() {
+    let mut world = read_only(43);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.put(&folder, "edited");
+    world.put(&folder, "as it was");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    let own = save_as_it_was(&world, "d/edited");
+    assert!(!may_write(&world.path("d/edited")));
+    leave_out(&world, &[&folder]);
+    worker.note(Message::TreeChanged);
+    world.sync_with(&mut worker);
+    assert!(may_write(&place_of_content(&world, own)));
+    assert!(!world.path("d/as it was").exists());
+    assert!(!may_write(&world.path("keep")));
+}
+
+#[cfg(unix)]
+fn has_a_record(world: &World) -> bool {
+    let kept = world.database.store().uploads(world.root).unwrap();
+    !kept.is_empty()
+}
+
+/// What cannot be looked at keeps no other file from being written to again, and is not forgotten.
+#[cfg(unix)]
+#[test]
+fn files_get_their_write_permission_back_though_a_folder_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let set_mode = |world: &World, mode: u32| {
+        fs::set_permissions(world.path("d"), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut world = read_only(44);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.put(&folder, "inside");
+    world.put(ROOT, "keep");
+    drop(world.sync());
+    assert!(!may_write(&world.path("keep")) && !may_write(&world.path("d/inside")));
+    world.writes = Writes::Allowed;
+    let mut worker = world.worker();
+    set_mode(&world, 0o000);
+    if fs::read_dir(world.path("d")).is_err() {
+        for _ in 0..3 {
+            world.feed();
+            worker.cycle().unwrap();
+        }
+        assert!(may_write(&world.path("keep")));
+        assert!(has_a_record(&world), "one of them has none yet");
+    }
+    set_mode(&world, 0o700);
+    // No time passes: it is not waited for once everything can be seen.
+    for _ in 0..2 {
+        world.sync_with(&mut worker);
+    }
+    assert!(may_write(&world.path("d/inside")));
+    assert!(!has_a_record(&world));
+}
+
+/// Of a folder that is watched only what changed is looked at, and no file changed when the library takes changes again.
+#[cfg(unix)]
+#[test]
+fn files_get_their_write_permission_back_at_once_in_a_watched_folder() {
+    let mut world = read_only(45);
+    world.put(ROOT, "a");
+    let mut worker = world.sync();
+    worker.is_watched = true;
+    world.sync_with(&mut worker);
+    assert!(!may_write(&world.path("a")));
+    worker.note(Message::TryWritingAgain);
+    world.sync_with(&mut worker);
+    assert!(may_write(&world.path("a")));
+    assert!(!has_a_record(&world));
+}
+
+/// The database was lost, and the folder is bound again: nothing says that the files were synced but the drive, which has
+/// them in the same places.
+#[cfg(unix)]
+#[test]
+fn files_get_their_write_permission_back_when_the_database_was_lost() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut world = untried(46);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (_, number) = world.put(&folder, "a");
+    fs::create_dir(world.path("d")).unwrap();
+    fs::write(world.path("d/a"), content(number)).unwrap();
+    fs::set_permissions(world.path("d/a"), fs::Permissions::from_mode(0o444)).unwrap();
+    crate::note_writing_lost(&world.database, world.root).unwrap();
+    assert!(has_a_record(&world));
+
+    let mut worker = world.sync();
+    assert!(may_write(&world.path("d/a")));
+    world.sync_with(&mut worker);
+    assert!(!has_a_record(&world), "it is over once the files are known");
+    let mine = world.write("d/a");
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("d/a"), Some(mine));
+    assert_eq!(world.fake.cloud().uploads, 1);
+    world.check().unwrap();
 }
 
 /// A file that is marked for that needs it, though the library takes no changes.

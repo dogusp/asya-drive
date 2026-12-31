@@ -798,6 +798,10 @@ pub enum Reason {
     /// drive, or moved there into a folder that is not synced. What stands for it stays because the user
     /// chose [`Choice::BringBack`]. Restoring or moving it back there makes it whole again.
     OnlineGone,
+    /// The remote side does not show it at the moment, and nobody knows yet whether it is gone. What was changed here, of
+    /// a file or in a folder, waits until that is known. Only with
+    /// [`Options::doubts_deletions`](crate::Options::doubts_deletions).
+    Unseen,
 }
 
 /// Something the user is told about.
@@ -849,6 +853,10 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// What does not sync, and why.
     pub reports: Vec<Report>,
+    /// What has no step, and waits for something that one of the [`steps`](Self::steps) may clear out of the way: to be told
+    /// only when these steps cannot do anything either. Nothing of the [`reports`](Self::reports) is among it. Without steps
+    /// it is empty, and these are reports.
+    pub waiting: Vec<Report>,
 }
 
 impl Plan {

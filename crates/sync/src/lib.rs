@@ -139,16 +139,21 @@ pub(crate) fn plan_with(
     let still_asked = still_asked(&merge);
     let came_back = came_back(&merge);
     let names = naming::name(&mut merge);
+    let mut waiting = Vec::new();
     let ordered = if withheld {
         order::settling(&merge, &names)
     } else {
         let (ordered, stuck) = order::steps(&merge, &names);
-        // While there are steps, one of them may still clear the way.
-        if ordered.is_empty() && merge.questions.is_empty() {
+        if merge.questions.is_empty() {
+            let told = merge.reports.len();
             for node in stuck {
                 merge.report_node(node, Reason::Blocked);
             }
             merge.tell_unsaid();
+            if !ordered.is_empty() {
+                // One of the steps may still clear the way.
+                waiting = merge.reports.split_off(told);
+            }
         }
         ordered
     };
@@ -168,6 +173,14 @@ pub(crate) fn plan_with(
     let mut reports = merge.reports;
     reports.sort_by_key(|report| (report.local, report.remote));
     reports.dedup();
+    if !waiting.is_empty() {
+        let told: HashSet<_> = reports
+            .iter()
+            .map(|report| (report.local, report.remote))
+            .collect();
+        waiting.retain(|report| !told.contains(&(report.local, report.remote)));
+        waiting.sort_by_key(|report| (report.local, report.remote));
+    }
     Plan {
         fresh_base,
         old_root,
@@ -179,6 +192,7 @@ pub(crate) fn plan_with(
         questions,
         steps: ordered,
         reports,
+        waiting,
     }
 }
 

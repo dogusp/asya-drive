@@ -220,7 +220,7 @@ pub(crate) struct Worker<D> {
     /// What the same look told beside the marks.
     pub(crate) looks: Vec<Looked>,
     /// The documents the user is asked about since their page was deleted here, each with when it was last changed on
-    /// the drive as that was when they were asked ([`only_as_asked`](Self::only_as_asked)).
+    /// the drive as that was when they were asked ([`only_as_asked`](Self::only_as_asked)). As the journal has it.
     pub(crate) asked_links: HashMap<RemoteId, Option<i64>>,
     /// The wishes that the system's file manager did not show when it was told to, by the file's number.
     pub(crate) not_shown: HashSet<(u64, Pin)>,
@@ -467,6 +467,10 @@ impl<D: Drive> Worker<D> {
         self.journal.runs_for(id, bound_at)?;
         self.issues = Issues::load(&self.journal, id)?;
         self.absences = Absences::begin(self.journal.not_found(id)?);
+        let asked = self.journal.asked_links(id)?.into_iter();
+        self.asked_links = asked
+            .map(|(id, changed)| (RemoteId::new(&id), changed))
+            .collect();
         (self.view.issues, self.view.issues_known) = (Arc::new(self.issues.list()), true);
         self.load_questions(id)?;
         self.issues_of = Some(id);
@@ -1077,7 +1081,13 @@ impl<D: Drive> Worker<D> {
         } else {
             next
         };
-        let next = self.carry_out(root, found, (&there, &here, &plan), unanswered, next)?;
+        let next = self.carry_out(
+            bound,
+            root,
+            found,
+            (&there, &here, &plan),
+            (unanswered, next),
+        )?;
         // Nothing else brings another look: the feed may have told of all of it.
         let is_asked_again = next == Next::Rest && !is_trash_known;
         Ok((if is_asked_again { Next::Soon } else { next }, looked))
@@ -1321,11 +1331,11 @@ impl<D: Drive> Worker<D> {
     /// Does what the plan says, and what goes with it. `next` is what comes when there is nothing.
     fn carry_out(
         &mut self,
+        bound: &asya_drive_state::SyncRoot,
         root: &mut SyncRoot,
         found: Found,
         (there, here, plan): (&There, &Here, &Plan),
-        unanswered: bool,
-        mut next: Next,
+        (unanswered, mut next): (bool, Next),
     ) -> Result<Next, Halt> {
         if plan.fresh_base || plan.old_root.is_some() {
             self.begin(root)?;
@@ -1366,6 +1376,7 @@ impl<D: Drive> Worker<D> {
             self.show_state(State::Syncing);
             let not_freed = self.not_freed.len();
             let did = self.execute(root, &found, (here, there), plan)?;
+            self.tell_what_waits(bound, (there, here), plan, !did.done && !did.failed);
             is_calm &= !did.failed;
             next = match (did.done, did.failed) {
                 (true, _) => Next::Now,
@@ -2367,7 +2378,6 @@ impl<D: Drive> Worker<D> {
         plan: &Plan,
     ) {
         let now = self.now();
-        let refused = self.refused_here(there, here);
         for odd in &there.odd {
             self.issues.meet(
                 key(Some(&odd.id), &odd.path),
@@ -2379,15 +2389,62 @@ impl<D: Drive> Worker<D> {
                 now,
             );
         }
+        self.tell(bound, (there, here), &plan.reports);
+    }
+
+    /// What `plan` could do nothing about as long as one of its steps might clear the way. When none of them did anything and
+    /// the rest of them only waits (`is_stuck`), perhaps for good, the user is told. Until then it goes on where they were.
+    fn tell_what_waits(
+        &mut self,
+        bound: &asya_drive_state::SyncRoot,
+        (there, here): (&There, &Here),
+        plan: &Plan,
+        is_stuck: bool,
+    ) {
+        let mut left = Vec::new();
+        for report in &plan.waiting {
+            let Some((id, path)) = place_of(there, here, report) else {
+                continue;
+            };
+            let key = key(id.as_ref().map(RemoteId::as_str), &path);
+            if self.issues.is_met(&key) {
+                // More is told of it already.
+                continue;
+            }
+            if is_stuck {
+                left.push(*report);
+            } else if Group::of(report.reason, bound.two_way)
+                .is_some_and(|group| self.issues.is(&key, group))
+            {
+                self.issues.goes_on(&key);
+            }
+        }
+        self.tell(bound, (there, here), &left);
+    }
+
+    /// Tells what the planner reports.
+    fn tell(
+        &mut self,
+        bound: &asya_drive_state::SyncRoot,
+        (there, here): (&There, &Here),
+        reports: &[asya_drive_sync::Report],
+    ) {
+        if reports.is_empty() {
+            return;
+        }
+        let now = self.now();
+        let refused = self.refused_here(there, here);
+        // What a library does not show at the moment, for all that is in it too.
+        let unseen: HashSet<RemoteId> = self.absences.unseen().map(RemoteId::new).collect();
         // What of a library the account may not see. A folder tells for all that is in it.
         let is_denied = |report: &asya_drive_sync::Report| {
             self.drive.is_library() && report.reason == Reason::Lost
         };
-        let denied = plan.reports.iter().filter(|report| is_denied(report));
+        let denied = reports.iter().filter(|report| is_denied(report));
         let denied: HashSet<RemoteId> = denied
             .filter_map(|report| Some(there.tree.get(report.remote?).id.clone()))
             .collect();
-        for report in &plan.reports {
+        for report in reports {
             let Some(mut group) = Group::of(report.reason, bound.two_way) else {
                 continue;
             };
@@ -2398,14 +2455,18 @@ impl<D: Drive> Worker<D> {
                 }
                 group = Group::NoAccess;
             }
-            let path = match (report.local, report.remote) {
-                (Some(local), _) => here.path(local),
-                (None, Some(remote)) => remote_path(there, remote),
-                (None, None) => continue,
+            let Some((id, path)) = place_of(there, here, report) else {
+                continue;
             };
-            let id = report
-                .remote
-                .map(|remote| there.tree.get(remote).id.clone());
+            if report.reason == Reason::Unseen {
+                // It may wait for something else, of which more is told, or which passes at once.
+                let is_unseen = (id.as_ref())
+                    .is_some_and(|id| unseen.contains(id) || is_below(there, id, &unseen));
+                let key = key(id.as_ref().map(RemoteId::as_str), &path);
+                if !is_unseen || self.issues.is_met(&key) {
+                    continue;
+                }
+            }
             let detail = self.detail_of(report, here);
             let name = report.remote.and_then(|remote| match report.reason {
                 Reason::SameName => there.name_reason(remote, true),
@@ -2471,6 +2532,11 @@ impl<D: Drive> Worker<D> {
             }
             Reason::OnlineGone => {
                 format!("It is online only, and {service} does not have it any more.")
+            }
+            Reason::Unseen => {
+                "The library does not show this item at the moment. What was changed here waits \
+                 until it does, or until it is certain that the item was deleted there."
+                    .to_owned()
             }
             _ => String::new(),
         }
@@ -2657,6 +2723,23 @@ impl<D: Drive> Worker<D> {
         self.shared.desk().questions_are_over_but(still);
         Ok(())
     }
+}
+
+/// What `report` is about: the drive's item, and the path here, or else the one it has there.
+fn place_of(
+    there: &There,
+    here: &Here,
+    report: &asya_drive_sync::Report,
+) -> Option<(Option<RemoteId>, PathBuf)> {
+    let path = match (report.local, report.remote) {
+        (Some(local), _) => here.path(local),
+        (None, Some(remote)) => remote_path(there, remote),
+        (None, None) => return None,
+    };
+    let id = report
+        .remote
+        .map(|remote| there.tree.get(remote).id.clone());
+    Some((id, path))
 }
 
 /// Whether the base has `id` in one of `folders`, however deep.

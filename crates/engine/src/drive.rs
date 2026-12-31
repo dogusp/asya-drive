@@ -27,11 +27,12 @@ pub enum DriveError {
     /// The account has to sign in again.
     #[error("the account has to sign in again")]
     SignInAgain,
-    /// The account may not use the drive at the moment, whatever is asked for, with what was said.
+    /// The account may not use the drive at the moment, whatever is asked for, and why. This goes into the log, so it is a
+    /// sentence of ours or a code, and never what the service said in its own words: they may name a file or a site.
     #[error("the drive cannot be used: {0}")]
     Closed(String),
-    /// The account may not see what was asked for, with what was said. It is about that alone, and says that it is
-    /// there or was: never that it is gone.
+    /// The account may not see what was asked for, and why, as for [`Closed`](Self::Closed). It is about that alone, and
+    /// says that it is there or was: never that it is gone.
     #[error("no access: {0}")]
     NoAccess(String),
     /// The site no longer lets the account into the library ([`Drive::reach`]).
@@ -40,7 +41,7 @@ pub enum DriveError {
     /// The library is not there, or the site does not show it ([`Drive::reach`]).
     #[error("the library cannot be found")]
     LibraryNotFound,
-    /// Any other failure, with what was said. It is about what was asked for alone.
+    /// Any other failure, and what it is, as for [`Closed`](Self::Closed). It is about what was asked for alone.
     #[error("the drive failed: {0}")]
     Failed(String),
 }
@@ -268,7 +269,7 @@ pub enum CheckIn {
     Done,
     /// The file is not there any more.
     Gone,
-    /// It is still checked out, with what was said, if anything was.
+    /// It is still checked out, with what was said, if anything was: for the user alone, and for no log.
     Refused(Option<String>),
 }
 

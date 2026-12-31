@@ -1978,15 +1978,51 @@ impl<'a> Merge<'a> {
             (Seen::Gone, Seen::Gone) => Fate::Forget,
             (Seen::Held, _) | (_, Seen::Held) => {
                 let listed = self.remote.find(&self.base[at(base)].id);
-                if node.l == Seen::Present
-                    && listed != NONE
-                    && self.remote.item(listed).existence == Existence::Lost
-                {
-                    self.report(node.local, listed, Reason::Lost);
+                if node.l == Seen::Present && listed != NONE {
+                    if self.remote.item(listed).existence == Existence::Lost {
+                        self.report(node.local, listed, Reason::Lost);
+                    } else if self.tells_unseen() {
+                        if node.moved_l || node.edited_l && !unsure {
+                            self.report(node.local, listed, Reason::Unseen);
+                        } else if unsure {
+                            // Its hash may say that nothing was changed here.
+                            self.questions.push(Question::Hash(LocalRef(node.local)));
+                        }
+                    }
                 }
                 Fate::Frozen
             }
             _ => Fate::Keep,
+        }
+    }
+
+    /// Whether the user is told that a change made here waits for an item the remote side does not show at the moment.
+    fn tells_unseen(&self) -> bool {
+        self.options.doubts_deletions && self.options.mode != Mode::DownloadOnly
+    }
+
+    /// Tells of the folder nearest above what is put into the folder `node` that it cannot go there now, when that is because
+    /// the remote side does not show the folder.
+    pub(crate) fn tell_unseen_folder(&mut self, node: u32) {
+        if !self.tells_unseen() {
+            return;
+        }
+        let mut folder = node;
+        // Were the folders a loop, this ends all the same.
+        for _ in 0..self.nodes.len() {
+            let current = &self.nodes[at(folder)];
+            let (local, base) = (current.local, current.base);
+            if current.r == Seen::Held && base != NONE {
+                let listed = self.remote.find(&self.base[at(base)].id);
+                if listed != NONE {
+                    self.report(local, listed, Reason::Unseen);
+                }
+                return;
+            }
+            if current.parent == folder || current.parent == NONE {
+                return;
+            }
+            folder = current.parent;
         }
     }
 

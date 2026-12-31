@@ -2294,7 +2294,9 @@ more:
   so that a program that only touched it makes no conflict.
   The write permission is a courtesy and no protection. It is taken from files that are as they were synced, never from the user's
   own, and given back to the owner of the file when the library takes changes again; a record made before the first file loses it, a
-  downloaded one included (`write-permission`), makes both survive a crash, and stays while one could not be given back. Also
+  downloaded one included (`write-permission`), makes both survive a crash, and stays while one could not be given back. A folder that cannot be read keeps no other file waiting: what
+  was found gets it, and the record is over only after a look at everything, with a base that knows the files (2026-12-31). Until then a file
+  counts as synced also when the library has one in its place. Also
   given back: to a file that becomes the user's own (the copy of a conflict, one the drive has no more), when files on demand are turned
   on, and by `give_writing_back` when the library is synced no more. Two places have none of it taken: Windows, whose read-only
   files hinder other programs in renaming and deleting, and files on demand, whose marks need the permission.
@@ -2319,7 +2321,9 @@ more:
   downloads go on, and after five times the user is told which file it is.
   **Check-out can be switched on later.** So `checkout` in any answer to the upload of a new file (`Wrote::CheckedOut`) counts, whatever
   was known before; and as no answer has to have it, the newest file is asked about after the first uploads of a start and then once a
-  day. All new files of that moment are checked in; those of earlier that day may be checked out by hand by now, and are told.
+  day. All new files of that moment are checked in; those of earlier that day may be checked out by hand by now, and are told: each is
+  asked about once, 30 in a cycle, while the rest of the work goes on. What the service says of a refused check-in is in the issue's details and
+  never in the log, as it may name a file or a site.
   "Try again" makes the library `Untried` once more; both sides are then merged first, so what was missing here meanwhile is not
   deleted there. The core writes the wish down and gives it to the next engine (`Settings::tries_writing_again`): without it, an engine
   that starts could not tell the wish from an answer the core had not kept, and would say `Never` again.
@@ -2337,12 +2341,13 @@ more:
   in a library **one `404` is no proof** (decided 2026-12-31): an item counts as gone when it was not found twice, with six hours or more in
   between. By then most changes of permissions, and most work on a site, are over. When it was not found first is in the journal
   (`not_found`), so a restart neither shortens nor begins that time again, and no wish of the user's shortens it; being found once ends
-  it. Nothing is told meanwhile, as for nearly every item it is an ordinary deletion. Directly before anything goes, **every** item that would go
+  it. Nothing is told meanwhile, as for nearly every item it is an ordinary deletion; only what the user edited, renamed or moved of it, or put into
+  such a folder, is told as waiting (`Reason::Unseen`, 2026-12-31), since that does not go up for all these hours. Directly before anything goes, **every** item that would go
   is asked for once more, not only the folder that holds them, and then the library. A folder without access is told once, for all that is in it.
   When the library itself answers `403` or `404`, it stops, says so and deletes nothing.
   The feed's word is never enough here: of what the base has, only what the library answered as gone counts as deleted
-  (`absence.rs`). An answer belongs to one absence, so it says nothing once the item was there again. "No access" is asked again
-  after a day, at each start, and when the user wants everything tried again. After the answers of a round, and after every
+  (`absence.rs`). An answer belongs to one absence, so it says nothing once the item was there again. "No access", and "it is there" of
+  something that no list has, are asked again after a day, at each start, and when the user wants everything tried again. After the answers of a round, and after every
   hundred that something is not there, the library itself is asked for; if it does not open, those answers do not count.
 - **Checked out by somebody else:** a write is refused as `Locked`; it waits, as today.
 - **Versions.** Every upload makes one, if the library keeps versions. We delete none and
@@ -2822,6 +2827,9 @@ secret that no other file holds.
   `WRITTEN`) it is an issue; so is a change that cannot be made before another one that waits. Whatever the feed
   tells meanwhile lets the change be tried again, and does not shorten that time: news of other files say nothing of
   this one.
+- **What waits for a name is told, also beside steps that never end** (2026-12-31). While a plan has steps, one of them may clear the way,
+  so the planner gives what waits apart from its reports (`Plan::waiting`). The engine tells it once a cycle has done nothing and
+  the steps left only wait, as for a file the drive refuses.
 - **An edit does not wait for a name.** The new content of a file goes to its item, which is known by its id, also
   when its rename, its move or the new folder it is in was refused, and while the feed has to tell who has the new
   name; the base keeps the old place, so the next plan has the move again. Every other step needs the ones before it.
@@ -2860,7 +2868,8 @@ user's files was taken.
   deletion and that of the folders it is in. `Engine::answer_links` takes an answer for one, some or all, and only for those that
   are shown at that moment. The question outlives a restart. The answer does not: what was not carried out is asked again,
   and so is a deletion the drive refused. "Move to trash" is about the document as it was when the user was asked: one
-  that somebody edited since is asked about once more (`Worker::only_as_asked`). An answer given while a cycle runs counts for the next one
+  that somebody edited since is asked about once more (`Worker::only_as_asked`). What it was then is in the journal (`asked_link`), so
+  that this holds for an answer right after a start too; without it the question comes once more. An answer given while a cycle runs counts for the next one
   (`Desk::unplanned`). A scan that was not whole neither asks nor withdraws a question.
 - **A page here has its document on the drive, or the user is told why not.** That holds whenever the engine
   rests, and the random courses check it. A page that comes back from the desktop's trash brings its document back

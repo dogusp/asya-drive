@@ -491,6 +491,40 @@ fn where_a_deletion_may_be_none_few_of_them_stop_and_ask() {
     assert_eq!(found, ["trash d +1 Deleted"]);
 }
 
+/// The drive did not find these once, and nobody knows yet whether they are gone. What the user did not touch is as it was.
+#[test]
+fn a_change_of_what_the_drive_does_not_show_at_the_moment_is_told() {
+    let before = "1 a=x | 2 b=y | 3 d/ | 4 d/in=z | 5 e=w";
+    let there = "1 a=x !waiting | 2 b=y !waiting | 3 d/ !waiting | 4 d/in=z !waiting | 5 e=w";
+    let doubts = with(|options| options.doubts_deletions = true);
+    let told = |here: &str, options: &Options| planned(before, there, here, options);
+    assert_eq!(told("=", &doubts), Vec::<String>::new());
+    let edited = "1 a=mine | 2 b=y | 3 d/ | 4 d/in=z | 5 e=w";
+    assert_eq!(told(edited, &doubts), ["tell Unseen a (1)"]);
+    let renamed = "1 z=x | 2 b=y | 3 d/ | 4 d/in=z | 5 e=w";
+    assert_eq!(told(renamed, &doubts), ["tell Unseen z (1)"]);
+    // Of a folder that holds something new, once.
+    let new = "1 a=x | 2 b=y | 3 d/ | 4 d/in=z | 51 d/new=n | 52 d/more=m | 5 e=w";
+    assert_eq!(told(new, &doubts), ["tell Unseen d (3)"]);
+    let touched = "1 a=x !touched !unhashed | 2 b=y | 3 d/ | 4 d/in=z | 5 e=w";
+    assert_eq!(told(touched, &doubts), ["hash a?"]);
+    // Deleted here it only waits.
+    assert_eq!(
+        told("2 b=y | 3 d/ | 4 d/in=z | 5 e=w", &doubts),
+        Vec::<String>::new()
+    );
+    // Any other drive says for good what is gone, and while only downloading nothing goes up.
+    for options in [
+        options(),
+        with(|options| {
+            options.doubts_deletions = true;
+            options.mode = Mode::DownloadOnly;
+        }),
+    ] {
+        assert_eq!(told(edited, &options), Vec::<String>::new());
+    }
+}
+
 /// A file whose time alone changed is no version of the user's: it is read before anybody is given a copy of it.
 #[test]
 fn of_a_drive_that_takes_no_changes_what_may_be_untouched_is_read_first() {
@@ -1490,6 +1524,21 @@ fn what_waits_for_a_name_that_waits_for_the_user_is_told() {
     for line in ["tell LinkDeleted  (1)", "tell TakenThere New.html"] {
         assert!(found.iter().any(|found| found == line), "{found:?}");
     }
+    // While there is a step, which may never be done, it is given beside the reports.
+    let found = plan_of(before, "1 New.html=n !doc", "51 New.html=z | 52 other=o");
+    assert_eq!(found.steps.len(), 1, "{found:?}");
+    let reasons = |reports: &[asya_drive_sync::Report]| {
+        let reasons = reports.iter().map(|report| report.reason);
+        reasons.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        reasons(&found.reports),
+        [asya_drive_sync::Reason::LinkDeleted]
+    );
+    assert_eq!(
+        reasons(&found.waiting),
+        [asya_drive_sync::Reason::TakenThere]
+    );
 }
 
 /// The first page was removed and a copy of it is left, somewhere else: that is the page now.

@@ -2,6 +2,7 @@
 //! what the base must know before written before, and the rest after (`crates/sync`, `Step`).
 
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
@@ -20,8 +21,8 @@ use asya_drive_state::{
     Answer, BaseFacts, BaseKind, BaseUpdate, Deleted, Interim, ItemId, ItemState, RemoteItem, Side,
 };
 use asya_drive_sync::{
-    Action, BaseItem, LocalHash, LocalPath, LocalRef, Plan, RemoteFolder, RemoteId, RemoteRef,
-    Step, Why,
+    Action, BaseItem, Identity, LocalHash, LocalPath, LocalRef, Plan, RemoteFolder, RemoteId,
+    RemoteRef, Step, Why,
 };
 use futures_util::{StreamExt as _, stream};
 use tokio::sync::watch;
@@ -266,6 +267,27 @@ pub(crate) struct Run<'a> {
     /// The trash takes nothing.
     no_trash: bool,
     waiting_for_trash: usize,
+    /// Who and what is where here, read once it is asked for.
+    entries: OnceCell<Entries>,
+}
+
+/// The entries of the sync folder by who they are, and by their path, as they were found.
+#[derive(Debug, Default)]
+struct Entries {
+    who: HashMap<Identity, Vec<LocalRef>>,
+    places: HashMap<PathBuf, LocalRef>,
+}
+
+impl Entries {
+    fn of(here: &Here) -> Self {
+        let mut entries = Self::default();
+        for entry in here.places.keys() {
+            let identity = here.tree.get(*entry).facts.identity;
+            entries.who.entry(identity).or_default().push(*entry);
+            entries.places.insert(here.path(*entry), *entry);
+        }
+        entries
+    }
 }
 
 impl<'a> Run<'a> {
@@ -293,6 +315,7 @@ impl<'a> Run<'a> {
             off,
             no_trash: false,
             waiting_for_trash: 0,
+            entries: OnceCell::new(),
         }
     }
 
@@ -1117,24 +1140,20 @@ impl<D: Drive> Worker<D> {
         run: &Run<'_>,
         update: &BaseUpdate,
     ) -> Result<(), Halt> {
-        if !self.drive.is_library() {
+        if !self.has_taken_writing()? {
             return Ok(());
         }
         let ids = update.remove.iter().chain(&update.forget);
         let left = ids.filter_map(|id| run.there.based(&convert::remote_id(id)));
-        // A program that saved over it made another file in its place, with the same permissions.
-        let place = |item: &BaseItem| base_path(&run.there.base, &item.id);
-        let left: Vec<_> = left
-            .map(|item| (item.local.identity, place(item)))
-            .collect();
-        for entry in run.here.places.keys() {
-            let (who, at) = (
-                run.here.tree.get(*entry).facts.identity,
-                run.here.path(*entry),
-            );
-            if left.iter().any(|(one, place)| *one == who || *place == at)
-                && let (Some(file), Some(path)) = (run.file_now(*entry), run.path_now(*entry))
-            {
+        let entries = run.entries.get_or_init(|| Entries::of(run.here));
+        let mut own: BTreeSet<LocalRef> = BTreeSet::new();
+        for item in left {
+            own.extend(entries.who.get(&item.local.identity).into_iter().flatten());
+            // A program that saved over it made another file in its place, with the same permissions.
+            own.extend(entries.places.get(&base_path(&run.there.base, &item.id)));
+        }
+        for entry in own {
+            if let (Some(file), Some(path)) = (run.file_now(entry), run.path_now(entry)) {
                 self.is_the_users_own(root, &path, &file)?;
             }
         }

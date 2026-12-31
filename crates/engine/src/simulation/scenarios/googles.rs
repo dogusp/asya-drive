@@ -154,6 +154,81 @@ fn a_document_that_was_edited_after_the_question_is_asked_about_again() {
     world.check().unwrap();
 }
 
+/// The same when the program was off in between, and the answer is the first thing after the start.
+#[test]
+fn a_document_that_was_edited_while_the_program_was_off_is_asked_about_again() {
+    for is_known in [true, false] {
+        let mut world = with_a_file(60);
+        let id = document(&world, ROOT, "Plan");
+        let mut worker = world.sync();
+        fs::remove_file(world.path("Plan.html")).unwrap();
+        world.sync_with(&mut worker);
+        assert_eq!(told(&worker), [(Group::LinkDeleted, id.clone())]);
+        drop(worker);
+        world.restart();
+        if is_known {
+            world.edit_there(&id);
+        } else {
+            // Nobody knows what it was when the user was asked, as after an update of the program.
+            let mut journal = Journal::open(&world.settings().journal).unwrap();
+            let root = world.bound_id();
+            assert_eq!(journal.asked_links(root).unwrap().len(), 1);
+            journal.note_asked_links(root, &[], &[id.as_str()]).unwrap();
+        }
+
+        world.feed();
+        let mut worker = world.worker();
+        answer(&world, &id, LinkAnswer::Trash);
+        world.sync_with(&mut worker);
+        assert!(is_there(&world, &id), "{is_known}");
+        assert_eq!(told(&worker), [(Group::LinkDeleted, id.clone())]);
+
+        answer(&world, &id, LinkAnswer::Trash);
+        world.sync_with(&mut worker);
+        assert!(!is_there(&world, &id), "{is_known}");
+        assert_eq!(told(&worker), []);
+        world.sync_with(&mut worker);
+        drop(worker);
+        let journal = Journal::open(&world.settings().journal).unwrap();
+        assert!(journal.asked_links(world.bound_id()).unwrap().is_empty());
+        world.check().unwrap();
+    }
+}
+
+/// Another file that the drive refuses stays a step of every plan, and says nothing of the name.
+#[test]
+fn what_waits_for_a_name_is_told_also_while_another_file_is_refused() {
+    let mut world = with_a_file(61);
+    let id = document(&world, ROOT, "Plan");
+    let mut worker = world.sync();
+    world.write("refused");
+    world.fake.cloud().moods = vec![Mood::Forbids];
+    world.sync_with(&mut worker);
+    let is_told = |worker: &Worker<Fake>, path: &str, group: Group| {
+        let mut issues = worker.view.issues.iter();
+        issues.any(|issue| (&*issue.path, issue.group) == (Path::new(path), group))
+    };
+    assert!(is_told(&worker, "refused", Group::NoPermission));
+
+    fs::remove_file(world.path("Plan.html")).unwrap();
+    world.fake.cloud().relocate(&id, ROOT, "New");
+    let mine = world.write("New.html");
+    world.sync_with(&mut worker);
+    for _ in 0..2 {
+        assert!(is_told(&worker, "refused", Group::NoPermission));
+        assert!(
+            is_told(&worker, "New.html", Group::RenameHere),
+            "{:?}",
+            worker.view.issues
+        );
+        assert!(told(&worker).contains(&(Group::LinkDeleted, id.clone())));
+        // It stays told while nothing changes.
+        world.sync_with(&mut worker);
+    }
+    assert_eq!(world.read("New.html"), Some(mine));
+    assert!(is_there(&world, &id));
+}
+
 #[test]
 fn a_deleted_page_comes_back_when_the_user_wants_it() {
     let mut world = with_a_file(4);

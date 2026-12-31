@@ -188,6 +188,7 @@ impl Group {
             Reason::ReadOnly => Self::ReadOnlyHere,
             Reason::OnlineUnknown => Self::OnlineUnknown,
             Reason::OnlineGone => Self::OnlineGone,
+            Reason::Unseen => Self::TryLater,
             _ => return None,
         })
     }
@@ -435,8 +436,21 @@ impl Issues {
         path: &Path,
         now: i64,
     ) -> Result<(), JournalError> {
+        self.happened_as((journal, root), group, id, path, (None, now))
+    }
+
+    /// [`happened`](Self::happened), with what the drive said of it.
+    pub(crate) fn happened_as(
+        &mut self,
+        (journal, root): (&mut Journal, RootId),
+        group: Group,
+        id: &str,
+        path: &Path,
+        (detail, now): (Option<String>, i64),
+    ) -> Result<(), JournalError> {
         let issue = Issue {
             id: Some(id.to_owned()),
+            detail,
             ..self.new_notice(group, path, now)
         };
         self.write_notice(journal, root, &format!("n{group:?} {id}"), issue)
@@ -727,6 +741,11 @@ impl Issues {
         });
         kept.filter_map(|(key, issue)| Some((key.as_str(), issue.version.as_deref()?)))
             .collect()
+    }
+
+    /// Whether this cycle told of `key` already.
+    pub(crate) fn is_met(&self, key: &str) -> bool {
+        self.met.contains_key(key)
     }
 
     /// Whether this cycle told of `key` as one of `group` already.

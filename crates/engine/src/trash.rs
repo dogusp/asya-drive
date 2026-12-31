@@ -25,7 +25,7 @@
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -1115,7 +1115,8 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Writes down which documents the user is asked about by `plan`, whose page was deleted here, and when each was last
-    /// changed. One they have answered for already keeps what they saw then.
+    /// changed: in the journal, as the answer may come after a start. One they have answered for already keeps what they saw
+    /// then, and so does one whose question only goes on because not everything could be looked at.
     pub(crate) fn asks_about_documents(&mut self, there: &There, plan: &Plan) -> Result<(), Halt> {
         let asked = plan.reports.iter();
         let asked = asked.filter(|report| report.reason == Reason::LinkDeleted);
@@ -1131,34 +1132,58 @@ impl<D: Drive> Worker<D> {
                 .filter(|decided| decided.side == asya_drive_sync::Side::Remote);
             there.map(|decided| decided.id.clone()).collect()
         };
-        (self.asked_links).retain(|id, _| asked.contains(id) || answered.contains(id));
+        let mut links = self.asked_links.clone();
+        links.retain(|id, _| {
+            let is_kept = || {
+                let key = key(Some(id.as_str()), Path::new(""));
+                self.issues.is_met_as(&key, Group::LinkDeleted)
+            };
+            asked.contains(id) || answered.contains(id) || is_kept()
+        });
         for id in asked {
-            if !(answered.contains(&id) && self.asked_links.contains_key(&id)) {
+            if !(answered.contains(&id) && links.contains_key(&id)) {
                 let changed = self.last_changed(&id)?;
-                self.asked_links.insert(id, changed);
+                links.insert(id, changed);
             }
         }
+        if links == self.asked_links {
+            return Ok(());
+        }
+        let known = &self.asked_links;
+        let changed = links.iter().filter(|(id, at)| known.get(*id) != Some(*at));
+        let changed: Vec<_> = changed.map(|(id, at)| (id.as_str(), *at)).collect();
+        let over = known.keys().filter(|id| !links.contains_key(*id));
+        let over: Vec<_> = over.map(RemoteId::as_str).collect();
+        if let Some(root) = self.issues_of {
+            crate::step("write down what a document was when it was asked about")
+                .map_err(Halt::Database)?;
+            self.journal.note_asked_links(root, &changed, &over)?;
+        }
+        self.asked_links = links;
         Ok(())
     }
 
     /// The user's word that a document may go to the drive's trash is about what it was when they were asked. One that
-    /// somebody has edited since is asked about once more.
+    /// somebody has edited since is asked about once more, and so is one of which nobody knows any more what it was then.
     pub(crate) fn only_as_asked(&mut self) -> Result<(), Halt> {
         let may_go: Vec<RemoteId> = {
             let desk = self.shared.desk();
             let may_go = desk.decisions.iter().filter(|decided| {
                 (decided.side, decided.choice) == (asya_drive_sync::Side::Remote, Choice::Delete)
-                    && self.asked_links.contains_key(&decided.id)
             });
             may_go.map(|decided| decided.id.clone()).collect()
         };
         let mut edited = Vec::new();
         for id in may_go {
-            let now = self.last_changed(&id)?;
-            if now.is_some()
-                && self.asked_links.get(&id) != Some(&now)
-                && let Ok(id) = ItemId::new(id.as_str())
-            {
+            let is_as_it_was = match self.asked_links.get(&id) {
+                Some(then) => {
+                    let now = self.last_changed(&id)?;
+                    now.is_none() || *then == now
+                }
+                // Of a file there is no such question: what is decided about it was asked by a safety stop.
+                None => !self.is_document(&id)?,
+            };
+            if !is_as_it_was && let Ok(id) = ItemId::new(id.as_str()) {
                 edited.push(id);
             }
         }
@@ -1170,6 +1195,17 @@ impl<D: Drive> Worker<D> {
             self.ask_again(&edited);
         }
         Ok(())
+    }
+
+    /// Whether the item `id` is a document, whose page is all that is here of it.
+    fn is_document(&self, id: &RemoteId) -> Result<bool, Halt> {
+        let Ok(id) = ItemId::new(id.as_str()) else {
+            return Ok(false);
+        };
+        let item = self.database.store().tree(self.key.0).item(&id)?;
+        Ok(item
+            .and_then(|item| item.kind)
+            .is_some_and(ItemKind::is_page))
     }
 
     /// When the item `id` was last changed on the drive, as far as its tree says; `None` when it says nothing.
