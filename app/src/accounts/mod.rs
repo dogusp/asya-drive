@@ -19,6 +19,7 @@
 //! - [`mod@format`]: sizes and times.
 //! - [`states`]: the texts of an account that has a sync folder.
 //! - [`issues`]: the texts of what does not sync.
+//! - [`libraries`]: the texts of `SharePoint` libraries, and what their pages draw.
 //! - [`stops`]: the texts of the safety stop.
 //! - [`files`]: the texts of files that download when they are opened.
 //! - [`places`]: the texts of choosing a folder.
@@ -39,6 +40,7 @@ pub mod files;
 pub mod folders;
 pub mod format;
 pub mod issues;
+pub mod libraries;
 pub mod machine;
 pub mod new_version;
 pub mod open;

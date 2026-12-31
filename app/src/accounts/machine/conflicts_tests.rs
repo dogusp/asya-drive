@@ -408,6 +408,31 @@ fn keep_both_for_all_ends_at_the_newest_one_shown() {
     assert!(!view.list.all.busy);
 }
 
+/// The first pages of a long list are let go as the user goes on. What they had was shown all the same.
+#[test]
+fn keep_both_for_all_begins_above_the_pages_that_are_held() {
+    let mut daemon = on_page("onedrive", (1..=2_000).rev());
+    for _ in 0..30 {
+        let view = daemon.view();
+        let keys = keys(&view);
+        let last = keys.len() - 1;
+        let (first, last) = (keys[last - 3].to_owned(), keys[last].to_owned());
+        daemon.input(Input::RowsSeen(first, last));
+    }
+    // One that came meanwhile was never shown.
+    daemon.conflicts.insert(0, conflict(2_001));
+    changed(&mut daemon);
+    let view = daemon.view();
+    assert!(!keys(&view).contains(&"2000"), "its page is let go");
+    assert_eq!(view.list.newest, "2000");
+    daemon.input(Input::ActOnConflict(
+        view.list.newest,
+        String::new(),
+        Action::KeepAllBoth,
+    ));
+    assert_eq!(daemon.last(), &Call::ConflictIds(id(1), 2_001));
+}
+
 #[test]
 fn keep_both_for_all_can_fail_or_find_nothing() {
     let mut daemon = on_page("onedrive", 1..=1);

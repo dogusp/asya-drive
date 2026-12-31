@@ -38,7 +38,11 @@ pub(crate) fn json(value: &Value) -> String {
 pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return match bytes {
+            1 => "1 byte".to_owned(),
+            1000.. => format!("1,{:03} bytes", bytes - 1000),
+            _ => format!("{bytes} bytes"),
+        };
     }
     let bytes = u128::from(bytes);
     let mut unit = 0;
@@ -63,7 +67,7 @@ pub(crate) fn size(bytes: u64) -> String {
 }
 
 /// The heading of the folder lines.
-pub(crate) const HEADING: &str = "    SIZE     FILES  FOLDER\n";
+pub(crate) const HEADING: &str = "       SIZE     FILES  FOLDER\n";
 
 /// A folder's line: what is below it ("…" while that is not known), then `name`, already escaped,
 /// `level` levels in.
@@ -78,7 +82,7 @@ pub(crate) fn folder_line(
     let files = contents.map_or_else(unknown, |contents| contents.files.to_string());
     let excluded = if excluded { "  (not kept)" } else { "" };
     format!(
-        "{bytes:>8}  {files:>8}  {:indent$}{name}{excluded}\n",
+        "{bytes:>11}  {files:>8}  {:indent$}{name}{excluded}\n",
         "",
         indent = level * 2
     )
@@ -250,8 +254,11 @@ mod tests {
     #[test]
     fn sizes_read_as_in_the_window() {
         for (bytes, text) in [
-            (0, "0 B"),
-            (1023, "1023 B"),
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (11, "11 bytes"),
+            (1007, "1,007 bytes"),
+            (1023, "1,023 bytes"),
             (1024, "1 KB"),
             (1_258_291, "1.2 MB"),
             (312 << 30, "312 GB"),
@@ -271,9 +278,12 @@ mod tests {
         };
         assert_eq!(
             folder_line(Some(contents), 1, "Work", true),
-            "    2 KB        12    Work  (not kept)\n"
+            "       2 KB        12    Work  (not kept)\n"
         );
-        assert_eq!(folder_line(None, 0, "/", false), "       …         …  /\n");
+        assert_eq!(
+            folder_line(None, 0, "/", false),
+            "          …         …  /\n"
+        );
         assert_eq!(path(&[]), "/");
         assert_eq!(path(&["a\nb".to_owned(), "c".to_owned()]), "/a\\nb/c");
     }

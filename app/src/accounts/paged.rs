@@ -200,8 +200,10 @@ fn unlisted(counts: impl Iterator<Item = u64>) -> u64 {
 
 /// What is kept of a page that was let go.
 #[derive(Debug, Clone, PartialEq)]
-struct LetGo {
+struct LetGo<T> {
     start: Cursor,
+    /// Its first row, if it had one.
+    first: Option<T>,
     /// [`Paging::unlisted`] of its rows, as it was when they were read last.
     unlisted: u64,
 }
@@ -210,14 +212,14 @@ struct LetGo {
 #[derive(Debug, Clone, PartialEq)]
 struct Window<T> {
     /// The pages let go before the first held one, the nearest last.
-    before: Vec<LetGo>,
+    before: Vec<LetGo<T>>,
     pages: VecDeque<Page<T>>,
     /// Where the page after the last held one starts; `None` at the end of the list.
     after: Option<Cursor>,
 }
 
 impl<T: Paging> Window<T> {
-    fn at(start: Cursor, before: Vec<LetGo>) -> Self {
+    fn at(start: Cursor, before: Vec<LetGo<T>>) -> Self {
         Self {
             before,
             pages: VecDeque::new(),
@@ -255,6 +257,7 @@ impl<T: Paging> Window<T> {
         {
             self.before.push(LetGo {
                 unlisted: first.unlisted(),
+                first: first.rows.into_iter().next(),
                 start: first.start,
             });
         }
@@ -336,6 +339,18 @@ impl<T: Paging> Paged<T> {
     pub fn unlisted(&self) -> u64 {
         let gone = self.held.before.iter().map(|page| page.unlisted);
         unlisted(gone.chain(self.held.pages.iter().map(Page::unlisted)))
+    }
+
+    /// The first row the reader was shown that `is` accepts: of the pages that were let go only the first row of
+    /// each is known, and it is as it was when it was read last.
+    #[must_use]
+    pub fn first(&self, is: impl Fn(&T) -> bool) -> Option<&T> {
+        let gone = self
+            .held
+            .before
+            .iter()
+            .filter_map(|page| page.first.as_ref());
+        gone.chain(self.rows()).find(|row| is(row))
     }
 
     /// Whether rows come before the held ones.

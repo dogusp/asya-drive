@@ -22,6 +22,13 @@ FocusScope {
     property alias maximumLength: input.maximumLength
     // What is typed is hidden, and kept out of the clipboard and a screen reader (`SecretField`).
     property bool secret: false
+    // An icon before the text; none without a name. A spinner takes its place while `busy`.
+    property string iconName
+    property bool busy: false
+    // What the button that empties the field is called; it is there while the field holds something, and
+    // only with a name.
+    property string clearText
+    property string clearName: "clear"
     readonly property alias input: input
     // The focus came by the keyboard; for text fields the ring is the border itself.
     readonly property bool visualFocus: input.activeFocus
@@ -33,6 +40,8 @@ FocusScope {
     signal committed(string text)
     // Enter.
     signal accepted()
+    // The button that empties it: nothing is in it any more, and the focus is in it.
+    signal cleared()
 
     function selectAll() {
         input.selectAll()
@@ -66,7 +75,8 @@ FocusScope {
             implicitHeight: Math.max(Theme.controlHeight,
                                      contentHeight + topPadding + bottomPadding)
             leftPadding: Theme.space3
-            rightPadding: Theme.space3
+                + (field.iconName !== "" ? Theme.iconSmall + Theme.space2 : 0)
+            rightPadding: clear.visible ? clear.width + 2 * Theme.space1 : Theme.space3
             topPadding: Theme.space2
             bottomPadding: Theme.space2
             verticalAlignment: TextInput.AlignVCenter
@@ -111,6 +121,21 @@ FocusScope {
                 Accessible.ignored: true
             }
 
+            Icon {
+                x: Theme.space3
+                anchors.verticalCenter: parent.verticalCenter
+                visible: field.iconName !== "" && !field.busy
+                name: field.iconName
+                color: Theme.muted
+            }
+
+            Spinner {
+                x: Theme.space3
+                anchors.verticalCenter: parent.verticalCenter
+                visible: field.iconName !== "" && field.busy
+                size: Theme.spinnerSmall
+            }
+
             background: Rectangle {
                 radius: Theme.radiusControl
                 color: Theme.field
@@ -134,6 +159,24 @@ FocusScope {
             textStyle: Theme.Caption
             color: field.error !== "" ? Theme.danger : Theme.muted
             wrapMode: Text.Wrap
+        }
+    }
+
+    // Beside the input and not in it, which would take the keys pressed on the button.
+    IconButton {
+        id: clear
+
+        objectName: field.clearName
+        x: field.width - width - Theme.space1
+        y: (input.height - height) / 2
+        visible: field.clearText !== "" && input.text !== ""
+        enabled: input.enabled
+        iconName: "x"
+        text: field.clearText
+        onClicked: {
+            input.clear()
+            input.forceActiveFocus(focusReason)
+            field.cleared()
         }
     }
 

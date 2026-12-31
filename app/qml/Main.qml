@@ -318,6 +318,11 @@ Window {
             memory: window.memory
             sidebarHidden: titleBar.sidebarHidden
             onSidebarMissed: reason => titleBar.land(reason)
+            onLibrariesRequested: {
+                window.memory?.hideSidebar(false)
+                // Once it is there to take the keyboard.
+                Qt.callLater(() => window.workspace?.showLibraries())
+            }
         }
     }
 

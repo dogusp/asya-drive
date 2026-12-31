@@ -31,6 +31,18 @@ Menu {
         shortcut: "Ctrl+N"
         onTriggered: menu.accounts.act("addAccount")
     }
+    MenuItem {
+        // The work account whose page, or whose library's page, shows; empty for none.
+        readonly property string account: menu.accounts?.libraries?.menu ?? ""
+
+        objectName: "menuAddLibrary"
+        iconName: "layout-grid"
+        text: "Add a library"
+        visible: account !== ""
+        enabled: visible
+        height: visible ? implicitHeight : 0
+        onTriggered: menu.accounts.addLibrary(account)
+    }
     MenuSeparator {}
     MenuItem {
         objectName: "menuSettings"

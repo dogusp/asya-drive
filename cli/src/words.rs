@@ -372,7 +372,12 @@ fn progress(progress: &SyncProgress, service: Service) -> Option<String> {
         parts.push(format!("uploading {}", counted(progress.uploading, "file")));
     }
     if !parts.is_empty() {
-        parts.push(format!("{} left", size(progress.bytes_left)));
+        // The daemon counts a file whose size is not known as nothing: then nobody knows what is left.
+        let unknown = progress.transfers.iter();
+        let unknown = (unknown.filter(|file| !file.queued)).any(|file| file.size.is_none());
+        if progress.bytes_left > 0 && !unknown {
+            parts.push(format!("{} left", size(progress.bytes_left)));
+        }
     }
     if progress.applying > 0 {
         parts.push(format!("applying {}", counted(progress.applying, "change")));
@@ -966,7 +971,7 @@ pub(crate) fn group(group: IssueGroup, service: Service) -> String {
              computer."
         }
         IssueGroup::UploadPermission => {
-            "Files larger than 250 MB need a permission your organisation hasn't given Asya Drive. \
+            "Files larger than 250 MB need a permission Asya Drive doesn't have. \
              Your changes to them are only on this computer."
         }
         IssueGroup::Refused => {
@@ -1270,6 +1275,31 @@ mod tests {
             progress(&one, ONEDRIVE).as_deref(),
             Some("downloading 3 files, 1.2 MB left, applying 1 change")
         );
+        let unknown = SyncProgress {
+            transfers: vec![asya_drive_ipc::types::Transfer {
+                name: "a".to_owned(),
+                folder: String::new(),
+                direction: asya_drive_ipc::types::Direction::Download,
+                done: 5,
+                size: None,
+                queued: false,
+                fetch: None,
+                opened_by: None,
+            }],
+            ..one.clone()
+        };
+        for one in [
+            unknown,
+            SyncProgress {
+                bytes_left: 0,
+                ..one
+            },
+        ] {
+            assert_eq!(
+                progress(&one, ONEDRIVE).as_deref(),
+                Some("downloading 3 files, applying 1 change")
+            );
+        }
     }
 
     /// What only one provider has is not said of an account of the other.

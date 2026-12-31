@@ -422,6 +422,31 @@ fn the_detail_while_syncing_counts_what_is_known() {
         }),
         "1,200 downloading, 2 uploading"
     );
+    // A drive that is being added: a few files on their way, and thousands of changes.
+    assert_eq!(
+        detail(SyncProgress {
+            downloading: 8,
+            bytes_left: 20 << 10,
+            applying: 5385,
+            ..none.clone()
+        }),
+        "8 files downloading · 20 KB left · 5,385 changes to apply"
+    );
+    // The daemon counts a file of unknown size as nothing.
+    let on_their_way = |sizes: [Option<u64>; 2], queued| SyncProgress {
+        downloading: 2,
+        bytes_left: 20 << 10,
+        transfers: sizes.map(|size| file("a", 0, size, queued)).to_vec(),
+        ..none.clone()
+    };
+    assert_eq!(
+        detail(on_their_way([Some(20 << 10), None], false)),
+        "2 files downloading"
+    );
+    assert_eq!(
+        detail(on_their_way([Some(1), Some(1)], false)),
+        "2 files downloading · 20 KB left"
+    );
     assert_eq!(
         detail(SyncProgress {
             confirming: 60,
@@ -964,4 +989,22 @@ fn the_activity_of_files_on_demand() {
     });
     assert!(plain(&opened.place).starts_with("Work · opened by Wri"));
     assert!(!opened.place.contains('\u{202E}') && opened.spoken.contains("opened by"));
+}
+
+#[test]
+fn no_state_is_told_by_colour_alone() {
+    for (state, tone, wanted) in [
+        (AccountState::UpToDate, Tone::Success, Mark::Done),
+        (AccountState::Syncing, Tone::Accent, Mark::Working),
+        (AccountState::GettingReady, Tone::Accent, Mark::Working),
+        (AccountState::Paused, Tone::Muted, Mark::Paused),
+        (AccountState::Offline, Tone::Muted, Mark::Waits),
+        (AccountState::SignedOut, Tone::Warning, Mark::Attention),
+        // Files that never arrive, and an answer about them that did not come.
+        (AccountState::UpToDate, Tone::Warning, Mark::Attention),
+        (AccountState::UpToDate, Tone::Muted, Mark::Waits),
+        (AccountState::Unknown, Tone::Muted, Mark::Waits),
+    ] {
+        assert_eq!(mark(state, tone), wanted, "{state:?}, {tone:?}");
+    }
 }

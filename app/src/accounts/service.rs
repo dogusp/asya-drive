@@ -23,6 +23,10 @@ pub struct Words {
     pub start: &'static str,
     /// After "your", "the new" and "the old": "Your {own} folder is missing".
     pub own: &'static str,
+    /// All that is synced, inside a sentence: "your OneDrive", "the library".
+    pub drive: &'static str,
+    /// The same where a sentence starts.
+    pub drive_start: &'static str,
     /// Who answers, waits and signs in, inside a sentence.
     pub company: &'static str,
     /// The same where a sentence starts.
@@ -53,7 +57,8 @@ pub struct Words {
     pub free_up: &'static str,
     /// The example of a folder.
     pub folder: &'static str,
-    /// It is `OneDrive`, for which the exceptions of DESIGN §18.9 are.
+    /// It is `OneDrive`, for which the exceptions of DESIGN §18.9 are; its rules for names, notebooks and the
+    /// rest hold for a library too.
     pub is_onedrive: bool,
     /// It is Google Drive, for which DESIGN §18.3 to §18.8 are.
     pub is_google: bool,
@@ -67,6 +72,8 @@ impl Service {
         name: PROVIDER_ONEDRIVE_NAME,
         start: PROVIDER_ONEDRIVE_NAME,
         own: PROVIDER_ONEDRIVE_NAME,
+        drive: "your OneDrive",
+        drive_start: "Your OneDrive",
         company: "Microsoft",
         company_start: "Microsoft",
         malware: "malware",
@@ -92,6 +99,8 @@ impl Service {
         name: "Google Drive",
         start: "Google Drive",
         own: "Google Drive",
+        drive: "your Google Drive",
+        drive_start: "Your Google Drive",
         company: "Google",
         company_start: "Google",
         malware: "malware or spam",
@@ -113,11 +122,41 @@ impl Service {
         is_known: true,
     });
 
+    /// A `SharePoint` library (DESIGN §22.13). It belongs to a site and not to the user, so a text about one
+    /// says {drive} where it would say "your {own}", and names its folder by its name.
+    pub const LIBRARY: Self = Self(&Words {
+        name: "SharePoint",
+        start: "SharePoint",
+        own: "library",
+        drive: "the library",
+        drive_start: "The library",
+        company: "Microsoft",
+        company_start: "Microsoft",
+        malware: "malware",
+        bin: "the site's recycle bin",
+        move_to_bin: "Move to the site's recycle bin",
+        binned: "Moved to the site's recycle bin",
+        keeps: "up to ",
+        trash: HERE.trash,
+        move_to_trash: HERE.move_to_trash,
+        trashed: HERE.trashed,
+        storage: "the storage of this site",
+        make_room: "Somebody who runs the site can free up space; its recycle bin counts too.",
+        no_space: "The storage of this site is full",
+        free_up: "Somebody who runs the site can free up space; its recycle bin counts too.",
+        folder: "~/SharePoint",
+        is_onedrive: true,
+        is_google: false,
+        is_known: true,
+    });
+
     /// One this window does not know: a newer background service has it.
     pub const UNKNOWN: Self = Self(&Words {
         name: "your cloud drive",
         start: "Your cloud drive",
         own: "cloud drive",
+        drive: "your cloud drive",
+        drive_start: "Your cloud drive",
         company: "the service",
         company_start: "The service",
         malware: "malware or spam",
@@ -161,7 +200,7 @@ impl Service {
     }
 
     /// `text` with the words in the places of the tables: `{service}` and, where a sentence
-    /// starts, `{Service}`; `{own}`, `{Company}`, `{malware}`, `{bin}`, `{trash}`, `{binned}` and
+    /// starts, `{Service}`; `{drive}` and `{Drive}`; `{own}`, `{Company}`, `{malware}`, `{bin}`, `{trash}`, `{binned}` and
     /// `{trashed}`; `{system}` is this computer's, and `{here}` its trash.
     #[must_use]
     pub fn fill(self, text: &str) -> String {
@@ -169,6 +208,8 @@ impl Service {
             ("{service}", self.name),
             ("{Service}", self.start),
             ("{own}", self.own),
+            ("{drive}", self.drive),
+            ("{Drive}", self.drive_start),
             ("{Company}", self.company_start),
             ("{malware}", self.malware),
             ("{bin}", self.bin),
@@ -235,6 +276,23 @@ mod tests {
             }
         }
         assert!(!all(Service::UNKNOWN).contains("Google"));
+    }
+
+    #[test]
+    fn a_library_is_nobodys_own() {
+        let words = all(Service::LIBRARY);
+        for wrong in ["your ", "Your ", "OneDrive", "Google"] {
+            assert!(!words.contains(wrong), "{wrong}: {words}");
+        }
+        let text = "Listing what's in {drive}. {Drive} is full.";
+        assert_eq!(
+            Service::LIBRARY.fill(text),
+            "Listing what's in the library. The library is full."
+        );
+        assert_eq!(
+            Service::ONEDRIVE.fill(text),
+            "Listing what's in your OneDrive. Your OneDrive is full."
+        );
     }
 
     #[test]

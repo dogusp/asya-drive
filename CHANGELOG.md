@@ -19,6 +19,8 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 - On macOS the window has the system's own three buttons at the left of its title bar, with full screen and tiling, and is resized by its
   edges. **⌘M** minimises it and **⌃⌘F** goes to full screen and back. A double click on the title bar does what you chose in System
   Settings.
+- The mark beside an account in the sidebar has another shape for each state, not only another colour: a disc for up to date, a ring while files are
+  on their way, two bars for paused, an exclamation mark for what needs attention.
 - On Windows 11 the snap layouts open over the maximise button, and the window can be snapped with **Win+Z** and with **Win** and the arrow
   keys.
 
@@ -39,6 +41,13 @@ What changed in each version of Asya Drive, for the people who use it. The form 
   service could be gone before it had the name.
 - With more than 500 files that changed in two places, the line about those that can't be listed now counts all of them, not only those of
   the part you look at.
+- **Keep both for all** covers every file that changed in two places up to the newest one you were shown, also after you scrolled far down a very
+  long list. The first ones could be left out.
+- While files are on their way, "… left" is no longer said when the size of one of them isn't known, and what else is still to be done is
+  said beside it. While a large drive was being added it read as if a few small files were all that was left.
+- `asya-drive-cli` writes sizes under 1 KB as "11 bytes".
+- Files over 250 MB that need a permission of a work account no longer always send you to your administrator: that isn't always who has to
+  agree.
 - After **Ctrl+1** to **Ctrl+9**, pressed quickly after another account was chosen, the keyboard is on the account's page and no longer
   stays in the sidebar.
 

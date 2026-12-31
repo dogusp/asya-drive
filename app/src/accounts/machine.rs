@@ -3720,6 +3720,7 @@ impl Machine {
             .shown_status()
             .filter(|status| status.state == state);
         let service = Service::of(&account.summary);
+        let shown = state;
         let (state, dot) =
             states::sidebar(state, status, account.syncing.progress.as_ref(), service);
         let row = Row {
@@ -3728,6 +3729,7 @@ impl Machine {
             accessible: words::accessible_row(&name, service, &state),
             state,
             dot,
+            mark: states::mark(shown, dot),
             identity: self.identity(&account.summary),
             storage: self.storage_view(account, clock),
             client_id: match &account.details {

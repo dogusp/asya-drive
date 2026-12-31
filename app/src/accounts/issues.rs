@@ -166,8 +166,10 @@ const GROUPS: &[Group] = &[
                 "large file needs a permission",
                 "large files need a permission",
             ],
-            "Files over 250 MB need a permission your organisation hasn't given Asya Drive. Ask your \
-             administrator for it. Until then your changes to them are only on this computer.",
+            // The background service doesn't say yet who can give it (DESIGN §22.12): the user, an
+            // administrator, or nobody. `libraries::uploads` has the words for each.
+            "Files over 250 MB need a permission Asya Drive doesn't have. Until then your changes to them \
+             are only on this computer.",
         )
     },
     Group {

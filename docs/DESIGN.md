@@ -460,8 +460,9 @@ Choosing folders
 - **A stored sign-in this version can't use** is shown as the missing one: the fix is the same, and the
   details say which it was. The words fit both: "… has no sign-in for {email} that Asya Drive can use".
 - **`upload_permission`** ("To fix"): title "{n} large files need a permission", sentence "Files over
-  250 MB need a permission your organisation hasn't given Asya Drive. Ask your administrator for it.
-  Until then your changes to them are only on this computer.", **Try again**.
+  250 MB need a permission Asya Drive doesn't have. Until then your changes to them are only on this
+  computer.", **Try again**. It sent everybody to the administrator until 2026-12-31, also when Microsoft
+  only wants the user's own yes; once the background service says which it is, §22.12's words take its place.
 - **Leave them here** moves the group `only_here` to "Good to know" without a button, until another file
   joins. It does not vanish: the files are still only on this computer.
 - **One group of "Files that can't sync" is open at a time.** Its files are read page by page as the
@@ -644,7 +645,10 @@ of rows that hold text grow with it. Its source, checked with M0: on GNOME the
 | `disclosureTarget` | 24 | chevron target in the tree |
 | `columnSize` / `columnTime` / `columnAction` / `columnFolder` | 80 / 130 / 150 / 200 | fixed list columns |
 | `avatar` | 32 | sidebar and settings avatars |
-| `statusDot` | 8 | sidebar status dot |
+| `statusDot` | 8 | the disc of a sidebar mark |
+| `statusMark` | 12 | the room of a sidebar mark, and its ring (§22.2) |
+| `libraryIndent`, `libraryIcon`, `libraryRow` | 24, 24, 44 | a SharePoint library in the sidebar (§22.2) |
+| `siteRow` | 60 | a site in the list that adds a library (§22.3) |
 | `chip` | 30 | icon chip in list rows |
 | `statusCircle` | 52 | the status icon circle in page headers and error pages |
 | `appIconLarge` | 64 | welcome page |
@@ -891,7 +895,7 @@ sides, rows `space1` apart):
   (`avatar`, `radiusControl`, the first letter in `small` 700; `accent` fill with `textOnAccent` when
   selected, else `muted` fill with `surface` text in light and `lineStrong` fill with `text` in
   dark), `space3`, the name (`body` 600, `text`) over the state (`caption`, `muted`), and at the
-  right the `statusDot`. Selected row: `selected` fill. Hover: `hoverOverlay`.
+  right the mark (§22.2; its disc is `statusDot`). Selected row: `selected` fill. Hover: `hoverOverlay`.
 - `space2` below the last account: **Add account** (`controlHeight`, dashed 1 px `lineStrong`
   border, `radiusControl`, plus icon `iconSmall`, `small` 600 `textSoft`).
 - A spacer, then **Settings** (`controlHeight`, no border, gear icon, `small` 600 `textSoft`, the
@@ -1665,6 +1669,10 @@ aren't known yet" (2026-12-29). The line has no "OneDrive · " (§15.11, §18.9)
 - **The detail while transferring**: "{n} files downloading · {size} left", "{n} files uploading ·
   {size} left", or "{n} downloading, {m} uploading · {size} left". {n} counts running and queued
   files. In "{size} left" sizes are rounded up (§14's "over"), so it never reads 0 before the end.
+  While the size of a file on its way isn't known (2026-12-31), "{size} left" isn't there: the figure would
+  leave that file out. Folders, moves and online-only files still to be made follow at the end: " · {n} changes to
+  apply" (2026-12-31). A drive being added has thousands of them beside a few small downloads, and those alone read as
+  if it were nearly done. `asya-drive-cli status` follows the same rules, and writes sizes as §14 does.
 - **Waiting files** add nothing to the title. With only those left the state is Up to date and the
   detail reads "Checked 2 minutes ago · 2 files wait"; "2 files wait" is a link to their group
   (§10.6).
@@ -2862,7 +2870,8 @@ of this one). The table gives the wording of each reason.
 - **Not all can be listed** (2026-12-29): a conflict of which a file was moved while the account doesn't sync has no
   card until Asya Drive finds the file. A line below the cards, and in place of the empty state's text when there
   is no card, says so, as the status counts it: "1 more file changed in two places and can't be listed now: one of
-  its versions isn't where it was. It is listed when Asya Drive finds it again{, once syncing is resumed}."
+  its versions isn't where it was. It is listed when Asya Drive finds it again{, once syncing is resumed}." The number
+  is that of the whole list, also when it is so long that the window no longer holds its beginning.
 - **Error**: "Couldn't read the list of conflicts." with **Try again**.
 
 Decided while building (2026-12-29):
@@ -3575,7 +3584,8 @@ answer for 10 seconds (30 for one that changes something) shows "Asya Drive isn'
 program outside the folders packages use reads "A development build".
 
 **A name being typed** is saved when its field leaves the screen, also when the window closes, which
-waits up to 2 seconds for the daemon to take it; a text that can't be a name is dropped. Names of one
+waits up to 2 seconds for the daemon to take it, and also when Asya Drive quits: the daemon goes after the
+window (2026-12-31). A text that can't be a name is dropped. Names of one
 account are sent one at a time, and only the last of those typed meanwhile. A name the daemon was not
 there for is sent when it is back, and one it did not answer is sent once more then (2026-12-29); a
 second silence ends that, so that a daemon which stops at a name does not stop for ever. No name is
@@ -5647,6 +5657,16 @@ Names are indicative (§4.5). **A library has an id like an account's, and every
 | keys | `ListRemoteOthers` | own | for a shortcut: that it leads to a library, and `added?` |
 
 `Pause` of an account holds its libraries without changing what each was set to: one that was paused alone is still paused after the account goes on.
+
+**The window's part** (written 2026-12-31, not built): the rows and the button in the sidebar, the page that adds a library, the card for the
+permission, the card "Shared library", the menu's line, the shapes of the marks, and the words of §22.3, §22.4, §22.8 to §22.10, §22.12 and §22.13. They are drawn from
+made-up values in the tests, and the app shows none of it before the background service has the calls above; only the marks' shapes are there now. Decided while writing:
+
+- **The list of sites is one card**, with its headings as bands in it, as the lists of a safety stop and of the folders have them. A card for each heading would need a page that
+  scrolls inside another more than once.
+- **A click on a row only goes to it.** What puts a folder on the computer is the button, or Enter on the row.
+- **A site's row says "Added" and has no button** once its only library is here; one with several keeps **Choose…**.
+- **The card for the permission has at most two buttons**; what Microsoft said is behind **Show details** only where no words of ours say what it is.
 
 **Open:**
 

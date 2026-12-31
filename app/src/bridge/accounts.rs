@@ -429,12 +429,13 @@ const FIRST_ROLE: i32 = 0x0100;
 type Read = fn(&Row) -> QVariant;
 
 /// The roles, numbered from [`FIRST_ROLE`], and what each gives.
-const ROLES: [(&str, Read); 17] = [
+const ROLES: [(&str, Read); 18] = [
     ("accountId", |row| text(&row.id)),
     ("name", |row| text(&row.name)),
     ("initial", |row| text(&row.initial)),
     ("stateText", |row| text(&row.state)),
     ("dot", |row| text(row.dot.name())),
+    ("mark", |row| text(row.mark.name())),
     ("spoken", |row| text(&row.accessible)),
     ("identity", |row| text(&row.identity)),
     ("storage", |row| QVariant::from(&map(row.storage.record()))),

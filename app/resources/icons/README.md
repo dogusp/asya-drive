@@ -38,6 +38,7 @@ contrast.
 | `info.svg` | About Asya Drive in the main menu | `bc977a64eb96f3e9c1041ffd09a3fceb70e3e65c02b571f76064062ed31f3cb9` |
 | `keyboard.svg` | the keyboard shortcuts in the main menu | `f509925ca81964ed06251ad4702e989bb81a566ffc74d15c2226b4f07ded67be` |
 | `key-round.svg` | the password store and its keyrings | `f8cdea843754ed360e36b04bf6aa2c2b3610935dd39ffc685a36c4d0a05be248` |
+| `layout-grid.svg` | a SharePoint library, a site | `b8903f61d09b1d75e55c71158277d26570962f69c2099446a251871e0a2d6678` |
 | `log-in.svg` | signed out, signing in | `80c1d2a429824e86166775e3f81e84bd9e5630ed5da85d209eb87d91ccd3e936` |
 | `menu.svg` | the main menu | `af6491988ac1ba30dc5414f485bc48713e957e1edb0fbef4a0dd8691c3c21598` |
 | `minus.svg` | the dash of a box that is partly checked | `a0c743ab6dbf545d8a6e19ef3874f48ede686ce68d25e231bd81f540d97b1f19` |
@@ -46,6 +47,7 @@ contrast.
 | `pause.svg` | syncing is paused | `f122ec4ea7f5693a0b1baafa9c708b53980dc87b4aacb297c6e6f71c1a4c115c` |
 | `plus.svg` | Add account | `7f6af73bf1ff6c4bca3f18351c8d1bdec6749c0c2530c4de5da85d520c21df17` |
 | `refresh-cw.svg` | syncing, a file that was updated | `2e10dd403c85a24f163d59fc6151aa21147fe9402e1305dfc8979208caee8944` |
+| `search.svg` | finding a site | `283d371c2e433817bb9c0c8310caa6c77fa4177c0f4f1168d9c83b97af7389dc` |
 | `settings.svg` | Settings | `0ae27fd0f81999229e3127ac96c5b32edfea448e291d509e76212b917551d66b` |
 | `shield-exclamation-point.svg` | the daemon's name has an owner that failed the owner check, an organisation or a client ID refused (Lucide's alias: `shield-alert`) | `803008bc82bc53984204730f0bfc1ef5b20c8a7c588b9779948c691e03158c5c` |
 | `trash.svg` | something moved to the trash (Lucide's alias: `trash-2`) | `27299f69ad7c6272be64b1b8e2d48cbd6dcf0ef0d4f92827a1affa945c91700e` |

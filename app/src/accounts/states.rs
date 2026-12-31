@@ -17,7 +17,8 @@ use super::{
     service::{Service, Words},
     system::HERE,
     view::{
-        Action, ActivityRow, ActivityView, Button, FolderCard, Tone, TransferRow, TransfersView,
+        Action, ActivityRow, ActivityView, Button, FolderCard, Mark, Tone, TransferRow,
+        TransfersView,
     },
 };
 use crate::text::{from_outside, isolated};
@@ -717,11 +718,7 @@ fn syncing(progress: Option<&SyncProgress>, service: Service) -> String {
     if let Some(fetching) = fetching(progress) {
         return fetching;
     }
-    let left = if progress.bytes_left == 0 {
-        String::new()
-    } else {
-        format!(" · {} left", size(progress.bytes_left, Rounding::Up))
-    };
+    let left = left(progress);
     match (progress.downloading, progress.uploading) {
         (0, 0) if progress.confirming > 0 => format!(
             "Checking with {service} whether {} really deleted",
@@ -734,14 +731,40 @@ fn syncing(progress: Option<&SyncProgress>, service: Service) -> String {
             )
         }
         (0, 0) => "Bringing your files up to date.".to_owned(),
-        (down, 0) => format!("{} downloading{left}", n_files(down)),
-        (0, up) => format!("{} uploading{left}", n_files(up)),
+        (down, 0) => format!("{} downloading{left}{}", n_files(down), beside(progress)),
+        (0, up) => format!("{} uploading{left}{}", n_files(up), beside(progress)),
         (down, up) => format!(
-            "{} downloading, {} uploading{left}",
+            "{} downloading, {} uploading{left}{}",
             thousands(down),
-            thousands(up)
+            thousands(up),
+            beside(progress)
         ),
     }
+}
+
+/// " · 48 MB left". Nothing while the size of a file on its way is not known: the daemon counts that one as
+/// nothing, and what is not known of one is not known of all.
+fn left(progress: &SyncProgress) -> String {
+    let unknown = progress
+        .transfers
+        .iter()
+        .any(|file| !file.queued && file.size.is_none());
+    if unknown || progress.bytes_left == 0 {
+        String::new()
+    } else {
+        format!(" · {} left", size(progress.bytes_left, Rounding::Up))
+    }
+}
+
+/// " · 5,385 changes to apply", beside files on their way: a few small ones are not all there is to do.
+fn beside(progress: &SyncProgress) -> String {
+    if progress.applying == 0 {
+        return String::new();
+    }
+    format!(
+        " · {} to apply",
+        counted(progress.applying, "change", "changes")
+    )
 }
 
 /// "2 files to review": they are looked at, though nothing of them is left to sync.
@@ -853,6 +876,18 @@ pub fn sidebar(
         AccountState::Unknown => ("", Tone::Muted),
     };
     (text.to_owned(), tone)
+}
+
+/// The shape of the mark beside those words, whose tone [`sidebar`] gives.
+#[must_use]
+pub fn mark(state: AccountState, tone: Tone) -> Mark {
+    match tone {
+        Tone::Success => Mark::Done,
+        Tone::Accent => Mark::Working,
+        Tone::Warning | Tone::Danger => Mark::Attention,
+        Tone::Muted if state == AccountState::Paused => Mark::Paused,
+        Tone::Muted => Mark::Waits,
+    }
 }
 
 /// Whether a state comes and goes by itself as files change: its details are not read out, and

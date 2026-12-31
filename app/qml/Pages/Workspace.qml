@@ -18,8 +18,17 @@ FocusScope {
 
     // The focus would go to the sidebar, which is hidden.
     signal sidebarMissed(int reason)
+    // The libraries of the account shown are wanted, and with them the sidebar.
+    signal librariesRequested()
+
+    // The first library of the account that shows, once the sidebar is there.
+    function showLibraries() {
+        sidebar.enterLibraries(Qt.TabFocusReason)
+    }
 
     readonly property bool dialogOpen: accounts.dialog.kind !== ""
+    // The page that shows is a library's, below the account of the current row.
+    readonly property bool atLibrary: (accounts.libraries?.shown ?? "") !== ""
     readonly property alias pane: pane
     readonly property alias dialog: dialog
     readonly property alias toast: toast
@@ -100,7 +109,7 @@ FocusScope {
                     return
                 // Into the page that shows, or into the one that comes. The sidebar knows first when
                 // another account was asked for a moment ago, whose page still comes in between.
-                if (index === workspace.accounts.current && index === sidebar.row
+                if (index === workspace.accounts.current && index === sidebar.row && !workspace.atLibrary
                         && workspace.accounts.screen === "account")
                     workspace.land(Qt.OtherFocusReason)
                 else
@@ -148,7 +157,8 @@ FocusScope {
     function arrive() {
         if (place === "loading")
             return
-        const between = landing && accounts.screen === "account" && accounts.current !== landingRow
+        const between = landing && accounts.screen === "account"
+            && (accounts.current !== landingRow || atLibrary)
         if (place === placeBefore) {
             // Another page came and went before anybody saw it, and this one was asked for.
             if (landing && !between && !dialogOpen) {
@@ -325,6 +335,7 @@ FocusScope {
             case "services": return services
             case "addAccount": return addAccount
             case "googleClient": return googleClient
+            case "addLibrary": return addLibrary
             case "switchOn": return switchOn
             case "folder": return folder
             case "choose": return choose
@@ -419,6 +430,15 @@ FocusScope {
     }
 
     Component {
+        id: addLibrary
+
+        AddLibraryPage {
+            accounts: workspace.accounts
+            covered: workspace.covered
+        }
+    }
+
+    Component {
         id: googleClient
 
         GoogleClientPage {
@@ -460,6 +480,8 @@ FocusScope {
         AccountPage {
             accounts: workspace.accounts
             covered: workspace.covered
+            sidebarHidden: workspace.sidebarHidden
+            onLibrariesRequested: workspace.librariesRequested()
         }
     }
 

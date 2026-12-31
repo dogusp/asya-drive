@@ -95,6 +95,37 @@ impl Tone {
     }
 }
 
+/// The shape of the mark at the right of a row in the sidebar (DESIGN §22.2): colour alone tells nobody a
+/// state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mark {
+    /// It waits, or nothing is known of it: a hollow disc.
+    #[default]
+    Waits,
+    /// Up to date: a disc.
+    Done,
+    /// Syncing, getting ready: a ring.
+    Working,
+    /// Two bars.
+    Paused,
+    /// Needs attention: "!".
+    Attention,
+}
+
+impl Mark {
+    /// The name QML knows it by (`StatusMark`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Waits => "waits",
+            Self::Done => "done",
+            Self::Working => "working",
+            Self::Paused => "paused",
+            Self::Attention => "attention",
+        }
+    }
+}
+
 /// What a button or a key asks for; QML sends the name back when it is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -2450,8 +2481,10 @@ pub struct Row {
     pub initial: String,
     /// The sidebar's second line.
     pub state: String,
-    /// The dot's tone.
+    /// The mark's tone.
     pub dot: Tone,
+    /// The mark's shape.
+    pub mark: Mark,
     /// "{name}, {service}, {state}".
     pub accessible: String,
     /// "{email} · personal account".

@@ -270,11 +270,11 @@ async fn the_top_level_is_shown_with_dangerous_names_escaped() {
     assert_eq!(
         lines,
         [
-            "    SIZE     FILES  FOLDER",
-            "    4 KB         5  /",
-            "    2 KB         1    Documents",
-            "  1.2 MB         1    Pictures  (not kept)",
-            "     0 B         1    x\\u{1b}[2J\\u{202e}y\\nz",
+            "       SIZE     FILES  FOLDER",
+            "       4 KB         5  /",
+            "       2 KB         1    Documents",
+            "     1.2 MB         1    Pictures  (not kept)",
+            "    0 bytes         1    x\\u{1b}[2J\\u{202e}y\\nz",
         ]
     );
 }

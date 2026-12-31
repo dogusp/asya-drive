@@ -249,6 +249,14 @@ QtObject {
     readonly property int columnFolder: 200
     readonly property int columnSize: 80
     readonly property int statusDot: 8
+    // The room of the sidebar's marks, which differ in shape as well as in colour (DESIGN §22.2).
+    readonly property int statusMark: 12
+    readonly property int statusMarkStroke: 2
+    // SharePoint libraries (DESIGN §22): their rows in the sidebar, and the rows of the page that finds one.
+    readonly property int libraryIndent: 24
+    readonly property int libraryIcon: 24
+    readonly property int libraryRow: 44
+    readonly property int siteRow: 60
     readonly property int appIconLarge: 64
     readonly property int progressHeight: 6
     readonly property int dialogWidth: 440
@@ -331,6 +339,8 @@ QtObject {
     readonly property int toolTipDelay: 600
     // The pause after typing before what was typed is checked.
     readonly property int checkDelay: 300
+    // The pause after typing before the words are searched for.
+    readonly property int searchDelay: 500
     // Dialogs take no key for this long after the window was activated (DESIGN §12.14).
     readonly property int keyGuard: 500
     // A list that never rests takes clicks again after this long.

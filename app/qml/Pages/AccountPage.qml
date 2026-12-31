@@ -1,5 +1,6 @@
 // An account's page (DESIGN §5.1): who it is, how it is, its folder and storage or what is on its
-// way, and what was done lately.
+// way, and what was done lately. A SharePoint library's page is the same one, with the card "Shared library" in the
+// place of Storage (§22.6).
 import QtQuick
 import QtQuick.Layouts
 import io.github.dogusp.AsyaDrive
@@ -12,6 +13,12 @@ FocusScope {
     readonly property bool narrow: Window.width < Theme.wideLayout
     // How much of the page's bottom a toast covers.
     property real covered: 0
+    property bool sidebarHidden: false
+    // `SharedView` in app/src/accounts/libraries.rs: what a library's page has beside its folder.
+    readonly property var shared: accounts.shared ?? null
+
+    // The account's libraries are wanted, which are in the sidebar.
+    signal librariesRequested()
 
     Accessible.role: Accessible.Pane
     Accessible.name: account.ready ? account.name + ": " + account.title : account.name
@@ -290,11 +297,11 @@ FocusScope {
         GridLayout {
             id: cards
 
-            readonly property bool both: folderCard.visible && storageCard.visible
+            readonly property bool both: folderCard.visible && (storageCard.visible || sharedCard.visible)
 
             Layout.fillWidth: true
             visible: transfers.shown === 0 && (page.accounts.folder.path !== ""
-                                               || page.accounts.storage.figure !== "")
+                                               || page.accounts.storage.figure !== "" || sharedCard.wanted)
             columns: both && !page.narrow ? 2 : 1
             uniformCellWidths: true
             columnSpacing: Theme.space4
@@ -423,6 +430,32 @@ FocusScope {
                     onClicked: page.accounts.act(page.accounts.folder.choose.action)
                 }
 
+                // The way to the libraries while the sidebar is hidden (DESIGN §22.2).
+                Flow {
+                    objectName: "librariesLine"
+                    Layout.fillWidth: true
+                    visible: page.sidebarHidden && librariesText.text !== ""
+                    spacing: Theme.space2
+
+                    Label {
+                        id: librariesText
+
+                        width: Math.min(implicitWidth, parent.width)
+                        height: Math.max(implicitHeight, Theme.pointerTarget)
+                        text: page.accounts.folder.libraries ?? ""
+                        textStyle: Theme.Small
+                        color: Theme.muted
+                        wrapMode: Text.Wrap
+                    }
+
+                    LinkButton {
+                        objectName: "showLibraries"
+                        text: "Show"
+                        Accessible.name: "Show the libraries in the sidebar"
+                        onClicked: page.librariesRequested()
+                    }
+                }
+
                 // Beside a taller card its lines stay at the top.
                 Item {
                     Layout.fillHeight: true
@@ -458,6 +491,16 @@ FocusScope {
                 Item {
                     Layout.fillHeight: true
                 }
+            }
+
+            SharedCard {
+                id: sharedCard
+
+                objectName: "sharedCard"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                shared: page.shared
+                onRequested: action => page.accounts.act(action)
             }
         }
 

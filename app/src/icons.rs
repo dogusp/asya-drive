@@ -64,6 +64,10 @@ pub const ICONS: &[(&str, &str)] = &[
         "key-round",
         include_str!("../resources/icons/key-round.svg"),
     ),
+    (
+        "layout-grid",
+        include_str!("../resources/icons/layout-grid.svg"),
+    ),
     ("log-in", include_str!("../resources/icons/log-in.svg")),
     ("menu", include_str!("../resources/icons/menu.svg")),
     ("minus", include_str!("../resources/icons/minus.svg")),
@@ -78,6 +82,7 @@ pub const ICONS: &[(&str, &str)] = &[
         "refresh-cw",
         include_str!("../resources/icons/refresh-cw.svg"),
     ),
+    ("search", include_str!("../resources/icons/search.svg")),
     ("settings", include_str!("../resources/icons/settings.svg")),
     (
         "shield-exclamation-point",

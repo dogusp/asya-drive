@@ -656,7 +656,12 @@ impl Machine {
                 )
             })
             .collect();
-        let newest = rows.first().map(|row| row.key.clone());
+        // Of all that were shown, also above the pages that are held: "all" ends there.
+        let newest = rows.first().map(|row| {
+            list.rows
+                .first(|row| row.conflict().is_some())
+                .map_or_else(|| row.key.clone(), Listed::key)
+        });
         let missing = list.rows.unlisted();
         let mut empty =
             "When a file changes in two places, Asya Drive keeps both copies and lists them \
