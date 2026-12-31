@@ -1649,6 +1649,8 @@ struct User {
     own: BTreeSet<usize>,
     /// Contents the user overwrote or deleted here.
     let_go: BTreeSet<usize>,
+    /// The contents the user deleted here since the conflicts were last looked at, also those that came back.
+    lately_deleted: BTreeSet<usize>,
     /// Of these, what was deleted here in a folder that was left out, with the name it had: that is no
     /// wish about the drive. Until it is here again, or the user puts something else in such a place.
     spared: BTreeMap<usize, String>,
@@ -1793,6 +1795,7 @@ impl User {
         for number in &numbers {
             self.spared.remove(number);
         }
+        self.lately_deleted.extend(&numbers);
         self.let_go.extend(numbers);
         self.spared.extend(spared);
     }
@@ -2501,6 +2504,7 @@ impl World {
             contents: 0,
             own: BTreeSet::new(),
             let_go: BTreeSet::new(),
+            lately_deleted: BTreeSet::new(),
             spared: BTreeMap::new(),
             left_out: BTreeSet::new(),
             kept: BTreeMap::new(),
@@ -3201,6 +3205,12 @@ impl World {
             if is_of_a_document(&done.path) {
                 continue;
             }
+            // The user deleted the drive's version before the other had its name. That ends the conflict, also when it comes
+            // back because the engine had not written it down yet.
+            let theirs = user.number_here(&user.root.join(&done.path));
+            if theirs.is_some_and(|theirs| user.lately_deleted.contains(&theirs)) {
+                continue;
+            }
             // The user may have decided about it since, and an order that has begun may wait for a file that a
             // program has open: the next cycle sees that the versions are others. One that is done here says
             // nothing of a conflict that comes after it.
@@ -3213,6 +3223,8 @@ impl World {
                 return Err(format!("nobody is told of the conflict {}", copy.display()));
             }
         }
+        drop(user);
+        self.user.borrow_mut().lately_deleted.clear();
         Ok(())
     }
 
