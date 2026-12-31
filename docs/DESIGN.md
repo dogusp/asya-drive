@@ -198,6 +198,7 @@ Flows
 - **The commands the window offers to copy are built by the daemon**: the watch-limit command
   names the limit actually reached with a value above the current one; the Flatpak command is built
   only for paths it can quote safely. A command the user pastes into a root shell must be exact.
+- **SharePoint libraries** (2026-12-31, not built; §22): below their account, each with a page like the account's; one field finds a site or takes its address; what is deleted there is deleted for everyone, and the safety stop says so.
 
 ### Decided by ux-designer for M1 (2026-12-15)
 
@@ -5190,3 +5191,436 @@ sentence, the command and the address of the page. A newer version is no failure
   aren't in it. "No release" (404) is `none`.
 - Versions are compared by Semantic Versioning. A tag that is no version is `failed`.
 - The log says that it was asked and how it ended.
+
+## 22. SharePoint libraries (designed 2026-12-31, not built)
+
+For 1.1.0. How the document libraries of an organisation's sites are found, set up, shown and stopped. What Asya Drive does with
+them is ARCHITECTURE §5, "SharePoint libraries"; nothing here loosens it. The owner saw and approved the layout of the sidebar, the
+library's page and the page for adding one on 2026-12-31. Where this section and an earlier one differ about a library, this one
+holds. What nobody has seen on a real work account is in §22.15. All names are made up. {name} is "{site} - {library}".
+
+### 22.1 Decisions
+
+- **A library stands below its account in the sidebar and has a page like the account's** (the owner, 2026-12-31). Who knows the
+  account's page knows this one: one folder on the computer, one page, one state.
+- **"Library" and "site" are the words**, as on SharePoint's own pages. Never "drive", "document library" or "tenant".
+- **"Add a library" stands under each work account in the sidebar** (the owner, 2026-12-31), also while it has none: that is where the
+  library will appear.
+- **One field for a name and for an address, always usable.** What was typed says which it is. Two fields would ask the user to sort
+  that out first.
+- **The permission is asked for inside the page, not in front of it.** The way by an address needs none, so a page to be passed first
+  would be a wall without a reason. Where the organisation approved it already, nobody sees a question.
+- **A followed site can be added with one press**: its libraries are read beforehand, and most sites have only "Documents".
+- **After Add come the folder and the folders in it**, as for an account. The second is never skipped: nobody knows how large a library is
+  that others fill.
+- **A deletion says "for everyone who uses this site"** wherever one is agreed to: at the setup, on the library's page and at the safety
+  stop. Not at each file: a question that always comes is no longer read.
+- **What concerns the sign-in is told once, at the account.** Its libraries say that they wait for it. Ten libraries must not ask ten
+  times to sign in.
+- **Pausing the account pauses its libraries**: "Nothing syncs until you resume" stays true, and one press stops the traffic. A library
+  can also be paused alone.
+- **"Stop syncing", not "Remove"**: every file on this computer stays, and "Remove from this computer" sounds like the opposite.
+- **Read-only is no fault.** The library stays "Up to date"; its card says that files are only read here, and why.
+- **No storage on its page.** It is the site's, and not the user's to tidy up. In its place stands who else is concerned.
+
+**Microsoft's own client**, as people know it from its use (not looked up anew), and where we differ:
+
+| There | Here | Why |
+| --- | --- | --- |
+| Folders `{organisation}\{site} - {library}` | the same | It is good, and people have it in their guides |
+| Adding begins in the browser, with **Sync** on the library's page | It begins in the window; that page's address can be pasted | The button calls Microsoft's program; taking it over would break it for who has both |
+| The whole library appears at once | The folder, and the folders in it, are chosen first | It may be huge, and it is other people's |
+| Libraries are only in the settings | Each has a page with its state | A library that stopped has to be seen |
+| A padlock on what is only read | A sentence with the reason, and what becomes of a change | A padlock says neither |
+| **Stop sync** keeps the files | the same | |
+| Shortcuts are folders inside the own OneDrive | They stay shortcuts, with **Sync this library…** beside them | ARCHITECTURE §5, "Not in the first version" |
+
+### 22.2 The sidebar
+
+```
+│ [C] Contoso                       ● │
+│     Up to date                      │
+│    [▦] Marketing                  ● │
+│        Documents                    │
+│    [▦] Project X                  ! │
+│        Needs attention · Documents  │
+│    [+ Add a library]                │
+│ [G] Google Drive                  ● │
+│     Up to date                      │
+│ [+ Add account]                     │
+```
+
+- **A library's row**: indented by `libraryIndent` (24), `libraryRow` (44) high; a square of `libraryIcon` (24, `radiusChip`) with the icon
+  `layout-grid`, filled as an avatar (`accent` when selected); the site's name (`small` 600) over the library's name (`caption`,
+  `muted`); the `statusDot`. Tooltip: "{name}" and the state.
+- **The state is never told by colour alone** (§2, WCAG 1.4.1), so two things are added to the sketch:
+  - The mark differs in its shape too: a disc for up to date, a ring for syncing and getting ready, two bars for paused, "!" for what needs
+    attention, a hollow disc for everything that waits. All at the dot's place, 12 px at most; the accounts' rows get them as well.
+  - A state that stays is written before the library's name: "Needs attention · Documents", "Paused · Documents", "Waits for {account} ·
+    Documents", "Offline · …", "Setup not finished · …". The end is what is cut. Up to date, syncing and getting ready show the
+    library's name alone, so the line doesn't change with every file.
+- **Order**: as they were added, below their account.
+- **Add a library**: under the last library, or right under the account; `libraryIndent` in, dashed like **Add account**, `small` 600. For every work or
+  school account whose setup is finished. **Personal accounts and Google accounts** have none, and nothing says so: there are no sites. While its page is open, it is the
+  selected row.
+- **Many libraries.** The list between "ACCOUNTS" and **Settings** scrolls; the selected row is always in view. From four libraries on, the account's row has a
+  chevron before its mark (`disclosureTarget`, "Hide the libraries of {account}" / "Show …"), which hides them and their button. They start
+  shown, and the choice is kept in `window.toml`. Hidden, they speak through the account's second line: "1 library needs attention", with the
+  mark for it, unless the account itself needs something. Hiding a selected library selects the account; a page opened from elsewhere shows
+  its account's libraries. Under four there is nothing to hide, and no chevron to explain.
+- **Keys.** One list and one tab stop. Up and Down walk accounts, libraries and the **Add a library** buttons. On an account or a library the
+  page follows; on a button nothing happens before Enter or Space. Left goes from a library to its account and hides the libraries where that
+  is possible, Right shows them or goes to the first. Ctrl+1 to Ctrl+9 count accounts only, so that they don't move when a library is added.
+- **Screen reader**: "{site}, {library}, SharePoint library of {account}, {state}"; the button "Add a library to {account}"; the account's row says
+  "{n} libraries", and "hidden" when they are.
+- **The small window**: the sidebar is as wide as ever. While it is hidden (`F9`), the main menu (§4.6) has **Add a library** on the page of a work account
+  and of its libraries, and an account's page has a line under the Folder card's others: "{n} libraries · [Show]", which shows the sidebar with the first
+  library selected.
+
+### 22.3 Adding a library
+
+**Add a library** opens a page in the main pane: `pagePadding`, a column of at most `dialogWidthLarge`, a bottom bar with **Cancel** at its left (no
+setup exists yet). No step label: like the choice of the service (§18.2) it isn't a numbered step.
+
+- Title **Add a SharePoint library**. Body: "It becomes a folder on this computer." With several work accounts also: "With {email}."
+- **Find a site**: a field with a `search` icon, placeholder "Site name, or paste its address", and an `x` ("Clear") while it holds something.
+- **The list**, under a `heading`: a card with a row for each site (60 high): a `chip` with `layout-grid`, the site's name (`body` 600) over its library's name
+  (`caption`, `muted`), and at the right secondary **Add**, or a tick (`success`) with "Added" (`small` 600, `text`: success green is no colour for small
+  text, §2).
+
+| Heading | When | Rows |
+| --- | --- | --- |
+| Shortcuts in your OneDrive | the field is empty, and a shortcut leads to a library (§22.11) | the library's site and name. They need no permission, and somebody chose them before, so they come first |
+| Sites you follow | the field is empty, with the permission | the sites |
+| Sites that match "{words}" | after a search | the sites |
+| At this address | an address was pasted | the library or the site |
+
+**The second line of a site** is read for the rows in sight, a few at a time, after the list is there:
+
+| The site has | Second line | At the right |
+| --- | --- | --- |
+| not read yet | "Looking for its libraries…" | **Add**; pressed now, it waits for the answer with a spinner in it |
+| one library | its name | **Add** |
+| several | "{n} libraries" | **Choose…**, which opens them as rows below the site, each with its own **Add** or "Added". Pressed again, or Left, it closes them |
+| none the user can see | "No library you can see" | nothing |
+| an error | "Couldn't look for its libraries" | **Try again** |
+
+- **Two sites of one name** in the list: the address without `https://` follows in the second line ("Documents · contoso.sharepoint.com/sites/x"). Every
+  row has it as its tooltip.
+- **Added** is about this account. The tooltip and the description say "In {path}". A library whose setup isn't finished has **Continue
+  setup**. One that another account syncs can be added: "Documents · also synced with {account}". It is a second folder.
+
+**What was typed.** With `://` or `.sharepoint.` in it, it is an address and is looked up at once. Everything else is words: sent
+`searchDelay` (500 ms) after the last letter, from two characters on, or at once with Enter. A newer question drops the answer to the older
+one. Rows shown before stay, dimmed and without their buttons, until the answer is there.
+
+**The states of the list.** The field stays usable in all of them.
+
+| State | What shows |
+| --- | --- |
+| Asking for the permission, reading the sites | "Loading your sites…" with a spinner. Shortcuts don't wait for it |
+| Searching | a spinner in the field, in place of its icon |
+| No followed sites | "No followed sites here. Search for one, or paste its address." Never "You have no sites" (ARCHITECTURE §5) |
+| No result | **No site matches "{words}"** "Only sites that {email} can open are found. Try another word, or paste the address of the library." |
+| A long list | read on as it scrolls, ending in "Loading more…"; if that fails "Couldn't load more · Try again" |
+| Offline | "You're offline. Connect to the internet to find a site." · **Try again**; it goes on by itself too |
+| Microsoft asks to wait | "Microsoft asked Asya Drive to slow down. Trying again in {n} seconds." |
+| No answer, or none that can be read | "Microsoft didn't answer. Try again in a minute." · **Try again**, **Show details** |
+| The account is signed out, or its sign-in can't be read | "Asya Drive isn't signed in to {account}." · **Show account**. The field is off |
+| Without the permission | §22.4's card, in place of the followed sites and the results |
+
+**What an address leads to**: a row, or a line under the field, linked to it as its description and announced.
+
+| Answer | What shows |
+| --- | --- |
+| Looking | "Looking at this address…" |
+| A library, or a folder or file in one | its row, under "At this address" |
+| A site | its row, with the permission |
+| A site, without the permission | "This is the address of a site. Open the library in your browser and paste the address of that page, or let Asya Drive look for sites." |
+| Not SharePoint | "This isn't the address of a SharePoint site. Those begin with https:// and have sharepoint.com in them." |
+| Somebody's OneDrive, or something else | "This doesn't lead to a library of a site. Asya Drive can't sync what is in somebody else's OneDrive." |
+| Not allowed | "{email} can't open this. Ask somebody who runs the site to let you in." |
+| Nothing found | "Asya Drive found nothing there that {email} can see. Open it in your browser, then paste the address of that page." |
+
+The address is only read for what it names: nothing opens it, and a link made with "Share" is not accepted in the user's name. It is never
+stored or logged as it was pasted. When it leads to a folder, that folder alone starts checked (§22.5).
+
+### 22.4 The permission to look for sites
+
+As the page opens, the background service asks Microsoft, without a window, whether the account has the permission. When it has, by the user's own yes
+or an administrator's, nothing below is ever seen. Otherwise a card stands where the sites would: title (`heading`), text (`small`,
+`textSoft`), buttons.
+
+| Case | Title | Text | Buttons |
+| --- | --- | --- | --- |
+| not agreed to yet | Let Asya Drive look for your sites | Microsoft asks you once, in your browser. Its page says that Asya Drive can read all sites you can open; Asya Drive uses that only to list sites and find them by name. You can do without it: paste the address of a library above. | **Allow in browser** (primary) |
+| an administrator has to | Your organisation has to approve looking for sites | Your files go on syncing. Send this request to your administrator, or paste the address of a library above. | Check again, **Copy a request for your administrator** |
+| the organisation refuses | Your organisation doesn't allow looking for sites | Your files go on syncing. Your administrator can tell you why. You can still paste the address of a library above. | Copy details, Check again |
+| an own client ID without it | This account's client ID can't look for sites | Add the permission Sites.Read.All (delegated) to it in the Microsoft Entra admin center, or paste the address of a library above. | Check again |
+| the built-in one without it, or a case the window doesn't know | Looking for sites isn't possible now | Paste the address of a library above. | Check again; Show details |
+
+- **None of these is a trouble of the account**: no banner, no mark in the sidebar, no notification.
+- **Allow in browser** opens the dialog **Let Asya Drive look for sites**: the Sign in dialog of §5.2 with its Waiting state, its states of the
+  keyring, **Copy sign-in address** and **Cancel**. It signs in as {email} again, with this one permission more. The sign-in of before
+  stays until that worked, and also when nothing comes of it. Another account: "That's a different account", as there.
+- **Afterwards**: agreed, the dialog closes, the sites load, and the focus is in the field with what was typed. "An administrator has to" and "refuses" close
+  it too, and the card says so. Cancelled: the first card again, without an error.
+- **The request** (toast "Request copied"): "Please approve one more permission for the app Asya Drive (client ID {id}) for our organisation:
+  Sites.Read.All, delegated. With it Asya Drive shows a user the SharePoint sites that user can open anyway, and finds them by name. It can't change
+  anything with it. Approve it here: {address}". The background service makes the address of fixed parts
+  (`TenantId::sites_consent_address`); without one the last sentence is §7.3's.
+- **Check again** asks Microsoft at once. After an administrator's approval that is enough: nobody has to sign in once more.
+- The ordinary sign-in never asks for it: it would frighten people who want no library, and could need an approval they don't need.
+
+### 22.5 The setup
+
+**Add** makes the library at once, as "Setup not finished", as an account is after its sign-in: its folders can be listed from then on. Two pages
+follow in the flow's layout (§7.1), "Step 1 of 2" and "Step 2 of 2", with **Cancel setup**, which takes the library away again (toast "Setup
+cancelled"). **Back** on the first does the same and returns to the list, with what was typed. Closing the window keeps it; its page then has **Continue setup**.
+
+**The folder** (§7.4 and §20.2: the checks, every reason, how files are kept; on a Mac the system's folder):
+
+- Above the title, with the icon: "{name}", under it "With {email}" (`caption`). Never left out: it says whose files these are.
+- Title **Where should the files of this library go?** Body: "The library shows up in this folder.", or "Asya Drive keeps a copy of the
+  library in this folder.", then: "Syncing goes both ways. What you change or delete in this folder is changed or deleted for everyone who uses
+  this site. What is deleted here goes to the site's recycle bin; what is deleted there goes to the trash on this computer."
+- **Proposed**: `~/{organisation}/{site} - {library}`, the names cleaned and cut as in §7.4; "SharePoint" while the organisation's name isn't known; " (2)" when it is
+  taken. The organisation's folder is an ordinary one, and other libraries get their place beside this one.
+- **A folder that holds files**: "This folder already holds {n} files. They will be merged with the library: files that exist in both places and
+  differ are both kept, and nothing is overwritten. The {n} files in it will be uploaded, where everyone who uses this site can see them."
+- "Files download when you open them" is preselected where it can work, as for every account.
+
+**The folders in it** (§7.5, §8, §19): the same page. Different:
+
+- After its body: "New folders that others add sync by themselves, unless they are in an unchecked one."
+- **From a shortcut or the address of a folder** only that folder starts checked: "Only {folder} is checked, because that is where you came from. Check
+  more if you need them." Until it is listed the line reads "Looking for {folder}…" and **Start syncing** waits, so that nobody gets the whole
+  library instead of one folder. Not there: "{folder} isn't in this library any more. Choose the folders you want.", with everything unchecked. "Files
+  outside folders" stays as everywhere.
+- **While it is being listed** all of it works (§8.5): "Still listing the library; more folders may appear."
+- **A large one.** From 300,000 checked files and folders, together with the other libraries here, a warning line: "That is more than 300,000 files and
+  folders. Microsoft advises to sync no more over all libraries, and it will be slow. Uncheck what you don't need." Nothing is unchecked by itself, and
+  **Start syncing** works. When it is known only later, the page of the largest library has it as an info banner with **Choose folders**.
+- Toast: "{name} is ready. Files in {path} download when you open them.", or "… Its files are downloading to {path}."
+
+### 22.6 The library's page
+
+The account's page (§5.1), in this order:
+
+1. **Identity line**: "SharePoint · {organisation}" (`caption`, `muted`), the account's address as tooltip and description. "SharePoint · {email}" while the organisation's name
+   isn't known, and when two accounts here are of one organisation.
+2. **Status header**: the state as title. The detail begins with the library: "{name} · checked just now". When a state's detail is a sentence, the name has a line of
+   its own above it. **Pause**, **Open folder**.
+3. **Folder card**: the path; "{here} on this computer · {online} online only · [Manage]" (§20.5), or §5.1's line when everything is kept; **Choose folders**.
+4. **In the place of Storage, a card "Shared library"**: "For everyone on this site" (`body` 600), "What you change or delete here changes for all of them." (`small`,
+   `muted`), and the link **Open in the browser**. For a read-only library: §22.8. The link opens the address Microsoft gave, checked by the background
+   service, and is left out without one. It opens a page, no file (§18.8 has the same).
+5. **Recent activity**, with "Moved to the site's recycle bin" for a deletion.
+
+Ctrl+O, F5, Pause and Open folder are the library's own. While files are on their way, the Transfers card takes the place of both cards as everywhere.
+
+### 22.7 Its states
+
+Every state of §5.2, §5.6, §5.7 and §20.7 that fits, in the words of §22.13. **What comes from the account** isn't repeated:
+
+| State | Circle, icon | Title | Detail | Buttons |
+| --- | --- | --- | --- | --- |
+| the account is signed out, for any reason, or its keyring or password store is in the way | `subtle`, `clock` | Waiting for {account} | {The account's title}. After that this library goes on by itself. Nothing was deleted. | Open folder, **Show {account}** |
+| the account is paused | `subtle`, `pause` | Paused | Syncing of {account} and its libraries is paused. | Open folder, **Resume {account}** |
+
+Offline, waiting for Microsoft and metered networks read as everywhere. A OneDrive that was replaced, or is full, holds up the user's own drive alone.
+
+**What only a library has**, in the place of `drive_not_found`:
+
+| State | Circle, icon | Title | Detail | Buttons |
+| --- | --- | --- | --- | --- |
+| `403` for the library | `warningTint`, `shield-alert` | You can't open this library any more | {site} no longer lets {email} in. Ask somebody who runs the site. Your files in {path} stay as they are, and Asya Drive keeps checking. | Stop syncing…, Open folder, **Check again** |
+| `404` for it | `warningTint`, `cloud-exclamation-point` | Asya Drive can't find this library | It was deleted or moved, or {email} may no longer see it; SharePoint doesn't say which. Your files in {path} stay as they are, and Asya Drive keeps checking. | Stop syncing…, Open folder, **Check again** |
+
+- **Access lost to single files or folders** is a group "To fix", `no_access`: "{n} files you can't open any more" — "SharePoint no longer shows them to you. Your copies stay
+  here and no longer sync." **Leave them here**. It is never told as a deletion.
+- **A full site** (banner): "The storage of this site is full, so {n} files wait to be uploaded. They're safe on this computer, and downloads go on. Somebody who runs the site
+  can free up space; its recycle bin counts too." · **Check again**
+- **The first upload to a library goes alone** (ARCHITECTURE §5). Detail: "Uploading {file} first, to see whether this library takes changes"; the others are "queued".
+
+### 22.8 Libraries that are only read here
+
+- **When it is found out**: a news banner (info) with **Got it**, and one notification: "{name} can only be read here", "What you change in its folder stays on this computer." ·
+  **Review**.
+- **The card "Shared library"** then reads "Files are only read here" (`body` 600), "What you change stays on this computer." and **Why?** beside **Open in the browser**.
+- **Why?** opens the dialog **Why {name} is only read here**: the reason, then "New versions from the library go on coming. To hand something in, upload it on the site." **Close**,
+  **Try again**, **Open in the browser**. **Try again** is for a site whose settings were changed: the library counts as writable until the next upload says otherwise. Toast:
+  "Asya Drive tries with the next change."
+
+| Reason | Text |
+| --- | --- |
+| `check_out` | This library wants every file checked out before it is changed, and checked in after it. Asya Drive can't do that. |
+| `required_columns` | This library wants details filled in for every file, and Asya Drive can't ask you for them. |
+| `approval` | In this library somebody has to approve each change before others see it. Asya Drive can't hand in changes for that. |
+| `protected` | This library protects its files for each person, so what Asya Drive gets can't be sent back. |
+| anything else | SharePoint doesn't take changes from Asya Drive in this library. |
+
+- **A file that stayed checked out.** Asya Drive checks in the upload that showed it. When that is refused, group `checked_out_there` ("To fix"): "{n} files are still checked out on
+  the site" — "They were uploaded, but nobody else sees them before they are checked in. Open the library and check them in." · **Open in the browser**, **Got it**
+- **What the user changes all the same** is never overwritten: group `read_only_here` ("To fix"), "{n} changes stay on this computer" — "This library can only be read here. Where the
+  library has a newer version, it is beside yours. Upload yours on the site to hand it in." · **Leave them here**, **Open in the browser**. A version beside it is a conflict on §10's
+  page, with **Keep both** and **Keep only this** on the library's version.
+- **A file deleted here comes back**: activity "Came back · only read here", no notification.
+- **Only parts that can't be changed** make no library read-only: `no_permission` (§10.6), "You can't change these files in this library. Your versions stay on this computer." A folder that
+  refused is named once, not each file in it.
+
+### 22.9 Settings, and stopping
+
+Settings › Accounts: the libraries' cards follow their account's, `space6` in (not in the narrow layout). Header: the icon, {name}, "SharePoint · {organisation}". Rows as §9.4 and §20.4: Folder (**Open**,
+**Move…**), Folders on this computer, Files, In the trash. No Name (it is the site's), Storage or Advanced. At the foot quiet **Stop syncing…**.
+
+**Stop syncing…** (dialog, `dialogWidth`), title **Stop syncing {name}?** Body: "Asya Drive forgets this library. The files on this computer stay in {path} as ordinary files, and nothing
+changes on the site." Then, when they apply:
+
+- "{n} files ({size}) are online only. They leave this computer and stay in the library." with **Download everything first…** (§20.4);
+- a warning line: "{n} changes haven't been uploaded yet. They stay in the folder but won't reach the site."
+
+**Cancel** (focused), **Stop syncing** (secondary: nothing is deleted). Toast "{name} no longer syncs. Its files are in {path}." It asks and has no Undo, as online-only files leave at once and coming
+back means a merge. The focus goes to the next card; from the library's page to the account's. Adding the library again proposes the same folder and merges.
+
+**Signing out of the account** (§9.4) gains: "Its {n} libraries stop syncing too, and their files stay on this computer." The figures of online-only files and of changes that wait are those of all its
+folders together.
+
+### 22.10 Deleting for others: the safety stop
+
+§6 with its limits, its question that stays and its rules. In a library:
+
+| Part | Words |
+| --- | --- |
+| Paragraph, files gone here | {n} files disappeared on this computer, most of them from **{folder}**. That is {percent} of the files in the folder of {name}. Deleting them in the library would delete them for everyone who uses this site, so Asya Drive deleted nothing there and is waiting for you. |
+| First card (recommended) | **Bring them back**, as §6 with "from the library" · **Restore {n} files** |
+| Second card | **Delete them for everyone who uses this site**, "They go to the site's recycle bin, where they can be restored for up to 93 days. Choose this only if you removed them on purpose and nobody needs them." · **Delete for everyone…** |
+| Its question (dialog) | **Delete {n} files for everyone?** "Everyone who uses {site} loses them. For up to 93 days they can be brought back from the site's recycle bin." · **Cancel** (focused), **Delete for everyone** (danger) |
+| Paragraph, files gone there | {n} files disappeared from the library, most of them from **{folder}**. Somebody may have deleted them, or you may no longer see them. Asya Drive deleted nothing on this computer and is waiting for you. |
+| Its two cards | **Keep them and upload them again**, "Everyone who uses this site gets them back. Choose this if they were deleted by mistake." · **Upload {n} files**; **Delete them on this computer too**, as §6 · **Move to trash** |
+| It looks empty | **Syncing stopped: the library suddenly looks empty**, then as §6 with "the library" |
+| Notification, files gone here | Syncing stopped to keep your files safe · {n} files of {name} would be deleted for everyone who uses the site. Nothing was deleted. · Review |
+
+- **The one dialog more** is only here: in one's own drive a wrong answer costs one's own files, here other people's. Google's **Move all to trash…** has the same (§18.8).
+- When files disappeared **there**, no card is marked as recommended: in a library somebody else's deletion is an ordinary thing, and uploading 400 files again may be as wrong as removing them.
+- Below the limit nothing is asked.
+
+### 22.11 Shortcuts in the user's OneDrive
+
+A shortcut to a folder of a library stays a shortcut. Where it is shown today, it has a way on:
+
+| Where | Before | Now |
+| --- | --- | --- |
+| Choose folders (§8.1), its row without a box | Shared folder · Asya Drive doesn't sync these yet | "In a SharePoint library · **Sync this library…**"; once it is here "In a SharePoint library · it is in {path}" with **Show** |
+| "Files that can't sync", `not_supported` | Asya Drive doesn't sync these yet. They stay on OneDrive as they are. | the row of the shortcut has **Sync this library…** |
+| Adding a library (§22.3) | – | the first group |
+
+- **Only when the background service has seen that the target is in a site's library.** A folder in somebody else's OneDrive keeps today's words, and so does one of which it isn't known.
+- **Sync this library…** starts at the folder (§22.5), with the shortcut's folder alone checked after that. When the library is here already, it opens that library's Choose folders, at the folder.
+- In the tree, Enter does it on such a row, and its description says so. With changes not applied, §8.5's question comes first. During the account's own setup the caption is only "In a SharePoint library
+  · you can add it when this is done": one setup at a time.
+- **No banner and no notification offers it.** The shortcut may be years old, and nothing is wrong.
+- Removing the shortcut changes nothing at the library here, and stopping the library nothing at the shortcut.
+
+### 22.12 Uploads over 250 MB that need a permission
+
+This is about every work or school account, not only libraries. The group `upload_permission` (§2, 2026-12-29) always sends the user to the administrator, also when Microsoft only wants their own yes. It keeps its title,
+"{n} large files need a permission", and says who can do something. "Until then …" is "Until then your changes to them are only on this computer.":
+
+| What is in the way | Sentence | Buttons |
+| --- | --- | --- |
+| not agreed to (`upload_consent_missing`) | Microsoft wants your permission before Asya Drive may upload files over 250 MB. You give it once, in your browser. Until then … | **Allow in browser** |
+| an administrator (`upload_admin_approval_required`) | Your organisation has to approve uploads of files over 250 MB. Send this request to your administrator. Until then … | **Copy a request for your administrator**, Try again |
+| not in an own client ID (`upload_permission_not_registered`) | This account's client ID has no permission for files over 250 MB. Add MyFiles.Write (SharePoint, delegated) to it in the Microsoft Entra admin center, then try again. Until then … | **Try again** |
+| not in the built-in one | Asya Drive can't upload files over 250 MB to your organisation yet. Upload them on OneDrive's website. Until then … | **Try again** |
+| refused (`upload_blocked_by_policy`) | Your organisation doesn't let Asya Drive upload files over 250 MB. Your administrator can tell you why, and the details help them. Until then … | Copy details, **Try again** |
+| not known which | Files over 250 MB need a permission Asya Drive doesn't have. Until then … | **Try again**; Show details |
+
+- **Allow in browser** opens the dialog **Allow uploads over 250 MB**: §22.4's, for this permission. On success the files start at once; toast "Large files are being uploaded". When the answer is that an administrator has to, the
+  dialog closes and the group has that row's words and button. Nobody is sent round twice.
+- **The request**: "Please approve one more permission for the app Asya Drive (client ID {id}) for our organisation: MyFiles.Write of SharePoint, delegated. SharePoint wants it for uploading files over 250 MB to the user's own OneDrive.
+  Approve it here: {address}".
+- **In a library** neither button shows before it is known which permission opens its addresses (ARCHITECTURE §5): "Asya Drive can't upload files over 250 MB to this library yet. Upload them on the site. Until then …" · **Open in the
+  browser**, Try again. Letting somebody agree to something that then doesn't help would be worse than no button.
+- It isn't asked for before a file needs it: most people never have one, and today most addresses open without.
+
+### 22.13 The words for a library
+
+§18.9's rule goes on: one place in the window (`Service`) and one in the background service. Two words are new, since "your OneDrive" would be wrong for what belongs to a site.
+
+| Word | OneDrive | Google Drive | A library |
+| --- | --- | --- | --- |
+| {service} | OneDrive | Google Drive | SharePoint |
+| {company} | Microsoft | Google | Microsoft |
+| {bin} | the OneDrive recycle bin | the trash on Google Drive | the site's recycle bin |
+| {storage} | OneDrive | Google storage | the storage of this site |
+| {drive} (new) | your OneDrive | your Google Drive | the library |
+| {its folder} (new) | your OneDrive folder | your Google Drive folder | the folder of {name} |
+
+So: "The folder of Marketing - Documents is missing", "Listing what's in the library.", "Nothing was deleted on SharePoint." OneDrive's rules for names, its 250 GB, notebooks and "checked out" hold for a library too;
+"personal account", Live Photos and "up to 30 days" don't.
+
+- **Notifications** are §11.1's with {name} for {account}. New: no access and not found (the page's title, "{name} doesn't sync now. Nothing was deleted.", **Open Asya Drive**), and §22.8's. What comes from the account is sent once, for the
+  account; with libraries its body begins "Syncing stopped for {account} and its libraries."
+- **The tray's** state counts libraries; its menu keeps to the accounts' folders.
+- **On the command line** a library stands wherever an ACCOUNT does, as "{site} - {library}", with `{account}/` before it when two have that name. New: `sites [ACCOUNT] [WORDS]`, `libraries [ACCOUNT] [SITE]`, `add-library [ACCOUNT] ADDRESS
+  [FOLDER]`, `stop-library LIBRARY [--yes]`; `status` lists libraries below their account. `add-library` says "What you delete in it is deleted for everyone who uses this site." before it asks.
+
+### 22.14 Focus, screen readers, names
+
+- **Adding**: the focus starts in the field, also after the permission. Down goes into the list, Up from its first row back. The list is one tab stop across its headings; Up and Down walk the rows, Tab goes on to the row's button (§10.6), and
+  Enter on a row presses it. Tab: field → `x` → the permission's buttons → list → **Cancel**. Esc empties a field that holds something, then leaves the page.
+- **Read out** (polite): the number once a search has rested ("4 sites", "No site matches …"), the line of an address, the permission's title and text when they change. Not every letter, and not second lines that arrive later.
+- A row's name is the site's; its description the library, the address, and "Added, in {path}". The button's name is "Add {name}", "Choose a library of {site}".
+- **In the setup** the folder field and **Start syncing** have the sentence with "for everyone who uses this site" in their description.
+- **The safety stop's dialog** opens on **Cancel**; Enter doesn't delete before the other button has the focus, and no button takes a press for `keyGuard`.
+- **After a library was added** the focus is on its page's first control, and its row is selected.
+- **Names from SharePoint** are text from outside: escaped, isolated, elided at the end with a tooltip (§14). Neither they nor addresses reach a log.
+- At 640×480 the page scrolls as a whole, the bar stays; **Add** goes under the text when a row is narrower than `flowWidth` scaled by the text.
+
+New icons (Lucide): `layout-grid`, `search`. New in `Theme`: `searchDelay`, `libraryIndent`, `libraryIcon`, `libraryRow`, `siteRow` (60).
+
+| Where | `objectName` |
+| --- | --- |
+| Sidebar, menu | `library{index}`, `addLibrary{index}`, `toggleLibraries{index}`, `menuAddLibrary`, `librariesLine` |
+| Adding | `librarySearch`, `librarySearchClear`, `libraryAddressLine`, `siteList`, `site{index}`, `siteAdd{index}`, `siteChoose{index}`, `siteLibrary{index}`, `sitesRetry` |
+| Permission | `sitesPermission`, `sitesAllow`, `sitesRequest`, `sitesCheckAgain`, `sitesDetails` |
+| Library page | `sharedCard`, `openSite`, `whyReadOnly`, `showAccount`, `resumeAccount` |
+| Settings | `cardLibrary{index}`, `stopLibrary` |
+| Tree, groups, stop | `syncThisLibrary`, `allowUploads`, `requestUploads`, `deleteForEveryone` |
+
+### 22.15 What it needs from the background service, and what is open
+
+Names are indicative (§4.5). **A library has an id like an account's, and every member that takes `account` takes it**: status, progress, activity, folders, conflicts, issues, stops, files, pause. Those about the sign-in and the storage refuse it
+(`IsLibrary`). `ListAccounts` stays as it is, so that nothing takes a library for an account.
+
+| Kind | Name | Caller | Carries |
+| --- | --- | --- | --- |
+| method | `ListLibraries()` | any | `[{id, account, site, library, state, setup_finished, read_only}]`, in the order they were added; signal `LibrariesChanged` |
+| method | `LibraryDetails(library)` | own | `address?` (checked), `organisation?`, why it is read-only, `items?` |
+| method | `SitesAccess(account, again)` | own | `granted`, `consent_missing`, `admin_approval`, `not_registered`, `blocked`, `personal`; `own_client`, `consent_address?`, `details?`. `again` forgets the refusal it remembers |
+| method | `BeginPermission(account, sites \| uploads)` | own | a sign-in id, then `SignInProgress` as ever. The stored sign-in is replaced only by one of the same account |
+| method | `FindSites(account, words, next?)` | own | empty words: the followed ones. `[{id, name, address?}]`, `next?`; the errors of §22.3. A new question ends the one before |
+| method | `SiteLibraries(account, site, next?)` | own | `[{drive, name, address?, added?: {library, path?}, also_with?}]`, `next?` |
+| method | `LookAtAddress(account, address)` | own | `library{…, site, folder?}`, `site{…}`, `site_needs_permission`, `not_sharepoint`, `something_else`, `no_access`, `nothing`. **`folder` is new for `sites.rs`**, whose `library_at` drops the item it found |
+| method | `LibraryShortcuts(account)` | own | `[{item, name, drive, library, site?, folder, added?}]`, only those whose target was seen to be in a library |
+| method | `AddLibrary(account, drive, folder?)` | own | the new id, setup not finished; `already_added{library}`, `no_access`, `nothing` |
+| methods | `ProposedSyncRoot`, `CheckSyncRoot`, `FinishSetupAs` with a library's id | own | as they are; the proposal is §22.5's |
+| method | `StopLibrary(library)` | own | `ok`, `failed{details}`; also ends an unfinished setup. It removes the record and the database, and no file but our own unfinished downloads and what is online only |
+| method | `TryWritingAgain(library)` | own | §22.8 |
+| keys | `AccountStatus` | any | `waits_for_account`, `paused_with_account`; the states `library_no_access`, `library_not_found` |
+| keys | `SyncIssues`, group `upload_permission` | any | `upload_problem`, and whether the client ID is the user's own; the request's address and the details through `AccountProblem` |
+| groups | `no_access`, `read_only_here`, `checked_out_there` | any, own | §22.7, §22.8 |
+| keys | `SafetyStop` | any | `for_everyone`; `retention_days` 93 |
+| keys | `ListRemoteOthers` | own | for a shortcut: that it leads to a library, and `added?` |
+
+`Pause` of an account holds its libraries without changing what each was set to: one that was paused alone is still paused after the account goes on.
+
+**Open:**
+
+- **To be seen live**, with ARCHITECTURE's list: the words of Microsoft's page for `Sites.Read.All`, which §22.4's card has to match; whether an address from the browser's bar is always understood; how often the followed sites are empty though
+  they shouldn't be; whether reading the libraries of the sites in sight is slowed down by Microsoft. If it is, they are read when **Add** is pressed.
+- **The provider's part for uploads**: there is neither a sign-in that asks for `MyFiles.Write` nor an address for its approval yet. Until there are, the first row of §22.12 has **Try again**, with "Microsoft wants a permission for files over 250 MB that
+  Asya Drive can't ask for yet. Until then …", and the second row's request has no address.
+- **A guest in another organisation** needs a sign-in there. Such an address ends in "found nothing" or "can't open this"; whether more can be said is to be seen.
+- **How `approval` and `protected` are recognised.** Until they are, those two reasons never show.

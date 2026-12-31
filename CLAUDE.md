@@ -241,6 +241,9 @@ Read `docs/ARCHITECTURE.md` and `docs/ROADMAP.md` before any work, and the proje
   to create a missing keyring but never picks a default keyring for the user; a store that only
   takes unencrypted messages is refused; Asya Drive never closes the desktop's unlock window; "Not
   our service" says "isn't" only when the check proved it.
+- **SharePoint libraries** (2026-12-31, `docs/DESIGN.md` §22, ARCHITECTURE §5): the owner approved the look: libraries as rows
+  below their work account, each with a page like the account's, in `~/{organisation}/{site} - {library}`; found among the followed
+  sites, by searching or by a pasted address; a deletion says that it is for everyone who uses the site.
 - **Signed-out reasons, failed sign-outs and unloadable accounts** (2026-12-15, `docs/DESIGN.md`
   §2): each reason for "signed out" has its own title and fix, with Show details; a refused own
   client ID offers the built-in one first; "Waiting for your keyring" also covers a renewed
