@@ -2834,7 +2834,7 @@ mod tests {
             let of_home = home.join(within);
             around.place_in(of_home.to_str().unwrap(), &proposed, &files)
         };
-        let expected = home.join("Example/Team - Plans");
+        let expected = home.join("Example").join("Team - Plans");
         let new = place("Example");
         assert_eq!(new.result, FolderCheckResult::New, "{new:?}");
         assert_eq!(new.path.as_deref(), expected.to_str());

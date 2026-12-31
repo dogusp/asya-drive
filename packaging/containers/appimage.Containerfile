@@ -38,4 +38,4 @@ RUN mkdir /tmp/rust \
     && rmdir /tmp/rust
 ENV PATH=/opt/rust/bin:/usr/bin:/bin
 RUN rustc --version && cargo --version
-RUN useradd --create-home builder
+RUN /usr/sbin/useradd --create-home builder
