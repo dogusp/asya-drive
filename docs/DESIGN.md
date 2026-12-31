@@ -5436,13 +5436,18 @@ cancelled"). **Back** on the first does the same and returns to the list, with w
 
 - After its body: "New folders that others add sync by themselves, unless they are in an unchecked one."
 - **From a shortcut or the address of a folder** only that folder starts checked: "Only {folder} is checked, because that is where you came from. Check
-  more if you need them." Until it is listed the line reads "Looking for {folder}…" and **Start syncing** waits, so that nobody gets the whole
-  library instead of one folder. Not there: "{folder} isn't in this library any more. Choose the folders you want.", with everything unchecked. "Files
+  more if you need them." Until the library was listed once and the folders around it are read, the line reads "Looking for {folder}…" and **Start syncing** waits,
+  so that nobody gets the whole library, or what is listed later, instead of one folder. Not there: "{folder} isn't in this library any more. Choose the folders you want.", with everything unchecked. "Files
   outside folders" stays as everywhere.
 - **When it can't be read whether it starts with one folder**, **Start syncing** and the boxes wait: "Asya Drive couldn't read which folder of the library to
   start with, so Start syncing waits. Try again, or press Select all or Clear and choose yourself.", with **Try again**.
 - **More folders at the top than can be left out one by one** (10,000): everything stays checked, which is not what was asked for, so **Start syncing** waits until
-  **Select all** or a box says what is wanted: "Start syncing waits: there are more than 10,000 folders at the top, too many to leave them all out at once. Press Select all, then uncheck those you don't want."
+  **Select all** is pressed; the boxes wait too: "Start syncing waits: there are more than 10,000 folders at the top, too many to leave them all out at once. Press Select all, then uncheck those you don't want."
+- **Nothing starts with what nobody asked for.** Whether everything still has to be unchecked is remembered by itself, not by a message: a lost connection, a folder that can't be read, **Back** or another folder on
+  this computer end neither it nor the wait. Folders that can't be read: "Asya Drive couldn't load all the folders to uncheck them, so Start syncing waits. Try again, or press Select all.", with **Try again**. The same
+  after **Clear** in every setup.
+- **More than 10,000 folders beside the one somebody came from:** nothing is checked: "More than 10,000 folders are beside {folder}, too many to leave them all out, so nothing is checked. Choose the folders you want."
+  One that can't be chosen: "{folder} can't be synced. Choose the folders you want."
 - **While it is being listed** all of it works (§8.5): "Still listing the library; more folders may appear."
 - **A large one.** From 300,000 checked files and folders, together with the other libraries here, a warning line: "That is more than 300,000 files and
   folders. Microsoft advises to sync no more over all libraries, and it will be slow. Uncheck what you don't need." Nothing is unchecked by itself, and
@@ -5588,7 +5593,7 @@ This is about every work or school account, not only libraries. The group `uploa
 - **The request**: "Please approve one more permission for the app Asya Drive (client ID {id}) for our organisation: MyFiles.Write of SharePoint, delegated. SharePoint wants it for uploading files over 250 MB to the user's own OneDrive.
   Approve it here: {address}".
 - **In a library** neither button shows before it is known which permission opens its addresses (ARCHITECTURE §5): "Asya Drive can't upload files over 250 MB to this library yet. Upload them on the site. Until then …" · **Open in the
-  browser**, Try again. Letting somebody agree to something that then doesn't help would be worse than no button.
+  browser**, Try again. Without an address of the site that can be opened, **Try again** alone. Letting somebody agree to something that then doesn't help would be worse than no button.
 - It isn't asked for before a file needs it: most people never have one, and today most addresses open without.
 
 ### 22.13 The words for a library

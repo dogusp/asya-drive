@@ -297,7 +297,7 @@ fn library_card(stop: &SafetyStop, choice: StopChoice, service: Service) -> Opti
         return None;
     }
     let n = files(stop.count);
-    let (them, they, they_were) = if stop.count == 1 {
+    let (them, begins, if_deleted) = if stop.count == 1 {
         ("it", "It", "it was")
     } else {
         ("them", "They", "they were")
@@ -312,7 +312,7 @@ fn library_card(stop: &SafetyStop, choice: StopChoice, service: Service) -> Opti
                 if looks_empty(stop) {
                     "only if you know that the library was emptied by mistake".to_owned()
                 } else {
-                    format!("if {they_were} deleted by mistake")
+                    format!("if {if_deleted} deleted by mistake")
                 }
             ),
             format!("Upload {n}"),
@@ -320,12 +320,12 @@ fn library_card(stop: &SafetyStop, choice: StopChoice, service: Service) -> Opti
         (StopChoice::ApplyDeletions, StopSide::Local) => Some([
             format!("Delete {them} for everyone who uses this site"),
             format!(
-                "{they} {goes} to {}{}. Choose this only if you removed {them} on purpose and nobody needs {them}.",
+                "{begins} {goes} to {}{}. Choose this only if you removed {them} on purpose and nobody needs {them}.",
                 service.bin,
                 stop.retention_days
                     .map(|days| format!(
                         ", where {} can be restored for {}{}",
-                        they.to_lowercase(),
+                        begins.to_lowercase(),
                         service.keeps,
                         counted(u64::from(days), "day", "days")
                     ))

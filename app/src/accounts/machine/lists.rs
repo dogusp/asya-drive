@@ -1270,7 +1270,7 @@ impl Machine {
                         }),
                         two_way,
                     };
-                    self.with_uploads(
+                    Self::with_uploads(
                         account,
                         count,
                         issues::group_row(count, stands, service, clock),

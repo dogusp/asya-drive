@@ -800,7 +800,7 @@ pub fn site(key: &str, name: &str, address: Option<&str>, twice: bool, has: &Sit
     let mut path = None;
     match has {
         SiteHas::Unread { pressed } => {
-            entry.text = "Looking for its libraries…".to_owned();
+            "Looking for its libraries…".clone_into(&mut entry.text);
             entry.button = "Add";
             entry.busy = *pressed;
         }
@@ -816,9 +816,9 @@ pub fn site(key: &str, name: &str, address: Option<&str>, twice: bool, has: &Sit
             entry.opens = true;
             entry.opened = *opened;
         }
-        SiteHas::None => entry.text = "No library you can see".to_owned(),
+        SiteHas::None => "No library you can see".clone_into(&mut entry.text),
         SiteHas::Failed => {
-            entry.text = "Couldn't look for its libraries".to_owned();
+            "Couldn't look for its libraries".clone_into(&mut entry.text);
             entry.button = TRY_AGAIN;
         }
     }

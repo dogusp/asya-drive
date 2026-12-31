@@ -1,11 +1,13 @@
 //! `SharePoint` libraries (DESIGN §22): the list, a library's page, the page that finds one, its setup, and the
 //! dialogs about it.
 
+use std::fmt::Write as _;
+
 use asya_drive_ipc::types::{
-    Access, AddLibraryAnswer, AddResult, AddressAnswer, AddressFolder, AddressLeadsTo,
-    EXCLUDED_MAX, FolderContents, FoundLibrary, FoundSite, LibraryHere, LibraryShortcut,
-    LibraryShortcuts, LibrarySummary, OtherKind, PermissionAccess, SiteLibraryPage, SitePage,
-    SitesAccessAnswer, SitesReason, SitesTrouble, StartFolder,
+    AbsentFolder, Access, AddLibraryAnswer, AddResult, AddressAnswer, AddressFolder,
+    AddressLeadsTo, EXCLUDED_MAX, FolderContents, FoundLibrary, FoundSite, LibraryHere,
+    LibraryShortcut, LibraryShortcuts, LibrarySummary, OtherKind, PermissionAccess,
+    SiteLibraryPage, SitePage, SitesAccessAnswer, SitesReason, SitesTrouble, StartFolder,
 };
 
 use super::*;
@@ -76,6 +78,7 @@ fn site(id: &str, name: &str) -> FoundSite {
     }
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "what a call answers")]
 fn sites(sites: Vec<FoundSite>) -> Result<Reply, CallError> {
     Ok(Reply::Sites(Box::new(SitePage {
         sites,
@@ -83,6 +86,7 @@ fn sites(sites: Vec<FoundSite>) -> Result<Reply, CallError> {
     })))
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "what a call answers")]
 fn troubled(reason: SitesReason) -> Result<Reply, CallError> {
     Ok(Reply::Sites(Box::new(SitePage {
         trouble: Some(SitesTrouble::new(reason)),
@@ -90,6 +94,7 @@ fn troubled(reason: SitesReason) -> Result<Reply, CallError> {
     })))
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "what a call answers")]
 fn refused(access: Access) -> Result<Reply, CallError> {
     Ok(Reply::Sites(Box::new(SitePage {
         trouble: Some(SitesTrouble {
@@ -109,6 +114,7 @@ fn allowed(access: Access) -> PermissionAccess {
     }
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "what a call answers")]
 fn libraries(libraries: Vec<FoundLibrary>) -> Result<Reply, CallError> {
     Ok(Reply::SiteLibraries(Box::new(SiteLibraryPage {
         libraries,
@@ -188,7 +194,10 @@ fn a_library_is_below_its_account_and_has_a_page() {
 fn a_daemon_that_knows_no_libraries_offers_none() {
     let mut daemon = Daemon::new(vec![work(1)]);
     daemon.connect();
-    assert!(daemon.view().libraries.of.is_empty());
+    assert_eq!(
+        daemon.view().libraries.of,
+        [] as [crate::accounts::libraries::AccountLibraries; 0]
+    );
     daemon.input(Input::AddLibrary(id(1)));
     assert_eq!(daemon.screen(), Screen::Account);
     let asked = daemon.count(&Call::Libraries);
@@ -483,6 +492,7 @@ fn set_up(mut daemon: Daemon, starts_with: Option<StartFolder>) -> Daemon {
     daemon
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "what a call answers")]
 fn added() -> Result<Reply, CallError> {
     Ok(Reply::LibraryAdded(Box::new(AddLibraryAnswer {
         result: Some(AddResult::Added),
@@ -714,6 +724,391 @@ fn details_that_cannot_be_read_can_be_chosen_past() {
     assert!(view.can_apply);
 }
 
+/// On the folders of a library whose setup starts with `next`, with every call about them left to the test.
+fn looking_for_next() -> Daemon {
+    let mut daemon = setting_up(Some(StartFolder {
+        id: "next".to_owned(),
+        name: Some("Next year".to_owned()),
+    }));
+    daemon.folders = None;
+    daemon.act(Action::ToFolders);
+    daemon
+}
+
+fn unknown_folder() -> Result<Reply, CallError> {
+    Err(CallError::Refused(
+        DaemonError::UnknownFolder(String::new()),
+    ))
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "what a call answers")]
+fn next_is_in_plans() -> Result<Reply, CallError> {
+    Ok(Reply::Folders(Box::new(RemoteFolderPage {
+        id: "next".to_owned(),
+        path: vec!["Plans".to_owned(), "Next year".to_owned()],
+        ..RemoteFolderPage::default()
+    })))
+}
+
+const fn finds_folder(call: &Call) -> bool {
+    matches!(call, Call::FindFolder(..))
+}
+
+impl Daemon {
+    /// Answers one call about the folders with what is in `folders`; false when none waits.
+    fn answer_level(&mut self, folders: &[(String, RemoteSubfolder)]) -> bool {
+        let ask = self.asked.iter().find_map(|(_, call)| match call {
+            Call::Level(_, ask) => Some(ask.clone()),
+            _ => None,
+        });
+        let Some(ask) = ask else { return false };
+        self.answer_call(
+            |call| matches!(call, Call::Level(..)),
+            Ok(level(&ask, folders, &[])),
+        );
+        true
+    }
+
+    fn answer_levels(&mut self, folders: &[(String, RemoteSubfolder)]) {
+        while self.answer_level(folders) {}
+    }
+
+    /// The connection is lost and comes back; what was asked is never answered.
+    fn connect_again(&mut self) {
+        self.input(Input::Disconnected);
+        self.asked.clear();
+        self.effects.clear();
+        self.connect();
+    }
+
+    /// What is left out if **Start syncing** is pressed now; `None` while it can't be.
+    fn would_leave_out(&self) -> Option<Vec<String>> {
+        self.machine.starts_without()
+    }
+
+    /// How many that are.
+    fn left_out_count(&self) -> Option<usize> {
+        self.would_leave_out().as_ref().map(Vec::len)
+    }
+}
+
+/// That it isn't there is known before any folder is.
+#[test]
+fn a_folder_that_is_gone_before_the_others_are_read_checks_nothing() {
+    let mut daemon = looking_for_next();
+    daemon.answer_call(finds_folder, unknown_folder());
+    assert_eq!(daemon.would_leave_out(), None);
+    daemon.answer_levels(&plans());
+    let view = daemon.view().choose;
+    assert!(view.more[0].text.contains("isn't in this library"));
+    let mut left_out = daemon.would_leave_out().expect("the user can go on");
+    left_out.sort();
+    assert_eq!(left_out, ["other", "plans"]);
+}
+
+#[test]
+fn a_lost_connection_leaves_nothing_checked_that_was_not_asked_for() {
+    let mut daemon = looking_for_next();
+    daemon.answer_call(finds_folder, unknown_folder());
+    // Half of the top level is there.
+    daemon.answer_level(&plans());
+    daemon.connect_again();
+    assert_eq!(daemon.would_leave_out(), None);
+    daemon.answer_levels(&plans());
+    assert_eq!(daemon.left_out_count(), Some(2));
+
+    // The same after **Clear**, which waits for the folders.
+    let mut daemon = setting_up(None);
+    let many: Vec<_> = (0..tree::PAGE)
+        .map(|n| {
+            let (top, mut folder) = plans().remove(2);
+            folder.id = format!("many{n}");
+            folder.name = format!("Many {n:05}");
+            (top, folder)
+        })
+        .chain(plans())
+        .collect();
+    daemon.folders = None;
+    daemon.act(Action::ToFolders);
+    daemon.answer_level(&many);
+    daemon.act(Action::ClearAll);
+    daemon.connect_again();
+    assert_eq!(daemon.would_leave_out(), None);
+    daemon.answer_levels(&many);
+    assert_eq!(daemon.left_out_count(), Some(many.len() - 1));
+}
+
+#[test]
+fn folders_that_cannot_be_read_start_nothing_and_can_be_tried_again() {
+    let failed = || {
+        Err(CallError::Refused(DaemonError::Failed(
+            "made up".to_owned(),
+        )))
+    };
+    let is_level = |call: &Call| matches!(call, Call::Level(..));
+    let mut daemon = looking_for_next();
+    daemon.answer_call(finds_folder, unknown_folder());
+    daemon.answer_call(is_level, failed());
+    assert_eq!(daemon.would_leave_out(), None);
+    assert_eq!(daemon.waits_for(is_level), 0, "not again and again");
+    daemon.act(Action::CheckNow);
+    daemon.answer_levels(&plans());
+    assert_eq!(daemon.left_out_count(), Some(2));
+
+    // One on the way to the folder.
+    let mut daemon = looking_for_next();
+    daemon.answer_call(finds_folder, next_is_in_plans());
+    while daemon
+        .asked
+        .iter()
+        .any(|(_, call)| matches!(call, Call::Level(_, ask) if ask.folder == TOP))
+    {
+        daemon.answer_level(&plans());
+    }
+    daemon.answer_call(is_level, failed());
+    assert_eq!(daemon.would_leave_out(), None);
+    let view = daemon.view().choose;
+    assert!(view.note.text.contains("Start syncing waits"));
+    assert_eq!(view.note_button.action, Some(Action::CheckNow));
+    daemon.act(Action::CheckNow);
+    daemon.answer_levels(&plans());
+    assert_eq!(daemon.would_leave_out(), Some(vec!["other".to_owned()]));
+}
+
+/// Folders that are listed later would come checked.
+#[test]
+fn the_folder_to_start_with_waits_for_the_first_listing() {
+    let mut daemon = looking_for_next();
+    daemon.listed = false;
+    daemon.input(Input::TreeChanged(id(FIRST)));
+    daemon.answer_call(finds_folder, next_is_in_plans());
+    let some = plans();
+    daemon.answer_levels(&some[..2]);
+    assert_eq!(daemon.would_leave_out(), None);
+    assert!(daemon.view().choose.more[0].text.starts_with("Looking for"));
+    daemon.listed = true;
+    daemon.revision += 1;
+    daemon.input(Input::TreeChanged(id(FIRST)));
+    daemon.pass(Duration::from_secs(2));
+    daemon.answer_levels(&some);
+    daemon.pass(Duration::from_secs(2));
+    daemon.answer_levels(&some);
+    assert_eq!(daemon.would_leave_out(), Some(vec!["other".to_owned()]));
+}
+
+/// Its row is one of more than 10,000 in one folder: nothing is checked, and that is said.
+#[test]
+fn a_folder_among_too_many_is_not_called_checked() {
+    let mut daemon = looking_for_next();
+    daemon.answer_call(finds_folder, next_is_in_plans());
+    let mut folders = plans();
+    folders.extend(many_folders("plans"));
+    daemon.answer_levels(&folders);
+    let view = daemon.view().choose;
+    assert!(
+        view.more[0].text.contains("nothing is checked"),
+        "{}",
+        view.more[0].text
+    );
+    assert_eq!(daemon.left_out_count(), Some(2));
+}
+
+/// More folders than can be left out one by one.
+fn many_folders(parent: &str) -> Vec<(String, RemoteSubfolder)> {
+    (0..=EXCLUDED_MAX)
+        .map(|n| {
+            let folder = RemoteSubfolder {
+                id: format!("many{n}"),
+                name: format!("Many {n:05}"),
+                contents: Some(FolderContents::default()),
+                ..RemoteSubfolder::default()
+            };
+            (parent.to_owned(), folder)
+        })
+        .collect()
+}
+
+#[test]
+fn too_many_folders_are_told_of_whatever_else_is_said() {
+    let mut daemon = looking_for_next();
+    daemon.answer_call(finds_folder, next_is_in_plans());
+    let mut folders = plans();
+    folders.extend(many_folders(TOP));
+    daemon.answer_levels(&folders);
+    let holds = |daemon: &Daemon| {
+        assert_eq!(daemon.would_leave_out(), None);
+        let text = daemon.view().choose.note.text;
+        assert!(text.contains("Press Select all"), "{text}");
+    };
+    holds(&daemon);
+    // Back, and forward again.
+    daemon.act(Action::Back);
+    daemon.act(Action::ToFolders);
+    holds(&daemon);
+    // The folder on this computer lacks some of them.
+    daemon.act(Action::Back);
+    daemon.check = Some(FolderCheck {
+        absent_folders: Some(vec![AbsentFolder {
+            id: "other".to_owned(),
+            above: Vec::new(),
+        }]),
+        absent_more: Some(false),
+        path: Some("/srv/other".to_owned()),
+        ..usable(FolderCheckResult::Holds)
+    });
+    daemon.input(Input::TypeFolder("/srv/other".to_owned()));
+    daemon.pass(Duration::from_secs(1));
+    daemon.act(Action::ToFolders);
+    daemon.answer_levels(&folders);
+    holds(&daemon);
+    // A box is no way past it either.
+    daemon.input(Input::TurnRow("folder other".to_owned()));
+    holds(&daemon);
+    daemon.act(Action::SelectAll);
+    assert!(daemon.would_leave_out().is_some());
+}
+
+/// Something that happens while the folder to start with is looked for.
+#[derive(Debug, Clone, Copy)]
+enum Happens {
+    /// Where the folder is: known, not there, or not to be said.
+    Finds(u8),
+    Level,
+    LevelFails,
+    Drops,
+    /// Another folder was listed.
+    Grows,
+    Listed,
+    Passes(u8),
+    TriesAgain,
+    BackAndForward,
+}
+
+fn happens() -> impl Strategy<Value = Happens> {
+    prop_oneof![
+        3 => (0_u8..3).prop_map(Happens::Finds),
+        6 => Just(Happens::Level),
+        1 => Just(Happens::LevelFails),
+        1 => Just(Happens::Drops),
+        2 => Just(Happens::Grows),
+        1 => Just(Happens::Listed),
+        3 => (1_u8..4).prop_map(Happens::Passes),
+        1 => Just(Happens::TriesAgain),
+        1 => Just(Happens::BackAndForward),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+    /// In whatever order the answers come: **Start syncing** is never free while something is checked that the user
+    /// didn't choose, and in the end it is free.
+    #[test]
+    fn nothing_starts_with_what_nobody_asked_for(
+        listed in any::<bool>(),
+        events in prop::collection::vec(happens(), 0..40),
+    ) {
+        let mut folders = plans();
+        folders.push((
+            "plans".to_owned(),
+            RemoteSubfolder { id: "old".to_owned(), name: "Old".to_owned(), ..plans()[1].1.clone() },
+        ));
+        let mut daemon = setting_up(Some(StartFolder { id: "next".to_owned(), name: None }));
+        daemon.folders = None;
+        daemon.listed = listed;
+        daemon.act(Action::ToFolders);
+        let mut extra = 0;
+        for event in events {
+            let mut happened = true;
+            match event {
+                Happens::Finds(what) if daemon.waits_for(finds_folder) > 0 => {
+                    let answer = match what {
+                        0 => next_is_in_plans(),
+                        1 => unknown_folder(),
+                        _ => Err(CallError::Refused(DaemonError::Busy(String::new()))),
+                    };
+                    daemon.answer_call(finds_folder, answer);
+                }
+                Happens::Level => {
+                    daemon.answer_level(&folders);
+                }
+                Happens::LevelFails if daemon.waits_for(|call| matches!(call, Call::Level(..))) > 0 => {
+                    daemon.answer_call(
+                        |call| matches!(call, Call::Level(..)),
+                        Err(CallError::Refused(DaemonError::Failed(String::new()))),
+                    );
+                }
+                Happens::Drops => daemon.connect_again(),
+                // One that comes after the first listing syncs by itself, as the page says.
+                Happens::Grows if !daemon.listed => {
+                    extra += 1;
+                    let parent = if extra % 2 == 0 { TOP } else { "plans" };
+                    let new = RemoteSubfolder {
+                        id: format!("extra{extra}"),
+                        name: format!("Extra {extra}"),
+                        ..plans()[1].1.clone()
+                    };
+                    folders.push((parent.to_owned(), new));
+                    daemon.revision += 1;
+                    daemon.input(Input::TreeChanged(id(FIRST)));
+                }
+                Happens::Listed => {
+                    daemon.listed = true;
+                    daemon.revision += 1;
+                    daemon.input(Input::TreeChanged(id(FIRST)));
+                }
+                Happens::Passes(seconds) => daemon.pass(Duration::from_secs(seconds.into())),
+                Happens::TriesAgain => daemon.act(Action::CheckNow),
+                Happens::BackAndForward => {
+                    daemon.act(Action::Back);
+                    daemon.act(Action::ToFolders);
+                }
+                _ => happened = false,
+            }
+            if happened {
+                only_next_starts(&daemon, &folders)?;
+            }
+        }
+
+        // Everything is answered from here on.
+        daemon.listed = true;
+        daemon.revision += 1;
+        daemon.input(Input::TreeChanged(id(FIRST)));
+        for _ in 0..5 {
+            daemon.pass(Duration::from_secs(3));
+            daemon.act(Action::CheckNow);
+            while daemon.waits_for(finds_folder) > 0 {
+                daemon.answer_call(finds_folder, next_is_in_plans());
+            }
+            daemon.answer_levels(&folders);
+            only_next_starts(&daemon, &folders)?;
+        }
+        prop_assert!(daemon.would_leave_out().is_some());
+    }
+}
+
+/// If it can be started now, every folder but `next` and the one it is in is left out.
+fn only_next_starts(
+    daemon: &Daemon,
+    folders: &[(String, RemoteSubfolder)],
+) -> Result<(), TestCaseError> {
+    let Some(out) = daemon.would_leave_out() else {
+        return Ok(());
+    };
+    let is_out = |id: &str| out.iter().any(|out| out == id);
+    for (parent, folder) in folders {
+        let asked_for = folder.id == "next"
+            || folder.id == "plans" && folders.iter().any(|(_, folder)| is_out(&folder.id));
+        prop_assert!(
+            asked_for || is_out(&folder.id) || is_out(parent),
+            "{} would sync; left out: {:?}",
+            folder.id,
+            out
+        );
+    }
+    Ok(())
+}
+
 /// More folders at the top than can be left out one by one.
 #[test]
 fn too_many_folders_start_nothing_before_the_user_chose() {
@@ -722,15 +1117,7 @@ fn too_many_folders_start_nothing_before_the_user_chose() {
         name: None,
     }));
     let mut folders = plans();
-    folders.extend((0..=EXCLUDED_MAX).map(|n| {
-        let folder = RemoteSubfolder {
-            id: format!("many{n}"),
-            name: format!("Many {n:05}"),
-            contents: Some(FolderContents::default()),
-            ..RemoteSubfolder::default()
-        };
-        (TOP.to_owned(), folder)
-    }));
+    folders.extend(many_folders(TOP));
     daemon.folders = Some(folders);
     daemon.act(Action::ToFolders);
     daemon.answer_call(
@@ -876,6 +1263,7 @@ fn short() -> LibraryShortcut {
     }
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "what a call answers")]
 fn shortcuts(shortcuts: Vec<LibraryShortcut>) -> Result<Reply, CallError> {
     Ok(Reply::Shortcuts(Box::new(LibraryShortcuts {
         shortcuts,
@@ -1142,7 +1530,7 @@ fn answers(daemon: &Daemon) -> Vec<&Call> {
 #[test]
 fn deleting_for_everyone_is_asked_and_sent_for_that_stop_only() {
     let mut daemon = asked_to_delete();
-    assert!(answers(&daemon).is_empty());
+    assert_eq!(answers(&daemon), [] as [&Call; 0]);
     daemon.act(Action::CloseDialog);
     assert_eq!(daemon.dialog().kind, DialogKind::None);
     assert!(answers(&daemon).is_empty(), "Cancel sends nothing");
@@ -1264,6 +1652,36 @@ fn an_administrator_gets_a_request_and_the_files_are_tried_again() {
     );
 }
 
+/// Without the site's address there is no button that would do nothing.
+#[test]
+fn a_site_without_an_address_is_not_offered_to_be_opened() {
+    let row = |address: Option<&str>, group: IssueGroup| {
+        let mut daemon = with(vec![library(FIRST, 1, AccountState::UpToDate)]);
+        daemon.library.address = address.map(ToOwned::to_owned);
+        daemon.issues = vec![counted_in(group, IssueSection::Fix, 2)];
+        daemon.input(Input::Show(id(FIRST)));
+        daemon.input(Input::IssuesChanged(id(FIRST)));
+        daemon.act(Action::ReviewFiles);
+        let view = daemon.view();
+        let row = view.list_rows.iter().find(|row| row.kind == RowKind::Group);
+        row.cloned().expect("the group")
+    };
+    let there = Some("https://contoso.sharepoint.com/sites/marketing");
+    let large = row(there, IssueGroup::UploadPermission);
+    assert_eq!(large.button.action, Some(Action::OpenSite));
+    assert_eq!(large.more[0].text, "Try again");
+    let large = row(None, IssueGroup::UploadPermission);
+    assert_eq!(large.button.action, Some(Action::RetryUploads));
+    assert_eq!(large.more, [] as [crate::accounts::view::Button; 0]);
+    let opens = |row: ListRow| {
+        row.more
+            .iter()
+            .any(|button| button.action == Some(Action::OpenSite))
+    };
+    assert!(opens(row(there, IssueGroup::ReadOnlyHere)));
+    assert!(!opens(row(None, IssueGroup::ReadOnlyHere)));
+}
+
 #[test]
 fn details_are_offered_only_where_there_are_some() {
     let blocked = |details: Option<&str>| {
@@ -1272,7 +1690,10 @@ fn details_are_offered_only_where_there_are_some() {
             ..allowed(Access::Blocked)
         })
     };
-    assert!(group(&blocked(None)).more.is_empty());
+    assert_eq!(
+        group(&blocked(None)).more,
+        [] as [crate::accounts::view::Button; 0]
+    );
     let mut daemon = blocked(Some("AADSTS00000: made up"));
     let row = group(&daemon);
     assert_eq!(row.button.text, "Try again");
@@ -1429,21 +1850,21 @@ fn no_text_of_a_library_says_your_onedrive() {
                 daemon.stops = vec![stop(1, side)];
                 daemon.stop_files = 250;
                 daemon.act(Action::ReviewStop);
-                said += &format!("{:?}", daemon.view());
+                let _ = write!(said, "{:?}", daemon.view());
                 give(&mut daemon, 1, "applyDeletions");
-                said += &format!("{:?}", daemon.view());
+                let _ = write!(said, "{:?}", daemon.view());
                 let mut daemon = shown(state);
                 daemon.stops = vec![stop(1, side)];
                 daemon.stop_files = 250;
                 daemon.act(Action::ReviewStop);
                 daemon.act(Action::ReviewStopFiles);
-                said += &format!("{:?}", daemon.view());
+                let _ = write!(said, "{:?}", daemon.view());
             }
         }
         if state == AccountState::UpToDate {
             let mut daemon = shown(state);
             daemon.act(Action::StopLibrary);
-            said += &format!("{:?}", daemon.dialog());
+            let _ = write!(said, "{:?}", daemon.dialog());
             daemon.act(Action::CloseDialog);
             daemon.issues = vec![counted_in(
                 IssueGroup::UploadPermission,
@@ -1452,7 +1873,7 @@ fn no_text_of_a_library_says_your_onedrive() {
             )];
             daemon.input(Input::IssuesChanged(id(FIRST)));
             daemon.act(Action::ReviewFiles);
-            said += &format!("{:?}", daemon.view());
+            let _ = write!(said, "{:?}", daemon.view());
         }
         for wrong in [
             "your OneDrive",

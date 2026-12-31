@@ -66,6 +66,19 @@ pub enum Turned {
     Full,
 }
 
+/// How far the levels down to a folder are read, all of each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// They are, and the folder has this id; [`TOP`] for the way to nowhere.
+    Read(String),
+    /// Some of it is still being read.
+    Reading,
+    /// Some of it could not be read: it waits for [`Tree::try_all_again`], or for a row's **Try again**.
+    Failed,
+    /// The folder isn't there.
+    Gone,
+}
+
 /// What became of looking for a folder by the names above it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sought {
@@ -744,6 +757,49 @@ impl Tree {
         }
     }
 
+    /// The same, but only when every level on the way was read whole, and since the daemon last said that something
+    /// changed: what is left out around the folder is all that is there then.
+    pub fn way(&mut self, path: &[String]) -> Way {
+        let mut folder = TOP.to_owned();
+        if let Some(stops) = self.stops_at(&folder) {
+            return stops;
+        }
+        for (depth, name) in path.iter().enumerate() {
+            if depth > 0 {
+                self.open.insert(folder.clone());
+                if let Some(stops) = self.stops_at(&folder) {
+                    return stops;
+                }
+            }
+            let next = self.rows_of(&folder).iter().find(|id| {
+                self.nodes
+                    .get(*id)
+                    .is_some_and(|node| node.is_folder && node.name == *name)
+            });
+            let Some(next) = next.cloned() else {
+                return Way::Gone;
+            };
+            folder = next;
+        }
+        Way::Read(folder)
+    }
+
+    /// Why the way can't go through this folder yet; what is not read is asked for, but for what failed.
+    fn stops_at(&mut self, folder: &str) -> Option<Way> {
+        match self.loads.get(folder).map(|load| load.step == Step::Failed) {
+            Some(true) => return Some(Way::Failed),
+            None if self.is_whole(folder) => return None,
+            _ => {}
+        }
+        self.want(folder);
+        Some(Way::Reading)
+    }
+
+    /// What is left out now stays so: another folder on this computer doesn't bring it back.
+    pub fn keep_left_out(&mut self) {
+        self.turned.extend(self.excluded.iter().cloned());
+    }
+
     /// How many files and folders are checked, as far as it is known: advice depends on it, nothing else. `None`
     /// while a folder of the top level doesn't know what it holds.
     #[must_use]
@@ -914,6 +970,19 @@ impl Tree {
             .is_some_and(|load| load.step == Step::Failed)
         {
             self.load(folder);
+        }
+    }
+
+    /// The same for all of them.
+    pub fn try_all_again(&mut self) {
+        let failed: Vec<String> = self
+            .loads
+            .iter()
+            .filter(|(_, load)| load.step == Step::Failed)
+            .map(|(folder, _)| folder.clone())
+            .collect();
+        for folder in failed {
+            self.load(&folder);
         }
     }
 

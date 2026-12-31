@@ -83,7 +83,7 @@ use crate::{appearance::Choice, connection::Session};
 use asya_drive_log::chain;
 use format::Clock;
 use machine::{Call, CallError, Decision, Effect, Input, Machine, Named, ProjectPage, Reply};
-use open::{GoogleAddress, SiteAddress};
+use open::GoogleAddress;
 use paged::{Cursor, PAGE};
 use tree::TOP;
 use view::View;
@@ -1200,6 +1200,7 @@ async fn ask_libraries(client: &DaemonClient, call: Call) -> Result<Reply, Error
 }
 
 /// The member a call goes to, for the log: arguments can hold names.
+#[expect(clippy::too_many_lines, reason = "one arm for each call")]
 fn member(call: &Call) -> &'static str {
     match call {
         Call::Accounts => "ListAccounts",

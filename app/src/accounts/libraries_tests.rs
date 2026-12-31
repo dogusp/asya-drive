@@ -524,7 +524,8 @@ proptest! {
             // Only our own isolates are left of what turns text around, and each is closed.
             let opened = text.matches('\u{2068}').count();
             prop_assert_eq!(opened, text.matches('\u{2069}').count());
-            prop_assert!(!text.chars().any(|c| ('\u{202A}'..='\u{202E}').contains(&c) || c == '\n'));
+            let turns = text.chars().any(|c| ('\u{202A}'..='\u{202E}').contains(&c) || c == '\n');
+            prop_assert!(!turns);
         }
     }
 }

@@ -1012,7 +1012,7 @@ impl Machine {
                     view.rows.push(banner);
                 } else {
                     // Not dismissed before it was read.
-                    view.also.push(Button::new(link, Action::WhyReadOnly));
+                    view.also.push(Button::new(&link, Action::WhyReadOnly));
                 }
             }
             if self.is_largest_of_many(account) && view.rows.len() < 2 {

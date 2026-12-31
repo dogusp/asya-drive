@@ -36,7 +36,7 @@ use crate::{
         format::Clock,
         libraries::{Here, VERY_MANY},
         service::Service,
-        tree::{Sought, TOP, Tree, Turned},
+        tree::{Sought, TOP, Tree, Turned, Way},
         view::{Action, Button, ChooseView, Line, ListRow, Look, Once, tabs},
     },
     text::{details_from_outside, from_outside, isolated},
@@ -99,6 +99,21 @@ enum StartStage {
     Looking,
     Found,
     Gone,
+    /// More folders are beside it than can be left out one by one.
+    Crowded,
+    /// It is there, and can't be chosen.
+    Unusable,
+}
+
+/// In a setup, what is checked that nobody asked for: everything, until all of it could be unchecked once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Uncleared {
+    /// It is unchecked as soon as the folders are known.
+    Due,
+    /// The same, but some could not be read.
+    Stuck,
+    /// There are too many at the top to leave all of them out.
+    TooMany,
 }
 
 /// The folder a shortcut led to: the row of it gets the keyboard once it is there.
@@ -166,6 +181,8 @@ pub(super) struct Choosing {
     /// Whether the setup starts with one folder is known.
     start_known: bool,
     start: Option<Start>,
+    /// What is checked is not what was asked for, so nothing starts and no box turns.
+    uncleared: Option<Uncleared>,
     /// The folder the page was opened for.
     goal: Option<Goal>,
     /// The key of its row.
@@ -206,21 +223,20 @@ impl Choosing {
             shortcuts: Vec::new(),
             start_known: false,
             start: None,
+            uncleared: None,
             goal: None,
             reached: Once::default(),
         }
     }
 
-    /// The folder to start with is still being looked for.
-    fn seeks(&self) -> bool {
-        self.start
-            .as_ref()
-            .is_some_and(|start| start.stage == StartStage::Looking)
+    /// Whether the setup starts with one folder is not known yet, or what nobody asked for is still checked.
+    fn waits_for_start(&self) -> bool {
+        self.setup && !self.start_known || self.uncleared.is_some()
     }
 
-    /// Whether the setup starts with one folder is not known yet, or that folder is being looked for.
-    fn waits_for_start(&self) -> bool {
-        self.setup && !self.start_known || self.seeks()
+    /// The drive was listed whole, and the folders were read since the daemon said so, or are about to be.
+    fn is_listed(&self) -> bool {
+        self.rests != Some(true) && self.status.as_ref().is_some_and(|status| status.complete)
     }
 
     /// The daemon went away. What was chosen stays; the rest is asked for again.
@@ -744,6 +760,7 @@ impl Machine {
             };
             if let Some(choice) = &mut self.choice {
                 choice.start_known = true;
+                choice.uncleared = starts.is_some().then_some(Uncleared::Due);
                 choice.start = starts.map(|starts| Start {
                     folder: starts.id,
                     name: starts.name,
@@ -753,7 +770,7 @@ impl Machine {
             }
             self.look_for_start();
         }
-        self.check_start_alone();
+        self.uncheck_unasked();
     }
 
     /// It could not be read whether the setup starts with one folder.
@@ -831,7 +848,7 @@ impl Machine {
             Err(CallError::Lost) => {}
             Ok(Reply::Folders(page)) => {
                 start.path = Some(page.path);
-                self.check_start_alone();
+                self.uncheck_unasked();
             }
             // Nothing is missing in the listing, and it isn't in there.
             Err(CallError::Refused(DaemonError::UnknownFolder(_))) if complete => {
@@ -841,41 +858,86 @@ impl Machine {
         }
     }
 
-    /// Checks the folder and nothing else, once the tree has it.
-    fn check_start_alone(&mut self) {
-        let Some(choice) = self.choice.as_mut().filter(|choice| choice.seeks()) else {
+    /// Unchecks everything that nobody asked for, and checks the folder to start with, once all of the folders around
+    /// it are known. Until then, and whatever goes wrong on the way, **Start syncing** waits (DESIGN §22.5).
+    fn uncheck_unasked(&mut self) {
+        let Some(choice) = self.choice.as_mut().filter(|choice| {
+            matches!(choice.uncleared, Some(Uncleared::Due | Uncleared::Stuck))
+                && !choice.tree.is_waiting()
+        }) else {
             return;
         };
-        let Some(path) = choice.start.as_ref().and_then(|start| start.path.clone()) else {
-            return;
+        let path = match &choice.start {
+            // Where it is has to be said first.
+            Some(Start {
+                stage: StartStage::Looking,
+                path: None,
+                ..
+            }) => return,
+            // The whole library was asked for.
+            Some(Start {
+                stage: StartStage::Looking,
+                path: Some(path),
+                ..
+            }) if path.is_empty() => {
+                choice.start = None;
+                choice.uncleared = None;
+                choice.stale = true;
+                return;
+            }
+            Some(Start {
+                stage: StartStage::Looking,
+                path: Some(path),
+                ..
+            }) => path.clone(),
+            // It is gone, or **Clear** was pressed and could not be done yet.
+            _ => Vec::new(),
         };
         choice.stale = true;
-        // The whole library was asked for.
-        if path.is_empty() {
-            choice.start = None;
+        let way = choice.tree.way(&path);
+        choice.uncleared = Some(if way == Way::Failed {
+            Uncleared::Stuck
+        } else {
+            Uncleared::Due
+        });
+        // While the library is listed for the first time, folders that come later would come checked.
+        if choice.start.is_some() && !choice.is_listed() {
             return;
         }
-        match choice.tree.seek(&path) {
-            Sought::Reading => {}
-            Sought::Gone => self.start_is_gone(),
-            Sought::Found(id) => {
-                match choice.tree.select_none() {
-                    Turned::Done => {}
-                    // The rest of the top level may still come: it is called again then.
-                    Turned::Waits | Turned::Nothing => return,
-                    Turned::Full => {
-                        choice.start = None;
-                        self.cleared(Turned::Full);
-                        return;
-                    }
+        match way {
+            Way::Reading | Way::Failed => {}
+            Way::Gone => self.start_is_gone(),
+            Way::Read(id) => match choice.tree.select_none() {
+                // The top level is there, so neither happens.
+                Turned::Nothing | Turned::Waits => {}
+                Turned::Done if path.is_empty() => self.cleared(Turned::Done),
+                Turned::Done => self.check_start(&id),
+                Turned::Full => {
+                    choice.start = None;
+                    self.cleared(Turned::Full);
                 }
-                let turned = choice.tree.turn(&id);
-                if let Some(start) = &mut choice.start {
-                    start.stage = StartStage::Found;
-                }
-                self.turned(turned, None);
-            }
+            },
         }
+    }
+
+    /// Everything is unchecked: the folder to start with is checked.
+    fn check_start(&mut self, id: &str) {
+        let Some(choice) = &mut self.choice else {
+            return;
+        };
+        let stage = match choice.tree.turn(id) {
+            Turned::Done => StartStage::Found,
+            // Still looked for: it is called again when what it waits for was read.
+            Turned::Waits => return,
+            Turned::Full => StartStage::Crowded,
+            Turned::Nothing => StartStage::Unusable,
+        };
+        if let Some(start) = &mut choice.start {
+            start.stage = stage;
+        }
+        choice.uncleared = None;
+        choice.tree.keep_left_out();
+        self.turned(Turned::Done, None);
     }
 
     /// The row of the folder a shortcut led to is looked for in the tree, which opens down to it.
@@ -898,17 +960,15 @@ impl Machine {
         }
     }
 
-    /// It is not in the library any more: nothing is checked, and the user chooses.
+    /// It is not in the library any more: nothing is to be checked, and the user chooses.
     fn start_is_gone(&mut self) {
-        let Some(choice) = &mut self.choice else {
-            return;
-        };
-        choice.stale = true;
-        if let Some(start) = &mut choice.start {
+        if let Some(choice) = &mut self.choice
+            && let Some(start) = &mut choice.start
+        {
             start.stage = StartStage::Gone;
+            choice.stale = true;
+            self.uncheck_unasked();
         }
-        let turned = choice.tree.select_none();
-        self.cleared(turned);
     }
 
     /// What is said of it above the tree.
@@ -921,11 +981,26 @@ impl Machine {
             .map(isolated);
         let named = |other: &str| name.clone().unwrap_or_else(|| other.to_owned());
         Some(match start.stage {
-            StartStage::Looking => Line::new(
+            _ if choice.uncleared.is_some() => Line::new(
                 Look::Checking,
                 format!("Looking for {}…", named("the folder")),
             ),
-            StartStage::Found => Line::new(
+            StartStage::Crowded => Line::new(
+                Look::Warning,
+                format!(
+                    "More than 10,000 folders are beside {}, too many to leave them all out, so nothing is checked. \
+                     Choose the folders you want.",
+                    named("that folder")
+                ),
+            ),
+            StartStage::Unusable => Line::new(
+                Look::Warning,
+                format!(
+                    "{} can't be synced. Choose the folders you want.",
+                    named("That folder")
+                ),
+            ),
+            StartStage::Looking | StartStage::Found => Line::new(
                 Look::Plain,
                 format!(
                     "Only {} is checked, because that is where you came from. Check more if you need them.",
@@ -1244,6 +1319,8 @@ impl Machine {
                     self.turned(turned, None);
                 }
             }
+            // It is done later, and what is in the way is said.
+            None if choice.uncleared.is_some() => {}
             None => choice.note = Some(Note::Beside),
         }
     }
@@ -1298,6 +1375,8 @@ impl Machine {
         // Who wants all or nothing waits for no folder.
         choice.start = None;
         choice.start_known = true;
+        // Who presses Clear doesn't get everything because it could not be done.
+        choice.uncleared = (choice.setup && !all).then_some(Uncleared::Due);
         let turned = if all {
             choice.tree.select_all();
             Turned::Done
@@ -1320,10 +1399,17 @@ impl Machine {
     /// doesn't start with it before the user has chosen.
     fn cleared(&mut self, turned: Turned) {
         self.turned(turned, None);
-        if turned == Turned::Full
-            && let Some(choice) = &mut self.choice
-        {
-            choice.note = Some(Note::FullTop);
+        let Some(choice) = &mut self.choice else {
+            return;
+        };
+        match turned {
+            Turned::Done => choice.uncleared = None,
+            Turned::Full if choice.setup => {
+                choice.uncleared = Some(Uncleared::TooMany);
+                choice.note = None;
+            }
+            Turned::Full => choice.note = Some(Note::FullTop),
+            Turned::Nothing | Turned::Waits => {}
         }
     }
 
@@ -1433,6 +1519,9 @@ impl Machine {
         let id = choice.account.clone();
         choice.unread = None;
         choice.tree.try_again(TOP);
+        if choice.uncleared.is_some() {
+            choice.tree.try_all_again();
+        }
         choice.stale = true;
         if choice.weighed == Weighed::Failed {
             choice.looked = false;
@@ -1625,8 +1714,6 @@ impl Machine {
             && !unreadable
             && !choice.looking
             && !choice.waits_for_start()
-            // Everything is checked, and that is not what was asked for.
-            && !(choice.setup && choice.note == Some(Note::FullTop))
             && !choice.tree.is_waiting()
             && !self.choice_is_held(choice)
             && self.against(choice).is_none()
@@ -2184,6 +2271,18 @@ impl Machine {
         if self.start_is_unread(choice) {
             let (line, button) = folders::start_unread();
             return (line, button, details);
+        }
+        match choice.uncleared {
+            Some(Uncleared::TooMany) => {
+                let (line, button) = folders::note(&Note::FullTop, choice.setup, service);
+                return (line, button, details);
+            }
+            // Before the first folders are there, their place says it and has the button.
+            Some(Uncleared::Stuck) if choice.tree.is_known() => {
+                let (line, button) = folders::not_cleared();
+                return (line, button, details);
+            }
+            _ => {}
         }
         match note.as_ref().or(choice.note.as_ref()) {
             Some(note) => {

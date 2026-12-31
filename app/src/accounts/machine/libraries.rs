@@ -26,6 +26,10 @@ use super::{
 
 /// What a library has besides an account.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "a library is called so by the daemon too"
+)]
 pub(super) struct Library {
     /// The account it is synced with.
     pub(super) account: String,
@@ -57,13 +61,13 @@ impl Library {
     }
 
     /// The connection ended: only what the list says of it stays.
-    pub(super) fn disconnected(self: Box<Self>) -> Box<Self> {
-        Box::new(Self {
+    pub(super) fn disconnected(self) -> Self {
+        Self {
             details: None,
             details_read: false,
             items: None,
-            ..*self
-        })
+            ..self
+        }
     }
 
     /// Nothing was sent to it yet, so nobody knows whether it takes changes.
@@ -534,7 +538,7 @@ impl Machine {
     }
 
     /// The page of a library begins with its name, and offers the way out of one that can't be reached.
-    pub(super) fn name_library(&self, account: &Account, view: &mut AccountView) {
+    pub(super) fn name_library(account: &Account, view: &mut AccountView) {
         if account.library.is_none() {
             return;
         }
@@ -1108,9 +1112,14 @@ impl Machine {
     // ---- Large files --------------------------------------------------------------------------
 
     /// What the group of large files that need a permission says, once it is known who can do something.
-    fn uploads_view(&self, account: &Account) -> Option<UploadsView> {
-        if account.library.is_some() {
-            return Some(shown::uploads(Missing::Unknown, true));
+    fn uploads_view(account: &Account) -> Option<UploadsView> {
+        if let Some(library) = &account.library {
+            let mut view = shown::uploads(Missing::Unknown, true);
+            // Without its address the site can't be opened.
+            if library.address().is_none() {
+                view.primary = std::mem::take(&mut view.other);
+            }
+            return Some(view);
         }
         let access = account.uploads.as_ref()?;
         let mut view = shown::uploads(missing(access)?, false);
@@ -1124,16 +1133,20 @@ impl Machine {
     }
 
     /// The row of a group; that of large files says who can do something.
-    pub(super) fn with_uploads(
-        &self,
-        account: &Account,
-        count: &IssueCount,
-        mut row: ListRow,
-    ) -> ListRow {
+    pub(super) fn with_uploads(account: &Account, count: &IssueCount, mut row: ListRow) -> ListRow {
+        // A button that opens nothing is not there.
+        if account
+            .library
+            .as_ref()
+            .is_none_or(|library| library.address().is_none())
+        {
+            row.more
+                .retain(|button| button.action != Some(Action::OpenSite));
+        }
         if count.group != IssueGroup::UploadPermission {
             return row;
         }
-        let Some(view) = self.uploads_view(account) else {
+        let Some(view) = Self::uploads_view(account) else {
             return row;
         };
         let busy = row.button.busy;
@@ -1161,10 +1174,7 @@ impl Machine {
         if count.group != IssueGroup::UploadPermission {
             return false;
         }
-        let Some(view) = self
-            .account(id)
-            .and_then(|account| self.uploads_view(account))
-        else {
+        let Some(view) = self.account(id).and_then(Self::uploads_view) else {
             return false;
         };
         let action = match action {

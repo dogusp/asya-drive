@@ -1171,6 +1171,19 @@ pub fn start_unread() -> (Line, Button) {
     )
 }
 
+/// In the setup, while what nobody asked for is still checked because some folders could not be read.
+#[must_use]
+pub fn not_cleared() -> (Line, Button) {
+    (
+        Line::new(
+            Look::Error,
+            "Asya Drive couldn't load all the folders to uncheck them, so Start syncing waits. Try again, or press \
+             Select all.",
+        ),
+        Button::new(TRY_AGAIN, Action::CheckNow),
+    )
+}
+
 /// Why the choice cannot be made now, by the daemon's answer.
 fn not(result: SelectionResult, service: Service) -> (Line, Button) {
     let error = |text: String| (Line::new(Look::Error, text), Button::default());

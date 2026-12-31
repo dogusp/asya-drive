@@ -837,6 +837,54 @@ fn a_level_that_fails_is_neither_gone_nor_read_by_itself() {
 }
 
 #[test]
+fn the_way_is_read_only_when_all_of_each_level_is() {
+    let mut tree = with(
+        &[],
+        vec![parent("plans", "Plans"), folder("other", "Other")],
+    );
+    let path = names(&["Plans", "Next year"]);
+    assert_eq!(tree.way(&[]), Way::Read(TOP.to_owned()));
+    assert_eq!(tree.way(&path), Way::Reading);
+    let ask = tree.next_ask(0).expect("the folder is to be read");
+    tree.asked(&ask, 7);
+    tree.failed(7);
+    assert_eq!(tree.way(&path), Way::Failed);
+    assert_eq!(tree.next_ask(0), None, "it isn't asked for by itself");
+    tree.try_all_again();
+    gives(&mut tree, "plans", vec![folder("next", "Next year")]);
+    assert_eq!(tree.way(&path), Way::Read("next".to_owned()));
+    assert_eq!(tree.way(&names(&["Plans", "Gone"])), Way::Gone);
+    // What was read before the connection was lost may be old.
+    tree.disconnected();
+    assert_eq!(tree.way(&[]), Way::Reading);
+}
+
+/// Its folder on this computer is another one now: what was left out around a folder stays out.
+#[test]
+fn what_was_left_out_for_good_does_not_come_back() {
+    let mut tree = with(
+        &[],
+        vec![parent("plans", "Plans"), folder("other", "Other")],
+    );
+    tree.seek(&names(&["Plans", "Next year"]));
+    gives(
+        &mut tree,
+        "plans",
+        vec![folder("next", "Next year"), folder("old", "Old")],
+    );
+    let old = AbsentFolder {
+        id: "old".to_owned(),
+        above: vec!["plans".to_owned()],
+    };
+    tree.not_here(&[old], false);
+    assert_eq!(tree.select_none(), Turned::Done);
+    assert_eq!(tree.turn("next"), Turned::Done);
+    tree.keep_left_out();
+    tree.not_here(&[], true);
+    assert_eq!(tree.selected().excluded, ["old", "other"]);
+}
+
+#[test]
 fn only_what_is_checked_is_counted() {
     let holding = |id: &str, name: &str, files, folders| RemoteSubfolder {
         contents: Some(FolderContents {

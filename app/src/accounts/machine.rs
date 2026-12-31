@@ -1911,7 +1911,10 @@ impl Machine {
             *account = Account {
                 next_name: account.next_name.take(),
                 tried_name: account.tried_name.take(),
-                library: account.library.take().map(Library::disconnected),
+                library: account
+                    .library
+                    .take()
+                    .map(|library| Box::new(library.disconnected())),
                 ..Account::new(account.summary.clone())
             };
         }
@@ -3896,6 +3899,7 @@ impl Machine {
 
     /// What the window shows now.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one field after another")]
     pub fn view(&self, clock: &dyn Clock) -> View {
         let screen = self.screen();
         let current = self.current.as_deref().and_then(|id| self.account(id));
@@ -4133,7 +4137,7 @@ impl Machine {
             ),
         };
         view.identity = self.identity(&account.summary);
-        self.name_library(account, &mut view);
+        Self::name_library(account, &mut view);
         let checking = self.calling(&Call::CheckNow(account.id().to_owned()))
             || self.reading_again(
                 account.status_unread,

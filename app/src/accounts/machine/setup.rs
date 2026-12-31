@@ -869,6 +869,7 @@ impl Machine {
         Button::new("Cancel setup", Action::CancelSetup).busy(leaving)
     }
 
+    #[expect(clippy::too_many_lines, reason = "one field after another")]
     pub(super) fn folder_view(&self, clock: &dyn Clock) -> FolderView {
         let Some(step) = &self.folder else {
             return FolderView::default();

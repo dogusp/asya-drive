@@ -86,7 +86,7 @@ pub const SECOND_REQUEST: Duration = Duration::from_millis(500);
 
 /// How long an owner may take to prove that it is ours, in the Flatpak and the AppImage. The window answers on the bus's
 /// thread, whatever it is doing: it takes milliseconds.
-pub const PROOF_TIMEOUT: Duration = Duration::from_secs(1);
+pub(super) const PROOF_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How many owners that are not this window a start looks at before it opens its own: the one
 /// that held the name, and one that took its place meanwhile.
@@ -850,7 +850,8 @@ mod tests {
 
         #[interface(name = "io.github.dogusp.AsyaDrive.Handshake1")]
         impl Silent {
-            async fn hello(&self, _random: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+            async fn hello(&self, random: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+                drop(random);
                 std::future::pending().await
             }
         }
@@ -870,7 +871,12 @@ mod tests {
         let refused = check_by_key(&start, &owner, &KeyPlace::at(folder.path())).await;
         assert!(refused.unwrap_err().contains("did not prove"));
         assert!(begun.elapsed() >= PROOF_TIMEOUT);
-        assert!(begun.elapsed() < super::super::ANSWER_TIMEOUT - SECOND_REQUEST);
+        assert!(
+            begun.elapsed()
+                < super::super::ANSWER_TIMEOUT
+                    .checked_sub(SECOND_REQUEST)
+                    .unwrap()
+        );
         // As every owner that is not ours: nothing waits for it.
         assert_eq!(
             after_failure(&Alone::NotOurs(String::new()), true, 1),

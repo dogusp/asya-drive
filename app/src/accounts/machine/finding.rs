@@ -58,7 +58,7 @@ enum Trouble {
 /// A site and what is known of its libraries.
 #[derive(Debug, Clone)]
 struct Site {
-    site: FoundSite,
+    found: FoundSite,
     /// Those read so far.
     libraries: Vec<FoundLibrary>,
     has: Has,
@@ -80,7 +80,7 @@ enum Has {
 impl Site {
     fn new(site: FoundSite) -> Self {
         Self {
-            site,
+            found: site,
             libraries: Vec::new(),
             has: Has::Unread,
             pressed: false,
@@ -89,7 +89,7 @@ impl Site {
     }
 
     fn key(&self) -> String {
-        format!("site {}", self.site.id)
+        format!("site {}", self.found.id)
     }
 }
 
@@ -427,7 +427,7 @@ impl Machine {
             }
         }
         for site in page.sites {
-            if !finding.sites.iter().any(|known| known.site.id == site.id) {
+            if !finding.sites.iter().any(|known| known.found.id == site.id) {
                 finding.sites.push(Site::new(site));
             }
         }
@@ -529,7 +529,7 @@ impl Machine {
             .unwrap_or_default();
         let wait = match trouble.reason {
             SitesReason::Permission => {
-                finding.permission = Some(trouble.permission.unwrap_or_else(|| PermissionAccess {
+                finding.permission = Some(trouble.permission.unwrap_or(PermissionAccess {
                     access: Access::Unknown,
                     own_client: false,
                     consent_address: None,
@@ -733,7 +733,7 @@ impl Machine {
                         .skip(from)
                         .find(due)
                 });
-            let Some(id) = next.map(|site| site.site.id.clone()) else {
+            let Some(id) = next.map(|site| site.found.id.clone()) else {
                 return;
             };
             if !self.read_libraries_of(&id, None) {
@@ -761,7 +761,7 @@ impl Machine {
             .as_mut()?
             .sites
             .iter_mut()
-            .find(|site| site.site.id == id)
+            .find(|site| site.found.id == id)
     }
 
     pub(super) fn site_libraries_read(
@@ -1134,11 +1134,11 @@ impl Machine {
             ));
         }
         for site in &finding.sites {
-            let name = site.site.name.as_str();
+            let name = site.found.name.as_str();
             let twice = finding
                 .sites
                 .iter()
-                .filter(|other| other.site.name.to_lowercase() == name.to_lowercase())
+                .filter(|other| other.found.name.to_lowercase() == name.to_lowercase())
                 .nth(1)
                 .is_some();
             let has = match (&site.has, site.libraries.as_slice()) {
@@ -1156,7 +1156,7 @@ impl Machine {
                     opened: site.opened,
                 },
             };
-            let address = site.site.address.as_deref().map(without_scheme);
+            let address = site.found.address.as_deref().map(without_scheme);
             entries.push(shown::site(&site.key(), name, address, twice, &has));
             if site.opened && site.has == Has::Read && site.libraries.len() > 1 {
                 entries.extend(site.libraries.iter().map(|library| {
