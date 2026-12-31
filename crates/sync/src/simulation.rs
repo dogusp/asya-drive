@@ -3147,6 +3147,8 @@ impl World<'_> {
                 && self.was_told(*entry)
                 && (known.name == there.name
                     && (self.disk.path(*entry) == path || is_folder(known.parent))
+                    // What is online only stands by its mark for its item, also a copy a program made of it.
+                    || known.online.as_ref().is_some_and(|mark| is_same(&mark.id, id))
                     || self.synced_as(*entry).any(|item| {
                         // What was synced with it may be back there under another id.
                         let is_replaced = !self.drive.items.contains_key(item.id.as_str())

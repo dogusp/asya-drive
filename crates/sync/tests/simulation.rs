@@ -64,6 +64,16 @@ fn a_deletion_in_a_folder_left_out_after_a_crash_is_a_known_limit() {
     }
 }
 
+/// An online-only file is moved into a folder that cannot be synced, a program copies it there and the first
+/// one is deleted: the item stays on the drive for the copy, which is told with its folder.
+#[test]
+fn a_copy_of_an_online_only_file_in_a_told_folder_stands_for_it() {
+    let bytes = include_bytes!("courses/a_mark_copied_into_a_told_folder.bin");
+    if let Err(error) = run_online_on(bytes, Bug::None, true) {
+        panic!("{error}");
+    }
+}
+
 /// The same bytes on every machine: a planted fault has to be found, not found by luck.
 fn course(seed: u64) -> Vec<u8> {
     course_of(seed, 600)
