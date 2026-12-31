@@ -118,7 +118,7 @@ impl Script {
 }
 
 /// A content: its number first, so that a file says which one it is.
-/// The number of an empty file.
+/// The number of an empty file of the drive. Here an empty file has none: it may be one whose mark was lost.
 const NOTHING: usize = usize::MAX;
 
 fn content(number: usize) -> Vec<u8> {
@@ -155,9 +155,6 @@ fn page(id: &str, name: &str) -> Vec<u8> {
 fn number_of(bytes: &[u8]) -> Option<usize> {
     if is_page(bytes) {
         return Some(page_number(bytes));
-    }
-    if bytes.is_empty() {
-        return Some(NOTHING);
     }
     let end = bytes.iter().position(|byte| *byte == b'>')?;
     let number = std::str::from_utf8(bytes.get(1..end)?).ok()?.parse().ok()?;
