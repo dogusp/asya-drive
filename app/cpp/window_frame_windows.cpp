@@ -38,6 +38,19 @@ constexpr LONG_PTR SNAPPING = WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | 
 constexpr DWORD BORDER_COLOUR = 34;
 constexpr COLORREF NO_COLOUR = 0xFFFFFFFE;
 
+// The item of that name among all that is drawn below `item`. Not `findChild`: what a window's QML has in it belongs to the
+// window and not to its content item, which only shows it.
+QQuickItem* shown_as(const QQuickItem* item, const QString& name)
+{
+    for (QQuickItem* const child : item->childItems()) {
+        if (child->objectName() == name)
+            return child;
+        if (QQuickItem* const found = shown_as(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
 // Watches the messages of one window, and goes with it.
 class Frame final : public QObject, public QAbstractNativeEventFilter {
 public:
@@ -45,7 +58,6 @@ public:
         : QObject(window)
         , m_window(window)
         , m_native(reinterpret_cast<HWND>(window->winId()))
-        , m_maximise(window->contentItem()->findChild<QQuickItem*>(QStringLiteral("maximise")))
     {
         QCoreApplication::instance()->installNativeEventFilter(this);
         // Our own line is the border.
@@ -100,8 +112,10 @@ public:
 
 private:
     // Whether a point of the screen, in its own pixels, is on the button.
-    bool is_over_the_button(LPARAM place) const
+    bool is_over_the_button(LPARAM place)
     {
+        if (m_maximise.isNull())
+            m_maximise = shown_as(m_window->contentItem(), QStringLiteral("maximise"));
         if (m_maximise.isNull() || !m_maximise->isVisible() || !m_maximise->isEnabled())
             return false;
         POINT point{GET_X_LPARAM(place), GET_Y_LPARAM(place)};

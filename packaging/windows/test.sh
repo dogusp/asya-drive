@@ -173,6 +173,27 @@ start_window
 powershell.exe -NoProfile -Command '(Get-Process -Name asya-drive).Modules.FileName' | tr -d '\r' > "$kept/libraries.txt"
 grep -i 'qt6\|vcruntime\|msvcp' "$kept/libraries.txt"
 if grep -i '\\qt6' "$kept/libraries.txt" | grep -v -i -F 'Programs\Asya Drive'; then fail "it uses another Qt"; fi
+# Windows 11 opens its snap layouts over the button that the window names as its maximise button (HTMAXBUTTON, 9).
+names_its_maximise_button() {
+  [[ $(powershell.exe -NoProfile -Command '
+    Add-Type -Namespace Asya -Name Native -MemberDefinition @"
+      [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+      [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, int[] edges);
+      [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+"@
+    [void][Asya.Native]::SetProcessDPIAware()
+    $window = (Get-Process -Name asya-drive).MainWindowHandle
+    $edges = New-Object int[] 4
+    [void][Asya.Native]::GetWindowRect($window, $edges)
+    foreach ($down in 10, 20, 30, 40) {
+      for ($x = $edges[2] - 200; $x -lt $edges[2]; $x += 4) {
+        $place = [IntPtr]((($edges[1] + $down) -shl 16) -bor ($x -band 0xffff))
+        if ([Asya.Native]::SendMessage($window, 0x84, [IntPtr]::Zero, $place) -eq 9) { "found"; exit }
+      }
+    }' | tr -d '\r') == found ]]
+}
+build=$(powershell.exe -NoProfile -Command '[Environment]::OSVersion.Version.Build' | tr -d '\r')
+if ((build >= 22000)); then within 20 "the maximise button Windows asks for" names_its_maximise_button; fi
 
 say "is updated while it runs"
 mkdir -p "$data"
