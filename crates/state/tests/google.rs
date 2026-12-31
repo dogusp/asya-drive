@@ -559,7 +559,10 @@ fn names_given_here_are_kept_for_the_name_they_were_made_from() {
         let path = common::absolute("/home/u/drive");
         let root = store.add_sync_root(drive, &id("root"), &path, who, &mark);
         let root = root.unwrap();
-        assert!(store.given_names(root).unwrap().is_empty());
+        assert_eq!(
+            store.given_names(root).unwrap(),
+            [] as [asya_drive_state::GivenName; 0]
+        );
         store
             .set_given_names(root, &[c.clone(), b.clone()])
             .unwrap();
@@ -585,7 +588,7 @@ fn names_given_here_are_kept_for_the_name_they_were_made_from() {
     store
         .set_given_names(root, std::slice::from_ref(&c))
         .unwrap();
-    assert_eq!(store.given_names(root).unwrap(), [c.clone()]);
+    assert_eq!(store.given_names(root).unwrap(), std::slice::from_ref(&c));
     // One alone, new and in the place of what it had.
     store.set_given_name(root, &b).unwrap();
     let other = GivenName {

@@ -196,7 +196,7 @@ impl<D: Drive> Worker<D> {
         }
     }
 
-    fn record<T: for<'a> Deserialize<'a>>(&self, name: &str) -> Result<Option<T>, Halt> {
+    fn written_down<T: for<'a> Deserialize<'a>>(&self, name: &str) -> Result<Option<T>, Halt> {
         let text = self.database.store().upload(self.root, name)?;
         Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
     }
@@ -214,7 +214,7 @@ impl<D: Drive> Worker<D> {
         if !self.drive.is_library() {
             return Ok(());
         }
-        let trial = self.record::<Trial>(TRIAL)?;
+        let trial = self.written_down::<Trial>(TRIAL)?;
         let stage = trial.as_ref().map(|trial| trial.stage);
         if (trial.as_ref())
             .is_some_and(|trial| trial.stage == Stage::CheckedOut && trial.takes_none)
@@ -332,7 +332,7 @@ impl<D: Drive> Worker<D> {
             is_new,
         };
         let before = self
-            .record::<Trial>(TRIAL)?
+            .written_down::<Trial>(TRIAL)?
             .filter(|before| before.stage != Stage::Over);
         // One whose answer was lost says nothing of itself. Where new files are checked out it is, too, and checking in one
         // that is not does nothing.
@@ -407,7 +407,7 @@ impl<D: Drive> Worker<D> {
             return Ok(None);
         }
         self.trying.asks_at = None;
-        let Some(trial) = self.record::<Trial>(TRIAL)? else {
+        let Some(trial) = self.written_down::<Trial>(TRIAL)? else {
             self.ask_about_the_earlier(root)?;
             return self.look_at_the_newest(root);
         };
@@ -650,7 +650,7 @@ impl<D: Drive> Worker<D> {
         }
         let now = self.now();
         let is_taken_away = self.loses_writing();
-        match (is_taken_away, self.record::<Taken>(PERMISSIONS)?) {
+        match (is_taken_away, self.written_down::<Taken>(PERMISSIONS)?) {
             (false, None) | (true, Some(Taken::Whole)) => return Ok(false),
             // It was written down before the first download of this cycle.
             _ => {}
@@ -708,7 +708,7 @@ impl<D: Drive> Worker<D> {
         if !self.loses_writing() {
             return Ok(root);
         }
-        if self.record::<Taken>(PERMISSIONS)?.is_none() {
+        if self.written_down::<Taken>(PERMISSIONS)?.is_none() {
             crate::step("write down that files lose their write permission")
                 .map_err(Halt::Database)?;
             self.keep_record(PERMISSIONS, &Taken::Partly)?;
@@ -718,7 +718,9 @@ impl<D: Drive> Worker<D> {
 
     /// Whether files here may be without their write permission because of us.
     pub(crate) fn has_taken_writing(&self) -> Result<bool, Halt> {
-        Ok(cfg!(unix) && self.drive.is_library() && self.record::<Taken>(PERMISSIONS)?.is_some())
+        Ok(cfg!(unix)
+            && self.drive.is_library()
+            && self.written_down::<Taken>(PERMISSIONS)?.is_some())
     }
 
     /// The file `path`, seen as `file`, becomes the user's own: a version that conflicts, or one the drive has no more. It

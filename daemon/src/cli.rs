@@ -158,14 +158,14 @@ mod tests {
     fn the_watched_daemon_is_only_where_nothing_else_starts_it_again() {
         let (plain, told) = (parse_strs(&[WATCHED]), parse_strs(&[WATCHED, "signal: 9"]));
         assert!(starts_again_itself() || cfg!(target_os = "linux"));
-        if !starts_again_itself() {
-            assert_eq!(plain, Err(UsageError::Unknown(WATCHED.to_owned())));
-            assert_eq!(told, Err(UsageError::Unknown(WATCHED.to_owned())));
-        } else {
+        if starts_again_itself() {
             assert_eq!(plain, Ok(Command::Watched(None)));
             assert_eq!(told, Ok(Command::Watched(Some("signal: 9".to_owned()))));
             let more = parse_strs(&[WATCHED, "signal: 9", "extra"]);
             assert_eq!(more, Err(UsageError::TooMany));
+        } else {
+            assert_eq!(plain, Err(UsageError::Unknown(WATCHED.to_owned())));
+            assert_eq!(told, Err(UsageError::Unknown(WATCHED.to_owned())));
         }
         assert!(!help().contains(WATCHED));
     }

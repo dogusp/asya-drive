@@ -494,7 +494,7 @@ impl<D: Drive> Worker<D> {
         let Some((folder, name)) = self.name_here(root, &id, to) else {
             return Ok(Err(End::Waits));
         };
-        let Some(shows) = self.shows(&item, now) else {
+        let Some(as_marked) = self.shows(&item, now) else {
             return Ok(Err(self.cannot_stand(&item, &shown)));
         };
         // What there is of an earlier download is not gone on with.
@@ -512,7 +512,7 @@ impl<D: Drive> Worker<D> {
             index,
             entry: Entry::new(&temp, &folder, &name, Purpose::New, &item),
             path: folder.join(&name),
-            shows: shows.clone(),
+            shows: as_marked.clone(),
             item,
             shown,
             version,
@@ -521,7 +521,7 @@ impl<D: Drive> Worker<D> {
             folder,
             name,
             temp,
-            shows,
+            shows: as_marked,
         };
         Ok(Ok((one, file)))
     }

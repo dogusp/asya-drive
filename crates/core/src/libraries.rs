@@ -84,6 +84,10 @@ pub enum Writing {
 }
 
 impl Writing {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde calls it with a reference"
+    )]
     fn is_not_known(&self) -> bool {
         *self == Self::NotKnown
     }

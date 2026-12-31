@@ -187,7 +187,7 @@ impl KeyPlace {
         let facts = file.metadata()?;
         let ours = facts.is_file()
             && facts.uid() == rustix::process::geteuid().as_raw()
-            && facts.mode() & 0o077 == 0
+            && facts.mode().trailing_zeros() >= 6
             && usize::try_from(facts.len()) == Ok(LENGTH);
         if !ours {
             return Err(io::Error::new(
@@ -1200,9 +1200,12 @@ mod tests {
 
         stranger.request_name(named(0)).await.unwrap();
         take_name(&ours, &key(9), &id).await.unwrap();
-        let names = DBusProxy::new(&ours).await.unwrap();
+        let bus_itself = DBusProxy::new(&ours).await.unwrap();
         let second = WellKnownName::try_from(named(1)).unwrap();
-        assert_eq!(names.get_name_owner(second.into()).await.unwrap(), unique);
+        assert_eq!(
+            bus_itself.get_name_owner(second.into()).await.unwrap(),
+            unique
+        );
         // Again, as after a new start of the daemon: it has it.
         take_name(&ours, &key(9), &id).await.unwrap();
 

@@ -87,13 +87,19 @@ impl From<&Trouble> for NotOpened {
                 FetchError::Drive(DriveError::Throttled(time)) => Self::Throttled(*time),
                 FetchError::TooOften => Self::Throttled(None),
                 FetchError::Drive(DriveError::SignInAgain) => Self::SignedOut,
-                FetchError::Refused | FetchError::NotOffered => Self::NoPermission,
+                FetchError::Refused
+                | FetchError::NotOffered
+                | FetchError::Drive(DriveError::NoAccess(_) | DriveError::LibraryClosed) => {
+                    Self::NoPermission
+                }
                 FetchError::Malware => Self::Malware,
                 FetchError::Changed => Self::Changed,
                 FetchError::Differs { .. } => Self::Incomplete,
                 FetchError::Write => Self::Disk,
                 FetchError::Cancelled => Self::Stopped,
-                FetchError::Drive(DriveError::Closed(_) | DriveError::Failed(_))
+                FetchError::Drive(
+                    DriveError::Closed(_) | DriveError::LibraryNotFound | DriveError::Failed(_),
+                )
                 | FetchError::StartAgain => Self::Failed,
             },
         }

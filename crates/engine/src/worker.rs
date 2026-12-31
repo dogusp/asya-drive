@@ -197,7 +197,7 @@ pub(crate) struct Worker<D> {
     pub(crate) view: View,
     pub(crate) shown: Instant,
     pub(crate) issues: Issues,
-    issues_of: Option<RootId>,
+    pub(crate) issues_of: Option<RootId>,
     pub(crate) hashes: Hashes,
     unreadable: HashSet<Identity>,
     /// Which files are pages of the drive's documents.
@@ -964,6 +964,7 @@ impl<D: Drive> Worker<D> {
     }
 
     /// The cycle in the open root. Also says whether everything the base has was looked for.
+    #[expect(clippy::too_many_lines, reason = "the steps of a cycle in their order")]
     fn run(
         &mut self,
         bound: &asya_drive_state::SyncRoot,
@@ -2105,7 +2106,7 @@ impl<D: Drive> Worker<D> {
                         match tree.fate(&id)? {
                             Fate::Ask(question) => {
                                 let since = tree.absent_since(&id)?;
-                                questions.push((id, About::Open(question, since)));
+                                questions.push((id, About::Open(Box::new(question), since)));
                             }
                             Fate::Unknown => questions.push((id, About::NeverListed)),
                             Fate::Gone(_) if is_library => {
@@ -2185,7 +2186,7 @@ impl<D: Drive> Worker<D> {
             }
             (answers, denied, trouble)
         });
-        let answered = self.record_said(bound, answers)? | self.record_denied(denied)?;
+        let answered = self.record_said(bound, answers)? | self.record_denied(&denied)?;
         trouble.map_or(Ok(answered), Err)
     }
 
@@ -2215,7 +2216,7 @@ impl<D: Drive> Worker<D> {
                 if is_library && is_missing {
                     went.push(id);
                 }
-                kept.push((question, answer));
+                kept.push((*question, answer));
             } else if let About::Gone(since) = about {
                 answered = true;
                 if is_missing {
@@ -2280,11 +2281,11 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Takes in what a library does not let the account see; whether that is anything.
-    fn record_denied(&mut self, denied: Vec<(ItemId, About)>) -> Result<bool, Halt> {
+    fn record_denied(&mut self, denied: &[(ItemId, About)]) -> Result<bool, Halt> {
         // It is there, as far as anybody can know.
         self.are_found(denied.iter().map(|(id, _)| id.as_str()))?;
         let now = self.now();
-        for (id, about) in &denied {
+        for (id, about) in denied {
             let since = match about {
                 About::Open(_, since) | About::Gone(since) => *since,
                 About::NeverListed => None,
@@ -2297,7 +2298,7 @@ impl<D: Drive> Worker<D> {
     /// A library does not let the account see `id`, which seemed to be gone.
     pub(crate) fn is_denied(&mut self, id: &ItemId) -> Result<(), Halt> {
         let since = self.absent_since(id)?;
-        self.record_denied(vec![(id.clone(), About::Gone(since))])?;
+        self.record_denied(&[(id.clone(), About::Gone(since))])?;
         Ok(())
     }
 
@@ -2762,7 +2763,7 @@ fn is_below(there: &There, id: &RemoteId, folders: &HashSet<RemoteId>) -> bool {
 #[derive(Debug)]
 enum About {
     /// An item whose absence nobody vouched for, and which absence that is.
-    Open(Asked, Option<i64>),
+    Open(Box<Asked>, Option<i64>),
     /// One the drive's feed calls gone, and which absence that is.
     Gone(Option<i64>),
     /// One the drive's tree has never had.

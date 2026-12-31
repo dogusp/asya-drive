@@ -324,7 +324,7 @@ pub(crate) async fn stop_library(shared: &Arc<Shared>, id: &str) -> Result<(), F
             library.live.signing_out = false;
             // Without its account it ends all the same, and what was let go of stays so.
             if state.account(&library.account).is_none() {
-                return Err(library);
+                return Err(Box::new(library));
             }
             keep(state, &mut library.live, reserved);
             let index = index.min(state.libraries.len());
@@ -739,7 +739,7 @@ mod tests {
             assert_eq!(libraries(state), std::slice::from_ref(&other));
             let queued = [one.clone(), away.id.clone(), plain.id.clone()];
             assert_eq!(state.pending_databases, queued);
-            assert!(state.deletable_databases.is_empty());
+            assert_eq!(state.deletable_databases, [] as [String; 0]);
             // Of each that has a folder: an engine may still be at work in it.
             let left: Vec<&str> = state.leaving.iter().map(|l| l.account.as_str()).collect();
             assert_eq!(left, [one.as_str(), away.id.as_str()]);
@@ -807,7 +807,7 @@ mod tests {
             assert_eq!(libraries(state), all);
             assert!(!state.libraries[0].live.signing_out);
             assert!(state.pending_databases.is_empty() && state.leaving.is_empty());
-            assert!(state.deletable_databases.is_empty());
+            assert_eq!(state.deletable_databases, [] as [String; 0]);
         });
         shared.stop.cancel();
     }

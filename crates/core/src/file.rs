@@ -1450,6 +1450,7 @@ fn set_names_right(accounts: &mut [AccountRecord], cleaned: &mut Cleaned) {
 }
 
 /// Applies the rules of the module documentation to a parsed file.
+#[expect(clippy::too_many_lines, reason = "one rule after another")]
 fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
     let mut cleaned = Cleaned::default();
     let mut queue = key_queue(parsed.pending_key_deletions, &mut cleaned);

@@ -43,7 +43,10 @@
 use std::{pin::pin, sync::Arc};
 
 use asya_drive_gdrive::{self as google, CancelHandle, ClientSecret};
-use asya_drive_ipc::{Event, types::SignInStep};
+use asya_drive_ipc::{
+    Event,
+    types::{SignInError, SignInStep, codes},
+};
 use asya_drive_onedrive::{self as onedrive, BrowserSignInOptions, RefreshToken, TokenSet};
 use asya_drive_secrets::{
     AccountKey, Availability, Error as StoreError, ExposeSecret as _, ItemLabel, SecretString,

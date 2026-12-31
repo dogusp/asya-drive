@@ -539,13 +539,12 @@ impl Running {
             Ok(given)
         })?;
         let mut given = given?;
-        let session = tokio::time::timeout(SESSION_WAIT, given.wait_for(Option::is_some)).await;
-        let session = match session {
-            Ok(Ok(session)) => session.clone(),
-            // The task ended with its sender, or nothing came.
-            Ok(Err(_)) | Err(_) => None,
-        };
-        let graph = session.as_ref().and_then(|session| session.graph());
+        // Taken out at once: what is waited for holds the channel's lock.
+        let wait = async { given.wait_for(Option::is_some).await.ok()?.clone() };
+        // `None` when the task ended with its sender, or nothing came.
+        let session = tokio::time::timeout(SESSION_WAIT, wait).await;
+        let session = session.ok().flatten();
+        let graph = session.as_ref().and_then(crate::provider::Session::graph);
         if let Some((session, graph)) = session.zip(graph) {
             let mut known = self.shared.with(|state| {
                 let secrets = state.account(account)?.secrets.as_ref()?;

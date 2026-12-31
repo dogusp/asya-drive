@@ -584,7 +584,8 @@ pub(crate) mod tests {
         let library = crate::libraries::tests::library(1, &account);
         let id = library.id.clone();
         let left = Left::of(&[&id]).await;
-        left.shared.with(|state| state.libraries.push(library));
+        left.shared
+            .with(|state| state.libraries.push(crate::live::Library::new(library)));
         left.look_on(0..40).await;
         assert!(left.has(&id));
         left.shared.with(|state| state.libraries.clear());

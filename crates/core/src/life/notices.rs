@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
     file::LostFolder,
-    shared::{Entry, Live, Shared, View},
+    shared::{Live, Shared, View},
     syncing::issues,
 };
 
@@ -48,7 +48,7 @@ const LAST_CALL: Duration = Duration::from_secs(1);
 
 /// What is known of one notification.
 #[derive(Debug)]
-struct Entry {
+struct Row {
     about: About,
     notification: Notification,
     target: Target,
@@ -63,7 +63,7 @@ struct Entry {
     gone: Option<Instant>,
 }
 
-impl Entry {
+impl Row {
     fn new(wanted: Wanted, now: Instant) -> Self {
         Self {
             about: wanted.about,
@@ -91,7 +91,7 @@ struct Step {
 
 /// The notifications there are or could be, by their keys.
 #[derive(Debug, Default)]
-struct Board(HashMap<String, Entry>);
+struct Board(HashMap<String, Row>);
 
 impl Board {
     /// Compares with what is `wanted` now; `looks_at` says whether the user has the page of a
@@ -113,10 +113,10 @@ impl Board {
             let entry = self
                 .0
                 .entry(key.clone())
-                .or_insert_with(|| Entry::new(wanted.clone(), now));
+                .or_insert_with(|| Row::new(wanted.clone(), now));
             if let Some(gone) = entry.gone.take() {
                 if now.saturating_duration_since(gone) >= FORGET {
-                    *entry = Entry::new(wanted.clone(), now);
+                    *entry = Row::new(wanted.clone(), now);
                 }
                 if entry.news != wanted.news || entry.notification != wanted.notification {
                     entry.since = entry.since.max(now);

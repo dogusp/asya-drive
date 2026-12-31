@@ -37,6 +37,7 @@ const STUCK_AFTER: Duration = Duration::from_secs(30 * 60);
 
 /// What the notifications look at, of an account with a folder.
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a fact of its own")]
 pub(super) struct Subject {
     pub(super) id: String,
     pub(super) name: String,

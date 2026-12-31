@@ -21,7 +21,7 @@ use crate::{
     choose, conflicts, decide, documents,
     exit::Status,
     file_manager, files, libraries, life, removal,
-    service::{Place, is_library},
+    service::{Place, Service, is_library},
     show, signin, sync, version,
 };
 

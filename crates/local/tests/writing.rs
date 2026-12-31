@@ -93,18 +93,18 @@ fn files_of_a_group_are_on_the_disk_before_any_of_them_has_its_name() {
             let found = steps.iter().enumerate().filter(|(_, step)| **step == what);
             found.map(|(at, _)| at).collect::<Vec<_>>()
         };
-        let (written, named) = (
+        let (written, placed) = (
             at("write new files to the disk together"),
             at("place a new file"),
         );
         let (access, folders) = (at("give a new file its permissions"), at("sync a folder"));
         assert_eq!(
-            (written.len(), named.len(), access.len()),
+            (written.len(), placed.len(), access.len()),
             (1, count, count)
         );
-        assert!(access.last() < written.first() && written.first() < named.first());
+        assert!(access.last() < written.first() && written.first() < placed.first());
         assert_eq!(folders.len(), count.min(2), "each folder once");
-        assert!(named.last() < folders.first());
+        assert!(placed.last() < folders.first());
         for (at, name) in names.iter().enumerate() {
             let state = world.state(&format!("{}/{name}", folder(at)));
             assert_eq!((state.size, state.mtime), (0, TIME));

@@ -318,7 +318,10 @@ async fn a_library_is_added_tried_again_and_stopped() {
 
     proxy.stop_library(LIBRARY).await.unwrap();
     assert_eq!(refusal(proxy.stop_library(LIBRARY).await), "UnknownAccount");
-    assert!(proxy.list_libraries().await.unwrap().is_empty());
+    assert_eq!(
+        proxy.list_libraries().await.unwrap(),
+        [] as [asya_drive_ipc::types::LibrarySummary; 0]
+    );
 }
 
 #[tokio::test]

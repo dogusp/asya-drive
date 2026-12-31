@@ -181,6 +181,7 @@ mod tests {
                 files: 3,
                 files_at: Some(9),
                 stuck_at: None,
+                read_only: Some(6),
                 stop: Some(u64::MAX),
                 groups: BTreeMap::from([(IssueGroup::Overtaken, 7)]),
                 groups_at: BTreeMap::from([(IssueGroup::Overtaken, 8)]),
@@ -204,6 +205,7 @@ mod tests {
             files: 3,
             files_at: Some(before + 5000),
             stuck_at: Some(i64::MAX),
+            read_only: Some(before + 5000),
             stop: None,
             groups: BTreeMap::from([
                 (IssueGroup::Overtaken, before + 5000),
@@ -218,6 +220,8 @@ mod tests {
         assert!(read.files_at.is_some_and(is_now) && read.stuck_at.is_some_and(is_now));
         assert!(is_now(read.groups[&IssueGroup::Overtaken]));
         assert!(is_now(read.groups_at[&IssueGroup::Overtaken]));
+        // Compared with what the library's record says, and never a time to wait from.
+        assert_eq!(read.read_only, Some(before + 5000));
         assert_eq!((read.files, read.groups[&IssueGroup::TookAlong]), (3, 7));
     }
 

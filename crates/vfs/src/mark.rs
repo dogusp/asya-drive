@@ -251,7 +251,7 @@ pub fn set_unwritten(file: &File, mark: &Mark) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     write(file, mark)?;
-    mark.date(file)
+    Ok(mark.date(file)?)
 }
 
 /// Takes every attribute of ours from a file or folder, also from one opened with `O_PATH`. Returns whether there was one.

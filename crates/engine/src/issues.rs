@@ -1040,8 +1040,8 @@ mod tests {
         issues.begin();
         issues.is_over("ix");
         issues.end(false, &mut file, root).unwrap();
-        assert!(issues.list().is_empty());
-        assert!(Issues::load(&file, root).unwrap().list().is_empty());
+        assert_eq!(issues.list(), [] as [Issue; 0]);
+        assert_eq!(Issues::load(&file, root).unwrap().list(), [] as [Issue; 0]);
         // Met again after that, it is one again.
         meet(&mut issues, Group::NoPermission, "v1", Retry::Later, 2_000);
         issues.end(true, &mut file, root).unwrap();

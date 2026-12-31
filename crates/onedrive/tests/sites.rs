@@ -170,7 +170,7 @@ async fn a_search_sends_the_words_as_one_value() {
     assert_eq!(found.sites[0].address, None);
 
     let nothing = graph.sites_page(SitesFrom::Search(" \t")).await.unwrap();
-    assert!(nothing.sites.is_empty());
+    assert_eq!(nothing.sites, [] as [asya_drive_onedrive::Site; 0]);
     assert_eq!(graph_requests(&fake).await, 1);
 }
 
@@ -289,7 +289,10 @@ async fn a_token_graph_refuses_is_replaced_once_and_the_sign_in_stays() {
     assert_eq!(own.expose_secret(), OWN);
     // Graph took neither, and no message about that may show the last one, nor the account's own.
     let held = graph.session().held_access_tokens();
-    let held: Vec<&str> = held.iter().map(|token| token.expose_secret()).collect();
+    let held: Vec<&str> = held
+        .iter()
+        .map(asya_drive_onedrive::AccessToken::expose_secret)
+        .collect();
     assert_eq!(held, [OWN, FOR_SITES]);
 }
 
@@ -826,7 +829,7 @@ async fn a_sites_token_of_another_account_ends_the_session_unused() {
         assert!(matches!(result, Err(Error::AccountMismatch)), "{result:?}");
     }
     assert_eq!(graph_requests(&fake).await, 0);
-    assert!(rotations.seen().is_empty());
+    assert_eq!(rotations.seen(), [] as [String; 0]);
     assert!(graph.session().is_stopped().await);
     assert!(graph.session().held_access_tokens().is_empty());
 }

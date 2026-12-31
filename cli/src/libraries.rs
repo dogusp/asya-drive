@@ -1130,8 +1130,8 @@ mod tests {
             library("l2", "a2", "marketing"),
             library("l3", "a1", "Plans"),
         ];
-        let named = as_accounts(&libraries, &accounts);
-        let names: Vec<&str> = named.iter().map(|one| one.name.as_str()).collect();
+        let shown = as_accounts(&libraries, &accounts);
+        let names: Vec<&str> = shown.iter().map(|one| one.name.as_str()).collect();
         assert_eq!(
             names,
             [
@@ -1140,7 +1140,7 @@ mod tests {
                 "Plans - Documents"
             ]
         );
-        let places = [&accounts[..], &named[..]].concat();
+        let places = [&accounts[..], &shown[..]].concat();
         let id = |wanted: &str| pick(&places, Some(wanted)).map(|one| one.id.clone());
         assert_eq!(id("plans - documents").unwrap(), "l3");
         assert_eq!(id("fabrikam/Marketing - Documents").unwrap(), "l2");
@@ -1165,7 +1165,7 @@ mod tests {
             assert!(several.contains(one), "{one}: {several}");
         }
         // Without a name a library is never meant.
-        let one = [&accounts[..1], &named[..]].concat();
+        let one = [&accounts[..1], &shown[..]].concat();
         assert_eq!(pick(&one, None).unwrap().id, "a1");
     }
 
@@ -1283,7 +1283,7 @@ mod tests {
             the_only(Vec::new(), false, "x"),
             Err(Failure::NotSetUp(_))
         ));
-        let many = the_only((0..NAMED_MAX + 1).map(library).collect(), false, "x");
+        let many = the_only((0..=NAMED_MAX).map(library).collect(), false, "x");
         let many = many.unwrap_err().to_string();
         assert!(
             many.ends_with("and more") && !many.contains("Library 20"),

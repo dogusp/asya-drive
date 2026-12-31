@@ -1566,7 +1566,7 @@ mod tests {
             .unwrap();
         drop(journal);
         let journal = Journal::open(&path).unwrap();
-        assert!(known(&journal, root()).is_empty());
+        assert_eq!(known(&journal, root()), [] as [(String, Option<i64>); 0]);
     }
 
     #[test]

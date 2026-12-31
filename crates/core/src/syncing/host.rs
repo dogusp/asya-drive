@@ -249,7 +249,7 @@ impl Host {
         place: Place,
     ) -> Result<Option<Arc<Database>>, TreeError> {
         let database = self.tree.database().await?;
-        Ok(Some(database).filter(|_| self.place(wish) == Some(place)))
+        Ok((self.place(wish) == Some(place)).then_some(database))
     }
 
     /// Whether it is known which folders are still to leave and how many conflicts there are.
@@ -1441,7 +1441,7 @@ mod tests {
             new.tree.open(&staged.shared, &new.id).await.unwrap();
             let write = |store: &mut Store, key| {
                 let cursor = store.cursor(key)?;
-                store.apply_delta_page(key, &cursor, &page())
+                store.apply_delta_page(key, &cursor, &page()).map(drop)
             };
             new.tree.stage(new.drive.clone(), write).await;
             let bound = new

@@ -1164,6 +1164,10 @@ impl Backend for Core {
         self.connection_closed(caller);
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the path to a method of an entry is not general enough over its lifetime"
+    )]
     fn account_status(&self, account: String) -> BoxFuture<'_, Result<AccountStatus, DaemonError>> {
         Box::pin(async move { self.ready().await?.visible(&account, |live| live.status()) })
     }
@@ -1179,6 +1183,10 @@ impl Backend for Core {
         })
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the path to a method of an entry is not general enough over its lifetime"
+    )]
     fn account_details(
         &self,
         account: String,
@@ -1186,6 +1194,10 @@ impl Backend for Core {
         Box::pin(async move { self.ready().await?.visible(&account, |live| live.details()) })
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the path to a method of an entry is not general enough over its lifetime"
+    )]
     fn account_problem(
         &self,
         account: String,

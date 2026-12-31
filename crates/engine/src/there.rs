@@ -306,7 +306,7 @@ pub(crate) fn read(
     odd.extend(served_otherwise(&base));
     // One that was not found once may be gone, and is no riddle yet.
     let is_pending = |id: &str| absences.is_some_and(|absences| absences.is_pending(id));
-    odd.extend(left_out(&items, &base, (asked, &is_pending), service));
+    odd.extend(left_out(&items, &base, asked, &is_pending, service));
     let twins = if rules.names_repeat() {
         count_twins(&items, rules)
     } else {
@@ -449,9 +449,9 @@ fn only_proven(
         let said = absences.of(item.id.as_str(), Some(since), now);
         item.existence = match (item.existence, said) {
             // Also in a folder that is gone and waits for it. One that was not found once waits for the second time.
-            (_, Some(said @ (Existence::Lost | Existence::Waiting))) => said,
+            (_, Some(said @ (Existence::Lost | Existence::Waiting)))
+            | (Existence::Deleted, Some(said)) => said,
             (Existence::Deleted, None) => Existence::Unlisted,
-            (Existence::Deleted, Some(said)) => said,
             (as_it_was, _) => as_it_was,
         };
     }
@@ -605,7 +605,8 @@ fn complete(
 fn left_out(
     items: &[RemoteItem],
     base: &Base,
-    (asked, is_pending): (&HashMap<String, Existence>, &dyn Fn(&str) -> bool),
+    asked: &HashMap<String, Existence>,
+    is_pending: &dyn Fn(&str) -> bool,
     service: &str,
 ) -> Vec<Odd> {
     if !asked.values().any(|said| *said == Existence::Waiting) {

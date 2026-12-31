@@ -207,7 +207,7 @@ fn write(file: OwnedFile, bytes: &[u8]) -> io::Result<()> {
 
 /// The accounts the user sees and then their libraries, by their ids, numbered from 1.
 fn numbers(state: &State) -> Numbers {
-    let shown = state.all().filter(|live| live.visible());
+    let shown = state.all().filter(super::live::Entry::visible);
     let ids = shown.map(|live| live.record.id.clone());
     ids.zip(1..).collect()
 }
@@ -296,11 +296,9 @@ mod tests {
         let mut below = library(1, &account);
         below.writing = crate::libraries::Writing::CheckOut;
         let (id, drive) = (below.id.clone(), below.drive_id.clone());
-        let mut state = State {
-            accounts: vec![Account::new(account), Account::new(record(2))],
-            libraries: vec![Library::new(below)],
-            ..State::default()
-        };
+        let mut state = State::default();
+        state.accounts = vec![Account::new(account), Account::new(record(2))];
+        state.libraries = vec![Library::new(below)];
         state.libraries[0].out_of_reach = Some(crate::live::OutOfReach::NoAccess);
         assert_eq!(numbers(&state).get(&id), Some(&3));
         let mut private = Private::default();

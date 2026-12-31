@@ -22,7 +22,6 @@ use tracing::debug;
 use crate::{
     Running,
     provider::Service,
-    shared,
     syncing::record::FolderState,
     tree::{AccountTree, Figures, LevelPage, TreeError},
 };
@@ -97,6 +96,10 @@ impl Running {
         Ok(Opened { tree, drive })
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the path to a method of an entry is not general enough over its lifetime"
+    )]
     pub(crate) fn folder_tree_status(
         &self,
         account: &str,

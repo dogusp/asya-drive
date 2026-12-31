@@ -576,13 +576,9 @@ fn files_have_no_write_permission_while_a_library_takes_no_changes() {
     assert!(may_write(&world, "a") && may_write(&world, "later"));
     assert_eq!(world.read("mine"), Some(mine));
     assert_eq!(world.fake.cloud().uploads, 1);
-    assert!(
-        world
-            .database
-            .store()
-            .uploads(world.root)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        world.database.store().uploads(world.root).unwrap(),
+        [] as [String; 0]
     );
 }
 
@@ -604,13 +600,9 @@ fn the_first_upload_goes_alone_and_shows_that_a_library_takes_changes() {
     assert_eq!(worker.view.writes, Writes::Allowed);
     assert_eq!(world.fake.cloud().library().looks, 1, "it is asked once");
     assert!(worker.view.issues.is_empty(), "{:?}", told(&worker));
-    assert!(
-        world
-            .database
-            .store()
-            .uploads(world.root)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        world.database.store().uploads(world.root).unwrap(),
+        [] as [String; 0]
     );
 }
 

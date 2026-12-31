@@ -31,7 +31,8 @@ const LAST_LOOKS: usize = 3;
 pub struct OneDrive {
     graph: provider::Graph,
     drive: provider::DriveId,
-    is_library: bool,
+    /// Its names follow the rules of a library.
+    has_library_names: bool,
     is_a_sites: bool,
 }
 
@@ -42,7 +43,7 @@ impl OneDrive {
         Self {
             graph,
             drive,
-            is_library: false,
+            has_library_names: false,
             is_a_sites: false,
         }
     }
@@ -51,7 +52,10 @@ impl OneDrive {
     /// one more name at its top.
     #[must_use]
     pub fn in_library(self, is_library: bool) -> Self {
-        Self { is_library, ..self }
+        Self {
+            has_library_names: is_library,
+            ..self
+        }
     }
 
     /// It is a library of a `SharePoint` site, which others share, and not the account's own drive
@@ -59,7 +63,7 @@ impl OneDrive {
     #[must_use]
     pub fn of_a_site(self) -> Self {
         Self {
-            is_library: true,
+            has_library_names: true,
             is_a_sites: true,
             ..self
         }
@@ -189,7 +193,7 @@ impl Drive for OneDrive {
     }
 
     fn takes_name(&self, name: &[u8], is_folder: bool, at_top: bool) -> bool {
-        takes_name(name, is_folder, at_top && self.is_library)
+        takes_name(name, is_folder, at_top && self.has_library_names)
     }
 
     fn name_key(&self, name: &str) -> String {

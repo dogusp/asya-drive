@@ -980,13 +980,13 @@ async fn an_upload_to_the_accounts_own_drive_sends_what_it_always_did() {
 }
 
 /// A refusal of the sign-in that quotes what nobody may read.
-fn sign_in_says(code: &str, number: u32) -> Option<Reply> {
+fn sign_in_says(code: &str, number: u32) -> Reply {
     let body = json!({
         "error": code,
         "error_description": format!("AADSTS{number}: {SENT_TOKEN} does not open {ADDRESS}"),
         "error_codes": [number],
     });
-    Some((400, body))
+    (400, body)
 }
 
 /// Uploads a file of more than 250 MB to a drive whose upload addresses need a token of `SharePoint`'s.
@@ -1023,25 +1023,49 @@ async fn a_large_file_says_what_its_permission_lacks_and_shows_no_secret() {
     let takes_no_token = || vec![Fault::Fine, Fault::Refuse(401), Fault::Refuse(401)];
     let says_no = || vec![Fault::Fine, Fault::RefuseAs(403, "accessDenied")];
     let cases = [
-        (sign_in_says("invalid_grant", 65001), vec![], NotAgreed),
-        (sign_in_says("consent_required", 1), vec![], NotAgreed),
         (
-            sign_in_says("interaction_required", 50076),
+            Some(sign_in_says("invalid_grant", 65001)),
             vec![],
             NotAgreed,
         ),
-        (sign_in_says("invalid_grant", 90094), vec![], AdminApproval),
+        (Some(sign_in_says("consent_required", 1)), vec![], NotAgreed),
         (
-            sign_in_says("invalid_resource", 650_057),
+            Some(sign_in_says("interaction_required", 50076)),
+            vec![],
+            NotAgreed,
+        ),
+        (
+            Some(sign_in_says("invalid_grant", 90094)),
+            vec![],
+            AdminApproval,
+        ),
+        (
+            Some(sign_in_says("invalid_resource", 650_057)),
             vec![],
             NotRegistered,
         ),
-        (sign_in_says("invalid_scope", 70011), vec![], NotRegistered),
-        (sign_in_says("invalid_resource", 500_011), vec![], Blocked),
-        (sign_in_says("invalid_grant", 53003), vec![], Blocked),
+        (
+            Some(sign_in_says("invalid_scope", 70011)),
+            vec![],
+            NotRegistered,
+        ),
+        (
+            Some(sign_in_says("invalid_resource", 500_011)),
+            vec![],
+            Blocked,
+        ),
+        (Some(sign_in_says("invalid_grant", 53003)), vec![], Blocked),
         // Codes nobody knows yet: the word that comes with them decides.
-        (sign_in_says("invalid_grant", 999_999), vec![], NotAgreed),
-        (sign_in_says("a_word_of_later", 999_999), vec![], Blocked),
+        (
+            Some(sign_in_says("invalid_grant", 999_999)),
+            vec![],
+            NotAgreed,
+        ),
+        (
+            Some(sign_in_says("a_word_of_later", 999_999)),
+            vec![],
+            Blocked,
+        ),
         // SharePoint's own answers to a token it was given.
         (None, takes_no_token(), Blocked),
         (None, says_no(), Blocked),
@@ -1062,7 +1086,7 @@ async fn a_large_file_says_what_its_permission_lacks_and_shows_no_secret() {
 /// What passes by itself, or is about the drive, is no matter of a permission.
 #[tokio::test]
 async fn a_large_file_that_fails_for_another_reason_asks_for_no_permission() {
-    let busy = sign_in_says("temporarily_unavailable", 90033);
+    let busy = Some(sign_in_says("temporarily_unavailable", 90033));
     let end = send_large(busy, Vec::new(), true).await;
     assert_eq!(plain(end), failed());
     let full = vec![Fault::Fine, Fault::RefuseAs(403, "quotaLimitReached")];
@@ -1076,7 +1100,7 @@ async fn a_smaller_file_goes_without_the_permission() {
     let fake = FakeDrive::start_sharepoint().await;
     {
         let mut state = fake.state();
-        let refusal = sign_in_says("invalid_grant", 65001);
+        let refusal = Some(sign_in_says("invalid_grant", 65001));
         state.sharepoint_refusals.extend(refusal);
         state.checks_out_new = true;
         state.tells_publication = true;

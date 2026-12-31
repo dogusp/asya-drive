@@ -182,7 +182,7 @@ async fn without_a_proxy_a_caller_takes_no_name() {
         .unwrap();
     assert_eq!(owner.unique_name(), &unique(&daemon));
     let bus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
-    assert!(callers_names(&bus).await.is_empty());
+    assert_eq!(callers_names(&bus).await, [] as [String; 0]);
     // It is one of ours all the same.
     let connected = DaemonClient::new(&client, owner).await.unwrap();
     connected.take_requested_page().await.unwrap();
@@ -330,7 +330,8 @@ impl Squatter {
         }
     }
 
-    async fn prove(&self, _random: Vec<u8>, _answered: Vec<u8>, _proof: Vec<u8>) {
+    async fn prove(&self, random: Vec<u8>, answered: Vec<u8>, proof: Vec<u8>) {
+        drop((random, answered, proof));
         self.asked.lock().await.push("Prove");
     }
 }
@@ -541,7 +542,8 @@ async fn an_owner_that_does_not_answer_is_given_up() {
 
     #[interface(name = "io.github.dogusp.AsyaDrive.Handshake1")]
     impl Silent {
-        async fn hello(&self, _random: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+        async fn hello(&self, random: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+            drop(random);
             std::future::pending().await
         }
     }

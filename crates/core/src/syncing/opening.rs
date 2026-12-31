@@ -503,6 +503,10 @@ fn ended(
 }
 
 impl Running {
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the path to a method of an entry is not general enough over its lifetime"
+    )]
     pub(crate) fn files_not_opened(&self, account: &str) -> Result<FilesNotOpened, DaemonError> {
         let around = self.visible(account, |live| live.around())?;
         let files = (self.shared).update(account, |live| live.files_not_opened(around));

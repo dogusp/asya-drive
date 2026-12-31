@@ -21,8 +21,8 @@ use asya_drive_state::{
     Answer, BaseFacts, BaseKind, BaseUpdate, Deleted, Interim, ItemId, ItemState, RemoteItem, Side,
 };
 use asya_drive_sync::{
-    Action, BaseItem, Identity, LocalHash, LocalPath, LocalRef, Plan, RemoteFolder, RemoteId,
-    RemoteRef, Step, Why,
+    Action, Identity, LocalHash, LocalPath, LocalRef, Plan, RemoteFolder, RemoteId, RemoteRef,
+    Step, Why,
 };
 use futures_util::{StreamExt as _, stream};
 use tokio::sync::watch;
@@ -135,6 +135,9 @@ pub(crate) enum End {
     Running,
 }
 
+/// What the drive says of one item.
+type Answered = (ItemId, Result<Answer, DriveError>);
+
 /// What a request, or a download, brought.
 #[derive(Debug)]
 pub(crate) enum Brought {
@@ -142,7 +145,7 @@ pub(crate) enum Brought {
     Answer(Result<Answer, DriveError>),
     /// Of everything that is to go from here because a site's library does not have it any more, after which the library
     /// itself was reached.
-    Answers(Result<Vec<(ItemId, Result<Answer, DriveError>)>, DriveError>),
+    Answers(Result<Vec<Answered>, DriveError>),
     /// Of a folder made there, or a move.
     Wrote(Result<Wrote, DriveError>),
     /// Of an upload.

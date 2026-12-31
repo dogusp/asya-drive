@@ -816,8 +816,8 @@ impl<D: Drive> Worker<D> {
             None => run.there.given.name_there(&item.id, name).to_owned(),
         };
         // A conflict name made from the drive's: only once the drive has it, it is worth something.
-        let here = Some(name.clone())
-            .filter(|_| own != *name && run.there.given.name_there(&item.id, name) != own);
+        let here = (own != *name && run.there.given.name_there(&item.id, name) != own)
+            .then_some(name.clone());
         about.to = place.map(|place| (place, own.clone()));
         let to = Relocation {
             folder: folder.filter(|folder| seen.parent.as_ref() != Some(folder)),
@@ -1357,10 +1357,10 @@ impl<D: Drive> Worker<D> {
                     let numbered = run.there.numbered(folder, name).map(str::to_owned);
                     sent.about.numbered = numbered;
                 }
-                if let Refusal::NoPermission(what) = why
+                if let Refusal::NoPermission(what) = &why
                     && !matches!(sent.change, Change::Move { .. })
                 {
-                    return Ok(self.refuses(&sent.about, what));
+                    return Ok(self.refuses(&sent.about, what.clone()));
                 }
                 return Ok(self.refused(&sent.about, why));
             }

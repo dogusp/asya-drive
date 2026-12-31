@@ -12,6 +12,12 @@ use super::{
 };
 use crate::KeepAnswer;
 
+/// How many temporary files the journal still knows of.
+fn parts(world: &World, worker: &Worker<Fake>) -> usize {
+    let entries = worker.journal.temp_files(world.bound_id());
+    entries.unwrap().len()
+}
+
 /// Whether `path` is online only, as its mark, the base and the program's memory say with one voice.
 pub(super) fn is_online(world: &World, path: &str) -> bool {
     let plain = world.plain().unwrap();
@@ -822,10 +828,6 @@ fn a_part_of_a_download_goes_once_its_file_is_online_only() {
     world.feed();
     let mut worker = world.worker();
     worker.cycle().unwrap();
-    let parts = |world: &World, worker: &Worker<Fake>| {
-        let entries = worker.journal.temp_files(world.bound_id());
-        entries.unwrap().len()
-    };
     assert_eq!(parts(&world, &worker), 1);
     drop(worker);
     turn_on(&world);

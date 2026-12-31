@@ -117,7 +117,9 @@ fn asks_for(world: &World, path: &str) -> mpsc::Receiver<bool> {
     let plain = world.plain().unwrap();
     let marked = plain.at(&world.path(path)).unwrap();
     let (sender, receiver) = mpsc::channel();
-    let then = Box::new(move |is_known| drop(sender.send(is_known)));
+    let then = Box::new(move |is_known| {
+        let _ = sender.send(is_known);
+    });
     let supply = plain.supply();
     supply.when_known(marked.file, &marked.shows.mark, Box::new(|| true), then);
     receiver

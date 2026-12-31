@@ -640,6 +640,10 @@ impl Running {
         self.decide(caller, account, wanted, grace).await
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the path to a method of an entry is not general enough over its lifetime"
+    )]
     async fn decide(
         &self,
         caller: &OwnedUniqueName,

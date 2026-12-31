@@ -24,6 +24,7 @@ use super::{
     shelf::Away,
 };
 use crate::{
+    live::OutOfReach,
     on_demand::Fetch,
     provider::{Identity, Service},
     shared::{Entry, Live},
@@ -781,7 +782,7 @@ pub(crate) fn safety_stop(stop: &Stop, two_way: TwoWay, kept_days: Option<u32>) 
 pub(crate) mod tests {
     use std::time::Duration;
 
-    use asya_drive_engine::StopFile;
+    use asya_drive_engine::{StopFile, Writes};
     use asya_drive_state::ItemId;
 
     use super::*;
@@ -791,6 +792,7 @@ pub(crate) mod tests {
             tests::{google_record, personal_identity, record},
         },
         provider::google_identity,
+        shared::Account,
         syncing::record::tests::folder,
     };
 
@@ -824,6 +826,7 @@ pub(crate) mod tests {
             last_sync_revision: None,
             activity: Arc::default(),
             feed_wanted: 0,
+            writes: Writes::Allowed,
         }
     }
 

@@ -85,7 +85,8 @@ async fn world() -> World {
 
 /// Adds the library with the drive `drive`.
 async fn add(daemon: &Daemon, account: &str, drive: &str) -> String {
-    let added = daemon.core.add_library(&caller(1), account, drive, None);
+    let me = caller(1);
+    let added = daemon.core.add_library(&me, account, drive, None);
     match added.await.unwrap() {
         AddedLibrary::New(id) => id,
         other => panic!("not added: {other:?}"),
@@ -194,7 +195,10 @@ async fn a_library_is_found_added_once_and_kept() {
     assert_eq!(all[0].id, library);
     until_problem(&daemon, &library, None).await;
     daemon.core.stop_library(&library).await.unwrap();
-    assert!(daemon.core.list_libraries().await.unwrap().is_empty());
+    assert_eq!(
+        daemon.core.list_libraries().await.unwrap(),
+        [] as [asya_drive_core::sites::LibrarySummary; 0]
+    );
     let gone = daemon.core.account_status(library).await;
     assert!(matches!(gone, Err(DaemonError::UnknownAccount(_))));
     // Version 1.0.0 reads the file again.
@@ -473,7 +477,10 @@ async fn a_library_is_refused_what_is_its_accounts_and_ends_with_it() {
             ..
         })
     ));
-    assert!(daemon.core.list_libraries().await.unwrap().is_empty());
+    assert_eq!(
+        daemon.core.list_libraries().await.unwrap(),
+        [] as [asya_drive_core::sites::LibrarySummary; 0]
+    );
     daemon.stop().await;
 }
 
@@ -526,7 +533,10 @@ async fn the_interface_adds_and_stops_a_library() {
     assert!(matches!(begun.await, Err(DaemonError::InvalidArgument(_))));
 
     Backend::stop_library(core, library).await.unwrap();
-    assert!(Backend::list_libraries(core).await.unwrap().is_empty());
+    assert_eq!(
+        Backend::list_libraries(core).await.unwrap(),
+        [] as [asya_drive_ipc::types::LibrarySummary; 0]
+    );
     daemon.stop().await;
 }
 
@@ -674,13 +684,17 @@ async fn what_cannot_be_written_is_not_done() {
     let account = sign_in(&world, &mut daemon, Account::Work).await;
     {
         let _unwritable = Unwritable::new(&world);
-        let added = daemon.core.add_library(&caller(1), &account, PLANS, None);
+        let me = caller(1);
+        let added = daemon.core.add_library(&me, &account, PLANS, None);
         let refused = added.await;
         assert!(
             matches!(&refused, Err(SitesError::Refused(DaemonError::Failed(_)))),
             "{refused:?}"
         );
-        assert!(daemon.core.list_libraries().await.unwrap().is_empty());
+        assert_eq!(
+            daemon.core.list_libraries().await.unwrap(),
+            [] as [asya_drive_core::sites::LibrarySummary; 0]
+        );
     }
     let library = add(&daemon, &account, PLANS).await;
     {
@@ -797,7 +811,10 @@ async fn the_libraries_stay_after_a_sign_out_that_was_refused() {
     let all = daemon.core.list_libraries().await.unwrap();
     assert_eq!((all.len(), &all[0].id), (1, &library));
     daemon.core.stop_library(&library).await.unwrap();
-    assert!(daemon.core.list_libraries().await.unwrap().is_empty());
+    assert_eq!(
+        daemon.core.list_libraries().await.unwrap(),
+        [] as [asya_drive_core::sites::LibrarySummary; 0]
+    );
     daemon.stop().await;
 }
 
@@ -818,9 +835,8 @@ async fn the_libraries_wait_for_the_sign_in_and_go_on_with_the_new_one() {
     let details = daemon.core.library_details(&library).await.unwrap();
     assert!(details.waits_for_account);
     let before = reads(&world, PLANS);
-    let refused = daemon
-        .core
-        .add_library(&caller(1), &account, DRAWINGS, None);
+    let me = caller(1);
+    let refused = daemon.core.add_library(&me, &account, DRAWINGS, None);
     assert!(matches!(refused.await, Err(SitesError::NotSignedIn)));
 
     world.microsoft.script(|script| {
@@ -960,7 +976,8 @@ async fn an_answer_about_sites_shows_no_secret() {
         let path = format!("sites/{SITE}/drives");
         script.answers.insert(path, (400, said));
     });
-    let answer = daemon.core.site_libraries(&caller(1), &account, SITE, None);
+    let me = caller(1);
+    let answer = daemon.core.site_libraries(&me, &account, SITE, None);
     let Err(SitesError::NoAnswer(details)) = answer.await else {
         panic!("an answer");
     };
@@ -975,7 +992,8 @@ async fn an_answer_about_sites_shows_no_secret() {
         let path = format!("sites/{SITE}/drives");
         script.answers.insert(path, (400, said));
     });
-    let answer = daemon.core.site_libraries(&caller(1), &account, SITE, None);
+    let me = caller(1);
+    let answer = daemon.core.site_libraries(&me, &account, SITE, None);
     let Err(SitesError::NoAnswer(details)) = answer.await else {
         panic!("an answer");
     };
@@ -985,7 +1003,7 @@ async fn an_answer_about_sites_shows_no_secret() {
     world.microsoft.script(|script| script.sites = Ok(()));
     let access = daemon.core.sites_access(&account, true).await.unwrap();
     assert_eq!(access.access, Access::Granted);
-    let found = daemon.core.find_sites(&caller(1), &account, "", None);
+    let found = daemon.core.find_sites(&me, &account, "", None);
     assert_eq!(found.await.unwrap().sites.len(), 1);
     let message = format!(
         "not with {} here",
@@ -996,7 +1014,8 @@ async fn an_answer_about_sites_shows_no_secret() {
         let path = format!("sites/{SITE}/drives");
         script.answers.insert(path, (400, said));
     });
-    let answer = daemon.core.site_libraries(&caller(1), &account, SITE, None);
+    let me = caller(1);
+    let answer = daemon.core.site_libraries(&me, &account, SITE, None);
     let Err(SitesError::NoAnswer(details)) = answer.await else {
         panic!("an answer");
     };
@@ -1071,7 +1090,10 @@ async fn only_a_library_that_is_not_set_up_is_given_up() {
     let core = &daemon.core;
     let unfinished = add(&daemon, &account, PLANS).await;
     assert!(core.cancel_library(&unfinished).await.unwrap());
-    assert!(core.list_libraries().await.unwrap().is_empty());
+    assert_eq!(
+        core.list_libraries().await.unwrap(),
+        [] as [asya_drive_core::sites::LibrarySummary; 0]
+    );
     let gone = core.cancel_library(&unfinished).await;
     assert!(matches!(gone, Err(DaemonError::UnknownAccount(_))));
     let refused = core.cancel_library(&account).await;
@@ -1293,7 +1315,10 @@ async fn files_on_a_disk_that_is_away_can_be_written_to_once_it_is_back() {
     // The path leads nowhere, as without the disk.
     fs::rename(&disk, &away).unwrap();
     daemon.core.stop_library(&library).await.unwrap();
-    assert!(daemon.core.list_libraries().await.unwrap().is_empty());
+    assert_eq!(
+        daemon.core.list_libraries().await.unwrap(),
+        [] as [asya_drive_core::sites::LibrarySummary; 0]
+    );
     let waits = || {
         let file = world.account_file_json();
         assert_eq!(file["version"], 7);
@@ -1468,7 +1493,10 @@ async fn signing_out_ends_a_library_that_syncs() {
     }
     let result = sign_out(&mut daemon, &account, WhenStoreUnreachable::Defer).await;
     assert_eq!(result, SignOutResult::Ok);
-    assert!(daemon.core.list_libraries().await.unwrap().is_empty());
+    assert_eq!(
+        daemon.core.list_libraries().await.unwrap(),
+        [] as [asya_drive_core::sites::LibrarySummary; 0]
+    );
     until_can_be_written(&file, true).await;
     let is_empty = |value: &Value| value.as_array().is_none_or(Vec::is_empty);
     eventually(|| {
