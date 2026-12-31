@@ -244,19 +244,7 @@ jobs:
       # here, and one list of all files goes with the release. The Flatpak stays out: its window does
       # not accept its own daemon yet (packaging/README.md, "Flatpak").
       - name: Collect the files and their checksums
-        run: |
-          mkdir "$RUNNER_TEMP/release"
-          cp "$RUNNER_TEMP"/sources/*.tar.xz "$RUNNER_TEMP/release/"
-          for folder in "$RUNNER_TEMP"/packages/*/; do
-            (cd "$folder" && sha256sum --check --strict SHA256SUMS)
-            find "$folder" -maxdepth 1 -type f \
-              \( -name '*.rpm' -o -name '*.deb' -o -name '*.exe' -o -name '*.dmg' \) \
-              -not -name '*debuginfo*' -not -name '*debugsource*' -not -name '*dbgsym*' \
-              -exec cp --no-clobber --target-directory="$RUNNER_TEMP/release" {} +
-          done
-          cd "$RUNNER_TEMP/release" || exit 1
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
+        run: packaging/collect.sh "$RUNNER_TEMP/packages" "$RUNNER_TEMP/sources" "$RUNNER_TEMP/release"
 
       - name: Make the draft
         env:
