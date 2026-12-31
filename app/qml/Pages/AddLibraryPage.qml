@@ -15,7 +15,7 @@ FocusScope {
     // `FindView` in app/src/accounts/libraries.rs.
     readonly property var find: accounts.sites
     // The rows: a list model whose role `entry` is a `SiteEntry`, which keeps the rows that stay.
-    property var rows: accounts.siteRows
+    property var rows: RowList {}
     // How much of the page a toast covers, above the bar at the bottom.
     property real covered: 0
     readonly property alias bottomBar: bar
@@ -140,7 +140,7 @@ FocusScope {
             return true
         case Qt.Key_Right:
             if (entry?.opens && !entry.opened)
-                accounts.pressSite(entry.key)
+                accounts.pressRow(entry.key)
             return true
         case Qt.Key_Left: {
             // From one of its libraries to the site, which it closes.
@@ -151,11 +151,21 @@ FocusScope {
             if (row !== at)
                 go(row)
             if (site?.opens && site.opened)
-                accounts.pressSite(site.key)
+                accounts.pressRow(site.key)
             return true
         }
         }
         return false
+    }
+
+    // The rows changed: those that stay keep their place, and the keyboard with them.
+    Connections {
+        target: page.accounts
+        ignoreUnknownSignals: true
+
+        function onRowsChanged() {
+            page.rows.refresh()
+        }
     }
 
     // ---- What is typed ----------------------------------------------------------------------
@@ -345,7 +355,7 @@ FocusScope {
                     compact: page.compact
                     dimmed: page.find.dimmed
                     onChosen: view.currentIndex = index
-                    onPressed: page.accounts.pressSite(entry.key)
+                    onPressed: page.accounts.pressRow(entry.key)
                 }
             }
 
@@ -360,7 +370,7 @@ FocusScope {
                     const x = view.width / 2
                     const first = view.indexAt(x, view.contentY + 1)
                     const last = view.indexAt(x, view.contentY + view.height - 1)
-                    page.accounts.sitesSeen(Math.max(0, first), last >= 0 ? last : view.count - 1)
+                    page.accounts.seen(Math.max(0, first), last >= 0 ? last : view.count - 1)
                 }
             }
         }

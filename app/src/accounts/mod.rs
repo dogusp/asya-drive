@@ -67,7 +67,7 @@ use asya_drive_ipc::{
     DaemonClient, DaemonError, Error,
     types::{
         ChangeOutcome, ChangeStep, PAGE_MAX, PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, PathsAre,
-        SignInStep, SignOutData, SignOutStep, StepData, StopSort, TellBy,
+        SignInStep, SignOutData, SignOutStep, StartFolder, StepData, StopSort, TellBy,
     },
 };
 use futures_util::StreamExt as _;
@@ -83,7 +83,7 @@ use crate::{appearance::Choice, connection::Session};
 use asya_drive_log::chain;
 use format::Clock;
 use machine::{Call, CallError, Decision, Effect, Input, Machine, Named, ProjectPage, Reply};
-use open::GoogleAddress;
+use open::{GoogleAddress, SiteAddress};
 use paged::{Cursor, PAGE};
 use tree::TOP;
 use view::View;
@@ -133,6 +133,8 @@ pub enum Report {
     Alert,
     /// The account to remember.
     Remember(Option<String>),
+    /// The accounts whose libraries are hidden in the sidebar, to be remembered.
+    Fold(Vec<String>),
     /// Asya Drive quits: the window closes.
     Quit,
 }
@@ -142,6 +144,8 @@ pub enum Report {
 pub struct Remembered {
     /// The account shown last.
     pub account: Option<String>,
+    /// The accounts whose libraries are hidden in the sidebar.
+    pub folded: Vec<String>,
     /// Light, dark or as the desktop is.
     pub look: Choice,
 }
@@ -180,7 +184,8 @@ impl Link {
         let screens = Screens {
             machine: Machine::new(remembered.account)
                 .with_home(home())
-                .with_look(remembered.look),
+                .with_look(remembered.look)
+                .with_folded(remembered.folded),
             clock,
             limits,
             shown: View::default(),
@@ -363,6 +368,7 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
             match effect {
                 Effect::Copy(text) => (self.report)(Report::Copy(text)),
                 Effect::Remember(account) => (self.report)(Report::Remember(account)),
+                Effect::Fold(accounts) => (self.report)(Report::Fold(accounts)),
                 // The daemon may be gone before its last signal is read.
                 Effect::Quit => (self.report)(Report::Quit),
                 _ => {}
@@ -397,6 +403,13 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
                 self.work.spawn(async move {
                     (!open::google(&connection, &address).await)
                         .then_some(Input::GoogleNotOpened(address))
+                });
+            }
+            Effect::OpenSite(address) => {
+                let connection = session.client().connection().clone();
+                self.work.spawn(async move {
+                    (!open::site(&connection, &address).await)
+                        .then_some(Input::SiteNotOpened(address))
                 });
             }
             Effect::ChooseClientFile => {
@@ -439,6 +452,7 @@ impl<F: Fn(Report) + Send + Sync + 'static> Screens<F> {
             }
             Effect::Alert => (self.report)(Report::Alert),
             Effect::Remember(account) => (self.report)(Report::Remember(account)),
+            Effect::Fold(accounts) => (self.report)(Report::Fold(accounts)),
             Effect::Quit => (self.report)(Report::Quit),
             Effect::Wait(timer, time) => {
                 self.work.spawn(async move {
@@ -568,10 +582,14 @@ const fn limit(call: &Call, limits: Limits) -> Duration {
         | Call::StopFetch(..)
         | Call::NotOpened(_)
         | Call::DismissNotOpened(_)
+        | Call::DismissReadOnly(_)
         | Call::Settings
         | Call::TakePage
         | Call::Providers
         | Call::Installed
+        | Call::Libraries
+        | Call::LibraryDetails(_)
+        | Call::FindFolder(..)
         | Call::CancelNewVersion
         | Call::CheckClient(..)
         | Call::GooglePage(..)
@@ -584,7 +602,8 @@ const fn limit(call: &Call, limits: Limits) -> Duration {
         | Call::SaveDiagnostics(..) => limits.desktop,
         // Also `Level`, though it reads: its row offers to try again long before, and one folder that is
         // slow doesn't take the window away. And `Conflicts`, for which the background service looks at the
-        // disk, which can be slow by itself. And `CheckNewVersion`, which waits for GitHub 15 seconds at most.
+        // disk, which can be slow by itself. And `CheckNewVersion`, which waits for GitHub 15 seconds at most. And
+        // what asks Microsoft about sites and libraries.
         _ => limits.change,
     }
 }
@@ -609,7 +628,7 @@ async fn answer(session: &Session, call: Call, limits: Limits) -> Result<Reply, 
             match &sorted {
                 CallError::Refused(_) => debug!(member, "the daemon refused a call"),
                 CallError::Unsupported if matches!(error, Error::NotSupported(_)) => {
-                    debug!(member, "the daemon has no files on demand");
+                    debug!(member, "the daemon doesn't have this");
                 }
                 CallError::Unsupported => {
                     warn!(member, error = %chain(&error), "the daemon does not know a call");
@@ -1123,6 +1142,58 @@ async fn ask_google(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
                 Error::Call(zbus::Error::InvalidReply)
             })?)
         }
+        call => ask_libraries(client, call).await?,
+    })
+}
+
+/// The calls about `SharePoint` libraries, and the permissions an account can be given besides.
+async fn ask_libraries(client: &DaemonClient, call: Call) -> Result<Reply, Error> {
+    Ok(match call {
+        Call::Libraries => Reply::Libraries(client.list_libraries().await?),
+        Call::LibraryDetails(id) => {
+            Reply::LibraryDetails(Box::new(client.library_details(&id).await?))
+        }
+        Call::SitesAccess(id, again) => {
+            Reply::SitesAccess(Box::new(client.sites_access(&id, again).await?))
+        }
+        Call::BeginPermission(id, permission) => {
+            Reply::Started(client.begin_permission(&id, permission).await?)
+        }
+        Call::FindSites(id, words, next) => Reply::Sites(Box::new(
+            client.find_sites(&id, &words, next.as_deref()).await?,
+        )),
+        Call::SiteLibraries(id, site, next) => Reply::SiteLibraries(Box::new(
+            client.site_libraries(&id, &site, next.as_deref()).await?,
+        )),
+        Call::LookAtAddress(id, address) => {
+            Reply::AddressAt(Box::new(client.look_at_address(&id, &address).await?))
+        }
+        Call::Shortcuts(id) => Reply::Shortcuts(Box::new(client.library_shortcuts(&id).await?)),
+        Call::AddLibrary(id, drive, folder) => {
+            let folder = folder.map(|(id, name)| StartFolder { id, name });
+            Reply::LibraryAdded(Box::new(
+                client.add_library(&id, &drive, folder.as_ref()).await?,
+            ))
+        }
+        Call::StopLibrary(id) => {
+            client.stop_library(&id).await?;
+            Reply::Done
+        }
+        Call::CancelLibrary(id) => Reply::Cancelled(client.cancel_library(&id).await?),
+        Call::DismissReadOnly(id) => {
+            client.dismiss_read_only(&id).await?;
+            Reply::Done
+        }
+        Call::TryWriting(id) => {
+            client.try_writing_again(&id).await?;
+            Reply::Done
+        }
+        // Where the folder is: what is in it is read with the tree.
+        Call::FindFolder(id, folder) => Reply::Folders(Box::new(
+            client
+                .list_remote_folders(&id, Some(&folder), None, 1)
+                .await?,
+        )),
         // Every other call is taken by the functions before.
         _ => Reply::Done,
     })
@@ -1171,9 +1242,22 @@ fn member(call: &Call) -> &'static str {
         Call::DownloadAgain(_) => "DownloadAgain",
         Call::GoOnWithFolder(..) => "ContinueWithFolder",
         Call::Level(_, ask) if ask.others => "ListRemoteOthers",
-        Call::Level(..) => "ListRemoteFolders",
+        Call::Level(..) | Call::FindFolder(..) => "ListRemoteFolders",
         Call::Selection(_) => "Selection",
         Call::Summary(_) => "FolderTreeSummary",
+        Call::Libraries => "ListLibraries",
+        Call::LibraryDetails(_) => "LibraryDetails",
+        Call::SitesAccess(..) => "SitesAccess",
+        Call::BeginPermission(..) => "BeginPermission",
+        Call::FindSites(..) => "FindSites",
+        Call::SiteLibraries(..) => "SiteLibraries",
+        Call::LookAtAddress(..) => "LookAtAddress",
+        Call::Shortcuts(_) => "LibraryShortcuts",
+        Call::AddLibrary(..) => "AddLibrary",
+        Call::StopLibrary(_) => "StopLibrary",
+        Call::CancelLibrary(_) => "CancelLibrary",
+        Call::DismissReadOnly(_) => "DismissReadOnly",
+        Call::TryWriting(_) => "TryWritingAgain",
         Call::Weigh(..) => "PreviewSelection",
         Call::Apply(..) => "ApplySelection",
         Call::Change(_, ChangeStep::Hold) => "HoldPendingChange",
@@ -1242,7 +1326,9 @@ fn input_kind(input: &Input) -> &'static str {
         Input::SignIn(..) => "sign-in step",
         Input::SignOut(..) => "sign-out step",
         Input::AddressOpened(..) => "address opened",
-        Input::PageNotOpened(_) | Input::GoogleNotOpened(_) => "page not opened",
+        Input::PageNotOpened(_) | Input::GoogleNotOpened(_) | Input::SiteNotOpened(_) => {
+            "page not opened"
+        }
         Input::Focused(_) => "focus",
         Input::TreeChanged(_) => "folder tree changed",
         Input::ChangeFinished(..) => "change finished",

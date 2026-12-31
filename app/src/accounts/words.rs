@@ -199,9 +199,11 @@ pub fn account(
                 .unwrap_or_default();
         }
     } else {
-        let folder = summary
-            .setup_finished
-            .then(|| facts.path.map_or_else(|| service.your_folder(), isolated));
+        let folder = summary.setup_finished.then(|| {
+            facts
+                .path
+                .map_or_else(|| service.its_folder(&summary.name), isolated)
+        });
         header(
             &mut view,
             facts.status,
@@ -406,7 +408,7 @@ fn header(
                 "{email} now has a different {} from the one {} syncs with; your organisation may \
                  have recreated it. Syncing stopped to keep your files safe. Nothing was deleted.",
                 service.own,
-                folder.map_or_else(|| service.your_folder(), ToOwned::to_owned)
+                folder.map_or_else(|| service.its_folder(""), ToOwned::to_owned)
             ),
             Button::new("Open folder", Action::OpenFolder),
             Button::new(
@@ -1359,6 +1361,7 @@ mod tests {
         account(
             summary,
             Some(Facts {
+                library: None,
                 status: &AccountStatus {
                     reason,
                     ..AccountStatus::new(state, "ada@example.com".to_owned())
@@ -1927,6 +1930,7 @@ mod tests {
         let view = account(
             &google,
             Some(Facts {
+                library: None,
                 status: &status,
                 service: Service::GOOGLE_DRIVE,
                 kind: google.kind,

@@ -17,23 +17,26 @@ use std::{
 use asya_drive_ipc::{
     DaemonError,
     types::{
-        AlwaysKeptPage, ChangeOutcome, ChangeResult, ChangeStep, FolderTreeStatus,
-        FolderTreeSummary, PAGE_MAX, SelectionAnswer, SelectionResult, TreeProblem,
-        UNDO_HOLD_LIMIT,
+        AccountKind, AlwaysKeptPage, ChangeOutcome, ChangeResult, ChangeStep, FolderTreeStatus,
+        FolderTreeSummary, LibraryShortcut, PAGE_MAX, SelectionAnswer, SelectionResult,
+        TreeProblem, UNDO_HOLD_LIMIT,
     },
 };
 
 use super::{
     Call, CallError, Decided, Dialog, Effect, FolderStep, Machine, OTHER_VERSION, Offer, Page,
-    Reply, Said, Timer, message,
+    Reply, Said, Timer,
+    libraries::MANY,
+    message,
     on_demand::{FilesWish, LostFiles},
 };
 use crate::{
     accounts::{
-        folders::{self, Absent, InPlace, Note, Weighed},
+        folders::{self, Absent, InPlace, Note, ShortcutTo, Weighed},
         format::Clock,
+        libraries::{Here, VERY_MANY},
         service::Service,
-        tree::{TOP, Tree, Turned},
+        tree::{Sought, TOP, Tree, Turned},
         view::{Action, Button, ChooseView, Line, ListRow, Look, Once, tabs},
     },
     text::{details_from_outside, from_outside, isolated},
@@ -72,8 +75,37 @@ pub(super) enum Goes {
     About,
     /// To adding an account.
     AddAccount,
+    /// To adding a library to this account.
+    AddLibrary(String),
+    /// To the library this shortcut leads to.
+    Shortcut(Box<LibraryShortcut>),
     /// To the page a notification asked for.
     Requested,
+}
+
+/// The folder of a library its setup starts with: only that one is checked at first (DESIGN §22.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Start {
+    folder: String,
+    name: Option<String>,
+    /// Where it is, one name per level, once the daemon said so.
+    path: Option<Vec<String>>,
+    stage: StartStage,
+}
+
+/// How far looking for it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartStage {
+    Looking,
+    Found,
+    Gone,
+}
+
+/// The folder a shortcut led to: the row of it gets the keyboard once it is there.
+#[derive(Debug, Clone)]
+struct Goal {
+    folder: String,
+    path: Option<Vec<String>>,
 }
 
 /// The folder tree on screen.
@@ -129,6 +161,15 @@ pub(super) struct Choosing {
     kept: BTreeSet<String>,
     stale: bool,
     news: Once<String>,
+    /// The shortcuts to libraries among the rows.
+    shortcuts: Vec<LibraryShortcut>,
+    /// Whether the setup starts with one folder is known.
+    start_known: bool,
+    start: Option<Start>,
+    /// The folder the page was opened for.
+    goal: Option<Goal>,
+    /// The key of its row.
+    reached: Once<String>,
 }
 
 impl Choosing {
@@ -162,7 +203,24 @@ impl Choosing {
             kept: BTreeSet::new(),
             stale: true,
             news: Once::default(),
+            shortcuts: Vec::new(),
+            start_known: false,
+            start: None,
+            goal: None,
+            reached: Once::default(),
         }
+    }
+
+    /// The folder to start with is still being looked for.
+    fn seeks(&self) -> bool {
+        self.start
+            .as_ref()
+            .is_some_and(|start| start.stage == StartStage::Looking)
+    }
+
+    /// Whether the setup starts with one folder is not known yet, or that folder is being looked for.
+    fn waits_for_start(&self) -> bool {
+        self.setup && !self.start_known || self.seeks()
     }
 
     /// The daemon went away. What was chosen stays; the rest is asked for again.
@@ -399,6 +457,15 @@ impl Machine {
             }
     }
 
+    /// Whether the page with the folders shows, with a choice that would be lost.
+    pub(super) fn has_changed_folders(&self) -> bool {
+        self.page == Page::Choose
+            && self
+                .choice
+                .as_ref()
+                .is_some_and(|choice| self.is_touched(choice))
+    }
+
     /// The choice on screen is another one than the one that holds, or is about to.
     fn is_touched(&self, choice: &Choosing) -> bool {
         self.waiting_tree(&choice.account).map_or_else(
@@ -432,7 +499,7 @@ impl Machine {
         };
         let goes = goes.clone();
         self.dialog = None;
-        self.choice = None;
+        let account = self.choice.take().map(|choice| choice.account);
         self.page = Page::Account;
         match goes {
             // The page that was asked for opens by itself now.
@@ -441,6 +508,12 @@ impl Machine {
             Goes::Settings => self.open_settings(tabs::GENERAL),
             Goes::About => self.open_settings(tabs::ABOUT),
             Goes::AddAccount => self.add_account(),
+            Goes::AddLibrary(id) => self.add_library(&id),
+            Goes::Shortcut(shortcut) => {
+                if let Some(account) = account {
+                    self.follow_shortcut(&account, &shortcut);
+                }
+            }
         }
     }
 
@@ -487,8 +560,11 @@ impl Machine {
         }
         self.leave_out_absent();
         self.weigh_for_token();
+        self.settle_start(&id);
+        self.go_to_goal();
         self.read_folders();
         let service = self.service_of(&id);
+        let shortcuts = self.shortcut_captions();
         if let Some(choice) = &mut self.choice
             && choice.stale
         {
@@ -496,6 +572,7 @@ impl Machine {
             choice.rows = if choice.known {
                 let mut rows = folders::rows(&choice.tree, service);
                 folders::mark_kept(&mut rows, &choice.tree, &choice.kept);
+                folders::mark_shortcuts(&mut rows, &shortcuts);
                 Arc::new(rows)
             } else {
                 Arc::default()
@@ -554,8 +631,18 @@ impl Machine {
         choice.begun = true;
         let setup = choice.setup;
         let changed = choice.tree.is_changed();
+        if !self.no_libraries
+            && self.account(id).is_some_and(|account| {
+                account.library.is_none()
+                    && account.summary.kind == AccountKind::Work
+                    && Service::of(&account.summary).is_onedrive
+            })
+        {
+            self.read(Call::Shortcuts(id.to_owned()));
+        }
         // The folders follow the answer: what changes after it is told of.
         self.read(Call::Tree(id.to_owned()));
+        self.look_for_start();
         if !setup {
             self.read(Call::Selection(id.to_owned()));
             self.read(Call::Summary(id.to_owned()));
@@ -563,6 +650,304 @@ impl Machine {
                 self.weigh(WEIGH_DELAY);
             }
         }
+    }
+
+    // ---- Libraries (DESIGN §22) ------------------------------------------------------------
+
+    /// The shortcuts to libraries in `id`'s drive are known.
+    pub(super) fn shortcuts_of_tree(&mut self, id: &str, shortcuts: &[LibraryShortcut]) {
+        if let Some(choice) = self.choice.as_mut().filter(|choice| choice.account == id) {
+            choice.shortcuts = shortcuts.to_vec();
+            choice.stale = true;
+        }
+    }
+
+    /// The libraries are others by now.
+    pub(super) fn arrange_shortcuts(&mut self) {
+        if let Some(choice) = self
+            .choice
+            .as_mut()
+            .filter(|choice| !choice.shortcuts.is_empty())
+        {
+            choice.stale = true;
+        }
+    }
+
+    fn shortcut_captions(&self) -> Vec<(String, ShortcutTo)> {
+        let Some(choice) = self.choice.as_ref().filter(|choice| choice.stale) else {
+            return Vec::new();
+        };
+        choice
+            .shortcuts
+            .iter()
+            .map(|shortcut| {
+                let to = if choice.setup {
+                    ShortcutTo::Later
+                } else {
+                    self.leads_to(shortcut)
+                };
+                (shortcut.item.clone(), to)
+            })
+            .collect()
+    }
+
+    /// Where a shortcut leads, outside a setup.
+    pub(super) fn leads_to(&self, shortcut: &LibraryShortcut) -> ShortcutTo {
+        match self.here(&shortcut.library) {
+            Here::Added(path) => ShortcutTo::Here(path),
+            Here::Adding => ShortcutTo::Adding,
+            Here::No | Here::Unfinished | Here::Elsewhere(_) => ShortcutTo::Library,
+        }
+    }
+
+    /// **Sync this library…** and **Show** in the row of a shortcut.
+    /// `account` has the shortcut.
+    pub(super) fn follow_shortcut(&mut self, account: &str, shortcut: &LibraryShortcut) {
+        if matches!(self.here(&shortcut.library), Here::Added(_)) {
+            if let Some(added) = &shortcut.library.added {
+                let id = added.library.clone();
+                self.choose_folders_of(&id);
+                if self.page == Page::Choose
+                    && let Some(choice) = self.choice.as_mut().filter(|choice| choice.account == id)
+                {
+                    choice.goal = Some(Goal {
+                        folder: shortcut.folder.clone(),
+                        path: None,
+                    });
+                    self.look_for_start();
+                }
+            }
+        } else {
+            self.take_shortcut(account, shortcut);
+        }
+    }
+
+    /// What is due for the folder that a library's setup starts with.
+    fn settle_start(&mut self, id: &str) {
+        let Some(choice) = &self.choice else { return };
+        if !choice.setup {
+            return;
+        }
+        if !choice.start_known {
+            // An account has none, and a setup that is done again keeps what was chosen.
+            let again = self.folder.as_ref().is_some_and(|step| step.again);
+            let starts = match self
+                .account(id)
+                .and_then(|account| account.library.as_ref())
+            {
+                Some(library) if !again => match &library.details {
+                    Some(details) => details.starts_with.clone(),
+                    // Not read yet, or not readable: that is said, and nothing starts.
+                    None => return,
+                },
+                _ => None,
+            };
+            if let Some(choice) = &mut self.choice {
+                choice.start_known = true;
+                choice.start = starts.map(|starts| Start {
+                    folder: starts.id,
+                    name: starts.name,
+                    path: None,
+                    stage: StartStage::Looking,
+                });
+            }
+            self.look_for_start();
+        }
+        self.check_start_alone();
+    }
+
+    /// It could not be read whether the setup starts with one folder.
+    fn start_is_unread(&self, choice: &Choosing) -> bool {
+        choice.setup
+            && !choice.start_known
+            && self
+                .account(&choice.account)
+                .and_then(|account| account.library.as_ref())
+                .is_some_and(|library| library.details_read && library.details.is_none())
+    }
+
+    /// Asks where the folder is, while nobody said so.
+    pub(super) fn look_for_start(&mut self) {
+        let due = self.choice.as_ref().and_then(|choice| {
+            let start = choice
+                .start
+                .as_ref()
+                .filter(|start| start.stage == StartStage::Looking && start.path.is_none())
+                .map(|start| &start.folder);
+            let goal = choice
+                .goal
+                .as_ref()
+                .filter(|goal| goal.path.is_none())
+                .map(|goal| &goal.folder);
+            Some(Call::FindFolder(
+                choice.account.clone(),
+                start.or(goal)?.clone(),
+            ))
+        });
+        if let Some(call) = due
+            && !self.calling(&call)
+        {
+            self.call(call);
+        }
+    }
+
+    pub(super) fn folder_found(
+        &mut self,
+        id: &str,
+        folder: &str,
+        result: Result<Reply, CallError>,
+    ) {
+        let Some(choice) = self.choice.as_mut().filter(|choice| choice.account == id) else {
+            return;
+        };
+        let complete = choice
+            .status
+            .as_ref()
+            .is_some_and(|status| status.up_to_date);
+        if let Some(goal) = choice
+            .goal
+            .as_mut()
+            .filter(|goal| goal.folder == folder && goal.path.is_none())
+        {
+            match result {
+                Err(CallError::Lost) => {}
+                Ok(Reply::Folders(page)) => {
+                    goal.path = Some(page.path);
+                    self.go_to_goal();
+                }
+                Err(CallError::Refused(DaemonError::UnknownFolder(_))) if complete => {
+                    choice.goal = None;
+                }
+                Ok(_) | Err(_) => self.effects.push(Effect::Wait(Timer::FindStart, SECOND)),
+            }
+            return;
+        }
+        let Some(start) = choice.start.as_mut().filter(|start| {
+            start.stage == StartStage::Looking && start.folder == folder && start.path.is_none()
+        }) else {
+            return;
+        };
+        match result {
+            Err(CallError::Lost) => {}
+            Ok(Reply::Folders(page)) => {
+                start.path = Some(page.path);
+                self.check_start_alone();
+            }
+            // Nothing is missing in the listing, and it isn't in there.
+            Err(CallError::Refused(DaemonError::UnknownFolder(_))) if complete => {
+                self.start_is_gone();
+            }
+            Ok(_) | Err(_) => self.effects.push(Effect::Wait(Timer::FindStart, SECOND)),
+        }
+    }
+
+    /// Checks the folder and nothing else, once the tree has it.
+    fn check_start_alone(&mut self) {
+        let Some(choice) = self.choice.as_mut().filter(|choice| choice.seeks()) else {
+            return;
+        };
+        let Some(path) = choice.start.as_ref().and_then(|start| start.path.clone()) else {
+            return;
+        };
+        choice.stale = true;
+        // The whole library was asked for.
+        if path.is_empty() {
+            choice.start = None;
+            return;
+        }
+        match choice.tree.seek(&path) {
+            Sought::Reading => {}
+            Sought::Gone => self.start_is_gone(),
+            Sought::Found(id) => {
+                match choice.tree.select_none() {
+                    Turned::Done => {}
+                    // The rest of the top level may still come: it is called again then.
+                    Turned::Waits | Turned::Nothing => return,
+                    Turned::Full => {
+                        choice.start = None;
+                        self.cleared(Turned::Full);
+                        return;
+                    }
+                }
+                let turned = choice.tree.turn(&id);
+                if let Some(start) = &mut choice.start {
+                    start.stage = StartStage::Found;
+                }
+                self.turned(turned, None);
+            }
+        }
+    }
+
+    /// The row of the folder a shortcut led to is looked for in the tree, which opens down to it.
+    fn go_to_goal(&mut self) {
+        let Some(choice) = &mut self.choice else {
+            return;
+        };
+        let Some(path) = choice.goal.as_ref().and_then(|goal| goal.path.clone()) else {
+            return;
+        };
+        choice.stale = true;
+        match choice.tree.seek(&path) {
+            Sought::Reading => {}
+            // It is the library itself, or not there any more.
+            Sought::Gone => choice.goal = None,
+            Sought::Found(id) => {
+                choice.goal = None;
+                choice.reached.send(folders::key(&id));
+            }
+        }
+    }
+
+    /// It is not in the library any more: nothing is checked, and the user chooses.
+    fn start_is_gone(&mut self) {
+        let Some(choice) = &mut self.choice else {
+            return;
+        };
+        choice.stale = true;
+        if let Some(start) = &mut choice.start {
+            start.stage = StartStage::Gone;
+        }
+        let turned = choice.tree.select_none();
+        self.cleared(turned);
+    }
+
+    /// What is said of it above the tree.
+    fn start_line(choice: &Choosing) -> Option<Line> {
+        let start = choice.start.as_ref()?;
+        let name = start
+            .name
+            .as_deref()
+            .or_else(|| start.path.as_ref()?.last().map(String::as_str))
+            .map(isolated);
+        let named = |other: &str| name.clone().unwrap_or_else(|| other.to_owned());
+        Some(match start.stage {
+            StartStage::Looking => Line::new(
+                Look::Checking,
+                format!("Looking for {}…", named("the folder")),
+            ),
+            StartStage::Found => Line::new(
+                Look::Plain,
+                format!(
+                    "Only {} is checked, because that is where you came from. Check more if you need them.",
+                    named("one folder")
+                ),
+            ),
+            StartStage::Gone => Line::new(
+                Look::Plain,
+                format!(
+                    "{} isn't in this library any more. Choose the folders you want.",
+                    named("That folder")
+                ),
+            ),
+        })
+    }
+
+    /// Whether what is checked, with the other libraries here, is more than Microsoft advises.
+    fn is_very_many(&self, choice: &Choosing) -> bool {
+        self.is_library(&choice.account)
+            && choice.tree.checked_items().is_some_and(|items| {
+                items.saturating_add(self.items_beside(&choice.account)) >= MANY
+            })
     }
 
     /// Asks for the folders that are due.
@@ -727,7 +1112,7 @@ impl Machine {
                 self.page = Page::Account;
                 self.refused();
             }
-            Err(CallError::Refused(DaemonError::UnknownAccount(_))) => self.read(Call::Accounts),
+            Err(CallError::Refused(DaemonError::UnknownAccount(_))) => self.read_accounts(),
             // Without it no box can be drawn; what was read before still holds.
             Err(error) => {
                 if !choice.known {
@@ -767,7 +1152,7 @@ impl Machine {
             }
             Err(CallError::Refused(DaemonError::UnknownFolder(_))) => choice.tree.is_gone(request),
             Err(CallError::Refused(DaemonError::UnknownAccount(_))) => {
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Ok(_) | Err(_) => {
@@ -814,7 +1199,14 @@ impl Machine {
         choice.applying
             || choice.setup
                 && (matches!(self.dialog, Some(Dialog::SignOut(_)))
+                    || self.calling(&Call::CancelLibrary(choice.account.clone()))
                     || self.folder.as_ref().is_none_or(FolderStep::is_starting))
+    }
+
+    /// Whether **Select all** and **Clear** do something: not in the moment before it is known whether a library
+    /// starts with one folder, unless that can't be read.
+    fn can_choose_all(&self, choice: &Choosing) -> bool {
+        !choice.setup || choice.start_known || self.start_is_unread(choice)
     }
 
     /// A click on the box of the row with this key.
@@ -822,7 +1214,10 @@ impl Machine {
         if self.can_choose()
             && let Some(id) = folders::id(key)
             && let Some(choice) = &mut self.choice
+            && !choice.waits_for_start()
         {
+            // Who works in the tree is not taken elsewhere.
+            choice.goal = None;
             let turned = choice.tree.turn(id);
             self.turned(turned, Some(id));
         }
@@ -843,7 +1238,11 @@ impl Machine {
                 if clears && turned == Turned::Done {
                     choice.news.send(NONE_CHECKED.to_owned());
                 }
-                self.turned(turned, None);
+                if clears {
+                    self.cleared(turned);
+                } else {
+                    self.turned(turned, None);
+                }
             }
             None => choice.note = Some(Note::Beside),
         }
@@ -885,12 +1284,20 @@ impl Machine {
 
     /// **Select all** and **Clear**.
     pub(super) fn choose_all(&mut self, all: bool) {
-        if !self.can_choose() {
+        if !self.can_choose()
+            || !self
+                .choice
+                .as_ref()
+                .is_some_and(|choice| self.can_choose_all(choice))
+        {
             return;
         }
         let Some(choice) = &mut self.choice else {
             return;
         };
+        // Who wants all or nothing waits for no folder.
+        choice.start = None;
+        choice.start_known = true;
         let turned = if all {
             choice.tree.select_all();
             Turned::Done
@@ -902,7 +1309,22 @@ impl Machine {
                 .news
                 .send(if all { ALL_CHECKED } else { NONE_CHECKED }.to_owned());
         }
+        if all {
+            self.turned(turned, None);
+        } else {
+            self.cleared(turned);
+        }
+    }
+
+    /// What became of leaving out every folder. Where that is not possible everything is still checked, and a setup
+    /// doesn't start with it before the user has chosen.
+    fn cleared(&mut self, turned: Turned) {
         self.turned(turned, None);
+        if turned == Turned::Full
+            && let Some(choice) = &mut self.choice
+        {
+            choice.note = Some(Note::FullTop);
+        }
     }
 
     /// **Show them**: the folders as they were chosen somewhere else. In the setup, **Uncheck them**:
@@ -955,11 +1377,24 @@ impl Machine {
 
     /// **Try again** in the row of a folder that could not be read.
     pub(super) fn press_folder_row(&mut self, key: &str) {
-        if let Some(choice) = &mut self.choice
-            && let Some(folder) = folders::read_by(key)
-        {
+        let Some(choice) = &mut self.choice else {
+            return;
+        };
+        if let Some(folder) = folders::read_by(key) {
             choice.tree.try_again(folder);
             choice.stale = true;
+            return;
+        }
+        let shortcut = folders::id(key)
+            .and_then(|id| choice.shortcuts.iter().find(|shortcut| shortcut.item == id));
+        let account = choice.account.clone();
+        if let Some(shortcut) = shortcut.cloned()
+            && self.dialog.is_none()
+            && self.page == Page::Choose
+            && self.leads_to(&shortcut) != ShortcutTo::Adding
+            && !self.keeps(Goes::Shortcut(Box::new(shortcut.clone())))
+        {
+            self.follow_shortcut(&account, &shortcut);
         }
     }
 
@@ -988,6 +1423,10 @@ impl Machine {
 
     /// **Try again** in place of the tree, and F5.
     pub(super) fn check_choice(&mut self) {
+        let unread = self
+            .choice
+            .as_ref()
+            .is_some_and(|choice| self.start_is_unread(choice));
         let Some(choice) = &mut self.choice else {
             return;
         };
@@ -998,6 +1437,9 @@ impl Machine {
         if choice.weighed == Weighed::Failed {
             choice.looked = false;
             self.weigh(Duration::ZERO);
+        }
+        if unread {
+            self.read_library_details(&id);
         }
         self.choice_changed(&id);
         self.check(&id);
@@ -1182,6 +1624,9 @@ impl Machine {
             && another
             && !unreadable
             && !choice.looking
+            && !choice.waits_for_start()
+            // Everything is checked, and that is not what was asked for.
+            && !(choice.setup && choice.note == Some(Note::FullTop))
             && !choice.tree.is_waiting()
             && !self.choice_is_held(choice)
             && self.against(choice).is_none()
@@ -1272,7 +1717,7 @@ impl Machine {
                     return;
                 }
                 DaemonError::UnknownAccount(_) | DaemonError::NoSyncRoot(_) => {
-                    self.read(Call::Accounts);
+                    self.read_accounts();
                     return;
                 }
                 DaemonError::UnknownFolder(_) => {
@@ -1736,6 +2181,10 @@ impl Machine {
         // What the state says against it comes before what was answered to the last one.
         let note = self.against(choice).map(Note::Not);
         let details = choice.details();
+        if self.start_is_unread(choice) {
+            let (line, button) = folders::start_unread();
+            return (line, button, details);
+        }
         match note.as_ref().or(choice.note.as_ref()) {
             Some(note) => {
                 let (line, button) = folders::note(note, choice.setup, service);
@@ -1772,9 +2221,14 @@ impl Machine {
         } else {
             folders::no_longer_kept(&choice.tree, &choice.excluded(), &choice.kept)
         };
-        let more = absent_lines(choice, service)
+        let more = Self::start_line(choice)
             .into_iter()
+            .chain(absent_lines(choice, service))
             .chain(weighed)
+            .chain(
+                self.is_very_many(choice)
+                    .then(|| Line::new(Look::Warning, VERY_MANY)),
+            )
             .chain(ends)
             .collect();
         let (note, note_button, details) = self.choice_note(choice, service);
@@ -1790,8 +2244,8 @@ impl Machine {
             } else {
                 Line::default()
             },
-            can_select: shows && !held,
-            can_clear: shows && !held,
+            can_select: shows && !held && self.can_choose_all(choice),
+            can_clear: shows && !held && self.can_choose_all(choice),
             place,
             foot: folders::foot(service),
             summary,
@@ -1802,11 +2256,16 @@ impl Machine {
             can_apply: self.can_apply(choice),
             held,
             news: choice.news.clone(),
+            reached: choice.reached.clone(),
             ..ChooseView::default()
         };
         match step {
             Some(step) => ChooseView {
-                step: step.number("Step 3 of 3"),
+                step: step.number(if self.is_library(&choice.account) {
+                    "Step 2 of 2"
+                } else {
+                    "Step 3 of 3"
+                }),
                 title: if step.when_opened() {
                     "Choose which folders to show"
                 } else {

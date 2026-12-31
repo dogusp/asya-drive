@@ -169,7 +169,7 @@ impl Account {
     /// The path of its folder in a sentence.
     pub(super) fn place(&self, home: Option<&str>) -> String {
         self.folder_path().map_or_else(
-            || Service::of(&self.summary).your_folder(),
+            || Service::of(&self.summary).its_folder(&self.summary.name),
             |path| places::place(path, home),
         )
     }
@@ -310,6 +310,8 @@ impl Machine {
             Timer::Overdue(change) => self.change_overdue(&change),
             Timer::StopRest => self.look_at_answer(),
             Timer::Freeing(id, change) => self.ask_freed(&id, &change),
+            Timer::FindAgain(waits) => self.find_later(waits),
+            Timer::FindStart => self.look_for_start(),
         }
     }
 
@@ -397,7 +399,7 @@ impl Machine {
             Err(CallError::Refused(
                 DaemonError::NoSyncRoot(_) | DaemonError::UnknownAccount(_),
             )) => {
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Ok(_) | Err(_) => ShowResult::Failed,
@@ -463,7 +465,7 @@ impl Machine {
                     "Asya Drive couldn't change whether {} syncs. Try again.",
                     self.name(id)
                 ));
-                self.read(Call::Accounts);
+                self.read_accounts();
                 self.read(Call::Status(id.to_owned()));
             }
         }
@@ -757,7 +759,7 @@ impl Machine {
         match result {
             Ok(Reply::Check(check)) if check.result == FolderCheckResult::Same => {
                 let place = check.path.as_deref().map_or_else(
-                    || self.service_of(id).your_folder(),
+                    || self.its_folder(id),
                     |path| places::place(path, self.home.as_deref()),
                 );
                 self.toast(format!("Found {place}. Syncing again."));
@@ -786,7 +788,7 @@ impl Machine {
                 | DaemonError::UnknownAccount(_),
             ) => {
                 self.close_repair(id);
-                self.read(Call::Accounts);
+                self.read_accounts();
                 self.read_all(id);
             }
             CallError::Refused(DaemonError::Busy(_)) => {
@@ -836,7 +838,7 @@ impl Machine {
                     }
                     _ => {}
                 }
-                self.read(Call::Accounts);
+                self.read_accounts();
                 self.read_all(id);
             }
             (SetupResult::Changed, Some(check)) => match call {
@@ -922,7 +924,7 @@ impl Machine {
                 places::go_on(check, &place, service, two_way, *again)
             }
             RepairStep::BothWays => places::ask_both_ways(&place, service),
-            RepairStep::Busy => places::busy(),
+            RepairStep::Busy => places::busy(service),
             RepairStep::Failed(details) => places::failed(details, service),
         };
         view.question = repair.question;
@@ -967,6 +969,7 @@ impl Machine {
                 } else {
                     Button::default()
                 },
+                libraries: self.count_libraries(account),
                 ..states::folder_card(
                     &tilde(path, self.home.as_deref()),
                     account.syncing.progress.as_ref(),
@@ -1002,6 +1005,20 @@ impl Machine {
                 has_page: account.downloads_when_opened(),
             },
         );
+        // News and advice: what is in the way comes first, and there is room for two.
+        if issues::goes_on(account.shown_state()) {
+            if let Some((banner, link)) = self.read_only_news(account) {
+                if view.rows.len() < 2 {
+                    view.rows.push(banner);
+                } else {
+                    // Not dismissed before it was read.
+                    view.also.push(Button::new(link, Action::WhyReadOnly));
+                }
+            }
+            if self.is_largest_of_many(account) && view.rows.len() < 2 {
+                view.rows.push(super::super::libraries::very_many());
+            }
+        }
         for banner in &mut view.rows {
             let id = || account.id().to_owned();
             let busy = match banner.button.action {
@@ -1009,6 +1026,7 @@ impl Machine {
                 Some(Action::DismissPhotos) => {
                     self.calling(&Call::DismissIssues(id(), IssueGroup::LivePhoto))
                 }
+                Some(Action::DismissReadOnly) => self.calling(&Call::DismissReadOnly(id())),
                 Some(Action::DismissDocuments) => {
                     self.calling(&Call::DismissIssues(id(), IssueGroup::Documents))
                 }

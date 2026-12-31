@@ -7,7 +7,7 @@ use asya_drive_ipc::types::{
     FolderRefusal, FreedUpResult, IssueCount, IssueItem, KeptVersion, LeavingWait, LoginAnswer,
     NewVersionResult, Phase, RemoteOther, RemoteSubfolder, SelectionResult, SetupResult,
     ShowResult, Space, StayedFile, StayedReason, StopFile, StopReason, StopSide, StorageError,
-    StorageLevel, Transfer, TreeProblem,
+    StorageLevel, Transfer, TreeProblem, Writing,
 };
 use proptest::prelude::*;
 
@@ -29,6 +29,8 @@ mod choosing;
 mod conflicts;
 #[path = "machine/documents_tests.rs"]
 mod documents;
+#[path = "machine/libraries_tests.rs"]
+mod libraries;
 #[path = "machine/on_demand_tests.rs"]
 mod on_demand;
 #[path = "machine/version_tests.rs"]
@@ -39,6 +41,8 @@ const CLIENT: &str = "1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f";
 const REDIRECT: &str = "http://localhost";
 const HOME: &str = "/home/alex";
 const FOLDER: &str = "/home/alex/OneDrive";
+/// The folder of every library.
+const LIBRARY_FOLDER: &str = "/home/alex/Contoso/Marketing - Documents";
 /// The token of a check.
 const TOKEN: &str = "c4ec4ec4ec4ec4ec4ec4ec4ec4ec4ec4";
 
@@ -89,6 +93,16 @@ fn answer(result: SetupResult) -> SetupAnswer {
 struct Daemon {
     machine: Machine,
     accounts: Vec<AccountSummary>,
+    /// The `SharePoint` libraries; `None` for a daemon that doesn't know any.
+    libraries: Option<Vec<LibrarySummary>>,
+    /// What only the page of a library needs.
+    library: LibraryDetails,
+    /// `LibraryDetails` fails.
+    library_unread: bool,
+    /// What `FolderTreeSummary` says.
+    counted: FolderTreeSummary,
+    /// Of a library: it waits for its account.
+    waits_for_account: bool,
     reason: Option<StatusReason>,
     problem: AccountProblem,
     builtin: bool,
@@ -188,6 +202,19 @@ impl Daemon {
                 used_in_drive: None,
                 used_in_trash: None,
             },
+            libraries: None,
+            library: LibraryDetails {
+                address: Some(
+                    "https://contoso.sharepoint.com/sites/marketing/Documents".to_owned(),
+                ),
+                organisation: Some("Contoso".to_owned()),
+                writing: Writing::Possible,
+                read_only_news: None,
+                starts_with: None,
+            },
+            library_unread: false,
+            counted: FolderTreeSummary::default(),
+            waits_for_account: false,
             facts: AccountStatus {
                 files_to_fix: Some(0),
                 ..AccountStatus::new(AccountState::Unknown, String::new())
@@ -352,6 +379,12 @@ impl Daemon {
             return Some(Err(error));
         }
         let known = |id: &String| self.accounts.iter().find(|account| account.id == *id);
+        let library = |id: &String| {
+            self.libraries
+                .iter()
+                .flatten()
+                .find(|library| library.id == *id)
+        };
         let gone = || {
             Err(CallError::Refused(DaemonError::UnknownAccount(
                 String::new(),
@@ -360,6 +393,27 @@ impl Daemon {
         Some(match call {
             Call::Accounts => Ok(Reply::Accounts(self.accounts.clone())),
             Call::RedirectUri => Ok(Reply::RedirectUri(REDIRECT.to_owned())),
+            Call::Libraries => self
+                .libraries
+                .clone()
+                .map(Reply::Libraries)
+                .ok_or(CallError::Unsupported),
+            Call::LibraryDetails(_) if self.library_unread => Err(CallError::Refused(
+                DaemonError::Failed("made up".to_owned()),
+            )),
+            Call::LibraryDetails(_) => Ok(Reply::LibraryDetails(Box::new(self.library.clone()))),
+            Call::Status(id) if library(id).is_some() => Ok(Reply::Status(AccountStatus {
+                state: library(id)?.state,
+                waits_for_account: self.waits_for_account.then_some(true),
+                ..self.facts.clone()
+            })),
+            Call::Details(id) if library(id).is_some() => Ok(Reply::Details(AccountDetails {
+                client_id: String::new(),
+                builtin_client_id: true,
+                path: library(id)?
+                    .setup_finished
+                    .then(|| LIBRARY_FOLDER.to_owned()),
+            })),
             Call::Status(id) => known(id).map_or_else(gone, |account| {
                 Ok(Reply::Status(AccountStatus {
                     state: account.state,
@@ -411,7 +465,7 @@ impl Daemon {
                 self.folders.as_ref()?;
                 Ok(Reply::Selection(self.excluded.clone()))
             }
-            Call::Summary(_) => Ok(Reply::Summary(FolderTreeSummary::default())),
+            Call::Summary(_) => Ok(Reply::Summary(self.counted.clone())),
             Call::Weigh(..) => Ok(Reply::Preview(Box::new(self.preview.clone()?))),
             Call::Folder(_) => Ok(Reply::Folder(SyncRootStatus {
                 two_way: self.two_way,
@@ -657,11 +711,12 @@ fn nothing_shows_before_the_daemon_said_what_there_is() {
         effects,
         [
             Effect::Call(0, Call::Accounts),
-            Effect::Call(1, Call::RedirectUri),
-            Effect::Call(2, Call::Settings),
-            Effect::Call(3, Call::TakePage),
-            Effect::Call(4, Call::Providers),
-            Effect::Call(5, Call::Installed)
+            Effect::Call(1, Call::Libraries),
+            Effect::Call(2, Call::RedirectUri),
+            Effect::Call(3, Call::Settings),
+            Effect::Call(4, Call::TakePage),
+            Effect::Call(5, Call::Providers),
+            Effect::Call(6, Call::Installed)
         ]
     );
     assert_eq!(machine.view(&clock()).screen, Screen::Loading);
@@ -677,7 +732,7 @@ fn no_accounts_is_the_first_run() {
 
 /// Answers the other reads of a new connection: an older daemon, which knows none.
 fn say_what_it_opens_with(machine: &mut Machine) {
-    for request in [2, 3, 4, 5] {
+    for request in [1, 3, 4, 5, 6] {
         machine.handle(Input::Answered(request, Err(CallError::Unsupported)));
     }
 }
@@ -709,16 +764,16 @@ fn a_list_that_cannot_be_loaded_never_shows_welcome() {
 
     // Try again asks once, and says it is busy; a second failure ends that.
     let again = machine.handle(Input::Act(Action::LoadAccounts));
-    assert!(matches!(&again[..], [Effect::Call(6, Call::Accounts)]));
+    assert!(matches!(&again[..], [Effect::Call(7, Call::Accounts)]));
     assert!(machine.view(&clock()).unavailable.retrying);
     assert_eq!(machine.handle(Input::Act(Action::LoadAccounts)), []);
     machine.handle(Input::Answered(
-        6,
+        7,
         Err(CallError::Refused(DaemonError::Failed(String::new()))),
     ));
     assert!(!machine.view(&clock()).unavailable.retrying);
     machine.handle(Input::Act(Action::LoadAccounts));
-    machine.handle(Input::Answered(7, Ok(Reply::Accounts(Vec::new()))));
+    machine.handle(Input::Answered(8, Ok(Reply::Accounts(Vec::new()))));
     assert_eq!(
         machine.view(&clock()).screen,
         Screen::Loading,
@@ -1716,7 +1771,11 @@ fn closing_a_dialog_while_the_list_is_unavailable_stops_its_sign_in() {
         daemon.act(Action::SignIn);
         daemon.answer(Ok(Reply::Started(id(100))));
         let effects = daemon.machine.handle(Input::AccountsChanged);
-        let [Effect::Call(request, Call::Accounts)] = effects[..] else {
+        let [
+            Effect::Call(request, Call::Accounts),
+            Effect::Call(_, Call::Libraries),
+        ] = effects[..]
+        else {
             panic!("{effects:?}");
         };
         daemon.input(Input::Answered(
@@ -3371,7 +3430,7 @@ fn files_that_are_not_known_yet_are_not_none() {
     daemon.input(Input::IssuesChanged(id(1)));
     let view = daemon.view();
     assert_eq!(files_of(&view).len(), 2);
-    assert_eq!(view.list.body, issues::MORE_UNKNOWN);
+    assert_eq!(view.list.body, Service::ONEDRIVE.fill(issues::MORE_UNKNOWN));
 
     daemon.issues.clear();
     daemon.input(Input::IssuesChanged(id(1)));
@@ -3379,7 +3438,10 @@ fn files_that_are_not_known_yet_are_not_none() {
     assert!(view.list_rows.is_empty());
     assert!(!view.list.loading);
     assert_eq!(view.list.empty_title, "Not known yet");
-    assert_eq!(view.list.empty_text, issues::NOT_KNOWN);
+    assert_eq!(
+        view.list.empty_text,
+        Service::ONEDRIVE.fill(issues::NOT_KNOWN)
+    );
     assert_eq!(view.list.news.value, news, "nothing is said to be done");
 
     daemon.issues_unknown = false;

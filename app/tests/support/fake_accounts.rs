@@ -2712,6 +2712,7 @@ fn take_state(
             )
         }),
         project: None,
+        uploads: None,
     };
     Ok(account.summary.id.clone())
 }

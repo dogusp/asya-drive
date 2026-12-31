@@ -799,3 +799,78 @@ proptest! {
         prop_assert_eq!(drive.left_out(&tree.selected()), drive.out.clone());
     }
 }
+
+fn names(path: &[&str]) -> Vec<String> {
+    path.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn a_folder_is_sought_level_by_level() {
+    let mut tree = with(
+        &[],
+        vec![parent("plans", "Plans"), folder("other", "Other")],
+    );
+    let path = names(&["Plans", "Next year"]);
+    assert_eq!(tree.seek(&path), Sought::Reading);
+    gives(&mut tree, "plans", vec![folder("next", "Next year")]);
+    assert_eq!(tree.seek(&path), Sought::Found("next".to_owned()));
+    // The folders above it are open now.
+    assert!(shown(&tree).iter().any(|row| row.contains("Next year")));
+    assert_eq!(tree.seek(&names(&["Plans", "Gone"])), Sought::Gone);
+    assert_eq!(tree.seek(&names(&["Nowhere", "Next year"])), Sought::Gone);
+    assert_eq!(tree.seek(&[]), Sought::Gone, "the top is no folder");
+}
+
+#[test]
+fn a_level_that_fails_is_neither_gone_nor_read_by_itself() {
+    let mut tree = with(&[], vec![parent("plans", "Plans")]);
+    let path = names(&["Plans", "Next year"]);
+    assert_eq!(tree.seek(&path), Sought::Reading);
+    let ask = tree.next_ask(0).expect("the folder is to be read");
+    tree.asked(&ask, 7);
+    tree.failed(7);
+    assert_eq!(tree.seek(&path), Sought::Reading);
+    assert_eq!(tree.next_ask(0), None, "it waits for its row");
+    tree.try_again("plans");
+    gives(&mut tree, "plans", vec![folder("next", "Next year")]);
+    assert_eq!(tree.seek(&path), Sought::Found("next".to_owned()));
+}
+
+#[test]
+fn only_what_is_checked_is_counted() {
+    let holding = |id: &str, name: &str, files, folders| RemoteSubfolder {
+        contents: Some(FolderContents {
+            folders,
+            files,
+            bytes: 0,
+        }),
+        has_subfolders: folders > 0,
+        ..folder(id, name)
+    };
+    let mut tree = with(
+        &[],
+        vec![
+            holding("plans", "Plans", 10, 2),
+            holding("other", "Other", 5, 0),
+        ],
+    );
+    // The three files outside folders, and each folder itself.
+    assert_eq!(tree.checked_items(), Some(3 + 13 + 6));
+    assert_eq!(tree.turn("other"), Turned::Done);
+    assert_eq!(tree.checked_items(), Some(3 + 13));
+    tree.seek(&names(&["Plans", "x"]));
+    gives(
+        &mut tree,
+        "plans",
+        vec![holding("a", "A", 4, 0), holding("b", "B", 6, 0)],
+    );
+    assert_eq!(tree.turn("a"), Turned::Done);
+    assert_eq!(tree.checked_items(), Some(3 + 7));
+
+    // Nobody advises on what isn't known.
+    let unknown = RemoteSubfolder {
+        contents: None,
+        ..folder("new", "New")
+    };
+    assert_eq!(with(&[], vec![unknown]).checked_items(), None);
+}

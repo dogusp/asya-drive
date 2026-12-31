@@ -5,6 +5,8 @@
 //! - a page of Google's ([`GoogleAddress`]): the daemon gives the address, and only one this program
 //!   knows is taken. That is where the user makes a client, with the ID of a project or without, a
 //!   file on Google Drive, and the trash there;
+//! - the page of a `SharePoint` library ([`SiteAddress`]): Microsoft gave the address and the daemon checked it;
+//!   it is taken only at an organisation's `SharePoint`;
 //! - the pages of the project, whose addresses this program makes itself ([`ProjectPage`]).
 //!
 //! And showing a saved report in its folder, in the file manager.
@@ -101,6 +103,41 @@ impl GoogleAddress {
     }
 }
 
+/// The most bytes taken for the address of a library: far more than a browser shows.
+const SITE_ADDRESS_MAX: usize = 8 * 1024;
+
+/// The address of a page of an organisation's `SharePoint`, such as a library's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteAddress(String);
+
+impl SiteAddress {
+    /// `address`, when it is https at `{organisation}.sharepoint.com`, with nothing that could lead elsewhere: no
+    /// user, no port, and only characters an address has.
+    #[must_use]
+    pub fn of(address: &str) -> Option<Self> {
+        let rest = address.strip_prefix("https://")?;
+        let host = rest
+            .split(['/', '?', '#'])
+            .next()
+            .and_then(|host| host.strip_suffix(".sharepoint.com"))?;
+        let is_label = (1..=63).contains(&host.len())
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        let is_plain = address.len() <= SITE_ADDRESS_MAX
+            && address
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'"' | b'<' | b'>'));
+        (is_label && is_plain).then(|| Self(address.to_owned()))
+    }
+
+    /// The address as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Whether `text` has the form of a Google project's ID.
 fn is_project(text: &str) -> bool {
     PROJECT_ID.contains(&text.len())
@@ -137,6 +174,11 @@ pub(super) async fn project(connection: &Connection, page: &ProjectPage) -> bool
 
 /// Opens a page of Google's; false when no browser could be opened.
 pub(super) async fn google(connection: &Connection, address: &GoogleAddress) -> bool {
+    sys::page(connection, address.as_str()).await
+}
+
+/// Opens a page of an organisation's `SharePoint`; false when no browser could be opened.
+pub(super) async fn site(connection: &Connection, address: &SiteAddress) -> bool {
     sys::page(connection, address.as_str()).await
 }
 
@@ -231,6 +273,36 @@ mod tests {
             &format!("{DRIVE_ITEM}{}", "a".repeat(DRIVE_ID_MAX + 1)),
         ] {
             assert_eq!(GoogleAddress::of_item(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn of_sharepoint_only_an_organisations_own_pages_are_opened() {
+        for good in [
+            "https://contoso.sharepoint.com/sites/marketing/Shared%20Documents",
+            "https://con-toso.sharepoint.com",
+            "https://contoso.sharepoint.com/sites/a?web=1#top",
+        ] {
+            assert_eq!(SiteAddress::of(good).unwrap().as_str(), good);
+        }
+        let long = format!("https://contoso.sharepoint.com/{}", "a".repeat(9000));
+        for bad in [
+            "http://contoso.sharepoint.com/sites/marketing",
+            "https://sharepoint.com/sites/marketing",
+            "https://.sharepoint.com/",
+            "https://contoso.sharepoint.com.evil.example/",
+            "https://evil.example/contoso.sharepoint.com",
+            "https://user@contoso.sharepoint.com/",
+            "https://a.b.sharepoint.com/",
+            "https://contoso.sharepoint.com:8443/",
+            "https://contoso.sharepoint.com\\@evil.example/",
+            "https://contoso.sharepoint.com/sites/two words",
+            "https://contoso.sharepoint.com/\n--flag",
+            "file:///etc/passwd",
+            "",
+            &long,
+        ] {
+            assert_eq!(SiteAddress::of(bad), None, "{bad}");
         }
     }
 

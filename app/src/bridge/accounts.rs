@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use super::{desktop, row_list};
 use crate::{
     accounts::{
-        Limits, Link, Remembered, Report,
+        Limits, Link, Remembered, Report, libraries,
         machine::{ClientFile, Input, ProjectPage},
         rows::{RowChange, changes},
         sealed::Sealed,
@@ -90,6 +90,9 @@ pub(crate) mod qobject {
         #[qproperty(QMap_QString_QVariant, services, READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, google, READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, switch_on, cxx_name = "switchOn", READ, NOTIFY)]
+        #[qproperty(QMap_QString_QVariant, libraries, READ, NOTIFY)]
+        #[qproperty(QMap_QString_QVariant, sites, READ, NOTIFY)]
+        #[qproperty(QMap_QString_QVariant, shared, READ, NOTIFY)]
         #[qproperty(i32, tab, READ, NOTIFY)]
         #[qproperty(QMap_QString_QVariant, settings, READ, NOTIFY)]
         #[qproperty(i32, appearance, READ, NOTIFY)]
@@ -141,6 +144,31 @@ pub(crate) mod qobject {
         #[qinvokable]
         #[cxx_name = "showAccount"]
         fn show_account(self: &Accounts, row: i32);
+
+        /// The `SharePoint` library with this id was chosen in the sidebar.
+        #[qinvokable]
+        #[cxx_name = "showLibrary"]
+        fn show_library(self: &Accounts, library: &QString);
+
+        /// **Add a library** to `account`.
+        #[qinvokable]
+        #[cxx_name = "addLibrary"]
+        fn add_library(self: &Accounts, account: &QString);
+
+        /// The libraries of `account` are to be hidden in the sidebar (`away`), or shown again.
+        #[qinvokable]
+        #[cxx_name = "foldLibraries"]
+        fn fold_libraries(self: &Accounts, account: &QString, away: bool);
+
+        /// The text in the field that finds a site changed and rested; `sure` when Enter sent it.
+        #[qinvokable]
+        #[cxx_name = "typeSite"]
+        fn type_site(self: &Accounts, text: &QString, sure: bool);
+
+        /// Whether `text` is an address, which is looked at without waiting for more.
+        #[qinvokable]
+        #[cxx_name = "isSiteAddress"]
+        fn is_site_address(self: &Accounts, text: &QString) -> bool;
 
         /// A tab of Settings was chosen.
         #[qinvokable]
@@ -429,7 +457,7 @@ const FIRST_ROLE: i32 = 0x0100;
 type Read = fn(&Row) -> QVariant;
 
 /// The roles, numbered from [`FIRST_ROLE`], and what each gives.
-const ROLES: [(&str, Read); 18] = [
+const ROLES: [(&str, Read); 19] = [
     ("accountId", |row| text(&row.id)),
     ("name", |row| text(&row.name)),
     ("initial", |row| text(&row.initial)),
@@ -448,6 +476,9 @@ const ROLES: [(&str, Read); 18] = [
     ("changesClient", |row| QVariant::from(&row.changes_client)),
     ("googleClient", |row| QVariant::from(&row.google_client)),
     ("files", |row| QVariant::from(&map(row.files_record()))),
+    ("libraries", |row| {
+        records(row.libraries.iter().map(Row::card_record).collect())
+    }),
 ];
 
 fn text(text: &str) -> QVariant {
@@ -463,17 +494,20 @@ pub(super) fn map(record: Record) -> Map {
             Value::Flag(value) => QVariant::from(&value),
             Value::Number(value) => QVariant::from(&value),
             Value::Record(value) => QVariant::from(&self::map(value)),
-            Value::List(records) => {
-                let mut list = QList::<QVariant>::default();
-                for record in records {
-                    list.append(QVariant::from(&self::map(record)));
-                }
-                QVariant::from(&list)
-            }
+            Value::List(value) => records(value),
         };
         map.insert(QString::from(name), value);
     }
     map
+}
+
+/// Records as a list, which QML reads as an array of objects.
+fn records(records: Vec<Record>) -> QVariant {
+    let mut list = QList::<QVariant>::default();
+    for record in records {
+        list.append(QVariant::from(&map(record)));
+    }
+    QVariant::from(&list)
 }
 
 /// The Rust side of `Accounts`: the view as QML has it.
@@ -499,6 +533,9 @@ pub struct AccountsRust {
     services: Map,
     google: Map,
     switch_on: Map,
+    libraries: Map,
+    sites: Map,
+    shared: Map,
     tab: i32,
     settings: Map,
     appearance: i32,
@@ -539,6 +576,9 @@ impl Default for AccountsRust {
             services: map(shown.services.record()),
             google: map(shown.google.record()),
             switch_on: map(shown.switch_on.record()),
+            libraries: map(shown.libraries.record()),
+            sites: map(shown.sites.record()),
+            shared: map(shown.shared.record()),
             tab: 0,
             settings: map(shown.settings.record()),
             appearance: look(shown.appearance),
@@ -609,6 +649,7 @@ impl qobject::Accounts {
             Limits::default(),
             Remembered {
                 account: window_state::remembered_account(),
+                folded: window_state::folded_accounts(),
                 look: window_state::remembered_appearance(),
             },
             move |report| {
@@ -642,6 +683,30 @@ impl qobject::Accounts {
         if let Some(row) = row {
             self.send(Input::Show(row.id.clone()));
         }
+    }
+
+    fn show_library(&self, library: &QString) {
+        self.send(Input::Show(library.to_string()));
+    }
+
+    fn add_library(&self, account: &QString) {
+        self.send(Input::AddLibrary(account.to_string()));
+    }
+
+    fn fold_libraries(&self, account: &QString, away: bool) {
+        self.send(Input::FoldLibraries(account.to_string(), away));
+    }
+
+    fn type_site(&self, text: &QString, sure: bool) {
+        self.send(Input::TypeSite(text.to_string(), sure));
+    }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "an invokable is a method of the QObject; the rule is the same for every text"
+    )]
+    fn is_site_address(&self, text: &QString) -> bool {
+        libraries::is_address(&text.to_string())
     }
 
     fn show_tab(&self, tab: i32) {
@@ -927,6 +992,7 @@ impl qobject::Accounts {
             Report::CopyAddress(address) => desktop::copy(address.as_str(), true),
             Report::Alert => super::window_system::alert(),
             Report::Remember(account) => window_state::show_account(account),
+            Report::Fold(accounts) => window_state::fold_accounts(accounts),
             Report::Quit => self.quitting(),
         }
     }
@@ -972,6 +1038,9 @@ impl qobject::Accounts {
         part!(services, services_changed, map(view.services.record()));
         part!(google, google_changed, map(view.google.record()));
         part!(switch_on, switch_on_changed, map(view.switch_on.record()));
+        part!(libraries, libraries_changed, map(view.libraries.record()));
+        part!(sites, sites_changed, map(view.sites.record()));
+        part!(shared, shared_changed, map(view.shared.record()));
         part!(settings, settings_changed, map(view.settings.record()));
         if self.shown.appearance != view.appearance {
             window_state::show_appearance(view.appearance);

@@ -66,6 +66,17 @@ pub enum Turned {
     Full,
 }
 
+/// What became of looking for a folder by the names above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sought {
+    /// It is there, with this id.
+    Found(String),
+    /// The folders above it are still being read.
+    Reading,
+    /// It isn't.
+    Gone,
+}
+
 /// A folder, or something else that has a row among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
@@ -695,6 +706,69 @@ impl Tree {
             return Some(Turned::Done);
         }
         Some(self.turn(&id))
+    }
+
+    /// Looks for the folder at `path`, one name per level from the top, and opens those above it. What is not read
+    /// yet is read; it is called again until it ends.
+    pub fn seek(&mut self, path: &[String]) -> Sought {
+        let mut folder = TOP.to_owned();
+        for (depth, name) in path.iter().enumerate() {
+            let next = self.rows_of(&folder).iter().find(|id| {
+                self.nodes
+                    .get(*id)
+                    .is_some_and(|node| node.is_folder && node.name == *name)
+            });
+            let Some(next) = next.cloned() else {
+                if self.is_whole(&folder) {
+                    return Sought::Gone;
+                }
+                // One that failed waits for **Try again** in its row.
+                let failed = self
+                    .loads
+                    .get(&folder)
+                    .is_some_and(|load| load.step == Step::Failed);
+                if !failed {
+                    self.want(&folder);
+                }
+                return Sought::Reading;
+            };
+            if depth + 1 < path.len() {
+                self.open.insert(next.clone());
+            }
+            folder = next;
+        }
+        if folder == TOP {
+            Sought::Gone
+        } else {
+            Sought::Found(folder)
+        }
+    }
+
+    /// How many files and folders are checked, as far as it is known: advice depends on it, nothing else. `None`
+    /// while a folder of the top level doesn't know what it holds.
+    #[must_use]
+    pub fn checked_items(&self) -> Option<u64> {
+        let partly = self.partly();
+        let mut count = self.files.map_or(0, |(files, _)| files);
+        let mut due: Vec<&String> = self.rows_of(TOP).iter().collect();
+        while let Some(id) = due.pop() {
+            let Some(node) = self.nodes.get(id).filter(|_| self.has_box(id)) else {
+                continue;
+            };
+            let inside = self.rows_of(id);
+            match self.mark(id, &partly) {
+                Mark::Unchecked => {}
+                Mark::Partly if !inside.is_empty() => due.extend(inside),
+                Mark::Checked | Mark::Partly => {
+                    let contents = node.contents?;
+                    count = count
+                        .saturating_add(contents.files)
+                        .saturating_add(contents.folders)
+                        .saturating_add(1);
+                }
+            }
+        }
+        Some(count)
     }
 
     // ---- Opening and closing ----------------------------------------------------------------------

@@ -20,6 +20,7 @@ fn with(
     progress: Option<&SyncProgress>,
 ) -> Header {
     header(Facts {
+        library: None,
         status,
         service: Service::ONEDRIVE,
         kind: AccountKind::Personal,
@@ -368,6 +369,7 @@ fn the_other_states_have_their_rows() {
     ] {
         let status = status(state);
         let facts = Facts {
+            library: None,
             status: &status,
             service: Service::ONEDRIVE,
             kind: AccountKind::Work,
@@ -838,6 +840,7 @@ fn on_demand() -> FilesHere {
 fn with_files(state: AccountState, files: &FilesHere) -> Header {
     let status = status(state);
     header(Facts {
+        library: None,
         status: &status,
         service: Service::ONEDRIVE,
         kind: AccountKind::Personal,

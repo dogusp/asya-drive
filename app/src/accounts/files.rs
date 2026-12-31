@@ -545,8 +545,8 @@ pub fn change(to: FilesMode, files: &FilesHere, place: &str, service: Service) -
         ),
         _ => format!(
             "Asya Drive downloads all files that are online only. After that every file opens without the \
-             internet. Asya Drive is still listing your {}, so the size isn't known yet.",
-            service.own
+             internet. Asya Drive is still listing {}, so the size isn't known yet.",
+            service.drive
         ),
     };
     ChangeWords {

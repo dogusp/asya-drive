@@ -6,8 +6,8 @@ use std::path::Path;
 
 use asya_drive_ipc::types::{
     AccountKind, AccountState, AccountStatus, ActivityEntry, ActivityKind, Direction, FilesHere,
-    FilesUnavailable, FolderProblem, Phase, ShowResult, SyncIssues, SyncProgress, SyncRootStatus,
-    Transfer, TreeNotice, TreeProblem, is_relative_path,
+    FilesUnavailable, FolderProblem, OutOfReach, Phase, ShowResult, SyncIssues, SyncProgress,
+    SyncRootStatus, Transfer, TreeNotice, TreeProblem, is_relative_path,
 };
 
 use super::{
@@ -86,9 +86,26 @@ pub fn checking(button: Button) -> Button {
     }
 }
 
+/// What only the header of a library is made from (DESIGN §22.7). The names are text from outside.
+#[derive(Debug, Clone, Copy)]
+pub struct OfLibrary<'a> {
+    /// "{site} - {library}".
+    pub name: &'a str,
+    /// The site's name; the library's where that is not known.
+    pub site: &'a str,
+    /// The name of its account.
+    pub account: &'a str,
+    /// The title of its account's page: what is in the way there. Safe to show; empty when it is not known.
+    pub in_the_way: &'a str,
+    /// Nothing was sent to it yet, so nobody knows whether it takes changes.
+    pub untried: bool,
+}
+
 /// What the header of an account with a folder is made from.
 #[derive(Debug, Clone, Copy)]
 pub struct Facts<'a> {
+    /// What only a library has; absent for an account.
+    pub library: Option<OfLibrary<'a>>,
     /// Its status.
     pub status: &'a AccountStatus,
     /// What its service is called.
@@ -105,6 +122,13 @@ pub struct Facts<'a> {
     pub files: Option<&'a FilesHere>,
     /// What time it is.
     pub clock: &'a dyn Clock,
+}
+
+impl<'a> Facts<'a> {
+    /// The name of a library, which its folder is called by in a sentence.
+    fn name(&self) -> &'a str {
+        self.library.map_or("", |library| library.name)
+    }
 }
 
 /// The circle, the texts and the buttons of a header.
@@ -167,8 +191,15 @@ fn row(
 pub fn header(facts: Facts<'_>) -> Option<Header> {
     let status = facts.status;
     let service = facts.service;
-    let own = service.own;
-    let path = facts.path.map_or_else(|| service.your_folder(), isolated);
+    let path = facts
+        .path
+        .map_or_else(|| service.its_folder(facts.name()), isolated);
+    if let Some(header) = facts
+        .library
+        .and_then(|library| of_library(facts, library, &path))
+    {
+        return Some(header);
+    }
     Some(match status.state {
         // Before there is a folder it stands in the way of choosing one, and signed out nobody could
         // sign in.
@@ -206,17 +237,16 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
             Tone::Warning,
             "Check your folder to go on",
             format!(
-                "{} Your files here and on {service} were not touched. Check your folder, and \
-                 syncing goes on.",
+                "Asya Drive's record of this {} {} Your files here and on {service} were not touched. \
+                 Check your folder, and syncing goes on.",
+                service.unit,
                 match status.notice {
                     Some(TreeNotice::Replaced) =>
-                        "Asya Drive's record of this account couldn't be read, so it was set aside \
-                         and a new one was started.",
+                        "couldn't be read, so it was set aside and a new one was started.",
                     Some(TreeNotice::Exchanged) =>
-                        "Asya Drive's record of this account was replaced by another, such as an \
-                         old copy from a backup.",
+                        "was replaced by another, such as an old copy from a backup.",
                     Some(TreeNotice::Lost | TreeNotice::Unknown) | None =>
-                        "Asya Drive's record of this account was gone, so a new one was started.",
+                        "was gone, so a new one was started.",
                 }
             ),
             Button::default(),
@@ -230,7 +260,9 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
             open(),
             Button::new("Review", Action::ReviewStop),
         ),
-        AccountState::FolderProblem => folder_problem(status.folder_problem, &path, service),
+        AccountState::FolderProblem => {
+            folder_problem(status.folder_problem, &path, service, facts.name())
+        }
         AccountState::DiskFull => row(
             DISK,
             Tone::Warning,
@@ -259,7 +291,7 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
         AccountState::DatabaseNewer => row(
             TRIANGLE,
             Tone::Warning,
-            "This account needs a newer Asya Drive",
+            &format!("This {} needs a newer Asya Drive", service.unit),
             "A newer version of Asya Drive has synced it, and this one can't read what it left. \
              Update Asya Drive to go on. Nothing was changed.",
             Button::default(),
@@ -312,7 +344,10 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
                 "Getting ready",
                 match status.phase {
                     Some(Phase::Listing) => {
-                        format!("Listing what's in your {own}. A large one can take a few minutes.")
+                        format!(
+                            "Listing what's in {}. A large one can take a few minutes.",
+                            service.drive
+                        )
                     }
                     Some(Phase::Scanning) => "Looking through the files in your folder.".to_owned(),
                     Some(Phase::Comparing) => {
@@ -330,7 +365,7 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
             "refresh-cw",
             Tone::Accent,
             "Syncing",
-            syncing(facts.progress, service),
+            tried_first(facts).unwrap_or_else(|| syncing(facts.progress, service)),
             pause(),
             open(),
         ),
@@ -349,6 +384,92 @@ pub fn header(facts: Facts<'_>) -> Option<Header> {
         | AccountState::DriveReplaced
         | AccountState::Unknown => return None,
     })
+}
+
+/// What only a library has (DESIGN §22.7): its account stands in its way, or it cannot be reached though the
+/// account can. In none of these is anything deleted. `folder` is its path, or what it is called.
+fn of_library(facts: Facts<'_>, library: OfLibrary<'_>, folder: &str) -> Option<Header> {
+    let status = facts.status;
+    let account = isolated(library.account);
+    let opens = || {
+        if facts.path.is_some() {
+            open()
+        } else {
+            Button::default()
+        }
+    };
+    if status.waits_for_account == Some(true) {
+        let why = match library.in_the_way {
+            "" => "The account needs you first.".to_owned(),
+            title => format!("{title}."),
+        };
+        return Some(row(
+            CLOCK,
+            Tone::Muted,
+            &format!("Waiting for {account}"),
+            format!("{why} After that this library goes on by itself. Nothing was deleted."),
+            opens(),
+            Button::new(&format!("Show {account}"), Action::ShowOwner),
+        ));
+    }
+    if status.state == AccountState::Paused && status.paused_with_account == Some(true) {
+        return Some(row(
+            "pause",
+            Tone::Muted,
+            "Paused",
+            format!("Syncing of {account} and its libraries is paused."),
+            opens(),
+            Button::new(&format!("Resume {account}"), Action::ResumeOwner),
+        ));
+    }
+    if status.state != AccountState::Waiting || status.problem != Some(TreeProblem::DriveNotFound) {
+        return None;
+    }
+    let email = isolated(&status.email);
+    let kept = if facts.path.is_some() {
+        format!("Your files in {folder} stay as they are, and Asya Drive keeps checking.")
+    } else {
+        "Asya Drive keeps checking.".to_owned()
+    };
+    Some(match status.out_of_reach {
+        Some(OutOfReach::NoAccess) => row(
+            SHIELD,
+            Tone::Warning,
+            "You can't open this library any more",
+            format!(
+                "{} no longer lets {email} in. Ask somebody who runs the site. {kept}",
+                isolated(library.site)
+            ),
+            opens(),
+            check_again(),
+        ),
+        Some(OutOfReach::NotFound | OutOfReach::Unknown) | None => row(
+            "cloud-exclamation-point",
+            Tone::Warning,
+            "Asya Drive can't find this library",
+            format!(
+                "It was deleted or moved, or {email} may no longer see it; SharePoint doesn't say which. {kept}"
+            ),
+            opens(),
+            check_again(),
+        ),
+    })
+}
+
+/// The first upload to a library goes alone: SharePoint tells of no library beforehand whether it takes changes.
+fn tried_first(facts: Facts<'_>) -> Option<String> {
+    if !facts.library.is_some_and(|library| library.untried) {
+        return None;
+    }
+    let progress = facts.progress?;
+    let first = progress
+        .transfers
+        .iter()
+        .find(|file| !file.queued && file.direction == Direction::Upload)?;
+    Some(format!(
+        "Uploading {} first, to see whether this library takes changes",
+        isolated(&first.name)
+    ))
 }
 
 /// The files of an account that downloads them when they are opened cannot be shown (DESIGN §20.7). In none
@@ -404,8 +525,13 @@ fn files_unavailable(why: Option<FilesUnavailable>, path: &str) -> Header {
     clippy::too_many_lines,
     reason = "one table, kept in the order of DESIGN §5.6 so the two can be compared"
 )]
-fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) -> Header {
-    let own = service.own;
+fn folder_problem(
+    problem: Option<FolderProblem>,
+    path: &str,
+    service: Service,
+    name: &str,
+) -> Header {
+    let (folder, start) = (service.its_folder(name), service.its_folder_start(name));
     let locate = || Button::new("Locate folder…", Action::LocateFolder);
     let use_this = || Button::new("Use this folder…", Action::UseFolder);
     let again = || Button::new("Download again", Action::DownloadAgain);
@@ -413,7 +539,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::Missing) => row(
             FOLDER_X,
             Tone::Warning,
-            &format!("Your {own} folder is missing"),
+            &format!("{start} is missing"),
             format!(
                 "{path} isn't there. If it's on a disk that isn't connected, connect it. Nothing \
                  was deleted on {service}."
@@ -424,7 +550,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::DiskNotConnected) => row(
             DISK,
             Tone::Muted,
-            &format!("The disk with your {own} folder isn't connected"),
+            &format!("The disk with {folder} isn't connected"),
             format!(
                 "Syncing goes on by itself when you connect it. Nothing was deleted on {service}."
             ),
@@ -457,7 +583,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::Emptied) => row(
             FOLDER_X,
             Tone::Warning,
-            &format!("Your {own} folder is empty"),
+            &format!("{start} is empty"),
             format!(
                 "Everything in {path} is gone, so syncing stopped. Asya Drive deleted nothing on \
                  {service}."
@@ -468,7 +594,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::Unmarked) => row(
             FOLDER_X,
             Tone::Warning,
-            &format!("Is this still your {own} folder?"),
+            &format!("Is this still {folder}?"),
             format!(
                 "The file Asya Drive knows {path} by, .asya-drive-root, was deleted. If this is \
                  the folder you have been syncing, go on with it. Nothing was changed."
@@ -479,7 +605,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::OthersCanWrite) => row(
             SHIELD,
             Tone::Warning,
-            &format!("Other people can change your {own} folder"),
+            &format!("Other people can change {folder}"),
             format!(
                 "Other users of this computer can write to {path}, so Asya Drive doesn't sync \
                  into it. In your file manager, open the folder's properties and let only you \
@@ -491,7 +617,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::Unreadable) => row(
             FOLDER_X,
             Tone::Warning,
-            &format!("Asya Drive can't open your {own} folder"),
+            &format!("Asya Drive can't open {folder}"),
             format!(
                 "The system didn't let Asya Drive open {path}: you may have no permission, or the \
                  disk reported an error. Syncing waits, and nothing was deleted."
@@ -502,7 +628,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::ReadOnly) => row(
             DISK,
             Tone::Warning,
-            &format!("Your {own} folder can't be changed"),
+            &format!("{start} can't be changed"),
             format!(
                 "The disk with {path} is read-only at the moment{}. Syncing waits.",
                 HERE.read_only_after
@@ -513,7 +639,7 @@ fn folder_problem(problem: Option<FolderProblem>, path: &str, service: Service) 
         Some(FolderProblem::Unknown) | None => row(
             FOLDER_X,
             Tone::Warning,
-            &format!("Asya Drive can't use your {own} folder"),
+            &format!("Asya Drive can't use {folder}"),
             format!(
                 "Something is wrong with {path} that this window can't describe. Syncing waits, \
                  and nothing was deleted."
@@ -563,6 +689,7 @@ fn waiting(facts: Facts<'_>) -> Header {
     let Words {
         start,
         own,
+        drive,
         company,
         company_start,
         ..
@@ -626,7 +753,7 @@ fn waiting(facts: Facts<'_>) -> Header {
         Some(TreeProblem::DriveNotFound) => row(
             "cloud-exclamation-point",
             Tone::Warning,
-            &format!("{company_start} can't find your {own}"),
+            &format!("{company_start} can't find {drive}"),
             format!(
                 "{company_start} says the {own} of {} isn't there. That can pass; if it doesn't, \
                  {}. Asya Drive deleted nothing on this computer and keeps checking.",
@@ -798,7 +925,7 @@ fn up_to_date(status: &AccountStatus, clock: &dyn Clock, service: Service) -> St
         .flatten()
         .collect();
     if parts.is_empty() {
-        format!("Your folder and your {} are in step.", service.own)
+        format!("Your folder and {} are in step.", service.drive)
     } else {
         parts.join(" · ")
     }

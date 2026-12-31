@@ -17,6 +17,7 @@ use super::{
     lists::{Kind, Listing},
 };
 use crate::accounts::{
+    libraries::NOTHING_DELETED,
     paged::Paged,
     service::Service,
     stops,
@@ -140,6 +141,28 @@ impl Machine {
         if !on_page || !own || blocked {
             self.stop = None;
         }
+        self.close_old_question();
+    }
+
+    /// **Delete {n} files for everyone?** closes when the stop it is about ended, was answered, is another one or can't
+    /// be read: an answer would do nothing, and without its stop the question has no words.
+    fn close_old_question(&mut self) {
+        let Some(Dialog::DeleteForEveryone { account, stop, .. }) = &self.dialog else {
+            return;
+        };
+        let holds = self.stop.as_ref().is_some_and(|page| {
+            page.account == *account
+                && page
+                    .shown
+                    .as_ref()
+                    .is_some_and(|shown| shown.id == *stop && !shown.answered)
+                && page.answer().is_none()
+                && !page.settled
+        });
+        if !holds {
+            self.dialog = None;
+            self.toast(NOTHING_DELETED.to_owned());
+        }
     }
 
     /// The account of the page has changed, and its stops may have too.
@@ -220,7 +243,7 @@ impl Machine {
                 DaemonError::NoSyncRoot(_) | DaemonError::UnknownAccount(_),
             )) => {
                 self.page = Page::Account;
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Ok(_) | Err(_) => {
@@ -322,21 +345,51 @@ impl Machine {
         let Some(choice) = stops::choice_from(choice) else {
             return;
         };
-        let Some(page) = &mut self.stop else { return };
+        // What other people would lose too is asked once more.
+        let asks = self
+            .stop
+            .as_ref()
+            .filter(|page| page.answer().is_none())
+            .and_then(|page| {
+                let shown = page.shown.as_ref().filter(|shown| {
+                    shown.id == stop
+                        && stops::takes(shown, choice)
+                        && stops::deletes_for_others(shown, choice, self.service_of(&page.account))
+                })?;
+                Some((page.account.clone(), shown.id.clone()))
+            });
+        if let Some((account, stop)) = asks {
+            let question = self.next_question();
+            self.dialog = Some(Dialog::DeleteForEveryone {
+                account,
+                stop,
+                question,
+            });
+            return;
+        }
+        self.give_answer(stop, choice);
+    }
+
+    /// Sends an answer, if the stop on the page is still the one it is for.
+    /// Whether it was sent.
+    pub(super) fn give_answer(&mut self, stop: &str, choice: StopChoice) -> bool {
+        let Some(page) = &mut self.stop else {
+            return false;
+        };
         let takes = page
             .shown
             .as_ref()
             .is_some_and(|shown| shown.id == stop && stops::takes(shown, choice));
         if !takes || page.answer().is_some() || page.settled {
-            return;
+            return false;
         }
         let Some(shown) = page.shown.clone() else {
-            return;
+            return false;
         };
         page.answering.push((shown, choice));
         page.note = "";
         let call = Call::AnswerStop(page.account.clone(), stop.to_owned(), choice);
-        self.call(call);
+        self.call(call).is_some()
     }
 
     /// What became of it.

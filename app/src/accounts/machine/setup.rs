@@ -63,7 +63,7 @@ enum Checked {
 pub(super) struct FolderStep {
     pub(super) account: String,
     /// The account had a folder, and its record was lost: it is never removed from here.
-    again: bool,
+    pub(super) again: bool,
     /// The text the field was given last.
     given: Once<String>,
     /// The text in the field.
@@ -367,6 +367,8 @@ impl Machine {
         };
         self.attempt = None;
         self.typed.clear();
+        self.forget_presses();
+        self.unfold_owner(&account);
         self.current = Some(account.clone());
         self.page = Page::Folder { from_settings };
         self.folder = Some(FolderStep::new(account, state == AccountState::SetupAgain));
@@ -374,7 +376,12 @@ impl Machine {
 
     /// Whether the step waits for its account: it is being removed.
     fn leaving_folder_step(&self) -> bool {
-        matches!(&self.dialog, Some(Dialog::SignOut(_)))
+        // A library can be gone from the list before the answer that says so.
+        let dropped = self
+            .folder
+            .as_ref()
+            .is_some_and(|step| self.calling(&Call::CancelLibrary(step.account.clone())));
+        dropped || matches!(&self.dialog, Some(Dialog::SignOut(_)))
     }
 
     /// What follows from the step's state: a proposal to ask for, a path to check, or an account
@@ -746,7 +753,7 @@ impl Machine {
                     self.toast(words::NOT_OFFERED.to_owned());
                     self.folder_step_is_old();
                 } else {
-                    self.read(Call::Accounts);
+                    self.read_accounts();
                 }
             }
             SetupResult::Failed | SetupResult::Unknown => {
@@ -756,7 +763,7 @@ impl Machine {
                     step.failed = Some(answer.details.unwrap_or_default());
                 }
                 // It says whether something was done after all.
-                self.read(Call::Accounts);
+                self.read_accounts();
             }
         }
     }
@@ -776,15 +783,16 @@ impl Machine {
             account.status = None;
         }
         let place = path.map_or_else(
-            || self.service_of(id).your_folder(),
+            || self.its_folder(id),
             |path| places::place(path, self.home.as_deref()),
         );
         let name = self.name(id);
+        let whose = if self.is_library(id) { "Its" } else { "Your" };
         self.toast(opened.map_or_else(
-            || format!("{name} is ready. Your files are downloading to {place}."),
+            || format!("{name} is ready. {whose} files are downloading to {place}."),
             |by_system| files::set_up(&name, &place, by_system),
         ));
-        self.read(Call::Accounts);
+        self.read_accounts();
         self.read_all(id);
     }
 
@@ -794,7 +802,7 @@ impl Machine {
         let id = step.account.clone();
         self.folder = None;
         self.page = Page::Account;
-        self.read(Call::Accounts);
+        self.read_accounts();
         self.read_all(&id);
     }
 
@@ -813,6 +821,10 @@ impl Machine {
             return;
         }
         let id = step.account.clone();
+        if self.is_library(&id) {
+            self.drop_library(id, purpose != Leaves::Cancel);
+            return;
+        }
         let Some(row) = self.row(&id) else { return };
         let name = self.name(&id);
         let service = self.service_of(&id);
@@ -852,8 +864,8 @@ impl Machine {
         if step.again {
             return Button::new("Not now", Action::CancelSetup);
         }
-        let leaving =
-            matches!(&self.dialog, Some(Dialog::SignOut(out)) if out.purpose == Leaves::Cancel);
+        let leaving = self.calling(&Call::CancelLibrary(step.account.clone()))
+            || matches!(&self.dialog, Some(Dialog::SignOut(out)) if out.purpose == Leaves::Cancel);
         Button::new("Cancel setup", Action::CancelSetup).busy(leaving)
     }
 
@@ -874,18 +886,39 @@ impl Machine {
         let check = step.check();
         let failed = check.is_some_and(|check| check.result == FolderCheckResult::Failed);
         let command = step.command().map(crate::text::from_outside);
-        let held = step.starting || leaving.is_some();
+        let library = account.is_some_and(|account| account.library.is_some());
+        let dropped = self.calling(&Call::CancelLibrary(step.account.clone()));
+        let held = step.starting || leaving.is_some() || dropped;
         let opened = step.when_opened();
         let system = step.system_folder();
         FolderView {
-            step: step.number("Step 2 of 3"),
+            step: step.number(if library {
+                "Step 1 of 2"
+            } else {
+                "Step 2 of 3"
+            }),
+            title: if library {
+                "Where should the files of this library go?"
+            } else {
+                "Where should your files go?"
+            },
+            library: account
+                .filter(|_| library)
+                .map(|account| isolated(&account.summary.name))
+                .unwrap_or_default(),
             initial: summary.map_or_else(String::new, |summary| {
                 words::initial(&crate::text::from_outside(&summary.name))
             }),
             who: summary.map_or_else(String::new, |summary| {
-                format!("Signed in as {}", isolated(&summary.email))
+                let email = isolated(&summary.email);
+                if library {
+                    format!("With {email}")
+                } else {
+                    format!("Signed in as {email}")
+                }
             }),
             kind: summary
+                .filter(|_| !library)
                 .and_then(|summary| {
                     if self.has_several() {
                         words::service_and_kind(summary)
@@ -948,8 +981,11 @@ impl Machine {
             choosing: self.choosing == Some(Chooses::Setup),
             held,
             cancel: self.cancel_setup(step),
-            another: if step.again {
+            another: if step.again || library && self.finding.is_none() {
                 Button::default()
+            } else if library {
+                // To the page that found it, with what was typed.
+                Button::new("Back", Action::UseAnotherAccount)
             } else {
                 Button::new("Use another account", Action::UseAnotherAccount)
                     .busy(matches!(leaving, Some(Leaves::Another { .. })))

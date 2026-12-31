@@ -45,6 +45,9 @@ pub const SIDE_LIMIT: u32 = 32_768;
 /// The longest account id kept.
 pub const ACCOUNT_LIMIT: usize = 64;
 
+/// How many accounts are kept whose libraries are hidden: with these the file stays far below [`FILE_LIMIT`].
+pub const FOLDED_LIMIT: usize = 32;
+
 /// A window size in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -84,6 +87,8 @@ pub struct WindowState {
     pub desktop_bar: bool,
     /// Whether the sidebar is hidden.
     pub sidebar_hidden: bool,
+    /// The ids of the accounts whose libraries the user hid in the sidebar, at most [`FOLDED_LIMIT`].
+    pub folded: Vec<String>,
 }
 
 impl Default for WindowState {
@@ -95,6 +100,7 @@ impl Default for WindowState {
             appearance: Choice::FollowSystem,
             desktop_bar: false,
             sidebar_hidden: false,
+            folded: Vec::new(),
         }
     }
 }
@@ -180,6 +186,16 @@ pub fn parse(bytes: &[u8]) -> WindowState {
             .unwrap_or(defaults.appearance),
         desktop_bar: flag("desktop-title-bar"),
         sidebar_hidden: flag("sidebar-hidden"),
+        folded: document
+            .get("hidden-libraries")
+            .and_then(toml_edit::Item::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml_edit::Value::as_str)
+            .filter(|account| is_account_id(account))
+            .take(FOLDED_LIMIT)
+            .map(ToOwned::to_owned)
+            .collect(),
     }
 }
 
@@ -207,6 +223,18 @@ pub fn render(state: &WindowState) -> String {
     }
     if state.sidebar_hidden {
         text.push_str("sidebar-hidden = true\n");
+    }
+    let folded: Vec<String> = state
+        .folded
+        .iter()
+        .filter(|account| is_account_id(account))
+        .take(FOLDED_LIMIT)
+        .map(|account| format!("\"{account}\""))
+        .collect();
+    if !folded.is_empty() {
+        text.push_str("hidden-libraries = [");
+        text.push_str(&folded.join(", "));
+        text.push_str("]\n");
     }
     text
 }
@@ -548,6 +576,28 @@ pub fn remembered_account() -> Option<String> {
         .and_then(|tracker| tracker.state.account.clone())
 }
 
+/// The libraries of these accounts are hidden in the sidebar now.
+pub fn fold_accounts(accounts: Vec<String>) {
+    if let Some(tracker) = CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        tracker.state.folded = accounts;
+    }
+}
+
+/// Those remembered with the open window, once [`begin`] has read them.
+#[must_use]
+pub fn folded_accounts() -> Vec<String> {
+    CURRENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|tracker| tracker.state.folded.clone())
+        .unwrap_or_default()
+}
+
 /// The window is light, dark or as the desktop is from now on: it opens that way next time.
 pub fn show_appearance(appearance: Choice) {
     if let Some(tracker) = CURRENT
@@ -658,6 +708,29 @@ mod tests {
             parse(b"desktop-title-bar = 1\nsidebar-hidden = \"yes\"\n"),
             WindowState::default()
         );
+    }
+
+    #[test]
+    fn the_accounts_whose_libraries_are_hidden_are_kept() {
+        let id = |n: usize| format!("{n:032x}");
+        let state = WindowState {
+            folded: vec![id(1), id(2)],
+            ..WindowState::default()
+        };
+        assert_eq!(parse(render(&state).as_bytes()), state);
+        assert!(!render(&WindowState::default()).contains("hidden-libraries"));
+
+        // What is no id is left out, and more than there is room for is too.
+        let mixed = format!("hidden-libraries = [\"\", 7, \"a b\", \"{}\"]\n", id(3));
+        assert_eq!(parse(mixed.as_bytes()).folded, [id(3)]);
+        let many = WindowState {
+            folded: (0..FOLDED_LIMIT + 5).map(id).collect(),
+            ..WindowState::default()
+        };
+        assert_eq!(parse(render(&many).as_bytes()).folded.len(), FOLDED_LIMIT);
+        for text in ["hidden-libraries = 1\n", "hidden-libraries = \"a\"\n"] {
+            assert_eq!(parse(text.as_bytes()), WindowState::default(), "{text}");
+        }
     }
 
     #[test]

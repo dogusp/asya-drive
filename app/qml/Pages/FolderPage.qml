@@ -13,7 +13,7 @@ FocusScope {
     // How much of the page a toast covers, above the bar at the bottom.
     property real covered: 0
     readonly property alias bottomBar: bar
-    readonly property string title: "Where should your files go?"
+    readonly property string title: setup.title
 
     Accessible.role: Accessible.Pane
     Accessible.name: setup.step !== "" ? setup.step + ": " + title : title
@@ -48,7 +48,7 @@ FocusScope {
 
     function open() {
         if (page.parent)
-            page.say(page.Accessible.name + ". " + setup.who)
+            page.say([page.Accessible.name, setup.library, setup.who].filter(part => part).join(". "))
     }
 
     function announce() {
@@ -143,7 +143,12 @@ FocusScope {
             spacing: Theme.space3
 
             Avatar {
+                visible: page.setup.library === ""
                 initial: page.setup.initial
+            }
+
+            LibraryMark {
+                visible: page.setup.library !== ""
             }
 
             ColumnLayout {
@@ -151,10 +156,21 @@ FocusScope {
                 spacing: 0
 
                 Label {
+                    objectName: "library"
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    text: page.setup.library
+                    strong: true
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
                     objectName: "who"
                     Layout.fillWidth: true
                     text: page.setup.who
-                    strong: true
+                    strong: page.setup.library === ""
+                    textStyle: page.setup.library === "" ? Theme.Body : Theme.Caption
+                    color: page.setup.library === "" ? Theme.text : Theme.muted
                     wrapMode: Text.Wrap
                 }
 

@@ -154,7 +154,7 @@ FocusScope {
                         }
 
                         ToolTip {
-                            text: page.account.identity
+                            text: page.account.identityTip || page.account.identity
                             visible: identityHover.hovered
                         }
                     }
@@ -186,6 +186,16 @@ FocusScope {
                             textStyle: Theme.Title
                             wrapMode: Text.Wrap
                             Accessible.role: Accessible.Heading
+                        }
+
+                        // A library's name, where the sentence under it can't begin with it (DESIGN §22.6).
+                        Label {
+                            objectName: "statusOver"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            words: page.account.over ?? ""
+                            strong: true
+                            wrapMode: Text.Wrap
                         }
 
                         Label {

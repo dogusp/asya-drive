@@ -109,6 +109,65 @@ pub fn mark_kept(rows: &mut [ListRow], tree: &Tree, kept: &BTreeSet<String>) {
     }
 }
 
+/// Where a shortcut to a folder of a library leads (DESIGN §22.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShortcutTo {
+    /// The library isn't here: it can be added.
+    Library,
+    /// It is, in this folder.
+    Here(String),
+    /// It is being added now.
+    Adding,
+    /// One setup at a time: this account's own is not finished.
+    Later,
+}
+
+impl ShortcutTo {
+    /// What its row says, and its button. One that is being added has a button that waits.
+    #[must_use]
+    pub fn words(&self) -> (String, Button) {
+        let sync = || Button::new("Sync this library…", Action::ChooseFolders);
+        match self {
+            Self::Library => ("In a SharePoint library".to_owned(), sync()),
+            Self::Here(path) => (
+                format!("In a SharePoint library · it is in {}", isolated(path)),
+                Button::new("Show", Action::ChooseFolders),
+            ),
+            Self::Adding => (
+                "In a SharePoint library · adding it…".to_owned(),
+                sync().busy(true),
+            ),
+            Self::Later => (
+                "In a SharePoint library · you can add it when this is done".to_owned(),
+                Button::default(),
+            ),
+        }
+    }
+}
+
+/// Gives the rows of shortcuts to libraries their words and their button. `shortcuts` are their ids.
+pub fn mark_shortcuts(rows: &mut [ListRow], shortcuts: &[(String, ShortcutTo)]) {
+    for row in rows {
+        let Some((_, to)) =
+            id(&row.key).and_then(|id| shortcuts.iter().find(|(item, _)| item == id))
+        else {
+            continue;
+        };
+        // One with a box is a folder that is left out, and that is what can be done with it.
+        if row.tree.mark.is_some() {
+            continue;
+        }
+        let before = std::mem::take(&mut row.text);
+        let (text, button) = to.words();
+        row.spoken = row.spoken.replacen(&before, &text, 1);
+        if !button.text.is_empty() && !button.busy {
+            row.spoken = format!("{}, {}", row.spoken, button.text);
+        }
+        row.text = text;
+        row.button = button;
+    }
+}
+
 /// What of `kept` is in the folder at `path`.
 fn below<'kept>(kept: &'kept BTreeSet<String>, path: &str) -> impl Iterator<Item = &'kept String> {
     let start = format!("{path}/");
@@ -349,7 +408,11 @@ fn other(
 /// The sentence under the title; `opened`: files download when they are opened (DESIGN §20.3).
 #[must_use]
 pub fn body(setup: bool, opened: bool, service: Service) -> String {
-    let new = "New folders sync by themselves, unless they are in an unchecked one.";
+    let new = if service.is_library {
+        "New folders that others add sync by themselves, unless they are in an unchecked one."
+    } else {
+        "New folders sync by themselves, unless they are in an unchecked one."
+    };
     if setup && opened {
         format!(
             "Unchecked folders stay on {service} and don't appear on this computer. You can change this \
@@ -392,10 +455,7 @@ pub fn progress(status: Option<&FolderTreeStatus>, service: Service, clock: &dyn
     if !status.complete {
         return Line::new(
             Look::Checking,
-            format!(
-                "Still listing your {}; more folders may appear.",
-                service.own
-            ),
+            format!("Still listing {}; more folders may appear.", service.drive),
         );
     }
     if status.up_to_date {
@@ -483,7 +543,11 @@ pub fn in_place(
             ..InPlace::default()
         }),
         Some(TreeProblem::DatabaseNewer) => Some(InPlace {
-            title: "This account needs a newer Asya Drive",
+            title: if service.is_library {
+                "This library needs a newer Asya Drive"
+            } else {
+                "This account needs a newer Asya Drive"
+            },
             text: "A newer version of Asya Drive has synced it, and this one can't read what it \
                    left. Update Asya Drive to go on. Nothing was changed."
                 .to_owned(),
@@ -496,7 +560,9 @@ pub fn in_place(
     }
     if tree.is_empty() {
         return InPlace {
-            title: if service.is_onedrive {
+            title: if service.is_library {
+                "The library has no folders yet"
+            } else if service.is_onedrive {
                 "Your OneDrive has no folders yet"
             } else {
                 "Your drive has no folders yet"
@@ -523,7 +589,7 @@ pub fn in_place(
             "{} didn't answer. Try again in a minute.",
             service.company_start
         )),
-        Some(_) => Some("The account's page says what is wrong.".to_owned()),
+        Some(_) => Some(format!("The {}'s page says what is wrong.", service.unit)),
         None => None,
     };
     if tree.busy() >= BUSY_AFTER {
@@ -556,17 +622,17 @@ pub fn cannot_load(tree: &Tree, status: Option<&FolderTreeStatus>) -> bool {
 /// What **Start syncing** does while the folders cannot be shown; `without` says that some are left out.
 #[must_use]
 pub fn unseen(without: bool, service: Service) -> Line {
-    let own = service.own;
+    let drive = service.drive;
     Line::new(
         Look::Warning,
         if without {
             format!(
-                "If you start syncing now, everything in your {own} is downloaded, except the folders \
+                "If you start syncing now, everything in {drive} is downloaded, except the folders \
                  that aren't on this computer. You can choose folders later."
             )
         } else {
             format!(
-                "If you start syncing now, everything in your {own} is downloaded. You can choose \
+                "If you start syncing now, everything in {drive} is downloaded. You can choose \
                  folders later."
             )
         },
@@ -734,9 +800,9 @@ pub fn summary(facts: Facts<'_>) -> (Line, Vec<Line>) {
         more.push(Line::new(
             Look::Plain,
             format!(
-                "Asya Drive is still listing your {}, so sizes aren't known yet. If the disk gets \
+                "Asya Drive is still listing {}, so sizes aren't known yet. If the disk gets \
                  too full, Asya Drive stops and tells you.",
-                service.own
+                service.drive
             ),
         ));
     }
@@ -1016,6 +1082,8 @@ pub enum Note {
     Gone,
     /// Too many folders are left out one by one.
     Full,
+    /// There are too many at the top to leave all of them out.
+    FullTop,
     /// The daemon cannot say yet how a folder stands.
     Busy,
     /// Nothing was changed, for one of the reasons the daemon names.
@@ -1056,6 +1124,16 @@ pub fn note(note: &Note, setup: bool, service: Service) -> (Line, Button) {
             "At most 10,000 folders can be left out one by one. Uncheck the folder above them \
              instead.",
         ),
+        Note::FullTop => line(
+            Look::Error,
+            if setup {
+                "Start syncing waits: there are more than 10,000 folders at the top, too many to leave them all \
+                 out at once. Press Select all, then uncheck those you don't want."
+            } else {
+                "There are more than 10,000 folders at the top, too many to leave them all out at once, so \
+                 nothing was changed. Press Select all, then uncheck those you don't want."
+            },
+        ),
         Note::Busy => (
             Line::new(
                 Look::Error,
@@ -1077,6 +1155,20 @@ pub fn note(note: &Note, setup: bool, service: Service) -> (Line, Button) {
             "Your folder choice couldn't be saved. Nothing was removed.",
         ),
     }
+}
+
+/// In the setup of a library, while it is not known whether only the folder somebody came from starts checked
+/// (DESIGN §22.5): it could not be read, and nobody gets the whole library instead.
+#[must_use]
+pub fn start_unread() -> (Line, Button) {
+    (
+        Line::new(
+            Look::Error,
+            "Asya Drive couldn't read which folder of the library to start with, so Start syncing waits. Try \
+             again, or press Select all or Clear and choose yourself.",
+        ),
+        Button::new(TRY_AGAIN, Action::CheckNow),
+    )
 }
 
 /// Why the choice cannot be made now, by the daemon's answer.

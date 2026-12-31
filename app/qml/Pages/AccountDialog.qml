@@ -27,7 +27,7 @@ Dialog {
     readonly property bool clientForm: kind === "googleClient"
         && shown.primary.action === "saveClient"
     readonly property bool signingIn: !form && !clientForm
-        && ["signIn", "clientId", "googleClient"].includes(kind)
+        && ["signIn", "clientId", "googleClient", "permission"].includes(kind)
 
     // Sent with every announcement, as it is made.
     signal announced(string text)
@@ -42,6 +42,7 @@ Dialog {
         case "stayed":
         case "signIn":
         case "clientId":
+        case "permission":
         case "clientIdHelp":
         case "googleClient":
         case "googleHelp": return Theme.dialogWidthWide
@@ -111,7 +112,7 @@ Dialog {
             .filter(part => part).join(" ")
     // What the dialog says and moves the focus for. The figures in the words of these two change by themselves
     // while the user reads: that is neither said again nor any reason to move the keyboard.
-    readonly property bool steady: kind === "changeFiles" || kind === "signOut"
+    readonly property bool steady: ["changeFiles", "signOut", "stopLibrary"].includes(kind)
     readonly property string situation: !steady ? words
         : [kind, title, shown.trouble !== "", shown.blocked ?? false, shown.place ?? "",
            kind === "changeFiles" && shown.primary.busy].join("|")

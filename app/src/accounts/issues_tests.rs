@@ -480,7 +480,7 @@ fn a_group_says_something_else_where_google_drive_means_something_else() {
 
 #[test]
 fn what_is_told_until_it_is_read_can_be_read() {
-    for known in GROUPS {
+    for known in GROUPS.iter().chain(LIBRARIES) {
         let count = counted_in(known.of, IssueSection::Fix, 1);
         let closes = matches!(
             button(&count, true),
@@ -488,11 +488,51 @@ fn what_is_told_until_it_is_read_can_be_read() {
         );
         // What the user leaves here is told of again only when another joins.
         assert_eq!(
-            closes && known.of != IssueGroup::OnlyHere,
+            closes
+                && ![
+                    IssueGroup::OnlyHere,
+                    IssueGroup::NoAccess,
+                    IssueGroup::ReadOnlyHere
+                ]
+                .contains(&known.of),
             known.of.is_notice(),
             "{:?}",
             known.of
         );
+    }
+}
+
+/// It is not the user's own drive (DESIGN §22.13).
+#[test]
+fn no_group_of_a_library_says_your_onedrive() {
+    let service = Service::LIBRARY;
+    for known in GROUPS.iter().chain(LIBRARIES) {
+        let mut count = counted_in(known.of, IssueSection::Fix, 2);
+        count.news = true;
+        let row = group_row(&count, BOTH_WAYS, service, &clock());
+        let page = banners(
+            AccountState::UpToDate,
+            None,
+            Some(&all(vec![count.clone()])),
+            0,
+            None,
+            service,
+            OnDemand::default(),
+        );
+        let said = format!("{row:?}{page:?}");
+        for wrong in ["your OneDrive", "Your OneDrive", "your library"] {
+            assert!(!said.contains(wrong), "{:?}: {said}", known.of);
+        }
+        assert!(!sentence(&count, service, &clock()).contains(['{', '}']));
+    }
+}
+
+#[test]
+fn what_a_library_refused_leads_to_its_page() {
+    for group in [IssueGroup::ReadOnlyHere, IssueGroup::CheckedOutThere] {
+        let count = counted_in(group, IssueSection::Fix, 2);
+        let row = group_row(&count, BOTH_WAYS, Service::LIBRARY, &clock());
+        assert!(asks(&row).contains(&Action::OpenSite), "{group:?}");
     }
 }
 

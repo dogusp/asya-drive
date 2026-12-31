@@ -18,6 +18,13 @@ use crate::text::{details_from_outside, isolated};
 /// What the user agrees to with **Start syncing** (DESIGN §7.4).
 #[must_use]
 pub fn both_ways(service: Service) -> String {
+    if service.is_library {
+        return format!(
+            "Syncing goes both ways. What you change or delete in this folder is changed or deleted for \
+             everyone who uses this site. What is deleted here goes to {}; what is deleted there goes to {}.",
+            service.bin, HERE.trash_here
+        );
+    }
     format!(
         "Syncing goes both ways. What you change or delete in this folder is changed or deleted on \
          {service} too, and the other way round. What is deleted here goes to {}; what is deleted \
@@ -30,11 +37,11 @@ pub fn both_ways(service: Service) -> String {
 #[must_use]
 pub fn about(service: Service, opened: bool) -> String {
     if opened {
-        return format!("Your {} shows up in this folder.", service.own);
+        return format!("{} shows up in this folder.", service.drive_start);
     }
     format!(
-        "Asya Drive keeps a copy of your {} in this folder.",
-        service.own
+        "Asya Drive keeps a copy of {} in this folder.",
+        service.drive
     )
 }
 
@@ -73,6 +80,9 @@ pub(super) fn holds_files(check: &FolderCheck) -> bool {
     check.files.unwrap_or(0) > 0 || check.more == Some(true)
 }
 
+/// Of files a folder holds already, where the others download when they are opened.
+const STAY: &str = " Files that are in it already stay on this computer.";
+
 /// The line under the field.
 #[must_use]
 pub fn result(check: &FolderCheck, home: Option<&str>, opened: bool, service: Service) -> Line {
@@ -91,24 +101,34 @@ pub fn result(check: &FolderCheck, home: Option<&str>, opened: bool, service: Se
             "Asya Drive will create this folder, readable only by you.".to_owned(),
         ),
         FolderCheckResult::Empty => (Look::Good, "This folder is empty and ready.".to_owned()),
+        FolderCheckResult::Holds | FolderCheckResult::Same
+            if holds_files(check) && service.is_library =>
+        {
+            (
+                Look::Warning,
+                format!(
+                    "This folder already holds {}. They will be merged with the library: files that differ are both \
+                 kept, and nothing is overwritten. What is only here is uploaded, where everyone who uses this \
+                 site can see it.{}",
+                    held(check),
+                    if opened { STAY } else { "" }
+                ),
+            )
+        }
         FolderCheckResult::Holds | FolderCheckResult::Same if holds_files(check) => (
             Look::Warning,
             format!(
                 "This folder already holds {}. They stay as they are: files that differ are both \
                  kept, and nothing is overwritten. What is only here is uploaded to {service}.{}",
                 held(check),
-                if opened {
-                    " Files that are in it already stay on this computer."
-                } else {
-                    ""
-                }
+                if opened { STAY } else { "" }
             ),
         ),
         FolderCheckResult::Holds | FolderCheckResult::Same => (
             Look::Plain,
             format!(
-                "This folder holds folders but no files. They will be merged with your {}.",
-                service.own
+                "This folder holds folders but no files. They will be merged with {}.",
+                service.drive
             ),
         ),
         FolderCheckResult::Refused => (Look::Error, refusal(check, service)),
@@ -128,7 +148,7 @@ pub fn result(check: &FolderCheck, home: Option<&str>, opened: bool, service: Se
 /// they are to be kept, where the user can choose.
 #[must_use]
 pub fn space(check: &FolderCheck, files: Option<FilesMode>, service: Service) -> Line {
-    let own = service.own;
+    let (drive, start) = (service.drive, service.drive_start);
     let Some(free) = check.free_bytes.filter(|_| check.check_token.is_some()) else {
         return Line::default();
     };
@@ -153,7 +173,7 @@ pub fn space(check: &FolderCheck, files: Option<FilesMode>, service: Service) ->
         return Line::new(
             Look::Plain,
             format!(
-                "Asya Drive is still listing your {own}, so its size isn't known yet. \
+                "Asya Drive is still listing {drive}, so its size isn't known yet. \
                  {free_text} is free on this disk."
             ),
         );
@@ -177,7 +197,7 @@ pub fn space(check: &FolderCheck, files: Option<FilesMode>, service: Service) ->
         Space::TooSmall if holds => Line::new(
             Look::Warning,
             format!(
-                "Your {own} needs {needed_text} and only {free_text} is free on this disk. \
+                "{start} needs {needed_text} and only {free_text} is free on this disk. \
                  That is enough only if most of it is in this folder already. You can leave \
                  folders out in the next step.{instead}"
             ),
@@ -185,7 +205,7 @@ pub fn space(check: &FolderCheck, files: Option<FilesMode>, service: Service) ->
         Space::TooSmall => Line::new(
             Look::Warning,
             format!(
-                "Your {own} needs {needed_text} and only {free_text} is free on this disk. \
+                "{start} needs {needed_text} and only {free_text} is free on this disk. \
                  You can leave folders out in the next step.{instead}"
             ),
         ),
@@ -374,8 +394,13 @@ fn only_here(check: &FolderCheck, service: Service, two_way: bool) -> String {
         String::new()
     } else if two_way {
         format!(
-            " What is only in this folder ({} now) is uploaded to {service}.",
-            held(check)
+            " What is only in this folder ({} now) is uploaded to {service}{}.",
+            held(check),
+            if service.is_library {
+                ", where everyone who uses this site can see it"
+            } else {
+                ""
+            }
         )
     } else {
         STAYS_HERE.to_owned()
@@ -418,7 +443,12 @@ pub fn go_on(
     let then = if two_way {
         format!(
             "What was deleted or changed in it since Asya Drive last looked is deleted or changed on \
-             {service} too; before many files are deleted, Asya Drive asks."
+             {service} too{}; before many files are deleted, Asya Drive asks.",
+            if service.is_library {
+                ", for everyone who uses this site"
+            } else {
+                ""
+            }
         )
     } else {
         STAYS_HERE.trim_start().to_owned()
@@ -580,12 +610,12 @@ pub fn ask_both_ways(path: &str, service: Service) -> DialogView {
 
 /// Asya Drive is busy with the account, and began nothing.
 #[must_use]
-pub fn busy() -> DialogView {
+pub fn busy(service: Service) -> DialogView {
     DialogView {
         cancel: Button::default(),
         primary: Button::new("Close", Action::CloseDialog),
         ..dialog(
-            "Asya Drive is still busy with this account",
+            &format!("Asya Drive is still busy with this {}", service.unit),
             super::words::STILL_WORKING.to_owned(),
         )
     }

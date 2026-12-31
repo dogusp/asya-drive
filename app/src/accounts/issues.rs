@@ -166,8 +166,8 @@ const GROUPS: &[Group] = &[
                 "large file needs a permission",
                 "large files need a permission",
             ],
-            // The background service doesn't say yet who can give it (DESIGN §22.12): the user, an
-            // administrator, or nobody. `libraries::uploads` has the words for each.
+            // While it is not known who can give it (DESIGN §22.12): the user, an administrator, or nobody.
+            // `libraries::uploads` has the words for each.
             "Files over 250 MB need a permission Asya Drive doesn't have. Until then your changes to them \
              are only on this computer.",
         )
@@ -279,7 +279,7 @@ const GROUPS: &[Group] = &[
                 "file went to the trash with its folder",
                 "files went to the trash with their folder",
             ],
-            "Someone added them while the folder was being deleted. They are in {bin} for 30 days; \
+            "Someone added them while the folder was being deleted. They are in {bin} for {days} days; \
              restore them there if you need them.",
         )
     },
@@ -313,8 +313,8 @@ const GROUPS: &[Group] = &[
         ..group(
             IssueGroup::LeftDrive,
             [
-                "file is no longer in your {own}",
-                "files are no longer in your {own}",
+                "file is no longer in {drive}",
+                "files are no longer in {drive}",
             ],
             "Your copies stay here and no longer sync. Delete them if you don't need them.",
         )
@@ -454,6 +454,53 @@ const GOOGLES: &[Group] = &[
     ),
 ];
 
+/// The groups that only a library has, or that mean something else there (DESIGN §22.7, §22.8).
+const LIBRARIES: &[Group] = &[
+    Group {
+        button: Some(GroupButton::Leave),
+        ..group(
+            IssueGroup::NoAccess,
+            [
+                "file you can't open any more",
+                "files you can't open any more",
+            ],
+            "{Service} no longer shows them to you. Your copies stay here and no longer sync.",
+        )
+    },
+    Group {
+        button: Some(GroupButton::Leave),
+        ..group(
+            IssueGroup::ReadOnlyHere,
+            [
+                "change stays on this computer",
+                "changes stay on this computer",
+            ],
+            "This library can only be read here. Where the library has a newer version, it is beside yours. \
+             Upload yours on the site to hand it in.",
+        )
+    },
+    Group {
+        button: Some(GroupButton::Read),
+        ..group(
+            IssueGroup::CheckedOutThere,
+            [
+                "file is still checked out on the site",
+                "files are still checked out on the site",
+            ],
+            "They were uploaded, but nobody else sees them before they are checked in. Open the library and check \
+             them in.",
+        )
+    },
+    group(
+        IssueGroup::NoPermission,
+        [
+            "change {service} doesn't allow",
+            "changes {service} doesn't allow",
+        ],
+        "You can't change these files in this library. Your versions stay on this computer.",
+    ),
+];
+
 /// A group a newer background service tells of.
 const UNKNOWN: Group = group(
     IssueGroup::Unknown,
@@ -537,15 +584,22 @@ const REASONS: &[(IssueReason, &str)] = &[
 
 fn words(group: IssueGroup, service: Service) -> &'static Group {
     let own = if service.is_google { GOOGLES } else { &[] };
+    let others = if service.is_library { LIBRARIES } else { &[] };
     own.iter()
+        .chain(others)
         .chain(GROUPS)
+        // What only a library has is told in its words also where nobody can say which service it is.
+        .chain(LIBRARIES)
         .find(|words| words.of == group)
         .unwrap_or(&UNKNOWN)
 }
 
 /// The user said **Leave them here**, and no file has joined since.
 fn left_here(count: &IssueCount) -> bool {
-    count.group == IssueGroup::OnlyHere && !count.news
+    matches!(
+        count.group,
+        IssueGroup::OnlyHere | IssueGroup::NoAccess | IssueGroup::ReadOnlyHere
+    ) && !count.news
 }
 
 /// The section a group is shown in: one this version does not know is only to be known of, and so are
@@ -626,6 +680,9 @@ pub fn group_more(count: &IssueCount, two_way: bool, service: Service) -> Vec<Bu
             &service.fill("Open {service}'s trash"),
             Action::SeeWebTrash,
         )],
+        IssueGroup::ReadOnlyHere | IssueGroup::CheckedOutThere => {
+            vec![Button::new("Open in the browser", Action::OpenSite)]
+        }
         _ => Vec::new(),
     }
 }
@@ -1010,9 +1067,18 @@ const TOLD: &[(IssueGroup, &str)] = &[
     (IssueGroup::Overtaken, ". Both versions exist."),
     (
         IssueGroup::TookAlong,
-        ". They can be restored on {service} for 30 days.",
+        ". They can be restored on {service} for {days} days.",
     ),
     (IssueGroup::LeftDrive, ". Your copies stay here."),
+    (IssueGroup::NoAccess, ". Your copies stay here."),
+    (
+        IssueGroup::ReadOnlyHere,
+        ". This library can only be read here.",
+    ),
+    (
+        IssueGroup::CheckedOutThere,
+        ". Nobody else sees them before they are checked in.",
+    ),
 ];
 
 /// The banners about files, in their order.
@@ -1026,7 +1092,7 @@ fn about_files(issues: &SyncIssues, service: Service) -> Vec<(BannerView, String
         all.push(review(text, "."));
     }
     for (group, rest) in TOLD {
-        let told = count(issues, |count| count.group == *group);
+        let told = count(issues, |count| count.group == *group && !left_here(count));
         if told > 0 {
             let [one, many] = words(*group, service).title;
             all.push(review(
@@ -1094,6 +1160,21 @@ pub struct OnDemand {
     pub has_page: bool,
 }
 
+/// Whether syncing goes on in `state`, or will by itself: only then the page has banners.
+#[must_use]
+pub fn goes_on(state: AccountState) -> bool {
+    matches!(
+        state,
+        AccountState::UpToDate
+            | AccountState::Syncing
+            | AccountState::GettingReady
+            | AccountState::Paused
+            | AccountState::Offline
+            | AccountState::Metered
+            | AccountState::Waiting
+    )
+}
+
 /// The banners of an account in `state` (DESIGN §5.3): only while syncing goes on, or will by
 /// itself. A state that stops it has the header to itself. `conflicts` files changed in two places and wait
 /// for a look; `ends` is the banner of a sign-in that will end (DESIGN §18.6).
@@ -1107,17 +1188,7 @@ pub fn banners(
     service: Service,
     on_demand: OnDemand,
 ) -> BannersView {
-    let goes_on = matches!(
-        state,
-        AccountState::UpToDate
-            | AccountState::Syncing
-            | AccountState::GettingReady
-            | AccountState::Paused
-            | AccountState::Offline
-            | AccountState::Metered
-            | AccountState::Waiting
-    );
-    if !goes_on {
+    if !goes_on(state) {
         return BannersView::default();
     }
     let mut all: Vec<(BannerView, String)> = Vec::new();
@@ -1192,9 +1263,9 @@ pub fn banners(
 /// Over the files that are listed while there may be more, and in place of an empty list: before
 /// anything synced the account, no files is not "none" (DESIGN §10.6).
 pub const NOT_KNOWN: &str = "Asya Drive doesn't know yet which files can't sync. It shows them here \
-                             once this account syncs again.";
+                             once this {unit} syncs again.";
 /// The same above files that are known already.
-pub const MORE_UNKNOWN: &str = "There may be more. Asya Drive shows all of them once this account \
+pub const MORE_UNKNOWN: &str = "There may be more. Asya Drive shows all of them once this {unit} \
                                 syncs again.";
 
 /// The link of the Folder card to the page: the way to what is only waiting or only to be known,

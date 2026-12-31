@@ -1,5 +1,5 @@
 // SharePoint libraries (DESIGN §22) with made-up values: the rows below an account in the sidebar, the page that adds
-// one, the card for the permission, and the card "Shared library". The background service has no calls for them yet;
+// one, the card for the permission, and the card "Shared library", its card in Settings and the first page of its setup;
 // what the pages read has the shape of the records in app/src/accounts/libraries.rs.
 import QtQuick
 import QtTest
@@ -22,7 +22,6 @@ TestCase {
         property int current: 0
         property var libraries: null
         property var sites: null
-        property var siteRows: null
         property var dialog: ({ kind: "" })
         property string issuesAddress: "https://example.com/issues"
         property var asked: []
@@ -58,9 +57,34 @@ TestCase {
         }
         function typeSite(text, sure) { asked = asked.concat([(sure ? "sure " : "type ") + text]) }
         function isSiteAddress(text) { return text.includes("://") }
-        function pressSite(key) { asked = asked.concat(["press " + key]) }
-        function sitesSeen(first, last) {}
+        function pressRow(key) { asked = asked.concat(["press " + key]) }
+        function seen(first, last) {}
+        function cardShown(id) { asked = asked.concat(["shown " + id]) }
+        function openFolder(id) { asked = asked.concat(["open " + id]) }
+        function chooseFolders(id) { asked = asked.concat(["choose " + id]) }
+        function actOnAccount(id, action) { asked = asked.concat([action + " " + id]) }
+        function typeName(id, text) {}
+        function clientIdProblem(text) { return "" }
+        function answerFolder(question) { asked = asked.concat(["answer " + question]) }
+
+        // What the dialogs and the page of the folders read besides.
+        readonly property var none: ({ text: "", action: "", busy: false })
+        property var signIn: ({ stage: "", clientId: "", step: "", title: "", body: "", icon: "", tone: "",
+                                spinner: "", address: false, addressFirst: false, note: "", cancel: false,
+                                primary: none, secondary: none, waits: none,
+                                answers: [], details: "", report: false })
+        property var google: ({ result: { look: "", text: "" }, note: "", choose: none, details: "",
+                                clientId: "" })
+        property var choose: null
+
+        signal rowsChanged()
+
+        function openRow(key) { asked = asked.concat(["toggle " + key]) }
+        function turnRow(key) { asked = asked.concat(["turn " + key]) }
+        function openBeside(key) {}
     }
+
+    readonly property var none: ({ text: "", action: "", busy: false })
 
     Component {
         id: standComponent
@@ -105,6 +129,91 @@ TestCase {
         ListModel {
             dynamicRoles: true
         }
+    }
+
+    Component {
+        id: dialogComponent
+
+        AccountDialog {}
+    }
+
+    Component {
+        id: accountCardComponent
+
+        AccountCard {
+            width: testCase.width
+        }
+    }
+
+    Component {
+        id: choosePageComponent
+
+        ChoosePage {
+            anchors.fill: parent
+        }
+    }
+
+    Component {
+        id: folderRowsComponent
+
+        // The part of app/src/bridge/row_list.rs the page needs.
+        ListModel {
+            dynamicRoles: true
+
+            function refresh() {}
+            function parentOf(row) { return -1 }
+            function jump(row, letters, stays) { return -1 }
+            function find(key) {
+                for (let row = 0; row < count; ++row) {
+                    if (get(row).entry.key === key)
+                        return row
+                }
+                return -1
+            }
+        }
+    }
+
+    Component {
+        id: folderRowComponent
+
+        FolderRow {
+            width: 700
+        }
+    }
+
+    Component {
+        id: libraryCardComponent
+
+        LibraryCard {
+            width: 600
+        }
+    }
+
+    Component {
+        id: folderPageComponent
+
+        FolderPage {
+            width: testCase.width
+            height: testCase.height
+        }
+    }
+
+    // The accounts with a setup on its first page.
+    component SettingUp: QtObject {
+        property var setup: null
+        property var dialog: ({ kind: "" })
+        property string issuesAddress: "https://example.com/issues"
+        property var asked: []
+
+        function act(name) { asked = asked.concat([name]) }
+        function typeFolder(text) {}
+        function chooseFolder() {}
+    }
+
+    Component {
+        id: settingUpComponent
+
+        SettingUp {}
     }
 
     Component {
@@ -339,9 +448,8 @@ TestCase {
         for (const entry of entries)
             rows.append({ entry: entry })
         stand.screen = "addLibrary"
-        stand.siteRows = rows
         stand.sites = find(more)
-        const page = createTemporaryObject(pageComponent, testCase, { accounts: stand })
+        const page = createTemporaryObject(pageComponent, testCase, { accounts: stand, rows: rows })
         verify(page)
         waitForRendering(page)
         page.land(Qt.OtherFocusReason)
@@ -536,13 +644,13 @@ TestCase {
         const page = openPage([], {
             usable: false,
             state: { title: "", text: "Asya Drive isn't signed in to Contoso.", spinner: false,
-                     button: { text: "Show account", action: "showLibraryAccount", busy: false }, details: "" }
+                     button: { text: "Show account", action: "showOwner", busy: false }, details: "" }
         })
         verify(!input(page).enabled)
         const button = findChild(page, "sitesRetry")
         verify(button.activeFocus)
         keyClick(Qt.Key_Return)
-        compare(page.accounts.asked, ["showLibraryAccount"])
+        compare(page.accounts.asked, ["showOwner"])
     }
 
     function test_everything_fits_the_smallest_window_with_large_text() {
@@ -560,6 +668,319 @@ TestCase {
         verify(button.mapToItem(row, 0, 0).y >= name.mapToItem(row, 0, name.height).y)
         verify(button.mapToItem(row, button.width, button.height).x <= row.width)
         verify(button.mapToItem(row, 0, button.height).y <= row.height)
+    }
+
+    // ---- Its card in Settings ---------------------------------------------------------------
+
+    function cardOf(more) {
+        const nothing = { text: "", action: "", busy: false }
+        const stand = createTemporaryObject(standComponent, testCase)
+        const card = createTemporaryObject(libraryCardComponent, testCase, {
+            accounts: stand,
+            library: Object.assign({
+                id: "m", name: "Marketing - Documents", identity: "SharePoint · Contoso",
+                folder: "~/Contoso/Marketing - Documents", trashed: "", trash: "the trash",
+                files: { title: "Download when you open them", line: "", stop: nothing,
+                         button: { text: "Change…", action: "changeFiles", busy: false } }
+            }, more)
+        })
+        verify(card)
+        waitForRendering(card)
+        return card
+    }
+
+    function test_the_card_of_a_library_does_what_belongs_to_it() {
+        const card = cardOf({})
+        compare(card.Accessible.name, "Marketing - Documents")
+        for (const name of ["libraryOpenFolder", "libraryChooseFolders", "changeFiles", "stopLibrary"]) {
+            const button = findChild(card, name)
+            verify(button, name)
+            mouseClick(button)
+        }
+        compare(card.accounts.asked, ["shown m", "open m", "choose m", "changeFiles m", "stopLibrary m"])
+        // Several cards have the same buttons: each says whose it is.
+        for (const name of ["libraryOpenFolder", "libraryChooseFolders", "stopLibrary"])
+            verify(findChild(card, name).Accessible.name.includes("Marketing"), name)
+    }
+
+    function test_the_card_of_an_unfinished_library_can_only_be_stopped() {
+        const nothing = { text: "", action: "", busy: false }
+        const card = cardOf({ folder: "", files: { title: "", line: "", stop: nothing, button: nothing } })
+        verify(!findChild(card, "libraryOpenFolder").visible)
+        verify(!findChild(card, "libraryFiles").visible)
+        verify(findChild(card, "stopLibrary").visible)
+        card.focusLast(Qt.BacktabFocusReason)
+        verify(findChild(card, "stopLibrary").activeFocus)
+    }
+
+    function test_a_card_outlives_its_library_for_a_moment() {
+        const card = cardOf({})
+        card.library = null
+        compare(card.Accessible.name, "")
+        verify(!findChild(card, "libraryOpenFolder").visible)
+        compare(card.accounts.asked, ["shown m"])
+    }
+
+    // An account's card with the cards of these libraries below it.
+    function accountCardOf(libraries) {
+        const stand = createTemporaryObject(standComponent, testCase)
+        const card = createTemporaryObject(accountCardComponent, testCase, {
+            accounts: stand, accountId: "one", name: "Contoso", initial: "C", identity: "alex@contoso.com",
+            storage: { figure: "", known: false, firstCheck: false, bar: false, filled: 0, tone: "muted",
+                       valueText: "", state: "", note: "", inBin: "", freshness: "", retry: none, level: "" },
+            clientId: "", givenName: "Contoso", nameError: "", folderPath: "~/OneDrive", trashed: "",
+            trashName: "the trash", changesClient: false, googleClient: false,
+            files: { title: "", line: "", stop: none, button: none }, libraries: libraries
+        })
+        verify(card)
+        waitForRendering(card)
+        return card
+    }
+
+    function belowIt(id, folder) {
+        return { id: id, name: id + " - Documents", identity: "SharePoint · Contoso", folder: folder, trashed: "",
+                 trash: "the trash", files: { title: "", line: "", stop: none, button: none } }
+    }
+
+    function test_the_cards_of_libraries_keep_the_keyboard_when_something_changes() {
+        const card = accountCardOf([belowIt("a", "~/a"), belowIt("b", "~/b")])
+        const second = findChild(card, "cardLibrary1")
+        const stop = findChild(second, "stopLibrary")
+        stop.forceActiveFocus(Qt.TabFocusReason)
+        verify(stop.activeFocus)
+        const asked = card.accounts.asked.length
+        card.libraries = [belowIt("a", "~/a"), belowIt("b", "~/elsewhere")]
+        compare(findChild(card, "cardLibrary1"), second)
+        compare(findChild(second, "libraryFolder").text, "~/elsewhere")
+        verify(stop.activeFocus)
+        compare(card.accounts.asked.length, asked, "nothing is asked for again")
+        // Another library in the same place asks for what it needs.
+        card.libraries = [belowIt("a", "~/a"), belowIt("c", "~/c")]
+        verify(card.accounts.asked.includes("shown c"))
+        // The last one left, and the way back begins at the account.
+        card.libraries = []
+        tryVerify(() => findChild(card, "cardLibrary0") === null)
+        card.focusLast(Qt.BacktabFocusReason)
+        verify(findChild(card, "signOut").activeFocus)
+    }
+
+    // ---- The dialogs ------------------------------------------------------------------------
+
+    // `DialogView::record` in app/src/accounts/view.rs.
+    function asks(more) {
+        return Object.assign({
+            kind: "", question: 0, title: "", body: "", note: "", trouble: "", connections: false,
+            redirectUri: "", command: "", builtIn: false, spinner: "",
+            cancel: { text: "Cancel", action: "closeDialog", busy: false }, back: none, destructive: none,
+            primary: none, danger: false, careful: false, report: false, details: "", diagnostics: null,
+            place: "", tick: "", tickText: "", ticked: false, blocked: false, link: none, other: none,
+            stayed: []
+        }, more)
+    }
+
+    function deletes(question) {
+        return asks({
+            kind: "deleteForEveryone", question: question, title: "Delete 250 files for everyone?",
+            body: "Everyone who uses Marketing loses them.", danger: true,
+            primary: { text: "Delete for everyone", action: "confirmDeleteForEveryone", busy: false }
+        })
+    }
+
+    function openDialog(record) {
+        const stand = createTemporaryObject(standComponent, testCase)
+        const dialog = createTemporaryObject(dialogComponent, testCase, { accounts: stand })
+        verify(dialog)
+        stand.dialog = record
+        tryVerify(() => dialog.opened)
+        return dialog
+    }
+
+    function test_deleting_for_everyone_begins_on_cancel() {
+        const dialog = openDialog(deletes(1))
+        const stand = dialog.accounts
+        const cancel = findChild(dialog.contentItem, "dialogCancel")
+        const primary = findChild(dialog.contentItem, "dialogPrimary")
+        tryVerify(() => cancel.activeFocus)
+        tryVerify(() => !dialog.guarded)
+        compare(findChild(dialog.contentItem, "dialogTitle").text, "Delete 250 files for everyone?")
+        // Enter is an answer only on the button that says it.
+        keyClick(Qt.Key_Return)
+        dialog.accepting()
+        verify(!stand.asked.includes("confirmDeleteForEveryone"))
+        primary.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        compare(stand.asked[stand.asked.length - 1], "confirmDeleteForEveryone")
+    }
+
+    function test_a_question_that_just_came_is_not_answered_by_an_older_press() {
+        const dialog = openDialog(deletes(1))
+        const stand = dialog.accounts
+        const primary = findChild(dialog.contentItem, "dialogPrimary")
+        tryVerify(() => !dialog.guarded)
+        primary.forceActiveFocus(Qt.TabFocusReason)
+        // Another stop is asked about in the same place.
+        stand.dialog = deletes(2)
+        verify(dialog.guarded)
+        keyClick(Qt.Key_Return)
+        mouseClick(primary)
+        verify(!stand.asked.includes("confirmDeleteForEveryone"))
+        tryVerify(() => !dialog.guarded)
+        mouseClick(primary)
+        verify(stand.asked.includes("confirmDeleteForEveryone"))
+    }
+
+    function test_stopping_a_library_begins_on_cancel() {
+        const dialog = openDialog(asks({
+            kind: "stopLibrary", question: 1, title: "Stop syncing Marketing - Documents?", careful: true,
+            body: "Files that are online only leave this computer and stay in the library.",
+            other: { text: "Download everything first…", action: "downloadFirst", busy: false },
+            primary: { text: "Stop syncing", action: "confirmStopLibrary", busy: false }
+        }))
+        const stand = dialog.accounts
+        const button = name => findChild(dialog.contentItem, name)
+        tryVerify(() => button("dialogCancel").activeFocus)
+        tryVerify(() => !dialog.guarded)
+        dialog.accepting()
+        verify(!stand.asked.includes("confirmStopLibrary"))
+        // Nothing is deleted by it: it isn't red.
+        verify(!button("dialogPrimary").danger)
+        mouseClick(button("downloadFirst"))
+        mouseClick(button("dialogPrimary"))
+        compare(stand.asked, ["downloadFirst", "confirmStopLibrary"])
+    }
+
+    function test_why_a_library_is_only_read_leads_to_the_site() {
+        const dialog = openDialog(asks({
+            kind: "whyReadOnly", title: "Why Marketing - Documents is only read here",
+            body: "This library wants files to be checked out before they are changed.",
+            cancel: { text: "Close", action: "closeDialog", busy: false },
+            other: { text: "Try again", action: "tryWriting", busy: false },
+            primary: { text: "Open in the browser", action: "openSite", busy: false }
+        }))
+        const stand = dialog.accounts
+        const primary = findChild(dialog.contentItem, "dialogPrimary")
+        tryVerify(() => primary.activeFocus)
+        keyClick(Qt.Key_Return)
+        mouseClick(findChild(dialog.contentItem, "downloadFirst"))
+        keyClick(Qt.Key_Escape)
+        compare(stand.asked, ["openSite", "tryWriting", "closeDialog"])
+    }
+
+    function test_a_permission_is_waited_for_like_a_sign_in() {
+        const dialog = openDialog(asks({ kind: "permission", title: "Allow uploads over 250 MB" }))
+        const stand = dialog.accounts
+        stand.signIn = Object.assign({}, stand.signIn, {
+            stage: "waiting", title: "Continue in your browser", body: "Agree there, then come back."
+        })
+        verify(dialog.signingIn && !dialog.form)
+        verify(findChild(dialog.contentItem, "dialogSignIn").visible)
+        verify(!findChild(dialog.contentItem, "dialogBody").visible)
+        tryVerify(() => findChild(dialog.contentItem, "dialogCancel").activeFocus)
+        keyClick(Qt.Key_Escape)
+        compare(stand.asked, ["closeDialog"])
+    }
+
+    // ---- A shortcut in the tree -------------------------------------------------------------
+
+    function folderRecord(key, title, more) {
+        return Object.assign({
+            key: key, kind: "folder", title: title, text: "", spoken: "", figure: "", icon: "", mark: "checked",
+            level: 0, opens: false, opened: false, busy: false, reason: "", button: none
+        }, more)
+    }
+
+    function shortcutRecord(busy) {
+        return folderRecord("folder short", "Plans", {
+            kind: "other", mark: "", text: "In a SharePoint library",
+            button: { text: "Sync this library…", action: "chooseFolders", busy: busy }
+        })
+    }
+
+    function test_the_row_of_a_shortcut_waits_while_its_library_is_added() {
+        const row = createTemporaryObject(folderRowComponent, testCase, { index: 0, entry: shortcutRecord(false) })
+        const spy = createTemporaryObject(spyComponent, testCase, { target: row, signalName: "pressed" })
+        waitForRendering(row)
+        verify(findChild(row, "rowButton").visible && !findChild(row, "rowAdding").visible)
+        mouseClick(findChild(row, "rowButton"))
+        compare(spy.count, 1)
+        row.entry = shortcutRecord(true)
+        verify(!findChild(row, "rowButton").visible && findChild(row, "rowAdding").visible)
+        row.press()
+        compare(spy.count, 1)
+        row.entry = shortcutRecord(false)
+        row.press()
+        compare(spy.count, 2)
+    }
+
+    // `ChooseView::record` in app/src/accounts/view.rs.
+    function choosing(more) {
+        const line = { text: "", look: "plain" }
+        return Object.assign({
+            caption: "Marketing - Documents", step: "", title: "Choose folders", body: "", progress: line,
+            placeTitle: "", placeText: "", placeButton: none, placeWaits: false, loading: false,
+            canSelect: true, canClear: true, foot: "", summary: line, more: [], note: line, noteButton: none,
+            details: "", cancel: none, back: none, primary: { text: "Apply", action: "applyFolders", busy: false },
+            canApply: false, held: false, newsSerial: 0, news: "", reachedSerial: 0, reached: ""
+        }, more)
+    }
+
+    function test_the_folder_a_shortcut_leads_to_gets_the_keyboard_once() {
+        const stand = createTemporaryObject(standComponent, testCase)
+        stand.choose = choosing({})
+        const rows = createTemporaryObject(folderRowsComponent, testCase)
+        for (let i = 0; i < 60; ++i)
+            rows.append({ entry: folderRecord("folder " + i, "Folder " + i) })
+        const page = createTemporaryObject(choosePageComponent, testCase, { accounts: stand, rows: rows })
+        verify(page)
+        waitForRendering(page)
+        page.land(Qt.OtherFocusReason)
+        tryVerify(() => findChild(page, "row0").activeFocus)
+        // It is said before its row is there.
+        stand.choose = choosing({ reachedSerial: 1, reached: "folder deep" })
+        wait(50)
+        verify(findChild(page, "row0").activeFocus)
+        rows.append({ entry: folderRecord("folder deep", "Deep", { level: 1 }) })
+        stand.rowsChanged()
+        tryVerify(() => findChild(page, "row60")?.activeFocus ?? false)
+        // Who goes on from there stays where they are.
+        keyClick(Qt.Key_Up)
+        tryVerify(() => findChild(page, "row59").activeFocus)
+        stand.choose = choosing({ reachedSerial: 1, reached: "folder deep", canApply: true })
+        stand.rowsChanged()
+        wait(50)
+        verify(findChild(page, "row59").activeFocus)
+    }
+
+    // ---- The first page of its setup --------------------------------------------------------
+
+    function setupOf(more) {
+        const nothing = { text: "", action: "", busy: false }
+        const line = { text: "", look: "plain" }
+        return Object.assign({
+            step: "Step 1 of 2", title: "Where should the files of this library go?",
+            library: "Marketing - Documents", initial: "M", who: "With alex@contoso.com", kind: "",
+            pathSerial: 1, path: "~/Contoso/Marketing - Documents", notice: "", result: line, space: line,
+            command: "", retry: nothing, trouble: line, details: "", about: "About", note: "Note",
+            files: null, choosing: false, held: false,
+            cancel: { text: "Cancel setup", action: "cancelSetup", busy: false },
+            another: { text: "Back", action: "useAnotherAccount", busy: false },
+            start: { text: "Continue", action: "toFolders", busy: false }, canStart: true
+        }, more)
+    }
+
+    function test_the_setup_names_the_library() {
+        const stand = createTemporaryObject(settingUpComponent, testCase, { setup: setupOf({}) })
+        const page = createTemporaryObject(folderPageComponent, testCase, { accounts: stand })
+        verify(page)
+        waitForRendering(page)
+        compare(findChild(page, "library").text, "Marketing - Documents")
+        compare(findChild(page, "folderTitle").text, "Where should the files of this library go?")
+        compare(page.Accessible.name, "Step 1 of 2: Where should the files of this library go?")
+        mouseClick(findChild(page, "anotherAccount"))
+        compare(stand.asked, ["useAnotherAccount"])
+        // An account has its letter, and no name of a library.
+        stand.setup = setupOf({ library: "", title: "Where should your files go?" })
+        verify(!findChild(page, "library").visible)
     }
 
     // ---- The card on a library's page -------------------------------------------------------

@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use asya_drive_ipc::{
     DaemonError,
     types::{
-        AccountState, ActivityEntry, IssueCount, IssueGroup, IssueItem, IssueSection, StopFile,
-        StopSort, SyncIssues,
+        AccountState, ActivityEntry, IssueCount, IssueGroup, IssueItem, IssueSection,
+        LibraryShortcut, StopFile, StopSort, SyncIssues,
     },
 };
 
@@ -75,6 +75,10 @@ pub(super) struct FilesList {
     chosen: bool,
     /// The group the page was opened for.
     start: Option<Place>,
+    /// The shortcuts to libraries, which are among the files that are not supported.
+    shortcuts: Vec<LibraryShortcut>,
+    /// They were asked for.
+    asked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +151,15 @@ impl FilesList {
             }
         }
         slots
+    }
+
+    /// The shortcut to a library that this file of a group is.
+    fn shortcut(&self, group: IssueGroup, item: &IssueItem) -> Option<&LibraryShortcut> {
+        let id = item
+            .item
+            .as_ref()
+            .filter(|_| group == IssueGroup::NotSupported)?;
+        self.shortcuts.iter().find(|shortcut| shortcut.item == *id)
     }
 
     /// The only group of "To fix" is open from the start.
@@ -411,6 +424,7 @@ impl Machine {
                 open: Some(OpenGroup::new(place)),
                 chosen: true,
                 start: Some(place),
+                ..FilesList::default()
             }),
         });
     }
@@ -459,6 +473,7 @@ impl Machine {
         if !lists(self.page) {
             self.listing = None;
         }
+        self.read_file_shortcuts();
         self.read_past_nothing();
         let call = self.listing.as_mut().and_then(|listing| {
             let cursor = listing.paging()?.due()?;
@@ -467,6 +482,75 @@ impl Machine {
         if let Some(call) = call {
             self.call(call);
         }
+    }
+
+    /// A shortcut to a library that stands among the files that can't sync has a way on (DESIGN §22.11).
+    fn read_file_shortcuts(&mut self) {
+        let Some(Listing {
+            account,
+            kind: Kind::Files(list),
+        }) = &self.listing
+        else {
+            return;
+        };
+        let due = !list.asked
+            && self.account(account).is_some_and(|account| {
+                self.takes_libraries(account)
+                    && account.syncing.issues.as_ref().is_some_and(|known| {
+                        known
+                            .groups
+                            .iter()
+                            .any(|count| count.group == IssueGroup::NotSupported && count.count > 0)
+                    })
+            });
+        if !due {
+            return;
+        }
+        let id = account.clone();
+        if let Some(Listing {
+            kind: Kind::Files(list),
+            ..
+        }) = &mut self.listing
+        {
+            list.asked = true;
+        }
+        self.read(Call::Shortcuts(id));
+    }
+
+    pub(super) fn shortcuts_of_files(&mut self, id: &str, shortcuts: &[LibraryShortcut]) {
+        if let Some(Listing {
+            account,
+            kind: Kind::Files(list),
+        }) = &mut self.listing
+            && account == id
+        {
+            list.shortcuts = shortcuts.to_vec();
+        }
+    }
+
+    /// The shortcut in the row with this key.
+    fn shortcut_with(&self, key: &str) -> Option<&LibraryShortcut> {
+        let ((group, _), item) = self.file_with(key)?;
+        let Kind::Files(list) = &self.listing.as_ref()?.kind else {
+            return None;
+        };
+        list.shortcut(group, item)
+    }
+
+    /// The row of a file; that of a shortcut to a library leads on.
+    fn with_shortcut(&self, shortcut: Option<&LibraryShortcut>, mut row: ListRow) -> ListRow {
+        let Some(shortcut) = shortcut else {
+            return row;
+        };
+        let (text, button) = self.leads_to(shortcut).words();
+        if row.reason.is_empty() {
+            row.spoken = format!("{}, {text}", row.spoken);
+        } else {
+            row.spoken = row.spoken.replace(&row.reason, &text);
+        }
+        row.reason = text;
+        row.button = button;
+        row
     }
 
     // ---- What the daemon says ---------------------------------------------------------------
@@ -501,6 +585,13 @@ impl Machine {
         if let Some(list) = self.listing.as_mut().and_then(Listing::paging) {
             list.restart();
         }
+        if let Some(Listing {
+            kind: Kind::Files(list),
+            ..
+        }) = &mut self.listing
+        {
+            list.asked = false;
+        }
     }
 
     /// The groups were read, or could not be.
@@ -518,6 +609,7 @@ impl Machine {
         if let Some(issues) = read {
             account.syncing.issues = Some(issues);
             self.arrange_files();
+            self.read_uploads(id);
         }
     }
 
@@ -534,6 +626,7 @@ impl Machine {
         let known = self
             .accounts
             .iter()
+            .chain(&self.libraries)
             .find(|known| known.id() == account)
             .and_then(|account| {
                 Some((
@@ -590,7 +683,7 @@ impl Machine {
                 DaemonError::NoSyncRoot(_) | DaemonError::UnknownAccount(_),
             )) => {
                 self.page = Page::Account;
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Err(_) => None,
@@ -636,6 +729,10 @@ impl Machine {
             self.folder_rows_seen(first, last);
             return;
         }
+        if self.finds() {
+            self.sites_seen(first, last);
+            return;
+        }
         let Some(Listing { account, kind }) = &mut self.listing else {
             return;
         };
@@ -647,6 +744,7 @@ impl Machine {
                 let Some(known) = self
                     .accounts
                     .iter()
+                    .chain(&self.libraries)
                     .find(|known| known.id() == account)
                     .and_then(|account| account.syncing.issues.as_ref())
                 else {
@@ -742,6 +840,10 @@ impl Machine {
             self.press_folder_row(key);
             return;
         }
+        if self.finds() {
+            self.press_site(key);
+            return;
+        }
         if key == FAILED {
             self.read_again();
             return;
@@ -750,7 +852,15 @@ impl Machine {
             return;
         }
         if let Some(count) = self.group_with(key).cloned() {
-            self.press_group(&count);
+            let id = self.listing.as_ref().map(|listing| listing.account.clone());
+            if !id.is_some_and(|id| self.act_on_uploads(&id, &count, None)) {
+                self.press_group(&count);
+            }
+        } else if let Some(shortcut) = self.shortcut_with(key).cloned()
+            && let Some(listing) = &self.listing
+        {
+            let account = listing.account.clone();
+            self.follow_shortcut(&account, &shortcut);
         } else if let Some((place, item)) = self.file_with(key)
             && let Some(listing) = &self.listing
         {
@@ -779,10 +889,18 @@ impl Machine {
                 .iter()
                 .any(|button| button.action == Some(action));
             let section = count.section;
+            let count = count.clone();
             match action {
                 Action::BinDocuments if has => self.wish_for_all(id, Wish::Bin, section),
                 Action::SeeWebTrash if has => self.see_on_web(id, None),
-                _ => {}
+                Action::OpenSite if has => self.open_site(),
+                _ => {
+                    if !self.act_on_uploads(&id, &count, Some(action))
+                        && action == Action::RetryUploads
+                    {
+                        self.press_group(&count);
+                    }
+                }
             }
         } else if let Some((place, item)) = self.file_with(key) {
             let (main, more) = issues::file_buttons(place.0, item, two_way, service);
@@ -923,7 +1041,7 @@ impl Machine {
                 }
             }
             CallError::Refused(DaemonError::NoSyncRoot(_) | DaemonError::UnknownAccount(_)) => {
-                self.read(Call::Accounts);
+                self.read_accounts();
             }
             CallError::Refused(DaemonError::Busy(_)) => {
                 self.toast(words::STILL_WORKING.to_owned());
@@ -935,7 +1053,7 @@ impl Machine {
                     NOT_SYNCING
                 };
                 self.toast(text.to_owned());
-                self.read(Call::Accounts);
+                self.read_accounts();
             }
             CallError::Refused(_) | CallError::Unsupported => {
                 self.toast(words.to_owned());
@@ -1152,7 +1270,11 @@ impl Machine {
                         }),
                         two_way,
                     };
-                    issues::group_row(count, stands, service, clock)
+                    self.with_uploads(
+                        account,
+                        count,
+                        issues::group_row(count, stands, service, clock),
+                    )
                 }
                 Slot::File(item) => {
                     let group = group.unwrap_or(IssueGroup::Unknown);
@@ -1164,7 +1286,10 @@ impl Machine {
                         busy: self.documents_busy(account.id(), group, item.item.as_deref()),
                         two_way,
                     };
-                    issues::file_row(group, item, stands, service)
+                    self.with_shortcut(
+                        list.shortcut(group, item),
+                        issues::file_row(group, item, stands, service),
+                    )
                 }
                 Slot::Reading(key) => reading(key),
                 Slot::Failed => not_read(),
@@ -1172,15 +1297,16 @@ impl Machine {
             .collect();
         let all_known = known.is_none_or(|known| known.known);
         let body = if rows.is_empty() {
-            ""
+            String::new()
         } else if !all_known {
-            issues::MORE_UNKNOWN
+            service.fill(issues::MORE_UNKNOWN)
         } else {
-            "Everything else syncs. Asya Drive doesn't delete any of these files."
+            "Everything else syncs. Asya Drive doesn't delete any of these files.".to_owned()
         };
+        let not_known = service.fill(issues::NOT_KNOWN);
         let view = ListView {
             title: "Files that can't sync",
-            body: body.to_owned(),
+            body,
             start: list.start.and_then(|place| {
                 let key = issues::group_key(place);
                 rows.iter().position(|row| row.key == key)
@@ -1199,7 +1325,7 @@ impl Machine {
                     "Files that need your attention are listed here.",
                 )
             } else {
-                ("file", "Not known yet", issues::NOT_KNOWN)
+                ("file", "Not known yet", not_known.as_str())
             },
         );
         (view, rows)

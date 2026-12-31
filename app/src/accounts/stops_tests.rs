@@ -260,3 +260,72 @@ fn files_that_are_online_only_are_counted() {
     assert_eq!(row(Some(false)), "1 MB");
     assert_eq!(row(None), "1 MB");
 }
+
+/// DESIGN §22.10: what goes from a library goes for other people too, and it is said wherever it can be agreed to.
+#[test]
+fn a_librarys_stop_says_whom_it_concerns() {
+    let mut local = stop(StopSide::Local, 2_100);
+    local.retention_days = Some(93);
+    let said = texts(&local, Service::LIBRARY);
+    assert!(said[1].contains("40% of the files in this library's folder"));
+    assert!(said[1].contains("for everyone who uses this site, so Asya Drive deleted nothing"));
+    assert_eq!(
+        said[2],
+        "Files that would be deleted for everyone who uses this site"
+    );
+    let answers = cards(&local, None, Service::LIBRARY);
+    assert!(answers[0].recommended && answers[0].title == "Bring them back");
+    assert_eq!(
+        answers[1].title,
+        "Delete them for everyone who uses this site"
+    );
+    assert_eq!(
+        answers[1].text,
+        "They go to the site's recycle bin, where they can be restored for up to 93 days. Choose this only if \
+         you removed them on purpose and nobody needs them."
+    );
+    assert_eq!(answers[1].button.text, "Delete for everyone…");
+    assert!(deletes_for_others(
+        &local,
+        StopChoice::ApplyDeletions,
+        Service::LIBRARY
+    ));
+    assert!(!deletes_for_others(
+        &local,
+        StopChoice::BringBack,
+        Service::LIBRARY
+    ));
+    assert!(!deletes_for_others(
+        &local,
+        StopChoice::ApplyDeletions,
+        Service::ONEDRIVE
+    ));
+
+    let remote = stop(StopSide::Remote, 1);
+    let said = texts(&remote, Service::LIBRARY);
+    assert!(said[1].starts_with("1 file disappeared from the library. Somebody may have deleted"));
+    assert!(
+        said[1].ends_with("Asya Drive deleted nothing on this computer and is waiting for you.")
+    );
+    let answers = cards(&remote, None, Service::LIBRARY);
+    assert!(answers.iter().all(|card| !card.recommended));
+    assert_eq!(answers[0].title, "Keep it and upload it again");
+    assert_eq!(answers[1].title, "Delete it on this computer too");
+    assert!(!deletes_for_others(
+        &remote,
+        StopChoice::ApplyDeletions,
+        Service::LIBRARY
+    ));
+
+    let mut empty = stop(StopSide::Remote, 9);
+    empty.reason = StopReason::LooksEmpty;
+    assert_eq!(
+        title(&empty, Service::LIBRARY),
+        "Syncing stopped: the library suddenly looks empty"
+    );
+    for stop in [&local, &remote, &empty] {
+        for said in texts(stop, Service::LIBRARY) {
+            assert!(!said.contains("OneDrive"), "{said}");
+        }
+    }
+}

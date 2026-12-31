@@ -82,11 +82,20 @@ fn files(count: u64) -> String {
     counted(count, "file", "files")
 }
 
+/// What looks empty, and what is uploaded to: the service, or the library, as a site has several.
+fn there(service: Service) -> &'static str {
+    if service.is_library {
+        service.drive
+    } else {
+        service.name
+    }
+}
+
 /// The title of the page.
 #[must_use]
 pub fn title(stop: &SafetyStop, service: Service) -> String {
     if looks_empty(stop) {
-        format!("Syncing stopped: {service} suddenly looks empty")
+        format!("Syncing stopped: {} suddenly looks empty", there(service))
     } else {
         "Syncing stopped to keep your files safe".to_owned()
     }
@@ -109,7 +118,7 @@ pub fn body(stop: &SafetyStop, service: Service) -> String {
             format!("nothing on {service}"),
         ),
         StopSide::Remote => (
-            format!("from {service}"),
+            format!("from {}", there(service)),
             "nothing on this computer".to_owned(),
         ),
         StopSide::Unknown => ("on one side".to_owned(), "nothing".to_owned()),
@@ -126,6 +135,23 @@ pub fn body(stop: &SafetyStop, service: Service) -> String {
     } else {
         format!("{}%", stop.percent)
     };
+    if service.is_library {
+        let why = match stop.side {
+            StopSide::Local => format!(
+                "That is {share} of the files in this library's folder. Deleting them in the library would delete \
+                 them for everyone who uses this site, so"
+            ),
+            StopSide::Remote => {
+                "Somebody may have deleted them, or you may no longer see them.".to_owned()
+            }
+            StopSide::Unknown => format!("That is {share} of its files, far more than usual, so"),
+        };
+        return format!(
+            "{} disappeared {from}{most}. {why} Asya Drive deleted {spared} and is waiting for you.{}",
+            files(stop.count),
+            online(stop)
+        );
+    }
     format!(
         "{} disappeared {from}{most}. That is {share} of your synced files, far more than usual, so \
          Asya Drive deleted {spared} and is waiting for you.{}",
@@ -152,7 +178,7 @@ fn online(stop: &SafetyStop) -> String {
 pub fn under_way(stop: &SafetyStop, service: Service) -> [String; 2] {
     let from = match stop.side {
         StopSide::Local => " on this computer".to_owned(),
-        StopSide::Remote => format!(" from {service}"),
+        StopSide::Remote => format!(" from {}", there(service)),
         StopSide::Unknown => String::new(),
     };
     [
@@ -180,8 +206,10 @@ pub fn cards(stop: &SafetyStop, answering: Option<StopChoice>, service: Service)
                 title,
                 text,
                 button: issues::named(&button).busy(answering == Some(*choice)),
-                // Deleting is never recommended, and for a drive that looks empty looking again is.
+                // Deleting is never recommended, and for a drive that looks empty looking again is. In a library
+                // somebody else's deletion is an ordinary thing: uploading all of it again may be as wrong.
                 recommended: place == 0
+                    && !(service.is_library && stop.side != StopSide::Local)
                     && *choice != StopChoice::ApplyDeletions
                     && !looks_empty(stop),
             }
@@ -191,6 +219,9 @@ pub fn cards(stop: &SafetyStop, answering: Option<StopChoice>, service: Service)
 
 /// The title, the text and the button of an answer.
 fn card(stop: &SafetyStop, choice: StopChoice, service: Service) -> [String; 3] {
+    if let Some(card) = library_card(stop, choice, service) {
+        return card;
+    }
     let n = files(stop.count);
     let one = stop.count == 1;
     let them = if one { "it" } else { "them" };
@@ -210,8 +241,9 @@ fn card(stop: &SafetyStop, choice: StopChoice, service: Service) -> [String; 3] 
         (StopChoice::BringBack, StopSide::Local) => [
             format!("Bring {them} back"),
             format!(
-                "Download the {n} from {service} into this folder again. Choose this if you did not \
-                 mean to delete {them}, or a disk was not mounted."
+                "Download the {n} from {} into this folder again. Choose this if you did not \
+                 mean to delete {them}, or a disk was not mounted.",
+                there(service)
             ),
             format!("Download {n}"),
         ],
@@ -259,10 +291,65 @@ fn card(stop: &SafetyStop, choice: StopChoice, service: Service) -> [String; 3] 
     }
 }
 
+/// The answers that concern everyone who uses a library's site (DESIGN §22.10).
+fn library_card(stop: &SafetyStop, choice: StopChoice, service: Service) -> Option<[String; 3]> {
+    if !service.is_library {
+        return None;
+    }
+    let n = files(stop.count);
+    let (them, they, they_were) = if stop.count == 1 {
+        ("it", "It", "it was")
+    } else {
+        ("them", "They", "they were")
+    };
+    let goes = if stop.count == 1 { "goes" } else { "go" };
+    match (choice, stop.side) {
+        (StopChoice::BringBack, StopSide::Local) => None,
+        (StopChoice::BringBack, _) => Some([
+            format!("Keep {them} and upload {them} again"),
+            format!(
+                "Everyone who uses this site gets {them} back. Choose this {}.",
+                if looks_empty(stop) {
+                    "only if you know that the library was emptied by mistake".to_owned()
+                } else {
+                    format!("if {they_were} deleted by mistake")
+                }
+            ),
+            format!("Upload {n}"),
+        ]),
+        (StopChoice::ApplyDeletions, StopSide::Local) => Some([
+            format!("Delete {them} for everyone who uses this site"),
+            format!(
+                "{they} {goes} to {}{}. Choose this only if you removed {them} on purpose and nobody needs {them}.",
+                service.bin,
+                stop.retention_days
+                    .map(|days| format!(
+                        ", where {} can be restored for {}{}",
+                        they.to_lowercase(),
+                        service.keeps,
+                        counted(u64::from(days), "day", "days")
+                    ))
+                    .unwrap_or_default()
+            ),
+            "Delete for everyone…".to_owned(),
+        ]),
+        _ => None,
+    }
+}
+
+/// Whether `choice` deletes what other people use too, so it is asked once more (DESIGN §22.10).
+#[must_use]
+pub fn deletes_for_others(stop: &SafetyStop, choice: StopChoice, service: Service) -> bool {
+    service.is_library && choice == StopChoice::ApplyDeletions && stop.side == StopSide::Local
+}
+
 /// What stands over the first files: where they would be deleted.
 #[must_use]
 pub fn list_title(stop: &SafetyStop, service: Service) -> String {
     match stop.side {
+        StopSide::Local if service.is_library => {
+            "Files that would be deleted for everyone who uses this site".to_owned()
+        }
         StopSide::Local => format!("Files that would be deleted on {service}"),
         StopSide::Remote => "Files that would be deleted on this computer".to_owned(),
         StopSide::Unknown => "Files that would be deleted".to_owned(),
@@ -273,7 +360,7 @@ pub fn list_title(stop: &SafetyStop, service: Service) -> String {
 #[must_use]
 pub fn list_body(stop: &SafetyStop, service: Service) -> String {
     let place = match stop.side {
-        StopSide::Local => format!("from {service}"),
+        StopSide::Local => format!("from {}", there(service)),
         StopSide::Remote => "from this computer".to_owned(),
         StopSide::Unknown => "on the other side".to_owned(),
     };
@@ -288,8 +375,9 @@ pub fn list_body(stop: &SafetyStop, service: Service) -> String {
 pub fn foot(stop: &SafetyStop, service: Service) -> String {
     if looks_empty(stop) {
         format!(
-            "Asya Drive always stops when {service} suddenly looks empty. Esc goes back, nothing \
-             changes."
+            "Asya Drive always stops when {} suddenly looks empty. Esc goes back, nothing \
+             changes.",
+            there(service)
         )
     } else {
         format!(

@@ -53,7 +53,10 @@ FocusScope {
         settle()
         Qt.callLater(page.open)
     }
-    onChooseChanged: Qt.callLater(page.announce)
+    onChooseChanged: {
+        Qt.callLater(page.announce)
+        Qt.callLater(page.reach)
+    }
     // Clicks come one after the other, and each changes it.
     onSummaryWordsChanged: hearing.restart()
 
@@ -64,6 +67,7 @@ FocusScope {
         announce()
         hearing.restart()
         reporting.start()
+        reach()
     }
 
     function announce() {
@@ -117,6 +121,22 @@ FocusScope {
         view.currentIndex = row
         page.show(row)
         view.currentItem?.take(reason)
+    }
+
+    property int reachedHeard: 0
+
+    // The folder the page was opened for gets the keyboard once its row is there.
+    function reach() {
+        // Another account's folders may be on the page by now, and count from the start.
+        if (choose.reachedSerial === 0)
+            reachedHeard = 0
+        if (!page.parent || choose.reachedSerial === reachedHeard)
+            return
+        const row = rows.find(choose.reached)
+        if (row < 0)
+            return
+        reachedHeard = choose.reachedSerial
+        go(row, Qt.OtherFocusReason)
     }
 
     // Brings the row into view in the tree; the page around it follows the focus.
@@ -268,6 +288,7 @@ FocusScope {
         if (walked && !inRows)
             land(Qt.TabFocusReason)
         reporting.start()
+        Qt.callLater(page.reach)
     }
 
     function scrollTo(y) {

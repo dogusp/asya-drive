@@ -5439,6 +5439,10 @@ cancelled"). **Back** on the first does the same and returns to the list, with w
   more if you need them." Until it is listed the line reads "Looking for {folder}…" and **Start syncing** waits, so that nobody gets the whole
   library instead of one folder. Not there: "{folder} isn't in this library any more. Choose the folders you want.", with everything unchecked. "Files
   outside folders" stays as everywhere.
+- **When it can't be read whether it starts with one folder**, **Start syncing** and the boxes wait: "Asya Drive couldn't read which folder of the library to
+  start with, so Start syncing waits. Try again, or press Select all or Clear and choose yourself.", with **Try again**.
+- **More folders at the top than can be left out one by one** (10,000): everything stays checked, which is not what was asked for, so **Start syncing** waits until
+  **Select all** or a box says what is wanted: "Start syncing waits: there are more than 10,000 folders at the top, too many to leave them all out at once. Press Select all, then uncheck those you don't want."
 - **While it is being listed** all of it works (§8.5): "Still listing the library; more folders may appear."
 - **A large one.** From 300,000 checked files and folders, together with the other libraries here, a warning line: "That is more than 300,000 files and
   folders. Microsoft advises to sync no more over all libraries, and it will be slow. Uncheck what you don't need." Nothing is unchecked by itself, and
@@ -5558,7 +5562,8 @@ A shortcut to a folder of a library stays a shortcut. Where it is shown today, i
 | Adding a library (§22.3) | – | the first group |
 
 - **Only when the background service has seen that the target is in a site's library.** A folder in somebody else's OneDrive keeps today's words, and so does one of which it isn't known.
-- **Sync this library…** starts at the folder (§22.5), with the shortcut's folder alone checked after that. When the library is here already, it opens that library's Choose folders, at the folder.
+- **Sync this library…** starts at the folder (§22.5), with the shortcut's folder alone checked after that. When the library is here already, it opens that library's Choose folders, at the folder: its row has the keyboard, and nothing is checked or unchecked by it.
+- While its library is being added the row says "In a SharePoint library · adding it…", with a spinner in the place of the button.
 - In the tree, Enter does it on such a row, and its description says so. With changes not applied, §8.5's question comes first. During the account's own setup the caption is only "In a SharePoint library
   · you can add it when this is done": one setup at a time.
 - **No banner and no notification offers it.** The shortcut may be years old, and nothing is wrong.
@@ -5576,7 +5581,7 @@ This is about every work or school account, not only libraries. The group `uploa
 | not in an own client ID (`upload_permission_not_registered`) | This account's client ID has no permission for files over 250 MB. Add MyFiles.Write (SharePoint, delegated) to it in the Microsoft Entra admin center, then try again. Until then … | **Try again** |
 | not in the built-in one | Asya Drive can't upload files over 250 MB to your organisation yet. Upload them on OneDrive's website. Until then … | **Try again** |
 | refused (`upload_blocked_by_policy`) | Your organisation doesn't let Asya Drive upload files over 250 MB. Your administrator can tell you why, and the details help them. Until then … | Copy details, **Try again** |
-| not known which | Files over 250 MB need a permission Asya Drive doesn't have. Until then … | **Try again**; Show details |
+| not known which | Files over 250 MB need a permission Asya Drive doesn't have. Until then … | **Try again**; Copy details, where there are some |
 
 - **Allow in browser** opens the dialog **Allow uploads over 250 MB**: §22.4's, for this permission. On success the files start at once; toast "Large files are being uploaded". When the answer is that an administrator has to, the
   dialog closes and the group has that row's words and button. Nobody is sent round twice.
@@ -5654,7 +5659,7 @@ every member that takes `account` takes it**: status, progress, activity, folder
 | method | `TryWritingAgain(library)` | own | §22.8 |
 | method | `DismissReadOnly(library)` | own | **Got it** on the news of §22.8, which `LibraryDetails`' `read_only_news` says |
 | keys | `AccountStatus` | any | `waits_for_account`, `paused_with_account`, and `out_of_reach` (`no_access`, `not_found`) beside the state `waiting` with `drive_not_found` |
-| key | `AccountProblem` | own | `uploads`: for the group `upload_permission`, the same as `SitesAccess` says of sites. **Not given yet**: the engine has to tell the reasons apart first |
+| key | `AccountProblem` | own | `uploads`: for the group `upload_permission`, the same as `SitesAccess` says of sites. |
 | groups | `no_access`, `read_only_here`, `checked_out_there` | any, own | §22.7, §22.8 |
 
 - **`trouble`** is in the answer of every question to Microsoft, in the place of what was asked for: `reason` (`permission`, `not_signed_in`, `offline`, `throttled`, `no_answer`,
@@ -5665,7 +5670,7 @@ every member that takes `account` takes it**: status, progress, activity, folder
 
 `Pause` of an account holds its libraries without changing what each was set to: one that was paused alone is still paused after the account goes on.
 
-**The window's part** (written 2026-12-31, not built): everything of §22.2 to §22.12 that is the window's, but for the row of a shortcut in "Files that can't sync" (§22.11), and connected to the
+**The window's part** (written 2026-12-31, not built): everything of §22.2 to §22.12 that is the window's, and connected to the
 calls above. With a background service that doesn't know them nothing of libraries shows. Decided while writing:
 
 - **The list of sites is one card**, with its headings as bands in it, as the lists of a safety stop and of the folders have them. A card for each heading would need a page that
@@ -5675,8 +5680,15 @@ calls above. With a background service that doesn't know them nothing of librari
 - **What a failure says.** Adding: toast "Couldn't add this library." and the reason in §22.3's words. Stopping: the dialog stays, **Couldn't stop syncing {name}**, "Nothing was changed: something on
   this computer failed. Try again; if it happens again, copy the details and report the problem." Cancelling the setup: toast "Asya Drive couldn't cancel the setup. Try again."
 - **Try again** in "Why {name} is only read here" (§22.8) closes it with the toast "Asya Drive tries with the next change.": whether it works is only known when something is sent.
-- **Once a library is added, its setup opens only while the page that asked for it still shows.** Who went somewhere else stays there; the library is in the sidebar with **Continue setup**.
-- **While the folder to start with is looked for** (§22.5) the boxes take no click; **Select all** and **Clear** end the search. **Start syncing** also waits until it is known whether there is such a folder.
+- **Once a library is added, its setup opens only while the page that asked for it still shows**, for the same account, with no dialog over it and
+  no folders changed on it. Who went somewhere else stays there; the library is in the sidebar with **Continue setup**. An **Add** that still waited for the libraries of its site is forgotten once a setup opens.
+- **"Delete {n} files for everyone?" closes with its stop.** When that stop has ended, was answered, was replaced or can't be read, the question goes: "The question was out of date, so it was closed. It deleted
+  nothing." A dialog is never there without its words, as the window behind it takes nothing.
+- **What isn't known of online-only files is said.** While their number is unknown or old, **Stop syncing** and **Sign out** say "Files that are online only leave this computer and stay in the library."
+- **Hiding the libraries of an account** while one of them shows goes to the account; a library that is opened is never a hidden one.
+- **Two accounts with libraries**: a library's page has the organisation only when it is known to differ from the other account's, else the account's address.
+- **A library whose setup was finished from somewhere else** is not taken away by **Cancel setup**: "{name} is set up already, so it stays."
+- **While the folder to start with is looked for** (§22.5) the boxes take no click; **Select all** and **Clear** end the search. Until it is known whether there is such a folder all of them wait.
 - **How many files are checked** for the 300,000 is counted from the folders as they are listed, and shows as soon as each at the top knows what it holds. With two banners on the page already the advice isn't there.
 - **Several cards in Settings have the same buttons**, so a screen reader hears the library's name with each.
 - **The card for the permission has at most two buttons**; what Microsoft said is behind **Show details** only where no words of ours say what it is.

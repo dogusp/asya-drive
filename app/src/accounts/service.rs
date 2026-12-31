@@ -9,6 +9,10 @@ use asya_drive_ipc::types::{
 };
 
 use super::system::HERE;
+use crate::text::isolated;
+
+/// What a library's made-up summary has in the place of a provider (`super::machine::libraries`).
+pub const OF_LIBRARIES: &str = "sharepoint library";
 
 /// A service, which has [its words](Words) as fields. In a format string it is its name inside a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,17 +20,23 @@ pub struct Service(&'static Words);
 
 /// The words for a service.
 #[derive(Debug, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each says which of a few texts and rules hold; they are no states of one thing"
+)]
 pub struct Words {
     /// Inside a sentence: "Nothing was deleted on {name}".
     pub name: &'static str,
     /// The same where a sentence starts.
     pub start: &'static str,
-    /// After "your", "the new" and "the old": "Your {own} folder is missing".
+    /// After "the new" and "the old", for a drive that replaced another: "Sync with the new {own}".
     pub own: &'static str,
     /// All that is synced, inside a sentence: "your OneDrive", "the library".
     pub drive: &'static str,
     /// The same where a sentence starts.
     pub drive_start: &'static str,
+    /// What one is called that syncs with it: an account, or a library.
+    pub unit: &'static str,
     /// Who answers, waits and signs in, inside a sentence.
     pub company: &'static str,
     /// The same where a sentence starts.
@@ -41,6 +51,8 @@ pub struct Words {
     pub binned: &'static str,
     /// Before how long its bin keeps things: nothing where that is certain.
     pub keeps: &'static str,
+    /// How many days it keeps them.
+    pub days: &'static str,
     /// The trash of this computer. Its place is said where the service has a trash as well.
     pub trash: &'static str,
     /// The button that deletes here.
@@ -60,6 +72,8 @@ pub struct Words {
     /// It is `OneDrive`, for which the exceptions of DESIGN §18.9 are; its rules for names, notebooks and the
     /// rest hold for a library too.
     pub is_onedrive: bool,
+    /// It is a `SharePoint` library, for which DESIGN §22 is.
+    pub is_library: bool,
     /// It is Google Drive, for which DESIGN §18.3 to §18.8 are.
     pub is_google: bool,
     /// It is a service this window knows, so its name can stand by itself.
@@ -74,6 +88,7 @@ impl Service {
         own: PROVIDER_ONEDRIVE_NAME,
         drive: "your OneDrive",
         drive_start: "Your OneDrive",
+        unit: "account",
         company: "Microsoft",
         company_start: "Microsoft",
         malware: "malware",
@@ -81,6 +96,7 @@ impl Service {
         move_to_bin: "Move to recycle bin",
         binned: "Moved to recycle bin",
         keeps: "up to ",
+        days: "30",
         trash: HERE.trash,
         move_to_trash: HERE.move_to_trash,
         trashed: HERE.trashed,
@@ -90,6 +106,7 @@ impl Service {
         free_up: "Free up space there (the recycle bin counts too), or get more storage.",
         folder: "~/OneDrive",
         is_onedrive: true,
+        is_library: false,
         is_google: false,
         is_known: true,
     });
@@ -101,6 +118,7 @@ impl Service {
         own: "Google Drive",
         drive: "your Google Drive",
         drive_start: "Your Google Drive",
+        unit: "account",
         company: "Google",
         company_start: "Google",
         malware: "malware or spam",
@@ -108,6 +126,7 @@ impl Service {
         move_to_bin: "Move to trash on Google Drive",
         binned: "Trashed on Google Drive",
         keeps: "",
+        days: "30",
         trash: HERE.trash_here,
         move_to_trash: HERE.move_to_trash_here,
         trashed: HERE.trashed_here,
@@ -118,6 +137,7 @@ impl Service {
                   or get more from Google.",
         folder: "~/Google Drive",
         is_onedrive: false,
+        is_library: false,
         is_google: true,
         is_known: true,
     });
@@ -130,6 +150,7 @@ impl Service {
         own: "library",
         drive: "the library",
         drive_start: "The library",
+        unit: "library",
         company: "Microsoft",
         company_start: "Microsoft",
         malware: "malware",
@@ -137,6 +158,7 @@ impl Service {
         move_to_bin: "Move to the site's recycle bin",
         binned: "Moved to the site's recycle bin",
         keeps: "up to ",
+        days: "93",
         trash: HERE.trash,
         move_to_trash: HERE.move_to_trash,
         trashed: HERE.trashed,
@@ -146,6 +168,7 @@ impl Service {
         free_up: "Somebody who runs the site can free up space; its recycle bin counts too.",
         folder: "~/SharePoint",
         is_onedrive: true,
+        is_library: true,
         is_google: false,
         is_known: true,
     });
@@ -157,6 +180,7 @@ impl Service {
         own: "cloud drive",
         drive: "your cloud drive",
         drive_start: "Your cloud drive",
+        unit: "account",
         company: "the service",
         company_start: "The service",
         malware: "malware or spam",
@@ -164,6 +188,7 @@ impl Service {
         move_to_bin: "Move to its trash",
         binned: "Moved to its trash",
         keeps: "up to ",
+        days: "30",
         trash: HERE.trash_here,
         move_to_trash: HERE.move_to_trash_here,
         trashed: HERE.trashed_here,
@@ -173,6 +198,7 @@ impl Service {
         free_up: "Free up space there.",
         folder: "~/Cloud",
         is_onedrive: false,
+        is_library: false,
         is_google: false,
         is_known: false,
     });
@@ -189,18 +215,34 @@ impl Service {
         match provider {
             PROVIDER_ONEDRIVE => Self::ONEDRIVE,
             PROVIDER_GOOGLE => Self::GOOGLE_DRIVE,
+            OF_LIBRARIES => Self::LIBRARY,
             _ => Self::UNKNOWN,
         }
     }
 
-    /// "your `OneDrive` folder", for one whose path is not known.
+    /// The folder on this computer, where its path is not known or not said: "your `OneDrive` folder", or "the
+    /// folder of {name}" for a library called `name`, text from outside (DESIGN §22.13).
     #[must_use]
-    pub fn your_folder(self) -> String {
-        format!("your {} folder", self.own)
+    pub fn its_folder(self, name: &str) -> String {
+        if self.is_library {
+            format!("the folder of {}", isolated(name))
+        } else {
+            format!("your {} folder", self.own)
+        }
+    }
+
+    /// The same where a sentence starts.
+    #[must_use]
+    pub fn its_folder_start(self, name: &str) -> String {
+        if self.is_library {
+            format!("The folder of {}", isolated(name))
+        } else {
+            format!("Your {} folder", self.own)
+        }
     }
 
     /// `text` with the words in the places of the tables: `{service}` and, where a sentence
-    /// starts, `{Service}`; `{drive}` and `{Drive}`; `{own}`, `{Company}`, `{malware}`, `{bin}`, `{trash}`, `{binned}` and
+    /// starts, `{Service}`; `{drive}` and `{Drive}`; `{own}`, `{unit}`, `{Company}`, `{malware}`, `{bin}`, `{days}`, `{trash}`, `{binned}` and
     /// `{trashed}`; `{system}` is this computer's, and `{here}` its trash.
     #[must_use]
     pub fn fill(self, text: &str) -> String {
@@ -208,11 +250,13 @@ impl Service {
             ("{service}", self.name),
             ("{Service}", self.start),
             ("{own}", self.own),
+            ("{unit}", self.unit),
             ("{drive}", self.drive),
             ("{Drive}", self.drive_start),
             ("{Company}", self.company_start),
             ("{malware}", self.malware),
             ("{bin}", self.bin),
+            ("{days}", self.days),
             ("{trash}", self.trash),
             ("{binned}", self.binned),
             ("{trashed}", self.trashed),
@@ -305,6 +349,14 @@ mod tests {
             )
         );
         assert_eq!(Service::GOOGLE_DRIVE.to_string(), "Google Drive");
-        assert_eq!(Service::ONEDRIVE.your_folder(), "your OneDrive folder");
+        assert_eq!(Service::ONEDRIVE.its_folder("Work"), "your OneDrive folder");
+        assert_eq!(
+            Service::LIBRARY.its_folder("Marketing - Documents"),
+            "the folder of Marketing - Documents"
+        );
+        assert_eq!(
+            Service::LIBRARY.its_folder_start("Marketing - Documents"),
+            "The folder of Marketing - Documents"
+        );
     }
 }

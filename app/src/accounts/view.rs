@@ -8,7 +8,11 @@ use std::sync::Arc;
 
 use asya_drive_ipc::types::{DiagnosticsFile, GooglePage};
 
-use super::{folders::InPlace, tree::Mark};
+use super::{
+    folders::InPlace,
+    libraries::{FindView, LibrariesView, SharedView, SiteEntry},
+    tree,
+};
 use crate::appearance::Choice;
 
 /// A value QML reads. The bridge turns it into a `QVariant`.
@@ -377,6 +381,42 @@ pub enum Action {
     DismissNotOpened,
     /// **Copy** beside the command that installs what files on demand need.
     CopyFilesCommand,
+    /// **Allow in browser** on the page that adds a library: a sign-in that asks for one permission more.
+    AllowSites,
+    /// **Copy a request for your administrator**, for the same.
+    CopySitesRequest,
+    /// **Check again**: ask Microsoft once more about it.
+    CheckSitesAgain,
+    /// **Copy details** of its refusal.
+    CopySitesDetails,
+    /// **Try again** where the sites could not be read.
+    ReadSitesAgain,
+    /// **Allow in browser**, for uploads over 250 MB.
+    AllowUploads,
+    /// **Copy a request for your administrator**, for the same.
+    CopyUploadsRequest,
+    /// **Copy details** of its refusal.
+    CopyUploadsDetails,
+    /// **Try again**: send the large files once more.
+    RetryUploads,
+    /// **Open in the browser**: the library's own page.
+    OpenSite,
+    /// **Why?**: why the files of a library are only read here.
+    WhyReadOnly,
+    /// **Got it** on the news that they are.
+    DismissReadOnly,
+    /// **Try again** in that dialog: the library's settings were changed.
+    TryWriting,
+    /// **Show {account}**: the account a library belongs to.
+    ShowOwner,
+    /// **Resume {account}** on a library's page.
+    ResumeOwner,
+    /// **Stop syncing…** on a library's page; the dialog asks first.
+    StopLibrary,
+    /// **Stop syncing** in that dialog.
+    ConfirmStopLibrary,
+    /// **Delete for everyone** in its dialog, after a safety stop of a library.
+    ConfirmDeleteForEveryone,
 }
 
 impl Action {
@@ -503,6 +543,24 @@ impl Action {
         Self::WhyStayed,
         Self::DismissNotOpened,
         Self::CopyFilesCommand,
+        Self::AllowSites,
+        Self::CopySitesRequest,
+        Self::CheckSitesAgain,
+        Self::CopySitesDetails,
+        Self::ReadSitesAgain,
+        Self::AllowUploads,
+        Self::CopyUploadsRequest,
+        Self::CopyUploadsDetails,
+        Self::RetryUploads,
+        Self::OpenSite,
+        Self::WhyReadOnly,
+        Self::DismissReadOnly,
+        Self::TryWriting,
+        Self::ShowOwner,
+        Self::ResumeOwner,
+        Self::StopLibrary,
+        Self::ConfirmStopLibrary,
+        Self::ConfirmDeleteForEveryone,
         Self::GooglePage(GooglePage::NewClient),
         Self::GooglePage(GooglePage::EnableApi),
         Self::GooglePage(GooglePage::Clients),
@@ -647,6 +705,24 @@ impl Action {
             Self::WhyStayed => "whyStayed",
             Self::DismissNotOpened => "dismissNotOpened",
             Self::CopyFilesCommand => "copyFilesCommand",
+            Self::AllowSites => "allowSites",
+            Self::CopySitesRequest => "copySitesRequest",
+            Self::CheckSitesAgain => "checkSitesAgain",
+            Self::CopySitesDetails => "copySitesDetails",
+            Self::ReadSitesAgain => "readSitesAgain",
+            Self::AllowUploads => "allowUploads",
+            Self::CopyUploadsRequest => "copyUploadsRequest",
+            Self::CopyUploadsDetails => "copyUploadsDetails",
+            Self::RetryUploads => "retryUploads",
+            Self::OpenSite => "openSite",
+            Self::WhyReadOnly => "whyReadOnly",
+            Self::DismissReadOnly => "dismissReadOnly",
+            Self::TryWriting => "tryWriting",
+            Self::ShowOwner => "showOwner",
+            Self::ResumeOwner => "resumeOwner",
+            Self::StopLibrary => "stopLibrary",
+            Self::ConfirmStopLibrary => "confirmStopLibrary",
+            Self::ConfirmDeleteForEveryone => "confirmDeleteForEveryone",
             Self::GooglePage(GooglePage::NewClient) => "openGoogleNewClient",
             Self::GooglePage(GooglePage::EnableApi) => "openGoogleEnableApi",
             Self::GooglePage(GooglePage::Clients) => "openGoogleClients",
@@ -728,6 +804,8 @@ pub enum Screen {
     Services,
     /// Its sign-in at Google, before it starts: the client the user makes.
     GoogleClient,
+    /// Adding a `SharePoint` library to an account: its sites and libraries.
+    AddLibrary,
     /// The add-account flow.
     AddAccount,
     /// A later step, and an account whose setup goes on: where the files go.
@@ -764,6 +842,7 @@ impl Screen {
             Self::Welcome => "welcome",
             Self::Services => "services",
             Self::GoogleClient => "googleClient",
+            Self::AddLibrary => "addLibrary",
             Self::AddAccount => "addAccount",
             Self::Folder => "folder",
             Self::Choose => "choose",
@@ -875,8 +954,13 @@ pub struct AccountView {
     pub quiet: bool,
     /// The circle's tone.
     pub tone: Tone,
+    /// The address behind the identity line, where that doesn't say it; empty where it does.
+    pub identity_tip: String,
     /// The title.
     pub title: String,
+    /// The library's name, on a line of its own above a detail that is a sentence; empty for an account, and
+    /// where the detail begins with it.
+    pub over: String,
     /// The detail line.
     pub detail: String,
     /// A button before the secondary one: **Open folder** beside two others.
@@ -907,6 +991,8 @@ impl AccountView {
             ("quiet", self.quiet.into()),
             ("tone", self.tone.name().into()),
             ("title", (&self.title).into()),
+            ("identityTip", (&self.identity_tip).into()),
+            ("over", (&self.over).into()),
             ("detail", (&self.detail).into()),
             ("extra", self.extra.record().into()),
             ("secondary", self.secondary.record().into()),
@@ -939,6 +1025,8 @@ pub struct FolderCard {
     pub here: String,
     /// **Manage**, beside it.
     pub manage: Button,
+    /// "3 libraries", of an account that has some, for a window without its sidebar.
+    pub libraries: String,
 }
 
 impl FolderCard {
@@ -955,6 +1043,7 @@ impl FolderCard {
             ("choose", self.choose.record().into()),
             ("here", (&self.here).into()),
             ("manage", self.manage.record().into()),
+            ("libraries", (&self.libraries).into()),
         ]
     }
 }
@@ -1194,7 +1283,7 @@ pub struct TreeCell {
     /// How deep it is, 0 for the top level.
     pub level: usize,
     /// Its box; `None` for a row without one.
-    pub mark: Option<Mark>,
+    pub mark: Option<tree::Mark>,
     /// The box waits for something, and turns by itself.
     pub busy: bool,
 }
@@ -1315,12 +1404,17 @@ pub struct ListRow {
     pub to_conflicts: bool,
     /// What it has as a file that changed in two places.
     pub conflict: Option<Box<ConflictView>>,
+    /// What it is on the page that adds a library; it is all QML gets of such a row.
+    pub site: Option<Box<SiteEntry>>,
 }
 
 impl ListRow {
     /// For QML.
     #[must_use]
     pub fn record(&self) -> Record {
+        if let Some(site) = &self.site {
+            return site.record();
+        }
         let more: Vec<Record> = self.more.iter().map(Button::record).collect();
         vec![
             ("key", (&self.key).into()),
@@ -1350,9 +1444,9 @@ impl ListRow {
             (
                 "mark",
                 match self.tree.mark {
-                    Some(Mark::Checked) => "checked",
-                    Some(Mark::Partly) => "partly",
-                    Some(Mark::Unchecked) => "unchecked",
+                    Some(tree::Mark::Checked) => "checked",
+                    Some(tree::Mark::Partly) => "partly",
+                    Some(tree::Mark::Unchecked) => "unchecked",
                     None => "",
                 }
                 .into(),
@@ -1417,6 +1511,8 @@ pub struct ChooseView {
     pub held: bool,
     /// Something to read out, once: the box that was turned.
     pub news: Once<String>,
+    /// The key of the row the keyboard goes to, once: the folder a shortcut led to.
+    pub reached: Once<String>,
 }
 
 impl ChooseView {
@@ -1450,6 +1546,8 @@ impl ChooseView {
             ("held", self.held.into()),
             ("newsSerial", f64::from(self.news.serial).into()),
             ("news", (&self.news.value).into()),
+            ("reachedSerial", f64::from(self.reached.serial).into()),
+            ("reached", (&self.reached.value).into()),
         ]
     }
 }
@@ -1658,6 +1756,10 @@ impl Line {
 pub struct FolderView {
     /// "Step 2 of 3"; empty when a setup is done again.
     pub step: &'static str,
+    /// What the page asks.
+    pub title: &'static str,
+    /// The name of the library that is set up, in place of the avatar; empty for an account.
+    pub library: String,
     /// The avatar's letter.
     pub initial: String,
     /// "Signed in as {email}".
@@ -1707,6 +1809,8 @@ impl FolderView {
     pub fn record(&self) -> Record {
         vec![
             ("step", self.step.into()),
+            ("title", self.title.into()),
+            ("library", (&self.library).into()),
             ("initial", (&self.initial).into()),
             ("who", (&self.who).into()),
             ("kind", (&self.kind).into()),
@@ -2279,6 +2383,14 @@ pub enum DialogKind {
     ChangeFiles,
     /// "Files that stayed on this computer".
     Stayed,
+    /// "Let Asya Drive look for sites" and "Allow uploads over 250 MB".
+    Permission,
+    /// "Stop syncing {library}?"
+    StopLibrary,
+    /// "Delete 412 files for everyone?"
+    DeleteForEveryone,
+    /// "Why {library} is only read here".
+    WhyReadOnly,
 }
 
 impl DialogKind {
@@ -2302,6 +2414,10 @@ impl DialogKind {
             Self::Documents => "documents",
             Self::ChangeFiles => "changeFiles",
             Self::Stayed => "stayed",
+            Self::Permission => "permission",
+            Self::StopLibrary => "stopLibrary",
+            Self::DeleteForEveryone => "deleteForEveryone",
+            Self::WhyReadOnly => "whyReadOnly",
         }
     }
 }
@@ -2516,6 +2632,8 @@ pub struct Row {
     pub files_button: Button,
     /// **Stop**, beside a button that does something else.
     pub files_stop: Button,
+    /// Its `SharePoint` libraries, whose cards follow its own (DESIGN §22.9).
+    pub libraries: Vec<Row>,
 }
 
 impl Row {
@@ -2527,6 +2645,20 @@ impl Row {
             ("line", (&self.files_line).into()),
             ("button", self.files_button.record().into()),
             ("stop", self.files_stop.record().into()),
+        ]
+    }
+
+    /// The card of a library: a row without a name to change, storage or a client ID.
+    #[must_use]
+    pub fn card_record(&self) -> Record {
+        vec![
+            ("id", (&self.id).into()),
+            ("name", (&self.name).into()),
+            ("identity", (&self.identity).into()),
+            ("folder", (&self.folder).into()),
+            ("trashed", (&self.trashed).into()),
+            ("trash", self.trash.into()),
+            ("files", self.files_record().into()),
         ]
     }
 }
@@ -2804,6 +2936,12 @@ pub struct View {
     pub sign_in: SignInView,
     /// The open dialog.
     pub dialog: DialogView,
+    /// The libraries, by account.
+    pub libraries: LibrariesView,
+    /// The page that adds one; its rows are `list_rows`.
+    pub sites: FindView,
+    /// The card "Shared library" on a library's page.
+    pub shared: SharedView,
     /// The Settings tab, one of [`tabs`].
     pub tab: usize,
     /// Its first two tabs.

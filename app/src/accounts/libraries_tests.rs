@@ -56,7 +56,11 @@ fn every_missing_permission_says_who_can_do_something() {
             ["", "Check again"],
             ["", "Try again"],
         ),
-        (Missing::Unknown, ["", "Check again"], ["", "Try again"]),
+        (
+            Missing::Unknown,
+            ["", "Check again"],
+            ["Copy details", "Try again"],
+        ),
     ] {
         let card = permission(missing, "what Microsoft said");
         assert_eq!([card.other.text, card.primary.text], sites, "{missing:?}");
@@ -96,9 +100,10 @@ fn details_show_where_no_word_of_ours_says_what_it_is() {
     for missing in ALL {
         let unknown = matches!(missing, Missing::NotInBuiltIn | Missing::Unknown);
         assert_eq!(permission(missing, "x").details.is_empty(), !unknown);
+        let copies = uploads(missing, false).other.does == Some(Action::CopyUploadsDetails);
         assert_eq!(
-            uploads(missing, false).shows_details,
-            missing == Missing::Unknown
+            copies,
+            matches!(missing, Missing::Refused | Missing::Unknown)
         );
     }
 }
@@ -107,8 +112,8 @@ fn details_show_where_no_word_of_ours_says_what_it_is() {
 fn in_a_library_nobody_agrees_to_what_may_not_help() {
     for missing in ALL {
         let group = uploads(missing, true);
-        assert_eq!(group.primary.does, Some(Do::OpenSite));
-        assert_eq!(group.other.does, Some(Do::RetryUploads));
+        assert_eq!(group.primary.does, Some(Action::OpenSite));
+        assert_eq!(group.other.does, Some(Action::RetryUploads));
         assert!(!group.text.contains("permission") && !group.text.contains("OneDrive"));
     }
 }
@@ -188,14 +193,14 @@ fn a_library_that_is_only_read_says_why() {
     assert_eq!(every.title, "For everyone on this site");
     assert_eq!(
         (every.open.does, every.why.does),
-        (Some(Do::OpenSite), None)
+        (Some(Action::OpenSite), None)
     );
     let read = shared(None, Some(ReadOnly::CheckOut));
     assert_eq!(read.title, "Files are only read here");
     // Without an address there is nothing to open.
     assert_eq!(
         (read.open.does, read.why.does),
-        (None, Some(Do::WhyReadOnly))
+        (None, Some(Action::WhyReadOnly))
     );
     let mut reasons = HashSet::new();
     for why in [
@@ -432,14 +437,24 @@ fn the_list_never_says_that_there_are_no_sites() {
 #[test]
 fn stopping_says_what_leaves_and_what_never_arrives() {
     let name = name_of("Marketing", "Documents");
-    let plain_stop = stop_syncing(&name, "~/Contoso/Marketing - Documents", None, 0);
+    let plain_stop = stop_syncing(
+        &name,
+        Some("~/Contoso/Marketing - Documents"),
+        OnlineOnly::None,
+        0,
+    );
     assert_eq!(
         plain(&plain_stop.title),
         "Stop syncing Marketing - Documents?"
     );
     assert!(plain_stop.body.ends_with("nothing changes on the site."));
     assert_eq!(plain_stop.warning, "");
-    let both = stop_syncing(&name, "~/x", Some((1200, "3 GB")), 1);
+    let both = stop_syncing(
+        &name,
+        Some("~/x"),
+        OnlineOnly::Files(1200, Some(3 << 30)),
+        1,
+    );
     assert!(
         both.body
             .contains("1,200 files (3 GB) are online only. They leave")
@@ -448,9 +463,36 @@ fn stopping_says_what_leaves_and_what_never_arrives() {
         both.warning,
         "1 change hasn't been uploaded yet. It stays in the folder but won't reach the site."
     );
-    let one = stop_syncing(&name, "~/x", Some((1, "2 MB")), 5);
+    let one = stop_syncing(&name, Some("~/x"), OnlineOnly::Files(1, Some(2 << 20)), 5);
     assert!(one.body.contains("1 file (2 MB) is online only. It leaves"));
     assert!(one.warning.starts_with("5 changes haven't"));
+}
+
+/// What nobody knows is never "nothing leaves".
+#[test]
+fn files_that_leave_are_told_of_also_when_nobody_can_count_them() {
+    let said = |online| stop_syncing("x", Some("~/x"), online, 0).body;
+    assert!(said(OnlineOnly::Unknown).contains("Files that are online only leave this computer"));
+    assert!(!said(OnlineOnly::None).contains("online only"));
+    assert!(!said(OnlineOnly::Files(0, None)).contains("online only"));
+    assert!(said(OnlineOnly::Files(3, None)).contains("3 files are online only"));
+    // Without a folder there are none.
+    assert!(
+        !stop_syncing("x", None, OnlineOnly::Unknown, 0)
+            .body
+            .contains("online only")
+    );
+
+    let some = OnlineOnly::Files(2, Some(10));
+    assert_eq!(some.and(OnlineOnly::None), some);
+    assert_eq!(some.and(some), OnlineOnly::Files(4, Some(20)));
+    assert_eq!(
+        some.and(OnlineOnly::Files(1, None)),
+        OnlineOnly::Files(3, None)
+    );
+    assert_eq!(some.and(OnlineOnly::Unknown), OnlineOnly::Unknown);
+    assert_eq!(sign_out(0, OnlineOnly::Unknown), "");
+    assert!(sign_out(2, OnlineOnly::Unknown).ends_with("stay in the library."));
 }
 
 #[test]
@@ -465,12 +507,6 @@ fn a_deletion_for_others_says_so() {
     let one = delete_for_everyone(1, "Marketing");
     assert_eq!(one.title, "Delete 1 file for everyone?");
     assert!(one.body.contains("loses it. For up to 93 days it can"));
-}
-
-#[test]
-fn every_button_has_a_name_of_its_own() {
-    let names: HashSet<_> = Do::ALL.into_iter().map(Do::name).collect();
-    assert_eq!(names.len(), Do::ALL.len());
 }
 
 proptest! {

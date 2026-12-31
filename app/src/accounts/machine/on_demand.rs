@@ -26,6 +26,7 @@ use crate::{
     accounts::{
         files::{self, NOT_TOLD, Wish},
         format::{Clock, Rounding, size, thousands},
+        libraries::OnlineOnly,
         places,
         service::Service,
         states,
@@ -234,6 +235,26 @@ impl Account {
         }
     }
 
+    /// Its files that are online only, for a question about what stays on this computer.
+    pub(super) fn online_only(&self) -> OnlineOnly {
+        let known = &self.syncing.on_demand;
+        // Without a folder there are none, and a background service of before keeps everything here.
+        if !self.summary.setup_finished || known.here == Here::Old {
+            return OnlineOnly::None;
+        }
+        match self.files().filter(|_| !known.old) {
+            Some(files) if files::when_opened(Some(files)) => match files.online_files {
+                Some(0) => OnlineOnly::None,
+                Some(count) => OnlineOnly::Files(count, files.online_bytes),
+                None => OnlineOnly::Unknown,
+            },
+            Some(files) if files.files == FilesMode::Everything && files.changing_to.is_none() => {
+                OnlineOnly::None
+            }
+            _ => OnlineOnly::Unknown,
+        }
+    }
+
     /// Its files download when they are opened.
     pub(super) fn downloads_when_opened(&self) -> bool {
         files::when_opened(self.files())
@@ -279,7 +300,7 @@ impl Machine {
             Err(CallError::Refused(
                 DaemonError::NoSyncRoot(_) | DaemonError::UnknownAccount(_),
             )) => {
-                self.read(Call::Accounts);
+                self.read_accounts();
                 Here::Failed
             }
             Ok(_) | Err(CallError::Refused(_)) => Here::Failed,
@@ -348,11 +369,15 @@ impl Machine {
 
     /// The sign-out dialog says what is known by now.
     fn refresh_sign_out(&mut self, id: &str) {
-        let (online, first) = self.leaves_with(id);
+        // Or of one of the account's libraries.
+        let account = self.owner(id).to_owned();
+        let (online, first) = self.leaves_with(&account);
+        let libraries = self.leaving_libraries(&account);
         if let Some(Dialog::SignOut(out)) = &mut self.dialog
-            && out.account == id
+            && out.account == account
         {
             out.online = online;
+            out.libraries = libraries;
             out.first = first;
         }
     }
@@ -363,6 +388,7 @@ impl Machine {
             let unread: Vec<String> = self
                 .accounts
                 .iter()
+                .chain(&self.libraries)
                 .filter(|account| {
                     account.summary.setup_finished
                         && account.syncing.on_demand.here == Here::Unread
@@ -400,7 +426,11 @@ impl Machine {
     /// ended.
     pub(super) fn remember_files(&mut self) {
         if self.online {
-            self.looks_empty = self.accounts.iter().any(Account::downloads_when_opened);
+            self.looks_empty = self
+                .accounts
+                .iter()
+                .chain(&self.libraries)
+                .any(Account::downloads_when_opened);
         }
     }
 
@@ -985,6 +1015,10 @@ impl Machine {
         if self.dialog.is_some() || self.page != Page::Settings {
             return;
         }
+        if action == Action::StopLibrary {
+            self.ask_stop_library(id);
+            return;
+        }
         let Some(files) = self.account(id).and_then(Account::files) else {
             return;
         };
@@ -1191,7 +1225,7 @@ impl Machine {
                 if asks {
                     self.dialog = None;
                 }
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Err(CallError::Refused(error)) => failed(message(error)),
@@ -1239,10 +1273,15 @@ impl Machine {
         }
     }
 
-    /// **Download everything first…** in the sign-out dialog.
+    /// **Download everything first…** in the sign-out dialog and in the one that stops a library.
     pub(super) fn download_first(&mut self) {
         let account = match &self.dialog {
             Some(Dialog::SignOut(out)) if out.can_download_first() => out.account.clone(),
+            Some(Dialog::StopLibrary(stopping))
+                if !stopping.busy && self.can_keep_everything(&stopping.library) =>
+            {
+                stopping.library.clone()
+            }
             _ => return,
         };
         self.dialog = None;
@@ -1382,6 +1421,7 @@ impl Machine {
     pub(super) fn opened_accounts(&self) -> Vec<String> {
         self.accounts
             .iter()
+            .chain(&self.libraries)
             .filter(|account| account.downloads_when_opened())
             .map(|account| isolated(&account.summary.name))
             .collect()

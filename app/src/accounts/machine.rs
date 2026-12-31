@@ -26,6 +26,8 @@
 //! what the user wants of files that changed in two places in `conflicts`, the safety page in
 //! `stops`, and Asya Drive's settings and the page a notification asks for in `preferences`. "Save
 //! diagnostics" is in `diagnostics`, and files that download when they are opened in `on_demand`.
+//! `SharePoint` libraries, the dialogs about them and the permissions an account can be given besides are in
+//! `libraries`, and the page that adds one in `finding`.
 //!
 //! Text from the daemon is made safe for display by [`super::words`] and `crate::text`; ids are
 //! kept only when they have the shape of one.
@@ -34,7 +36,9 @@ mod choosing;
 mod conflicts;
 mod diagnostics;
 mod documents;
+mod finding;
 mod google;
+mod libraries;
 mod lists;
 mod on_demand;
 mod preferences;
@@ -58,14 +62,16 @@ use asya_drive_ipc::{
     DaemonError,
     types::{
         AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, ChangeFilesAnswer,
-        ChangeOutcome, ChangeStep, ClientCheck, ClientDraft, ConflictAnswer, ConflictPage,
-        DiagnosticsPreview, DriveAdoption, FilesAnswer, FilesHere, FilesMode, FilesNotOpened,
-        FolderCheck, FolderTreeStatus, FolderTreeSummary, FreedUp, GooglePage, InstallKind,
-        IssueGroup, IssuePage, IssueSection, LinkAnswer, NewVersion, Page as ReportedPage,
-        RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage, SafetyStop,
-        SelectionAnswer, SelectionPreview, Settings, SetupAnswer, ShowResult, SignInError,
-        SignInStep, SignOutResult, SignOutStep, StartAtLogin, StatusReason, StopAnswer, StopChoice,
+        AccountSummary, ActivityPage, AddLibraryAnswer, AddressAnswer, AdoptResult, AlwaysKeptPage,
+        Appearance, ChangeFilesAnswer, ChangeOutcome, ChangeStep, ClientCheck, ClientDraft,
+        ConflictAnswer, ConflictPage, DiagnosticsPreview, DriveAdoption, FilesAnswer, FilesHere,
+        FilesMode, FilesNotOpened, FolderCheck, FolderTreeStatus, FolderTreeSummary, FreedUp,
+        GooglePage, InstallKind, IssueGroup, IssuePage, IssueSection, LibraryDetails,
+        LibraryShortcuts, LibrarySummary, LinkAnswer, NewVersion, Page as ReportedPage, Permission,
+        PermissionAccess, RemoteFolderPage, RemoteOtherPage, RenameResult, RequestedPage,
+        SafetyStop, SelectionAnswer, SelectionPreview, Settings, SetupAnswer, ShowResult,
+        SignInError, SignInStep, SignOutResult, SignOutStep, SiteLibraryPage, SitePage,
+        SitesAccessAnswer, SitesTrouble, StartAtLogin, StatusReason, StopAnswer, StopChoice,
         StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, TreeProblem,
         WhenStoreUnreachable, check_name, codes, is_id,
     },
@@ -75,7 +81,7 @@ use super::{
     files::Wish,
     format::{Clock, wait_end},
     new_version::ReleaseAddress,
-    open::GoogleAddress,
+    open::{GoogleAddress, SiteAddress},
     paged::Cursor,
     sealed::Sealed,
     service::Service,
@@ -83,8 +89,8 @@ use super::{
     system::HERE,
     tree::{Ask, Selected},
     view::{
-        Action, Button, DialogKind, DialogView, Once, Row, Screen, SignInStage, SignInView, Switch,
-        Toast, UnavailableView, View, tabs,
+        Action, Button, DialogKind, DialogView, Mark, Once, Row, Screen, SignInStage, SignInView,
+        Switch, Toast, Tone, UnavailableView, View, tabs,
     },
     words::{
         self, Added, Purpose, Unread,
@@ -105,7 +111,9 @@ pub use on_demand::{Chosen, Named};
 use choosing::{Changes, Choosing, Goes};
 use diagnostics::Report;
 use documents::Work;
+use finding::{Adding, Finding};
 use google::ClientForm;
+use libraries::{Library, StoppingLibrary};
 use lists::Listing;
 use on_demand::{Changing, FilesPage, Stayed};
 use preferences::{Preferences, Requested};
@@ -318,6 +326,34 @@ pub enum Call {
     PrepareDiagnostics(bool),
     /// `SaveDiagnostics`: the report with this id, into this file.
     SaveDiagnostics(String, ReportFile),
+    /// `ListLibraries`.
+    Libraries,
+    /// `LibraryDetails`.
+    LibraryDetails(String),
+    /// `SitesAccess`; `true` to ask Microsoft also when it refused a moment ago.
+    SitesAccess(String, bool),
+    /// `BeginPermission`.
+    BeginPermission(String, Permission),
+    /// `FindSites`: these words, none for the followed ones, and from where on.
+    FindSites(String, String, Option<String>),
+    /// `SiteLibraries`: of this site, and from where on.
+    SiteLibraries(String, String, Option<String>),
+    /// `LookAtAddress`.
+    LookAtAddress(String, String),
+    /// `LibraryShortcuts`.
+    Shortcuts(String),
+    /// `AddLibrary`: with this drive, starting with the folder of this id and name.
+    AddLibrary(String, String, Option<(String, Option<String>)>),
+    /// `StopLibrary`.
+    StopLibrary(String),
+    /// `CancelLibrary`: only while its setup is not finished.
+    CancelLibrary(String),
+    /// `DismissReadOnly`.
+    DismissReadOnly(String),
+    /// `TryWritingAgain`.
+    TryWriting(String),
+    /// `ListRemoteFolders`, for where the folder with this id is.
+    FindFolder(String, String),
     /// `Quit`.
     Quit,
 }
@@ -473,6 +509,24 @@ pub enum Reply {
     Freed(Box<FreedUp>),
     /// The files that could not be opened.
     NotOpened(Box<FilesNotOpened>),
+    /// The libraries of all accounts.
+    Libraries(Vec<LibrarySummary>),
+    /// What only a library has.
+    LibraryDetails(Box<LibraryDetails>),
+    /// Whether an account may look for sites.
+    SitesAccess(Box<SitesAccessAnswer>),
+    /// Some of the sites that were found.
+    Sites(Box<SitePage>),
+    /// Some of a site's libraries.
+    SiteLibraries(Box<SiteLibraryPage>),
+    /// Where an address leads.
+    AddressAt(Box<AddressAnswer>),
+    /// The shortcuts of the user's drive that lead to a library.
+    Shortcuts(Box<LibraryShortcuts>),
+    /// What came of adding a library.
+    LibraryAdded(Box<AddLibraryAnswer>),
+    /// Whether a library whose setup was cancelled ended.
+    Cancelled(bool),
 }
 
 impl Reply {
@@ -481,8 +535,24 @@ impl Reply {
     pub fn at(self, now: i64) -> Self {
         match self {
             Self::NewVersion(answer, _) => Self::NewVersion(answer, now),
+            // The page counts down: the moment to ask again becomes the seconds until then.
+            Self::Sites(mut page) => {
+                wait_from(now, page.trouble.as_mut());
+                Self::Sites(page)
+            }
+            Self::AddressAt(mut answer) => {
+                wait_from(now, answer.trouble.as_mut());
+                Self::AddressAt(answer)
+            }
             other => other,
         }
+    }
+}
+
+/// Makes the moment `trouble` ends the seconds until then.
+fn wait_from(now: i64, trouble: Option<&mut SitesTrouble>) {
+    if let Some(until) = trouble.and_then(|trouble| trouble.retry_at.as_mut()) {
+        *until = until.saturating_sub(now).max(1);
     }
 }
 
@@ -568,6 +638,10 @@ pub enum Timer {
     StopRest,
     /// How freeing space of this account ends, with this change, can be asked again.
     Freeing(String, String),
+    /// The page that finds sites can ask again what it could not be told, unless it asked since.
+    FindAgain(u32),
+    /// Where the folder is that a library's setup starts with can be asked again.
+    FindStart,
 }
 
 /// Something that happened.
@@ -628,6 +702,14 @@ pub enum Input {
     PageNotOpened(ProjectPage),
     /// Opening a page of Google's failed.
     GoogleNotOpened(GoogleAddress),
+    /// Opening a page of `SharePoint` failed.
+    SiteNotOpened(SiteAddress),
+    /// **Add a library** to the account with this id.
+    AddLibrary(String),
+    /// The libraries of the account with this id are to be hidden in the sidebar, or shown again.
+    FoldLibraries(String, bool),
+    /// The text in the field that finds a site; `true` when it is to be searched for however short it is.
+    TypeSite(String, bool),
     /// A row of the page that asks which service, by the provider's name.
     ChooseService(String),
     /// The two fields of a Google client: what the ID's is, and the secret, sealed.
@@ -737,6 +819,8 @@ pub enum Effect {
     OpenPage(ProjectPage),
     /// Open a page of Google's; answer with [`Input::GoogleNotOpened`] when it fails.
     OpenGoogle(GoogleAddress),
+    /// Open a page of `SharePoint`; answer with [`Input::SiteNotOpened`] when it fails.
+    OpenSite(SiteAddress),
     /// Open the desktop's file chooser for a client's file; answer with [`Input::ClientFile`].
     ChooseClientFile,
     /// Open the file at this address, which was dropped; answer the same way.
@@ -755,6 +839,8 @@ pub enum Effect {
     Alert,
     /// Remember the account shown last.
     Remember(Option<String>),
+    /// Remember the accounts whose libraries are hidden in the sidebar.
+    Fold(Vec<String>),
     /// Answer with [`Input::Elapsed`] after this time.
     Wait(Timer, Duration),
     /// Open the desktop's folder chooser, in this folder if one is given; answer with
@@ -800,6 +886,10 @@ struct Account {
     next_name: Option<String>,
     /// A name the daemon was sent once without an answer. It gets it a second time, no more.
     tried_name: Option<String>,
+    /// What Microsoft says of uploads over 250 MB, once there are such files.
+    uploads: Option<PermissionAccess>,
+    /// What only a `SharePoint` library has; absent for an account.
+    library: Option<Box<Library>>,
 }
 
 impl Account {
@@ -821,6 +911,8 @@ impl Account {
             sent_name: None,
             next_name: None,
             tried_name: None,
+            uploads: None,
+            library: None,
         }
     }
 
@@ -890,6 +982,8 @@ enum Page {
     Here,
     /// All the files of the stop; the machine's `listing`, and `stop` behind it.
     StopFiles,
+    /// Adding a library to an account; the machine's `finding`.
+    AddLibrary,
     Settings,
 }
 
@@ -910,6 +1004,11 @@ enum Purposes {
     },
     /// Giving a Google account another client or secret, in its dialog.
     GoogleClient { account: String },
+    /// Asking Microsoft for one permission more, in the dialog for that.
+    Permission {
+        account: String,
+        permission: Permission,
+    },
 }
 
 impl Purposes {
@@ -985,7 +1084,8 @@ impl Attempt {
             Purposes::Add | Purposes::AddGoogle => None,
             Purposes::Again { account, .. }
             | Purposes::Client { account, .. }
-            | Purposes::GoogleClient { account } => Some(account),
+            | Purposes::GoogleClient { account }
+            | Purposes::Permission { account, .. } => Some(account),
         }
     }
 
@@ -996,7 +1096,8 @@ impl Attempt {
             Purposes::AddGoogle => Service::GOOGLE_DRIVE,
             Purposes::Again { account, .. }
             | Purposes::Client { account, .. }
-            | Purposes::GoogleClient { account } => machine.service_of(account),
+            | Purposes::GoogleClient { account }
+            | Purposes::Permission { account, .. } => machine.service_of(account),
         }
     }
 }
@@ -1089,6 +1190,8 @@ struct SigningOut {
     folder: Option<String>,
     /// What becomes of its files that are online only; empty for an account that has none.
     online: String,
+    /// What becomes of its libraries; empty for an account without any.
+    libraries: String,
     /// They can be downloaded before.
     first: bool,
     /// Its row, for the card that takes the focus afterwards.
@@ -1110,6 +1213,7 @@ impl SigningOut {
             service,
             folder: None,
             online: String::new(),
+            libraries: String::new(),
             first: false,
             row,
             defer: false,
@@ -1164,6 +1268,23 @@ enum Dialog {
     ChangeFiles(Box<Changing>),
     /// The files that stayed when space was freed.
     Stayed(Stayed),
+    /// The attempt is the machine's `attempt`.
+    Permission {
+        account: String,
+        permission: Permission,
+    },
+    /// A library is to be stopped.
+    StopLibrary(StoppingLibrary),
+    /// The safety stop with this id, on its page, is to be answered with deleting for everyone.
+    DeleteForEveryone {
+        account: String,
+        stop: String,
+        question: u32,
+    },
+    /// Why the files of this library are only read here.
+    WhyReadOnly {
+        library: String,
+    },
 }
 
 /// The state machine. Feed it every [`Input`], carry out the [`Effect`]s, draw its
@@ -1182,6 +1303,16 @@ pub struct Machine {
     reads: HashMap<Call, bool>,
     list: List,
     accounts: Vec<Account>,
+    /// The `SharePoint` libraries of all accounts, in the order they were added.
+    libraries: Vec<Account>,
+    /// The daemon said that it doesn't know libraries: nothing of them shows.
+    no_libraries: bool,
+    /// The accounts whose libraries are hidden in the sidebar.
+    folded: Vec<String>,
+    /// The page that adds a library, and while its setup goes on, the page to come back to.
+    finding: Option<Finding>,
+    /// A library that is being added.
+    adding: Option<Adding>,
     /// The first page after connecting can be drawn whole.
     settled: bool,
     current: Option<String>,
@@ -1270,6 +1401,11 @@ impl Machine {
             reads: HashMap::new(),
             list: List::Loading,
             accounts: Vec::new(),
+            libraries: Vec::new(),
+            no_libraries: false,
+            folded: Vec::new(),
+            finding: None,
+            adding: None,
             settled: false,
             current: remembered.clone(),
             page: Page::Account,
@@ -1329,13 +1465,20 @@ impl Machine {
         self
     }
 
+    /// The same machine, with the libraries of these accounts hidden in the sidebar.
+    #[must_use]
+    pub fn with_folded(mut self, folded: Vec<String>) -> Self {
+        self.folded = folded;
+        self
+    }
+
     /// Takes in what happened and returns what to do next.
     pub fn handle(&mut self, input: Input) -> Vec<Effect> {
         match input {
             Input::Connected(version) => self.connected(version),
             Input::Disconnected => self.disconnected(),
             Input::Answered(request, result) => self.answered(request, result),
-            Input::AccountsChanged => self.read(Call::Accounts),
+            Input::AccountsChanged => self.read_accounts(),
             Input::AccountChanged(id) => self.account_changed(&id),
             Input::SignIn(id, step) => self.sign_in_step(id, step),
             Input::SignOut(id, step) => self.sign_out_step(id, step),
@@ -1368,6 +1511,13 @@ impl Machine {
                 page.address()
             )),
             Input::GoogleNotOpened(address) => self.google_not_opened(&address),
+            Input::SiteNotOpened(address) => self.toast(format!(
+                "Asya Drive couldn't open a browser. The address is {}",
+                isolated(address.as_str())
+            )),
+            Input::AddLibrary(id) => self.add_library(&id),
+            Input::FoldLibraries(id, away) => self.fold_libraries(id, away),
+            Input::TypeSite(text, sure) => self.type_site(text, sure),
             Input::ChooseService(provider) => self.choose_service(provider),
             Input::TypeClient(id, secret) => self.type_client(id, secret),
             Input::ClientFile(file) => self.client_file(file),
@@ -1445,7 +1595,7 @@ impl Machine {
             && (self.list_tells_time()
                 || self.choice_tells_time()
                 || self.version_tells_time()
-                || self.accounts.iter().any(|account| {
+                || self.accounts.iter().chain(&self.libraries).any(|account| {
                     account.storage.as_ref().is_some_and(|storage| {
                         storage.last_error.is_some() || account.storage_unread.is_some()
                     }) || Self::tells_time(account)
@@ -1517,6 +1667,7 @@ impl Machine {
                     _ => AccountProblem::default(),
                 };
                 if let Some(account) = self.account_mut(&id) {
+                    account.uploads.clone_from(&problem.uploads);
                     let next = account.next_status.take();
                     // Of a status before the one that could not be read: what the daemon said
                     // of that one stays.
@@ -1542,7 +1693,8 @@ impl Machine {
                 | Call::BeginWithClient(_)
                 | Call::SignInAgain(_)
                 | Call::SetClientId(..)
-                | Call::SetClient(..),
+                | Call::SetClient(..)
+                | Call::BeginPermission(..),
                 result,
             ) => self.sign_in_started(request, result),
             (Call::Providers, result) => self.providers_read(result),
@@ -1607,7 +1759,25 @@ impl Machine {
             }
             (Call::Level(id, _), result) => self.level_read(&id, request, result),
             (Call::Selection(id), result) => self.selection_read(&id, result),
-            (Call::Summary(id), Ok(Reply::Summary(summary))) => self.summary_read(&id, summary),
+            (Call::Summary(id), Ok(Reply::Summary(summary))) => {
+                self.library_counted(&id, &summary);
+                self.summary_read(&id, summary);
+            }
+            (Call::Libraries, result) => self.libraries_read(result),
+            (Call::LibraryDetails(id), result) => self.library_details_read(&id, result),
+            (Call::StopLibrary(id), result) => self.library_stopped(&id, &result),
+            (Call::CancelLibrary(id), result) => self.library_cancelled(&id, &result),
+            (Call::DismissReadOnly(id), result) => self.read_only_dismissed(&id, &result),
+            (Call::TryWriting(id), result) => self.writing_tried(&id, &result),
+            (Call::SitesAccess(id, _), result) => self.sites_access_read(&id, result),
+            (Call::FindSites(..), result) => self.sites_found(request, result),
+            (Call::SiteLibraries(_, site, _), result) => {
+                self.site_libraries_read(request, &site, result);
+            }
+            (Call::LookAtAddress(..), result) => self.address_looked_at(request, result),
+            (Call::Shortcuts(id), result) => self.shortcuts_read(&id, result),
+            (Call::AddLibrary(id, drive, _), result) => self.library_added(&id, &drive, result),
+            (Call::FindFolder(id, folder), result) => self.folder_found(&id, &folder, result),
             (Call::Weigh(id, ..), result) => self.weighed(&id, request, result),
             (Call::Apply(id, ..), result) => self.applied(&id, result),
             (Call::Change(change, step), result) => self.change_answered(&change, step, result),
@@ -1677,7 +1847,9 @@ impl Machine {
         self.disconnected();
         self.online = true;
         self.service = (version != crate::VERSION && is_valid_version(&version)).then_some(version);
-        self.read(Call::Accounts);
+        // It may know them now.
+        self.no_libraries = false;
+        self.read_accounts();
         self.read(Call::RedirectUri);
         self.read(Call::Settings);
         self.read(Call::TakePage);
@@ -1718,7 +1890,7 @@ impl Machine {
             form.disconnected();
         }
         let mut given_up = Vec::new();
-        for account in &mut self.accounts {
+        for account in self.accounts.iter_mut().chain(&mut self.libraries) {
             // Its field leaves the screen; the text in it was typed last.
             let typed = account
                 .typed_name
@@ -1739,9 +1911,14 @@ impl Machine {
             *account = Account {
                 next_name: account.next_name.take(),
                 tried_name: account.tried_name.take(),
+                library: account.library.take().map(Library::disconnected),
                 ..Account::new(account.summary.clone())
             };
         }
+        if let Some(finding) = &mut self.finding {
+            finding.disconnected();
+        }
+        self.adding = None;
         for name in given_up {
             self.name_not_saved(&name);
         }
@@ -1779,14 +1956,30 @@ impl Machine {
             .map_or(Service::UNKNOWN, |account| Service::of(&account.summary))
     }
 
+    /// What its folder is called in a sentence, where the path isn't known.
+    fn its_folder(&self, id: &str) -> String {
+        let name = self
+            .account(id)
+            .map_or("", |account| account.summary.name.as_str());
+        self.service_of(id).its_folder(name)
+    }
+
+    /// The account with this id, or the library: what has a folder and syncs.
     fn account(&self, id: &str) -> Option<&Account> {
-        self.accounts.iter().find(|account| account.id() == id)
+        self.accounts
+            .iter()
+            .chain(&self.libraries)
+            .find(|account| account.id() == id)
     }
 
     fn account_mut(&mut self, id: &str) -> Option<&mut Account> {
-        self.accounts.iter_mut().find(|account| account.id() == id)
+        self.accounts
+            .iter_mut()
+            .chain(&mut self.libraries)
+            .find(|account| account.id() == id)
     }
 
+    /// The place of an account in the list; none for a library.
     fn row(&self, id: &str) -> Option<usize> {
         self.accounts.iter().position(|account| account.id() == id)
     }
@@ -1806,7 +1999,7 @@ impl Machine {
         let mut changed = Vec::new();
         for summary in read {
             // An id is remembered in a file and sent back to the daemon: only the real shape.
-            if !is_id(&summary.id) || self.account(&summary.id).is_some() {
+            if !is_id(&summary.id) || self.row(&summary.id).is_some() {
                 continue;
             }
             let account = match old.iter().position(|known| known.id() == summary.id) {
@@ -1856,6 +2049,7 @@ impl Machine {
             self.forget_missing_arrivals();
             self.send_waiting_names();
         }
+        self.name_owners();
         self.finish_checking();
         if self.accounts.is_empty() && self.page == Page::Settings {
             self.page = Page::Account;
@@ -1863,19 +2057,25 @@ impl Machine {
     }
 
     /// Keeps the account shown; when it left, the next one in the old order, else the one
-    /// before it (DESIGN §15.2); at the start, the remembered one or the first.
+    /// before it (DESIGN §15.2); at the start, the remembered one or the first. A library stays with its
+    /// account.
     fn choose_current(&mut self, order: &[String]) {
         if let Some(current) = &self.current {
-            if self.account(current).is_some() {
+            let owner = self.owner(current);
+            if self.row(owner).is_some() {
                 return;
             }
-            let row = order.iter().position(|id| id == current);
+            // The one remembered may be a library, and those are still being read.
+            if !self.settled && self.reads.contains_key(&Call::Libraries) {
+                return;
+            }
+            let row = order.iter().position(|id| id == owner);
             let neighbour = row.and_then(|row| {
                 let after = order[row + 1..].iter();
                 let before = order[..row].iter().rev();
                 after
                     .chain(before)
-                    .find(|id| self.account(id).is_some())
+                    .find(|id| self.row(id).is_some())
                     .cloned()
             });
             if neighbour.is_some() {
@@ -1895,8 +2095,15 @@ impl Machine {
                 | Dialog::ClientId { account }
                 | Dialog::GoogleClient { account }
                 | Dialog::GoogleHelp { account }
-                | Dialog::Documents { account, .. },
+                | Dialog::Documents { account, .. }
+                | Dialog::Permission { account, .. }
+                | Dialog::DeleteForEveryone { account, .. },
             ) => self.account(account).is_none(),
+            // The answer may come after the list without it, and says what became of it.
+            Some(Dialog::StopLibrary(stopping)) => {
+                !stopping.busy && self.account(&stopping.library).is_none()
+            }
+            Some(Dialog::WhyReadOnly { library }) => self.account(library).is_none(),
             Some(Dialog::Folder(repair)) => self.account(&repair.account).is_none(),
             Some(Dialog::ChangeFiles(changing)) => self.account(&changing.account).is_none(),
             Some(Dialog::Stayed(stayed)) => self.account(&stayed.account).is_none(),
@@ -1939,7 +2146,7 @@ impl Machine {
     fn account_changed(&mut self, id: &str) {
         match self.account(id) {
             // `AccountsChanged` may have been missed, or its list is still on the way.
-            None => self.read(Call::Accounts),
+            None => self.read_accounts(),
             Some(account) if account.loaded => self.read_all(id),
             Some(_) => self.read(Call::Status(id.to_owned())),
         }
@@ -1960,10 +2167,32 @@ impl Machine {
         }
     }
 
+    /// A library that waits for its account says what is wrong there, which has to be read.
+    fn load_owner_in_the_way(&mut self, id: &str) {
+        let owner = self
+            .account(id)
+            .filter(|library| {
+                library
+                    .status
+                    .as_ref()
+                    .is_some_and(|status| status.waits_for_account == Some(true))
+            })
+            .and_then(Account::owner)
+            .map(ToOwned::to_owned);
+        if let Some(owner) = owner {
+            self.load(&owner);
+        }
+    }
+
     fn read_all(&mut self, id: &str) {
         self.read(Call::Status(id.to_owned()));
         self.read(Call::Details(id.to_owned()));
-        self.read(Call::Storage(id.to_owned()));
+        if self.is_library(id) {
+            // The storage is the site's, and nobody here can say how much of it is left.
+            self.read(Call::LibraryDetails(id.to_owned()));
+        } else {
+            self.read(Call::Storage(id.to_owned()));
+        }
         self.read_syncing(id);
     }
 
@@ -1971,7 +2200,7 @@ impl Machine {
         let status = match result {
             Ok(Reply::Status(status)) => status,
             Err(CallError::Refused(DaemonError::UnknownAccount(_))) => {
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Err(error) => {
@@ -2032,7 +2261,7 @@ impl Machine {
             }
             Err(CallError::Unsupported) => account.storage_unread = Some(Unread::OtherVersion),
             // The list says that it is gone.
-            Err(CallError::Refused(DaemonError::UnknownAccount(_))) => self.read(Call::Accounts),
+            Err(CallError::Refused(DaemonError::UnknownAccount(_))) => self.read_accounts(),
             // A daemon that does not answer has its own page.
             Err(CallError::Lost) | Ok(_) => {}
             Err(CallError::Refused(_)) => account.storage_unread = Some(Unread::Refused),
@@ -2095,6 +2324,27 @@ impl Machine {
             Action::OpenSettings => self.open_settings(tabs::GENERAL),
             Action::OpenAbout => self.open_settings(tabs::ABOUT),
             Action::Back => self.back(),
+            Action::AllowSites => self.ask_permission(Permission::Sites),
+            Action::AllowUploads => self.ask_permission(Permission::Uploads),
+            Action::CopySitesRequest => self.copy_permission_request(Permission::Sites),
+            Action::CopyUploadsRequest => self.copy_permission_request(Permission::Uploads),
+            Action::CopySitesDetails => self.copy_permission_details(Permission::Sites),
+            Action::CopyUploadsDetails => self.copy_permission_details(Permission::Uploads),
+            Action::CheckSitesAgain => self.check_sites_access(),
+            Action::ReadSitesAgain => self.find_again(),
+            Action::OpenSite => self.open_site(),
+            Action::WhyReadOnly => self.ask_why_read_only(),
+            Action::DismissReadOnly => self.dismiss_read_only(),
+            Action::TryWriting => self.try_writing(),
+            Action::ShowOwner => self.show_owner(),
+            Action::ResumeOwner => self.resume_owner(),
+            Action::StopLibrary => {
+                if let Some(id) = self.current.clone().filter(|_| self.page == Page::Account) {
+                    self.ask_stop_library(&id);
+                }
+            }
+            Action::ConfirmStopLibrary => self.stop_library(),
+            Action::ConfirmDeleteForEveryone => self.delete_for_everyone(),
             Action::CheckNow => self.check_current(),
             Action::Unlock => {
                 if !self.calling(&Call::Unlock) {
@@ -2194,7 +2444,9 @@ impl Machine {
             // Which account they are of comes with them: `Input::ActOnAccount`.
             | Action::ChangeFiles
             | Action::StopEverything
-            | Action::ShowStillOnline => {}
+            | Action::ShowStillOnline
+            // The group it is of comes with it: `Input::PressRow`.
+            | Action::RetryUploads => {}
             // The one of a toast: that of a row comes with its row.
             Action::SeeWebTrash => self.see_trash(),
             Action::ListMoved => self.toast(lists::MOVED.to_owned()),
@@ -2344,7 +2596,7 @@ impl Machine {
             && !*retrying
         {
             *retrying = true;
-            self.read(Call::Accounts);
+            self.read_accounts();
         }
     }
 
@@ -2395,6 +2647,7 @@ impl Machine {
         }
         self.leave_flow();
         self.page = Page::Account;
+        self.unfold_owner(id);
         self.current = Some(id.to_owned());
     }
 
@@ -2417,6 +2670,7 @@ impl Machine {
             Page::Account => {}
             Page::Choose => self.leave_choice(),
             Page::Settings
+            | Page::AddLibrary
             | Page::Files
             | Page::Activity
             | Page::Conflicts
@@ -2444,6 +2698,10 @@ impl Machine {
     fn check_current(&mut self) {
         if self.chooses() {
             self.check_choice();
+            return;
+        }
+        if self.page == Page::AddLibrary {
+            self.find_again();
             return;
         }
         if (self.on_account() || self.needs_switch())
@@ -2510,7 +2768,12 @@ impl Machine {
         }
         match &mut self.dialog {
             None => {}
-            Some(Dialog::SignIn { .. } | Dialog::ClientId { .. } | Dialog::GoogleClient { .. }) => {
+            Some(
+                Dialog::SignIn { .. }
+                | Dialog::ClientId { .. }
+                | Dialog::GoogleClient { .. }
+                | Dialog::Permission { .. },
+            ) => {
                 self.stop_attempt();
                 self.attempt = None;
                 self.dialog = None;
@@ -2530,6 +2793,7 @@ impl Machine {
             },
             // Asked already; its answer decides.
             Some(Dialog::Folder(repair)) if repair.busy => {}
+            Some(Dialog::StopLibrary(stopping)) if stopping.busy => {}
             Some(Dialog::Discard(goes)) => {
                 // **Keep editing**: the page that was asked for is not wanted any more.
                 if *goes == Goes::Requested {
@@ -2547,7 +2811,10 @@ impl Machine {
                 | Dialog::Folder(_)
                 // Closing it doesn't stop a change that was asked for.
                 | Dialog::ChangeFiles(_)
-                | Dialog::Stayed(_),
+                | Dialog::Stayed(_)
+                | Dialog::StopLibrary(_)
+                | Dialog::DeleteForEveryone { .. }
+                | Dialog::WhyReadOnly { .. },
             ) => {
                 self.dialog = None;
             }
@@ -2573,6 +2840,8 @@ impl Machine {
                 Some(Dialog::Folder(repair)) => self.repair_view(repair).details,
                 Some(Dialog::Diagnostics(report)) => report.details(),
                 Some(Dialog::ChangeFiles(changing)) => self.change_view(changing).details,
+                Some(Dialog::StopLibrary(stopping)) => stopping.details(),
+                None if self.finds() => self.find_view().shown_details().to_owned(),
                 None if self.version_details().is_some() => {
                     self.version_details().unwrap_or_default().to_owned()
                 }
@@ -2731,11 +3000,15 @@ impl Machine {
             Purposes::Client { account, client_id } => {
                 Call::SetClientId(account.clone(), client_id.clone())
             }
+            Purposes::Permission {
+                account,
+                permission,
+            } => Call::BeginPermission(account.clone(), *permission),
             Purposes::AddGoogle | Purposes::GoogleClient { .. } => return,
         };
         let client_id = match &call {
             Call::BeginSignIn(id) | Call::SetClientId(_, id) => id.clone(),
-            Call::SignInAgain(id) => self
+            Call::SignInAgain(id) | Call::BeginPermission(id, _) => self
                 .account(id)
                 .and_then(|account| account.details.as_ref())
                 .map(|details| details.client_id.clone()),
@@ -2803,7 +3076,7 @@ impl Machine {
             }
             Err(CallError::Refused(DaemonError::UnknownAccount(_))) => {
                 self.end_attempt();
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Err(CallError::Lost) => {
@@ -2897,6 +3170,13 @@ impl Machine {
                 self.signed_in(account);
             }
             SignInStep::Failed(error) if error.code == codes::ABORTED => self.end_attempt(),
+            // What the user or the organisation said is told where the permission was asked for.
+            SignInStep::Failed(error)
+                if libraries::is_answer(&error.code)
+                    && matches!(attempt.purpose, Purposes::Permission { .. }) =>
+            {
+                self.permission_refused();
+            }
             SignInStep::Failed(error) => attempt.stage = Stage::Failed(Box::new(error)),
         }
     }
@@ -2933,6 +3213,15 @@ impl Machine {
         let Some(attempt) = &mut self.attempt else {
             return;
         };
+        if let Purposes::Permission {
+            account,
+            permission,
+        } = &attempt.purpose
+        {
+            let (account, permission) = (account.clone(), *permission);
+            self.permission_given(&account, permission);
+            return;
+        }
         if let Some(again) = attempt.account().map(ToOwned::to_owned) {
             self.attempt = None;
             self.dialog = None;
@@ -2956,7 +3245,7 @@ impl Machine {
         if !self.arrived.contains(&account) {
             self.arrived.push(account);
         }
-        self.read(Call::Accounts);
+        self.read_accounts();
     }
 
     /// The list is the last word: an account it does not have was removed again elsewhere before
@@ -3046,6 +3335,7 @@ impl Machine {
                     Dialog::SignIn { .. }
                         | Dialog::ClientId { .. }
                         | Dialog::GoogleClient { .. }
+                        | Dialog::Permission { .. }
                         | Dialog::SignOut(_)
                 )
             );
@@ -3285,7 +3575,7 @@ impl Machine {
         } else if !error.is_empty() && self.page != Page::Settings {
             self.name_not_saved(name);
         }
-        self.read(Call::Accounts);
+        self.read_accounts();
     }
 
     fn ask_sign_out(&mut self, id: &str) {
@@ -3295,6 +3585,7 @@ impl Machine {
         }
         let (online, first) = self.leaves_with(id);
         self.dialog = Some(Dialog::SignOut(SigningOut {
+            libraries: self.leaving_libraries(id),
             folder: self
                 .account(id)
                 .filter(|account| account.summary.setup_finished)
@@ -3351,7 +3642,7 @@ impl Machine {
             }
             Err(CallError::Refused(DaemonError::UnknownAccount(_)) | CallError::Lost) => {
                 self.dialog = None;
-                self.read(Call::Accounts);
+                self.read_accounts();
                 return;
             }
             Err(CallError::Refused(DaemonError::Busy(message))) => OutStage::Busy {
@@ -3421,7 +3712,7 @@ impl Machine {
             }
             SignOutResult::Unknown => {
                 out.stage = OutStage::Checking;
-                self.read(Call::Accounts);
+                self.read_accounts();
             }
         }
     }
@@ -3439,9 +3730,11 @@ impl Machine {
             .collect();
         self.accounts.retain(|account| account.id() != out.account);
         self.choose_current(&order);
+        self.libraries
+            .retain(|library| library.owner() != Some(out.account.as_str()));
         if out.purpose != Leaves::SignOut {
             self.setup_given_up(out.purpose);
-            self.read(Call::Accounts);
+            self.read_accounts();
             return;
         }
         if self.accounts.is_empty() {
@@ -3451,7 +3744,7 @@ impl Machine {
                 .send(out.row.min(self.accounts.len().saturating_sub(1)));
         }
         self.toast(format!("Signed out of {}", out.name));
-        self.read(Call::Accounts);
+        self.read_accounts();
     }
 
     /// After a result this version does not know: the list says what happened.
@@ -3484,12 +3777,18 @@ impl Machine {
         self.open_requested();
         if let Some(current) = self.current.clone() {
             self.load(&current);
+            self.load_owner_in_the_way(&current);
         }
         // The first page is the one that was asked for, in the light or dark the user chose. One that
         // waits for the user's answer to a question holds up nothing: the question has to be seen.
-        let told = [Call::TakePage, Call::Settings, Call::Providers]
-            .iter()
-            .all(|call| !self.reads.contains_key(call))
+        let told = [
+            Call::TakePage,
+            Call::Settings,
+            Call::Providers,
+            Call::Libraries,
+        ]
+        .iter()
+        .all(|call| !self.reads.contains_key(call))
             && !self.opens_requested();
         self.settled = self.settled
             || told
@@ -3504,7 +3803,9 @@ impl Machine {
                 self.load(&current);
             }
         }
+        self.open_added();
         self.settle_folder_step();
+        self.settle_finding();
         self.settle_choice();
         self.settle_files();
         self.settle_stop();
@@ -3527,7 +3828,9 @@ impl Machine {
                 .flatten(),
             page: match self.page {
                 Page::Folder { .. } if switching => ReportedPage::Account,
-                Page::AddAccount { .. } | Page::Folder { .. } => ReportedPage::AddAccount,
+                Page::AddAccount { .. } | Page::Folder { .. } | Page::AddLibrary => {
+                    ReportedPage::AddAccount
+                }
                 Page::Settings => ReportedPage::Settings,
                 Page::Files => ReportedPage::Files,
                 Page::Choose => ReportedPage::ChooseFolders,
@@ -3585,6 +3888,7 @@ impl Machine {
             (List::Known, Page::Stop) => Screen::Stop,
             (List::Known, Page::StopFiles) => Screen::StopFiles,
             (List::Known, Page::Here) => Screen::FilesHere,
+            (List::Known, Page::AddLibrary) => Screen::AddLibrary,
             (List::Known, Page::Account) if self.accounts.is_empty() => Screen::Welcome,
             (List::Known, Page::Account | Page::Choose) => Screen::Account,
         }
@@ -3607,16 +3911,31 @@ impl Machine {
                 .map(|account| self.banners_view(account, clock))
                 .unwrap_or_default(),
             list,
-            list_rows: self.tree_rows(clock).unwrap_or_else(|| Arc::new(list_rows)),
+            list_rows: self
+                .site_rows()
+                .or_else(|| self.tree_rows(clock))
+                .unwrap_or_else(|| Arc::new(list_rows)),
             stop: self.stop_view(),
             files: self.here_view(),
             stopped_note: self.stopped_note(),
             rows: self
                 .accounts
                 .iter()
-                .map(|account| self.row_view(account, clock))
+                .map(|account| Row {
+                    libraries: self
+                        .libraries_of(account.id())
+                        .map(|library| self.row_view(library, clock))
+                        .collect(),
+                    ..self.row_view(account, clock)
+                })
                 .collect(),
-            current: self.current.as_deref().and_then(|id| self.row(id)),
+            current: self
+                .current
+                .as_deref()
+                .and_then(|id| self.row(self.owner(id))),
+            libraries: self.libraries_view(),
+            sites: self.find_view(),
+            shared: current.map(Self::shared_view).unwrap_or_default(),
             unavailable: match &self.list {
                 List::Unavailable { message, retrying } => UnavailableView {
                     detail: format!("Details: {}", isolated(message)),
@@ -3694,6 +4013,10 @@ impl Machine {
     }
 
     fn storage_view(&self, account: &Account, clock: &dyn Clock) -> super::view::StorageView {
+        if account.library.is_some() {
+            // It is the site's, and nobody here can say how much of it is left.
+            return super::view::StorageView::default();
+        }
         let checking = self.calling(&Call::CheckNow(account.id().to_owned()))
             || self.reading_again(
                 account.storage_unread,
@@ -3710,26 +4033,15 @@ impl Machine {
 
     fn row_view(&self, account: &Account, clock: &dyn Clock) -> Row {
         let name = from_outside(&account.summary.name);
-        // A state the daemon can no longer say is not shown as if it held now.
-        let state = if account.status_unread.is_some() {
-            AccountState::Unknown
-        } else {
-            account.shown_state()
-        };
-        let status = account
-            .shown_status()
-            .filter(|status| status.state == state);
         let service = Service::of(&account.summary);
-        let shown = state;
-        let (state, dot) =
-            states::sidebar(state, status, account.syncing.progress.as_ref(), service);
+        let (state, dot, mark) = self.sidebar_state(account);
         let row = Row {
             id: account.id().to_owned(),
             initial: words::initial(&name),
             accessible: words::accessible_row(&name, service, &state),
             state,
             dot,
-            mark: states::mark(shown, dot),
+            mark,
             identity: self.identity(&account.summary),
             storage: self.storage_view(account, clock),
             client_id: match &account.details {
@@ -3754,7 +4066,47 @@ impl Machine {
         self.with_files(account, row)
     }
 
+    /// What the sidebar says of an account or a library, and how its mark is drawn.
+    fn sidebar_state(&self, account: &Account) -> (String, Tone, Mark) {
+        // A state the daemon can no longer say is not shown as if it held now.
+        let state = if account.status_unread.is_some() {
+            AccountState::Unknown
+        } else {
+            account.shown_state()
+        };
+        let status = account
+            .shown_status()
+            .filter(|status| status.state == state);
+        if let Some(waits) = self.waits_for_owner(account, status) {
+            return waits;
+        }
+        let (text, dot) = states::sidebar(
+            state,
+            status,
+            account.syncing.progress.as_ref(),
+            Service::of(&account.summary),
+        );
+        (text, dot, states::mark(state, dot))
+    }
+
     fn account_view(&self, account: &Account, clock: &dyn Clock) -> super::view::AccountView {
+        // The title of its account's page, when the library waits for that.
+        let in_the_way = account
+            .status
+            .as_ref()
+            .filter(|status| status.waits_for_account == Some(true))
+            .and_then(|_| self.account(account.owner()?))
+            .map(|owner| self.account_view(owner, clock).title)
+            .unwrap_or_default();
+        let of_library = account.library.as_deref().map(|library| states::OfLibrary {
+            name: &account.summary.name,
+            site: library.site.as_deref().unwrap_or(&library.library),
+            account: self
+                .account(&library.account)
+                .map_or("", |owner| owner.summary.name.as_str()),
+            in_the_way: &in_the_way,
+            untried: library.is_untried(),
+        });
         let path = account
             .folder_path()
             .map(|path| tilde(path, self.home.as_deref()));
@@ -3766,6 +4118,7 @@ impl Machine {
                     .shown_status()
                     .filter(|_| account.details_read)
                     .map(|status| Facts {
+                        library: of_library,
                         status,
                         service: Service::of(&account.summary),
                         kind: account.summary.kind,
@@ -3780,6 +4133,7 @@ impl Machine {
             ),
         };
         view.identity = self.identity(&account.summary);
+        self.name_library(account, &mut view);
         let checking = self.calling(&Call::CheckNow(account.id().to_owned()))
             || self.reading_again(
                 account.status_unread,
@@ -3790,6 +4144,9 @@ impl Machine {
             button.busy = match button.action {
                 Some(Action::CheckNow) => checking,
                 Some(Action::Unlock) => unlocking,
+                Some(Action::ResumeOwner) => account
+                    .owner()
+                    .is_some_and(|owner| self.calling(&Call::Resume(owner.to_owned()))),
                 _ => self.folder_button_busy(account, button),
             };
             if button.busy {
@@ -3801,6 +4158,12 @@ impl Machine {
 
     /// The identity line; it names the service where there are several (DESIGN §18.8).
     fn identity(&self, summary: &AccountSummary) -> String {
+        if let Some(library) = self
+            .account(&summary.id)
+            .and_then(|account| account.library.as_deref())
+        {
+            return self.library_identity(library, &summary.email);
+        }
         if self.has_several() {
             words::identity_among(summary)
         } else {
@@ -3958,6 +4321,23 @@ impl Machine {
             Some(Dialog::Folder(repair)) => self.repair_view(repair),
             Some(Dialog::ChangeFiles(changing)) => self.change_view(changing),
             Some(Dialog::Stayed(stayed)) => self.stayed_view(stayed),
+            Some(Dialog::Permission { permission, .. }) => {
+                let sign_in = self.sign_in_view(clock);
+                DialogView {
+                    kind: DialogKind::Permission,
+                    title: libraries::permission_title(*permission).to_owned(),
+                    cancel: close("Cancel"),
+                    primary: sign_in.primary,
+                    details: sign_in.details,
+                    report: sign_in.report,
+                    ..DialogView::default()
+                }
+            }
+            Some(Dialog::StopLibrary(stopping)) => self.stop_library_view(stopping),
+            Some(Dialog::DeleteForEveryone {
+                account, question, ..
+            }) => self.delete_for_everyone_view(account, *question),
+            Some(Dialog::WhyReadOnly { library }) => self.why_read_only_view(library),
             Some(Dialog::Diagnostics(report)) => report.view(),
             Some(Dialog::Documents {
                 account,
@@ -4258,7 +4638,10 @@ fn sign_out_view(out: &SigningOut) -> DialogView {
                         )
                     },
                 ),
-                note: if out.service.is_google {
+                // Another sentence of what is asked, under it.
+                note: if !out.libraries.is_empty() {
+                    out.libraries.clone()
+                } else if out.service.is_google {
                     "Its client secret is deleted from this computer too. To add the account again \
                      you need the client's file or a new secret. Asya Drive stays on Google's page \
                      of connected apps until you remove it there; that also signs out your other \

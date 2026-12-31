@@ -37,7 +37,7 @@ T.Control {
 
     // What Enter and a screen reader's press do.
     function press() {
-        if (entry.button.text !== "")
+        if (entry.button.text !== "" && !entry.button.busy)
             pressed()
         else if (entry.opens)
             opened()
@@ -223,12 +223,21 @@ T.Control {
         LinkButton {
             objectName: "rowButton"
             Layout.leftMargin: Theme.space3
-            visible: text !== ""
+            visible: text !== "" && !row.entry.button.busy
             text: row.entry.button.text
             // Enter on the row does it.
             focusPolicy: Qt.NoFocus
             Accessible.ignored: true
             onClicked: row.pressed()
+        }
+
+        // The library of this shortcut is being added; its caption says so.
+        Spinner {
+            objectName: "rowAdding"
+            Layout.leftMargin: Theme.space3
+            size: Theme.spinnerSmall
+            color: Theme.muted
+            visible: row.entry.button.busy
         }
 
         Label {

@@ -180,8 +180,8 @@ pub fn refused(result: ConflictResult, service: Service) -> String {
     match result {
         ConflictResult::Changed => format!("{CHANGED} Nothing was changed."),
         ConflictResult::NotOffered => format!(
-            "Nothing was changed: this account only downloads, and this would change your {}.",
-            service.own
+            "Nothing was changed: this {} only downloads, and this would change {}.",
+            service.unit, service.drive
         ),
         ConflictResult::UnderWay => {
             "The version you chose before is already being kept, so this can't be \
@@ -189,8 +189,10 @@ pub fn refused(result: ConflictResult, service: Service) -> String {
                 .to_owned()
         }
         ConflictResult::FolderProblem => {
-            "Nothing was changed: the account's folder can't be used now. Its page says why."
-                .to_owned()
+            format!(
+                "Nothing was changed: the {}'s folder can't be used now. Its page says why.",
+                service.unit
+            )
         }
         ConflictResult::SafetyStop => {
             "Nothing was changed: syncing stopped because many files would be deleted. Review that \
@@ -198,7 +200,10 @@ pub fn refused(result: ConflictResult, service: Service) -> String {
                 .to_owned()
         }
         ConflictResult::SettingUp => {
-            "Nothing was changed: finish the setup of the account's folder first.".to_owned()
+            format!(
+                "Nothing was changed: finish the setup of the {}'s folder first.",
+                service.unit
+            )
         }
         ConflictResult::DriveReplaced => {
             format!(

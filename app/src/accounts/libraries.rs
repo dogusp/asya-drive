@@ -1,13 +1,13 @@
 //! `SharePoint` libraries in the window (DESIGN §22): the words of every permission, reason and answer, and what the
 //! pages draw, as plain values. Pure functions, as [`super::words`].
 //!
-//! **What is missing.** The background service has no calls for libraries yet, so nothing in [`super::machine`] makes
-//! these values: the pages are drawn from made-up ones in the QML tests. The names of the values are those the pages
-//! read. What a button asks for is a [`Do`], for the machine to turn into a call.
+//! `machine::libraries` and `machine::finding` say when each of them shows.
 
-use super::view::{Mark, Record, Tone, Value};
+use super::format::{Rounding, size, thousands};
+use super::view::{Action, BannerView, Button, Mark, Record, Tone, Value};
 use super::words::is_guid;
 use crate::text::isolated;
+use asya_drive_ipc::types::library_name;
 
 const ALLOW: &str = "Allow in browser";
 const REQUEST: &str = "Copy a request for your administrator";
@@ -19,7 +19,7 @@ const OPEN_SITE: &str = "Open in the browser";
 /// "{site} - {library}", as its folder is called and as it stands inside a sentence. Both are text from outside.
 #[must_use]
 pub fn name_of(site: &str, library: &str) -> String {
-    isolated(&format!("{site} - {library}"))
+    isolated(&library_name(Some(site), library))
 }
 
 /// Whether what was typed is an address, which is looked up at once, and no words to search for (DESIGN §22.3).
@@ -28,76 +28,18 @@ pub fn is_address(typed: &str) -> bool {
     typed.contains("://") || typed.to_ascii_lowercase().contains(".sharepoint.")
 }
 
-/// What a button of these pages asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Do {
-    /// **Allow in browser**, for looking for sites.
-    AllowSites,
-    /// **Copy a request for your administrator**, for the same.
-    CopySitesRequest,
-    /// **Check again**: ask Microsoft once more about it.
-    CheckSitesAgain,
-    /// **Copy details** of its refusal.
-    CopySitesDetails,
-    /// **Allow in browser**, for uploads over 250 MB.
-    AllowUploads,
-    /// **Copy a request for your administrator**, for the same.
-    CopyUploadsRequest,
-    /// **Copy details** of its refusal.
-    CopyUploadsDetails,
-    /// **Try again**: send the large files once more.
-    RetryUploads,
-    /// **Open in the browser**: the library's own page.
-    OpenSite,
-    /// **Why?**: why files are only read here.
-    WhyReadOnly,
-}
-
-impl Do {
-    /// Every one of them.
-    pub const ALL: [Self; 10] = [
-        Self::AllowSites,
-        Self::CopySitesRequest,
-        Self::CheckSitesAgain,
-        Self::CopySitesDetails,
-        Self::AllowUploads,
-        Self::CopyUploadsRequest,
-        Self::CopyUploadsDetails,
-        Self::RetryUploads,
-        Self::OpenSite,
-        Self::WhyReadOnly,
-    ];
-
-    /// The name QML knows it by.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::AllowSites => "allowSites",
-            Self::CopySitesRequest => "copySitesRequest",
-            Self::CheckSitesAgain => "checkSitesAgain",
-            Self::CopySitesDetails => "copySitesDetails",
-            Self::AllowUploads => "allowUploads",
-            Self::CopyUploadsRequest => "copyUploadsRequest",
-            Self::CopyUploadsDetails => "copyUploadsDetails",
-            Self::RetryUploads => "retryUploads",
-            Self::OpenSite => "openSite",
-            Self::WhyReadOnly => "whyReadOnly",
-        }
-    }
-}
-
 /// A button of these pages. The default is none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Press {
     /// Its words.
     pub text: &'static str,
     /// What it asks for.
-    pub does: Option<Do>,
+    pub does: Option<Action>,
     /// Its work is under way.
     pub busy: bool,
 }
 
-const fn press(text: &'static str, does: Do) -> Press {
+const fn press(text: &'static str, does: Action) -> Press {
     Press {
         text,
         does: Some(does),
@@ -105,11 +47,21 @@ const fn press(text: &'static str, does: Do) -> Press {
     }
 }
 
+impl From<Press> for Button {
+    fn from(press: Press) -> Self {
+        Self {
+            text: press.text.to_owned(),
+            action: press.does,
+            busy: press.busy,
+        }
+    }
+}
+
 impl Press {
     fn record(self) -> Record {
         vec![
             ("text", self.text.into()),
-            ("action", self.does.map_or("", Do::name).into()),
+            ("action", self.does.map_or("", Action::name).into()),
             ("busy", self.busy.into()),
         ]
     }
@@ -166,21 +118,21 @@ impl PermissionView {
 /// The card of §22.4. `details` are what Microsoft said, already safe to show.
 #[must_use]
 pub fn permission(missing: Missing, details: &str) -> PermissionView {
-    let again = press(CHECK_AGAIN, Do::CheckSitesAgain);
+    let again = press(CHECK_AGAIN, Action::CheckSitesAgain);
     let (title, text, primary, other) = match missing {
         Missing::Consent => (
             "Let Asya Drive look for your sites",
             "Microsoft asks you once, in your browser. Its page says that Asya Drive can read all sites you can \
              open; Asya Drive uses that only to list sites and find them by name. You can do without it: paste the \
              address of a library above.",
-            press(ALLOW, Do::AllowSites),
+            press(ALLOW, Action::AllowSites),
             Press::default(),
         ),
         Missing::Administrator => (
             "Your organisation has to approve looking for sites",
             "Your files go on syncing. Send this request to your administrator, or paste the address of a library \
              above.",
-            press(REQUEST, Do::CopySitesRequest),
+            press(REQUEST, Action::CopySitesRequest),
             again,
         ),
         Missing::Refused => (
@@ -188,7 +140,7 @@ pub fn permission(missing: Missing, details: &str) -> PermissionView {
             "Your files go on syncing. Your administrator can tell you why. You can still paste the address of a \
              library above.",
             again,
-            press(COPY_DETAILS, Do::CopySitesDetails),
+            press(COPY_DETAILS, Action::CopySitesDetails),
         ),
         Missing::NotInOwnClient => (
             "This account's client ID can't look for sites",
@@ -226,8 +178,6 @@ pub struct UploadsView {
     pub primary: Press,
     /// Another one.
     pub other: Press,
-    /// What Microsoft said belongs behind **Show details**.
-    pub shows_details: bool,
 }
 
 /// What stands at the end of each: where the files are meanwhile.
@@ -237,11 +187,11 @@ const UNTIL_THEN: &str = "Until then your changes to them are only on this compu
 /// is known which permission helps there.
 #[must_use]
 pub fn uploads(missing: Missing, in_library: bool) -> UploadsView {
-    let again = press(TRY_AGAIN, Do::RetryUploads);
+    let again = press(TRY_AGAIN, Action::RetryUploads);
     let (text, primary, other) = if in_library {
         (
             "Asya Drive can't upload files over 250 MB to this library yet. Upload them on the site.",
-            press(OPEN_SITE, Do::OpenSite),
+            press(OPEN_SITE, Action::OpenSite),
             again,
         )
     } else {
@@ -249,13 +199,13 @@ pub fn uploads(missing: Missing, in_library: bool) -> UploadsView {
             Missing::Consent => (
                 "Microsoft wants your permission before Asya Drive may upload files over 250 MB. You give it once, \
                  in your browser.",
-                press(ALLOW, Do::AllowUploads),
+                press(ALLOW, Action::AllowUploads),
                 Press::default(),
             ),
             Missing::Administrator => (
                 "Your organisation has to approve uploads of files over 250 MB. Send this request to your \
                  administrator.",
-                press(REQUEST, Do::CopyUploadsRequest),
+                press(REQUEST, Action::CopyUploadsRequest),
                 again,
             ),
             Missing::NotInOwnClient => (
@@ -274,12 +224,12 @@ pub fn uploads(missing: Missing, in_library: bool) -> UploadsView {
                 "Your organisation doesn't let Asya Drive upload files over 250 MB. Your administrator can tell you \
                  why, and the details help them.",
                 again,
-                press(COPY_DETAILS, Do::CopyUploadsDetails),
+                press(COPY_DETAILS, Action::CopyUploadsDetails),
             ),
             Missing::Unknown => (
                 "Files over 250 MB need a permission Asya Drive doesn't have.",
                 again,
-                Press::default(),
+                press(COPY_DETAILS, Action::CopyUploadsDetails),
             ),
         }
     };
@@ -287,7 +237,6 @@ pub fn uploads(missing: Missing, in_library: bool) -> UploadsView {
         text: format!("{text} {UNTIL_THEN}"),
         primary,
         other,
-        shows_details: missing == Missing::Unknown && !in_library,
     }
 }
 
@@ -479,7 +428,7 @@ pub fn shared(address: Option<&str>, read_only: Option<ReadOnly>) -> SharedView 
         (
             "Files are only read here",
             "What you change stays on this computer.",
-            press("Why?", Do::WhyReadOnly),
+            press("Why?", Action::WhyReadOnly),
         )
     } else {
         (
@@ -491,7 +440,7 @@ pub fn shared(address: Option<&str>, read_only: Option<ReadOnly>) -> SharedView 
     SharedView {
         title,
         text,
-        open: address.map_or_else(Press::default, |_| press(OPEN_SITE, Do::OpenSite)),
+        open: address.map_or_else(Press::default, |_| press(OPEN_SITE, Action::OpenSite)),
         address: address.map(ToOwned::to_owned).unwrap_or_default(),
         why,
     }
@@ -519,7 +468,7 @@ pub struct LibraryRow {
 }
 
 /// The row of a library. `state` are the words of its state, `mark` and `dot` how they are drawn; `account` is the
-/// account's name. The names are text from outside.
+/// account's name. The names are text from outside, and the site's is empty where Microsoft gave none.
 #[must_use]
 pub fn row(
     id: &str,
@@ -528,16 +477,25 @@ pub fn row(
     state: &str,
     (mark, dot): (Mark, Tone),
 ) -> LibraryRow {
-    let shown = crate::text::from_outside(library);
+    // Without a site's name its own is the first line.
+    let (first, second) = if site.is_empty() {
+        (library, "")
+    } else {
+        (site, library)
+    };
+    // What comes and goes with every file is told by the mark alone.
+    let quiet = matches!(mark, Mark::Done | Mark::Working);
     LibraryRow {
         id: id.to_owned(),
-        site: crate::text::from_outside(site),
-        // What comes and goes with every file is told by the mark alone.
-        line: if state.is_empty() || matches!(mark, Mark::Done | Mark::Working) {
-            shown
-        } else {
-            format!("{state} · {shown}")
-        },
+        site: crate::text::from_outside(first),
+        line: [
+            if quiet { "" } else { state }.to_owned(),
+            crate::text::from_outside(second),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · "),
         mark,
         dot,
         tip: [name_of(site, library), state.to_owned()]
@@ -546,8 +504,12 @@ pub fn row(
             .collect::<Vec<_>>()
             .join("\n"),
         spoken: [
-            isolated(site),
-            isolated(library),
+            isolated(first),
+            if second.is_empty() {
+                String::new()
+            } else {
+                isolated(second)
+            },
             format!("SharePoint library of {}", isolated(account)),
             state.to_owned(),
         ]
@@ -1020,21 +982,16 @@ pub fn listing(state: &Listing, email: &str) -> InPlace {
 
 impl InPlace {
     fn record(&self) -> Record {
-        let (text, action) = match self.button {
-            Again::None => ("", ""),
-            Again::TryAgain => (TRY_AGAIN, "readSitesAgain"),
-            Again::ShowAccount => ("Show account", "showLibraryAccount"),
+        let button = match self.button {
+            Again::None => Press::default(),
+            Again::TryAgain => press(TRY_AGAIN, Action::ReadSitesAgain),
+            Again::ShowAccount => press("Show account", Action::ShowOwner),
         };
-        let button: Record = vec![
-            ("text", text.into()),
-            ("action", action.into()),
-            ("busy", false.into()),
-        ];
         vec![
             ("title", (&self.title).into()),
             ("text", (&self.text).into()),
             ("spinner", self.spinner.into()),
-            ("button", button.into()),
+            ("button", button.record().into()),
             ("details", (&self.details).into()),
         ]
     }
@@ -1066,6 +1023,16 @@ pub struct FindView {
 }
 
 impl FindView {
+    /// What **Show details** opens on the page: of the permission, or of what stands in the place of the rows.
+    #[must_use]
+    pub fn shown_details(&self) -> &str {
+        if self.permission.details.is_empty() {
+            &self.in_place.details
+        } else {
+            &self.permission.details
+        }
+    }
+
     /// For QML.
     #[must_use]
     pub fn record(&self) -> Record {
@@ -1104,29 +1071,80 @@ pub struct Question {
     pub action: &'static str,
 }
 
-/// **Stop syncing {name}?** `online_only` are the number and the size, already in words, of the files that leave this
-/// computer; `unsent` is how many changes wait to be uploaded.
+/// What is known of the files of libraries that are online only, before the libraries stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnlineOnly {
+    /// For certain none.
+    None,
+    /// So many files, and their bytes where they are known.
+    Files(u64, Option<u64>),
+    /// Nobody can say, or the figures are of before. Never that nothing leaves, then.
+    Unknown,
+}
+
+impl OnlineOnly {
+    /// Those of two libraries.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::None, one) | (one, Self::None) => one,
+            (Self::Files(files, bytes), Self::Files(more, others)) => Self::Files(
+                files.saturating_add(more),
+                bytes
+                    .zip(others)
+                    .map(|(bytes, others)| bytes.saturating_add(others)),
+            ),
+        }
+    }
+
+    /// A sentence more: what happens to them. Empty for none.
+    fn sentence(self) -> String {
+        match self {
+            Self::None | Self::Files(0, _) => String::new(),
+            Self::Unknown => {
+                " Files that are online only leave this computer and stay in the library."
+                    .to_owned()
+            }
+            Self::Files(files, bytes) => {
+                let size = bytes
+                    .map(|bytes| format!(" ({})", size(bytes, Rounding::Nearest)))
+                    .unwrap_or_default();
+                if files == 1 {
+                    format!(
+                        " 1 file{size} is online only. It leaves this computer and stays in the library."
+                    )
+                } else {
+                    format!(
+                        " {} files{size} are online only. They leave this computer and stay in the library.",
+                        thousands(files)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// **Stop syncing {name}?** `name` is safe to show, and `path` is its folder, `None` while its setup isn't finished.
+/// `online` are the files that leave this computer; `unsent` is how many changes wait to be uploaded.
 #[must_use]
-pub fn stop_syncing(
-    name: &str,
-    path: &str,
-    online_only: Option<(u64, &str)>,
-    unsent: u64,
-) -> Question {
-    let mut body = format!(
-        "Asya Drive forgets this library. The files on this computer stay in {} as ordinary files, and nothing \
-         changes on the site.",
-        isolated(path)
-    );
-    if let Some((files, size)) = online_only.filter(|(files, _)| *files > 0) {
-        body.push_str(&if files == 1 {
-            format!(" 1 file ({size}) is online only. It leaves this computer and stays in the library.")
-        } else {
+pub fn stop_syncing(name: &str, path: Option<&str>, online: OnlineOnly, unsent: u64) -> Question {
+    let mut body = path.map_or_else(
+        || {
+            "Asya Drive forgets this library. It has no folder on this computer yet, and nothing changes on the site."
+                .to_owned()
+        },
+        |path| {
             format!(
-                " {} files ({size}) are online only. They leave this computer and stay in the library.",
-                super::format::thousands(files)
+                "Asya Drive forgets this library. The files on this computer stay in {} as ordinary files, and \
+                 nothing changes on the site.",
+                isolated(path)
             )
-        });
+        },
+    );
+    // Without a folder there are none.
+    if path.is_some() {
+        body.push_str(&online.sentence());
     }
     let warning = match unsent {
         0 => String::new(),
@@ -1134,7 +1152,7 @@ pub fn stop_syncing(
             .to_owned(),
         _ => format!(
             "{} changes haven't been uploaded yet. They stay in the folder but won't reach the site.",
-            super::format::thousands(unsent)
+            thousands(unsent)
         ),
     };
     Question {
@@ -1145,13 +1163,67 @@ pub fn stop_syncing(
     }
 }
 
+/// What very many files are said to do (DESIGN §22.5).
+pub const VERY_MANY: &str = "That is more than 300,000 files and folders. Microsoft advises to sync no more over all \
+                             libraries, and it will be slow. Uncheck what you don't need.";
+
+/// The same on the page of the largest library, when it is known only later.
+#[must_use]
+pub fn very_many() -> BannerView {
+    BannerView {
+        tone: Tone::Accent,
+        icon: "info",
+        text: "More than 300,000 files and folders of your libraries sync here. Microsoft advises to sync no more over \
+               all libraries, and it is slow. Uncheck what you don't need."
+            .to_owned(),
+        command: String::new(),
+        button: Button::new("Choose folders", Action::ChooseFolders),
+        first: Button::default(),
+    }
+}
+
+/// What is told once when it was found out that a library takes no changes, and the words of its link where there is no
+/// room for it.
+#[must_use]
+pub fn only_read_here(name: &str) -> (BannerView, String) {
+    let text = format!("{name} can only be read here");
+    let banner = BannerView {
+        tone: Tone::Accent,
+        icon: "info",
+        text: format!("{text}. What you change in its folder stays on this computer."),
+        command: String::new(),
+        button: Button::new("Got it", Action::DismissReadOnly),
+        first: Button::default(),
+    };
+    (banner, text)
+}
+
+/// What **Sign out of {account}?** says of its libraries: how many there are, and what becomes of their files that are
+/// online only. Empty without any.
+#[must_use]
+pub fn sign_out(libraries: usize, online: OnlineOnly) -> String {
+    let mut text = match libraries {
+        0 => return String::new(),
+        1 => "Its library stops syncing too, and its files stay on this computer.".to_owned(),
+        _ => format!(
+            "Its {libraries} libraries stop syncing too, and their files stay on this computer."
+        ),
+    };
+    text.push_str(&online.sentence());
+    text
+}
+
+/// When that question was answered, or had to close, after what it was about had changed.
+pub const NOTHING_DELETED: &str =
+    "The question was out of date, so it was closed. It deleted nothing.";
+
 /// **Delete {n} files for everyone?**: one's own drive has no such question, but here the files are other people's.
 #[must_use]
 pub fn delete_for_everyone(files: u64, site: &str) -> Question {
     let (count, them) = if files == 1 {
         ("1 file".to_owned(), "it")
     } else {
-        (format!("{} files", super::format::thousands(files)), "them")
+        (format!("{} files", thousands(files)), "them")
     };
     Question {
         title: format!("Delete {count} for everyone?"),
