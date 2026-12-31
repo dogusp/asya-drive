@@ -44,7 +44,7 @@ use crate::{
         Activity, Done, FolderProblem, Phase, State, Stop, StopFile, StopReason, View, Waiting,
         Whose,
     },
-    wait::{NEWS_EVERY, Wait},
+    wait::{NEWS_EVERY, NEWS_SOON, Wait},
     writes::{Trying, Writes},
 };
 
@@ -162,6 +162,8 @@ pub(crate) struct Stale {
     since: i64,
     /// It is not asked for again before, unless the feed tells something.
     until: i64,
+    /// When the feed was asked for because of it.
+    asked: i64,
     /// The drive was to be listed in full for it.
     listed: bool,
 }
@@ -649,7 +651,6 @@ impl<D: Drive> Worker<D> {
     /// The drive no longer has `version` of `id`. Whether the feed had its time since the drive said so
     /// first, and did not tell: what it told of other items meanwhile says nothing of this one.
     pub(crate) fn became_stale(&mut self, id: &str, version: &str) -> bool {
-        self.view.feed_wanted += 1;
         let now = self.now();
         let before = self.stale.get(id).filter(|stale| stale.version == version);
         // A clock that was put back begins anew.
@@ -658,13 +659,25 @@ impl<D: Drive> Worker<D> {
             .filter(|since| *since <= now);
         let since = since.unwrap_or(now);
         let had_its_time = now - since >= TOLD_WITHIN;
+        // Every page brings the next cycle, which comes here again: without a distance that grows, one would ask for the
+        // other without a pause.
+        let next = |asked: i64| asked + (asked - since).clamp(NEWS_SOON, NEWS_EVERY);
+        let asked = (before.map(|stale| stale.asked))
+            .filter(|asked| (since..=now).contains(asked) && now < next(*asked));
+        self.view.feed_wanted += u64::from(asked.is_none());
+        let asked = asked.unwrap_or(now);
         let listed = before.is_some_and(|stale| stale.listed);
         self.wants_listing |= had_its_time && !listed;
         let stale = Stale {
             version: version.to_owned(),
             revision: self.revision,
             since,
-            until: TOLD_WITHIN + if had_its_time { now } else { since },
+            until: if had_its_time {
+                now + TOLD_WITHIN
+            } else {
+                next(asked).min(since + TOLD_WITHIN)
+            },
+            asked,
             listed: listed || had_its_time,
         };
         self.stale.insert(id.to_owned(), stale);

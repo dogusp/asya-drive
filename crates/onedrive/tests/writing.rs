@@ -663,6 +663,43 @@ async fn a_name_taken_during_the_upload_stays_with_who_took_it() {
     assert_eq!(state.open_sessions(), 0);
 }
 
+/// The program ended while it asked for a session: the drive keeps the name for one nobody knows the address of.
+#[tokio::test]
+async fn a_name_kept_by_a_lost_session_does_not_stop_the_file() {
+    let fake = FakeDrive::start().await;
+    fake.state().kept_names = vec!["a".to_owned()];
+    let data = bytes(1, 700);
+    let upload = new_file("a", &data);
+    let start = fake.graph.start_upload(&drive(), &upload).await.unwrap();
+    assert!(matches!(
+        start,
+        UploadStart::Ended(Written::Refused(WriteRefusal::NoSession))
+    ));
+    let source = Arc::new(data.clone());
+    let sent = fake.graph.upload_small(&drive(), &upload, &source).await;
+    done(sent.unwrap());
+    let holder = fake.state().find(ROOT, "a").unwrap();
+    assert_eq!(fake.state().items[&holder].content.as_ref(), Some(&data));
+
+    // One that somebody has is still taken, and one that only a session can carry has to wait.
+    let other = new_file("a", &bytes(2, 700));
+    let start = fake.graph.start_upload(&drive(), &other).await.unwrap();
+    assert!(matches!(
+        start,
+        UploadStart::Ended(Written::Refused(WriteRefusal::NameTaken {
+            existing: Some(_)
+        }))
+    ));
+    fake.state().kept_names = vec!["large".to_owned()];
+    let mut large = new_file("large", &data);
+    large.content.size = SMALL_UPLOAD_MAX + 1;
+    let start = fake.graph.start_upload(&drive(), &large).await.unwrap();
+    assert!(matches!(
+        start,
+        UploadStart::Ended(Written::Refused(WriteRefusal::NameTaken { existing: None }))
+    ));
+}
+
 #[tokio::test]
 async fn an_upload_goes_on_after_a_restart_where_the_server_got_to() {
     let fake = FakeDrive::start().await;

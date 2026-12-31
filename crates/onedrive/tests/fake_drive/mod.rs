@@ -106,6 +106,8 @@ pub struct Seen {
 pub struct State {
     pub items: BTreeMap<String, Item>,
     pub recycled: Vec<(String, Item)>,
+    /// Names in the top folder kept by a session whose answer never came: no new session gets them.
+    pub kept_names: Vec<String>,
     /// Every content that was replaced, in order: the version history.
     pub replaced: Vec<Vec<u8>>,
     /// Every content the drive ever showed.
@@ -419,7 +421,8 @@ impl State {
                     if !self.items.contains_key(&parent) {
                         return error(404, "itemNotFound");
                     }
-                    if self.find(&parent, &name).is_some() {
+                    let is_kept = parent == ROOT && self.kept_names.contains(&name);
+                    if is_kept || self.find(&parent, &name).is_some() {
                         return error(409, "nameAlreadyExists");
                     }
                     self.open(Err((parent, name)), None, &body, base)

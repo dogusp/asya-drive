@@ -1192,12 +1192,11 @@ fn a_file_the_feed_does_not_know_is_gone_is_not_asked_for_again_and_again() {
     assert!(worker.view.issues.is_empty() && worker.stale_until().is_some());
     assert_eq!(world.fake.cloud().fetches, 2);
     // It tells of something else: the file is asked for once more, and the feed still has its time.
-    let until = worker.stale_until();
     world.put(ROOT, "c");
     *world.now.lock().unwrap() += 100;
     world.sync_with(&mut worker);
     assert!(worker.view.issues.is_empty() && world.fake.cloud().fetches > 2);
-    assert_eq!(worker.stale_until(), until);
+    assert!(worker.stale_until().is_some());
     // In vain: the drive is listed in full, which leaves the file out, and it is asked for by its id.
     *world.now.lock().unwrap() += 200;
     world.sync_with(&mut worker);
@@ -1207,6 +1206,35 @@ fn a_file_the_feed_does_not_know_is_gone_is_not_asked_for_again_and_again() {
     world.sync_with(&mut worker);
     assert_eq!(world.fake.cloud().fetches, fetches);
     assert_eq!(world.names(), ["b", "c"]);
+}
+
+#[test]
+fn a_feed_that_says_nothing_new_is_not_asked_without_a_pause() {
+    let mut world = World::new(35);
+    let (id, _) = world.put(ROOT, "a");
+    world.put(ROOT, "b");
+    world.feed();
+    world.fake.cloud().nodes.remove(&id);
+    let mut worker = world.worker();
+    worker.cycle().unwrap();
+    let mut heard = 0;
+    let before = world.fake.cloud().fetches;
+    for _ in 0..240 {
+        // Every page brings a cycle, also one with nothing in it; and so does the time it is asked for again.
+        let is_told = worker.view.feed_wanted > heard;
+        heard = worker.view.feed_wanted;
+        if is_told {
+            world.feed();
+        }
+        if is_told || worker.stale_until().is_none() {
+            worker.cycle().unwrap();
+        }
+        *world.now.lock().unwrap() += 1;
+    }
+    assert!((5..=10).contains(&heard), "asked {heard} times");
+    let fetches = world.fake.cloud().fetches - before;
+    assert!((5..=20).contains(&fetches), "{fetches} times");
+    assert!(worker.view.issues.is_empty());
 }
 
 #[test]

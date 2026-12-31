@@ -11,6 +11,9 @@ const AT_LEAST: i64 = 10 * 60;
 const LONGEST_GAP: i64 = 2 * NEWS_EVERY;
 /// How often the change feed is asked for meanwhile, in seconds.
 pub(crate) const NEWS_EVERY: i64 = 60;
+/// How soon it is asked for the second time when the drive said that something changed, in seconds. The time between
+/// doubles from here up to [`NEWS_EVERY`].
+pub(crate) const NEWS_SOON: i64 = 2;
 
 /// A wait for news of the drive. Only cycles that had some count, and the time between them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

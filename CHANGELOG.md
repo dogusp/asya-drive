@@ -32,6 +32,10 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ### Fixed
 
+- When the background service was killed just as the upload of a new file began, a work account's OneDrive kept an empty file of
+  that name. The file here waited for minutes and was then listed as changed in two places. Now it goes on where it was.
+- While Asya Drive waits for OneDrive to tell of a change it asks less and less often, once a minute at most. It could ask every
+  second.
 - An online-only file that you take out of the trash opens at once. Until its original was out of Google Drive's trash too, for a few
   seconds, it gave an error; now it waits for that.
 - A Google document that was deleted for good is no longer listed as in Google Drive's trash after you ask to restore it.

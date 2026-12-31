@@ -171,6 +171,10 @@ impl Graph {
     /// is known). When only the item's tags changed and its content is still the known one, the
     /// current version is used: nothing is overwritten that was not known.
     ///
+    /// A session whose answer never came keeps the name of its file, and nobody knows its address to end it.
+    /// The name can then be taken although the folder shows nothing of that name, and a file that can go
+    /// without a session is [`WriteRefusal::NoSession`].
+    ///
     /// # Errors
     ///
     /// Nothing was changed; the same call again is safe ([`Written`]).
@@ -258,7 +262,22 @@ impl Graph {
                         again = false;
                         continue;
                     }
+                    let is_taken = matches!(fault, Fault::Taken);
                     let written = self.fault_of(drive, upload, fault).await?;
+                    let is_nobodys = is_taken
+                        && matches!(
+                            written,
+                            Written::Refused(WriteRefusal::NameTaken { existing: None })
+                        );
+                    if is_nobodys {
+                        tracing::debug!(
+                            size = upload.content.size,
+                            "a name is taken, and the folder has nothing of that name"
+                        );
+                        if upload.content.size <= SMALL_UPLOAD_MAX {
+                            return ended(WriteRefusal::NoSession);
+                        }
+                    }
                     Ok(UploadStart::Ended(written))
                 }
             };

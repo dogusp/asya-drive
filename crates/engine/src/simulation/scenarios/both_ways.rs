@@ -2501,3 +2501,100 @@ fn changes_there_come_to_their_end_after_any_write_of_the_database() {
         }
     });
 }
+
+/// A work account's drive makes an empty file when it opens an upload session, and lists it only later. The program ended
+/// before it heard of the session.
+#[test]
+fn an_empty_file_the_drive_began_becomes_the_file_that_was_to_go_there() {
+    quiet_crashes();
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Then {
+        Nothing,
+        Renamed,
+        Edited,
+        Deleted,
+        /// Somebody put something into the file there.
+        Filled,
+    }
+    use Then::{Deleted, Edited, Filled, Nothing, Renamed};
+    let mut begun = 0;
+    for then in [Nothing, Renamed, Edited, Deleted, Filled] {
+        for after in 1.. {
+            let mut world = World::new(71);
+            world.two_way = true;
+            world.put(ROOT, "keep");
+            let mut worker = world.sync();
+            let mut number = world.write("a");
+            worker.note(Message::Look);
+            world.hook(after, Event::Crash);
+            let crashed = catch_unwind(AssertUnwindSafe(|| worker.cycle())).is_err();
+            unhook();
+            drop(worker);
+            if !crashed {
+                break;
+            }
+            let was_asked = !(world.database.store().uploads(world.root).unwrap()).is_empty();
+            let is_there = |world: &World| {
+                let cloud = world.fake.cloud();
+                cloud.nodes.values().any(|node| node.name == "a")
+            };
+            world.restart();
+            if !was_asked || is_there(&world) {
+                continue;
+            }
+            begun += 1;
+            let id = world.fake.cloud().add(ROOT, "a", Some(NOTHING));
+            let mut name = "a";
+            match then {
+                Nothing => {}
+                Renamed => {
+                    fs::rename(world.path("a"), world.path("b")).unwrap();
+                    name = "b";
+                }
+                Edited => number = world.write("a"),
+                Deleted => world.delete("a"),
+                Filled => {
+                    world.edit_there(&id);
+                }
+            }
+            let mut worker = world.worker();
+            world.sync_with(&mut worker);
+            *world.now.lock().unwrap() += 400;
+            world.sync_with(&mut worker);
+            let about = format!("{then:?} after {after}: {:?}", world.names());
+            let pairs = world
+                .database
+                .store()
+                .conflicts(world.root, None, 9)
+                .unwrap();
+            let there: Vec<(String, Option<usize>)> = {
+                let cloud = world.fake.cloud();
+                let files = cloud.nodes.values().filter(|node| node.name != "keep");
+                files
+                    .filter(|node| node.content.is_some())
+                    .map(|node| (node.name.clone(), node.content))
+                    .collect()
+            };
+            match then {
+                Filled => {
+                    assert_eq!(pairs.len(), 1, "{about}");
+                    assert!(
+                        there.iter().any(|(_, content)| *content == Some(number)),
+                        "{about}"
+                    );
+                }
+                // As with a file that arrived whole: nobody saw the user delete it, so it comes back.
+                Deleted => {
+                    assert!(pairs.is_empty(), "{about}");
+                    assert_eq!(there, [("a".to_owned(), Some(NOTHING))], "{about}");
+                }
+                _ => {
+                    assert!(pairs.is_empty(), "{about}");
+                    assert_eq!(there, [(name.to_owned(), Some(number))], "{about}");
+                    assert_eq!(world.read(name), Some(number), "{about}");
+                }
+            }
+        }
+    }
+    assert!(begun >= 5, "{begun}");
+}

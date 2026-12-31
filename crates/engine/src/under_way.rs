@@ -17,6 +17,7 @@ use asya_drive_local::{FileState, Identity, SyncRoot};
 use asya_drive_state::{
     Answer, BaseKind, BaseUpdate, ConflictRecord, ConflictStage, DeltaItem, Error as StateError,
     ItemId, ItemKind, ItemState, Keep, LocalIdentity, OwnChange, RemoteEntry, RemoteItem, RootKey,
+    Timestamp,
 };
 use asya_drive_sync::{Action, Plan, RemoteFolder};
 use serde::{Deserialize, Serialize};
@@ -311,12 +312,27 @@ impl Made {
         }
     }
 
+    /// Whether an item with the name of the new file is all the drive made of it so far: a work account's makes an
+    /// empty file when it opens an upload session, and lists it only much later. With the answer lost, nobody else tells
+    /// whose it is. Should it be somebody's own empty file, it gets this content, and nothing is lost by that.
+    fn is_begun(&self, kind: Option<ItemKind>, size: Option<u64>, hash: Option<&String>) -> bool {
+        let is_new = matches!(self.to, To::New { id: None, .. });
+        let has_content = match &self.what {
+            What::Folder(_) => false,
+            What::File { file, .. } => file.state().is_some_and(|file| file.size > 0),
+        };
+        is_new && has_content && kind == Some(ItemKind::File) && size == Some(0) && hash.is_some()
+    }
+
     fn is_entry(&self, entry: &RemoteEntry) -> bool {
-        self.is(Some(entry.kind), entry.size, entry.hash.as_ref())
+        let (kind, size, hash) = (Some(entry.kind), entry.size, entry.hash.as_ref());
+        self.is(kind, size, hash) || self.is_begun(kind, size, hash)
     }
 
     fn is_item(&self, item: &RemoteItem) -> bool {
-        item.state == ItemState::Present && self.is(item.kind, item.size, item.hash.as_ref())
+        let (kind, size, hash) = (item.kind, item.size, item.hash.as_ref());
+        item.state == ItemState::Present
+            && (self.is(kind, size, hash) || self.is_begun(kind, size, hash))
     }
 
     /// Who it is here.
@@ -441,7 +457,8 @@ impl<D: Drive> Worker<D> {
         if let To::Next { from, .. } = &kept.made.to {
             self.may_have_overtaken(&item.id, from.as_ref(), item.ctag.as_ref())?;
         }
-        if matches!(kept.made.what, What::File { .. }) {
+        let is_begun = (kept.made).is_begun(item.kind, item.size, item.hash.as_ref());
+        if matches!(kept.made.what, What::File { .. }) && !is_begun {
             let is_new = matches!(kept.made.to, To::New { .. });
             self.was_uploaded_unheard(&item.id, is_new)?;
         }
@@ -608,8 +625,16 @@ impl<D: Drive> Worker<D> {
                 let Some(file) = file.state() else {
                     return Ok(None);
                 };
-                let local = convert::kept_file(&file);
-                facts_of(item, BaseKind::File, local, Some(hash.clone()))
+                let mut local = convert::kept_file(&file);
+                let mut hash = Some(hash.clone());
+                if made.is_begun(item.kind, item.size, item.hash.as_ref()) {
+                    // As if the file had been empty when it was sent: what it has now is a change of that, and goes up as
+                    // its next version.
+                    local.size = 0;
+                    local.mtime = Timestamp { sec: 0, nsec: 0 };
+                    hash.clone_from(&item.hash);
+                }
+                facts_of(item, BaseKind::File, local, hash)
             }
         };
         Ok(Some(BaseUpdate {

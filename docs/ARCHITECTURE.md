@@ -2005,6 +2005,13 @@ read that day: driveItem
   more on a very slow one. The pieces of the last 2 MiB are 64 KiB each, so that no large one adds
   to it. A change made elsewhere in that time could be replaced if the service does not honour
   `If-Match` here, which the live tests ask; the replaced version stays in the version history.
+- **A session whose answer never came leaves an empty file** (2026-12-31, seen on a work account when the daemon was killed while
+  it asked for one). The service makes a file of 0 bytes with the session, refuses the name to every other session, and lists
+  that file only minutes later. Nobody knows the address of the session, so nobody can end it. Two things follow. When a name is
+  taken and the folder shows nothing of that name, a file of up to 250 MB goes without a session, which replaces nothing either.
+  And the record kept of the upload tells whose the empty file is once it shows: it becomes the item of the file here, whose
+  content goes up as its next version, with `If-Match`. It is no conflict. Should it be somebody's own empty file of that name,
+  it gets the content too, and nothing is lost by that.
 - **Parts** are 10 MiB (32 × 320 KiB; Graph allows less than 60 MiB): what is held in memory and
   what a broken connection sends again; half as large after a part timed out, down to 320 KiB,
   within one call of `continue_upload` only: the next call begins with 10 MiB again. Where a
