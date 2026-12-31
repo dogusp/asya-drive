@@ -32,6 +32,7 @@ use std::{
 };
 
 use asya_drive_cloud_files::*;
+use asya_drive_local::{Name, Places, RelPath, ScanEvent, Trash, bind, check};
 use asya_drive_watch::{Options, Report, Scan, Update, Updates, Watcher};
 use windows_sys::Win32::{
     Foundation::CloseHandle,
@@ -948,6 +949,62 @@ fn a_file_with_a_mark_and_its_content_is_an_ordinary_one() {
     assert_eq!(read(&world.path("a.bin")), told(&content));
     assert_eq!(world.asked(), 0);
     free(&world, "a.bin", &mark).unwrap();
+}
+
+/// What was deleted on another device goes to the Recycle Bin from here: a file, and a folder with what is in it. Out of
+/// the folder its files are ordinary ones again, which changes them; that is no edit of the user's. An edit is one.
+#[test]
+fn what_windows_was_told_of_goes_to_the_recycle_bin() {
+    let world = World::new();
+    let (mark, content) = world.version("one", SIZE);
+    for folder in ["folder", "edited"] {
+        fs::create_dir(world.path(folder)).unwrap();
+        settle_folder(&open(&world.path(folder)), "item of a folder").unwrap();
+    }
+    let files = [r"folder\a.bin", r"edited\a.bin", "a.bin"];
+    for name in files {
+        fs::write(world.path(name), &content).unwrap();
+        let held = world.hold(name, Purpose::Free).unwrap();
+        let then = held.facts().unwrap();
+        held.settle(&mark, &then).unwrap();
+    }
+    let home = tempfile::tempdir().unwrap();
+    let mut places = Places::new(home.path(), |_| None, OsStr::new(""));
+    places.temporary = Vec::new();
+    let checked = check(&world.folder, &places, &[]).unwrap();
+    let root = bind(&checked.token, &checked.found, &places, &[]).unwrap();
+    let trash = Trash::new(home.path());
+    let at = |path: &str| {
+        path.split('/').fold(RelPath::root(), |folder, name| {
+            folder.join(&Name::from_disk(name).unwrap())
+        })
+    };
+    let state = |path: &str| *root.look(&at(path)).unwrap().unwrap().as_file().unwrap();
+
+    let trashed = root.trash_file(&trash, &at("a.bin"), &state("a.bin"));
+    let mut binned = vec![trashed.unwrap().path];
+    for folder in ["folder", "edited"] {
+        let then = state(&format!("{folder}/a.bin"));
+        if folder == "edited" {
+            fs::write(world.path(r"edited\a.bin"), "an edit").unwrap();
+        }
+        let identity = root.look(&at(folder)).unwrap().unwrap().identity();
+        let trashed = root.trash_folder(&trash, &at(folder), &identity, &mut |event| match event {
+            ScanEvent::File { state, .. } => state.is_untouched(&then),
+            _ => true,
+        });
+        if folder == "edited" {
+            assert!(trashed.is_err(), "{trashed:?}");
+            assert_eq!(fs::read(world.path(r"edited\a.bin")).unwrap(), b"an edit");
+        } else {
+            binned.push(trashed.unwrap().path);
+        }
+    }
+    assert!(!world.path("a.bin").exists() && !world.path("folder").exists());
+    assert_eq!(fs::read(&binned[0]).unwrap(), content);
+    assert_eq!(fs::read(binned[1].join("a.bin")).unwrap(), content);
+    fs::remove_file(&binned[0]).unwrap();
+    fs::remove_dir_all(&binned[1]).unwrap();
 }
 
 /// What this process itself reads fetches nothing: its scans and hashes never do.

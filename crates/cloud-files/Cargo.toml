@@ -34,6 +34,8 @@ windows-sys = { version = "0.61.2", features = [
 proptest.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+# That what Windows was told of still goes to the Recycle Bin.
+asya-drive-local = { path = "../local" }
 # That a folder Windows was told of is still watched.
 asya-drive-watch = { path = "../watch" }
 tokio = { workspace = true, features = ["rt", "time"] }

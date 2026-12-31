@@ -41,3 +41,6 @@ pub(crate) use crate::unix::{
 pub(crate) fn borrow(item: &impl AsOpen) -> Borrowed<'_> {
     item.as_fd()
 }
+
+/// Whether files get another `ctime` when the folder they are in is moved.
+pub(crate) const A_MOVE_TOUCHES_WHAT_IS_INSIDE: bool = false;

@@ -4180,7 +4180,11 @@ while it was written:
   crash there it is found by that name and its identity, and gets its temporary name again.
 - **The Recycle Bin:** `IFileOperation`, which says before each item whether the bin takes it; when it would delete it
   for good we stop it, and the item stays. It knows no paths in the long form: what has one of 260 units or more, or a
-  name that Windows would read as another, is refused the same way.
+  name that Windows would read as another, is refused the same way. It takes no `/` between names either.
+- **A folder on its way to the bin** (2026-12-31): out of the folder kept in sync, files Windows was told of (files on
+  demand) are ordinary ones again, and that changes their `ctime`. So after the move the files in a folder are compared
+  as a single file is, by identity, size and time of change; before it, by everything. Elsewhere a move changes nothing
+  in the folder, and both looks compare everything.
 - **To be tried on a real Windows:** whether a file that is changed through a memory map counts as written to, what a
   folder's flush does, and what a power cut leaves of the three steps.
 

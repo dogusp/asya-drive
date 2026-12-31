@@ -2,6 +2,7 @@
 //! is each system's own (`trash` in its folder).
 
 use std::{
+    collections::HashMap,
     ffi::OsString,
     ops::ControlFlow,
     path::{Path, PathBuf},
@@ -14,7 +15,7 @@ use crate::{
     root::SyncRoot,
     scan::{Place, Reading, ScanEvent, ScanOptions, scan},
     stat::Stat,
-    sys::{Beneath, readable},
+    sys::{self, Beneath, readable},
     system::Asked,
     write::{AsExpected, Displaced},
 };
@@ -177,11 +178,29 @@ impl SyncRoot {
         }
         let folder =
             Beneath::new(readable(&folder).during("read a folder")?).during("read a folder")?;
+        // What its files were before the move, where the move itself changes them.
+        let mut before: Option<HashMap<PathBuf, FileState>> = None;
         // The descriptor stays on the folder wherever it is moved.
         let mut accepted = || {
             let mut bytes = 0_u64;
             let mut refused = None;
-            let mut judge = |event: ScanEvent<'_>| {
+            let mut files = HashMap::new();
+            let mut judge = |mut event: ScanEvent<'_>| {
+                if sys::A_MOVE_TOUCHES_WHAT_IS_INSIDE
+                    && let ScanEvent::File {
+                        folder,
+                        name,
+                        state,
+                    } = &mut event
+                {
+                    let path = folder.join(name).as_path().to_owned();
+                    match before.as_ref().and_then(|before| before.get(&path)) {
+                        // As for a file that is moved by itself.
+                        Some(then) if state.same_content(then) => *state = *then,
+                        _ => {}
+                    }
+                    files.insert(path, *state);
+                }
                 let ok = match event {
                     ScanEvent::Folder { path, .. } if path.is_root() => true,
                     ScanEvent::Unreadable { .. } => false,
@@ -228,7 +247,10 @@ impl SyncRoot {
             );
             match (refused, result) {
                 (Some(error), _) => Err(error),
-                (None, Ok(scanned)) if scanned.is_settled() => Ok(bytes),
+                (None, Ok(scanned)) if scanned.is_settled() => {
+                    before = Some(files);
+                    Ok(bytes)
+                }
                 (None, _) => Err(Error::Changed(Unexpected::Contents)),
             }
         };

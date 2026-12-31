@@ -36,3 +36,7 @@ pub(crate) use stat::{DeviceId, Owner, Volume, device_at};
 pub(crate) fn borrow(item: &impl AsOpen) -> Borrowed<'_> {
     item.as_handle()
 }
+
+/// Whether files get another `ctime` when the folder they are in is moved. Those Windows was told of (files on demand)
+/// do: outside the folder kept in sync they are ordinary files again.
+pub(crate) const A_MOVE_TOUCHES_WHAT_IS_INSIDE: bool = true;
