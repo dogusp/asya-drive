@@ -352,11 +352,11 @@ mod tests {
         assert_eq!(Service::ONEDRIVE.its_folder("Work"), "your OneDrive folder");
         assert_eq!(
             Service::LIBRARY.its_folder("Marketing - Documents"),
-            "the folder of Marketing - Documents"
+            "the folder of \u{2068}Marketing - Documents\u{2069}"
         );
         assert_eq!(
             Service::LIBRARY.its_folder_start("Marketing - Documents"),
-            "The folder of Marketing - Documents"
+            "The folder of \u{2068}Marketing - Documents\u{2069}"
         );
     }
 }

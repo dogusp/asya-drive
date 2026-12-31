@@ -468,7 +468,7 @@ Item {
                 width: cards.width - x
                 accounts: card.accounts
                 library: card.libraries?.[index] ?? null
-                onLeft: event => {
+                onPassedOn: event => {
                     event.accepted = index === libraryCards.count - 1
                     if (event.accepted)
                         card.passed(1)

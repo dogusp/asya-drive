@@ -257,10 +257,11 @@ impl Machine {
             takes
                 && match self.page {
                     Page::AddLibrary => true,
-                    Page::Folder { .. } => self
-                        .folder
-                        .as_ref()
-                        .is_some_and(|step| self.owner(&step.account) == finding.account),
+                    Page::Folder { .. } => self.folder.as_ref().is_some_and(|step| {
+                        self.owner(&step.account) == finding.account
+                                // It can be gone from the list before the answer that says so.
+                                || self.calling(&Call::CancelLibrary(step.account.clone()))
+                    }),
                     _ => false,
                 }
         });

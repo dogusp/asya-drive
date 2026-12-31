@@ -638,7 +638,8 @@ fn only_the_folder_somebody_came_from_is_checked() {
         marks,
         [
             ("folder other".to_owned(), Some(tree::Mark::Unchecked)),
-            ("folder plans".to_owned(), Some(tree::Mark::Partly)),
+            // Nothing else is in it.
+            ("folder plans".to_owned(), Some(tree::Mark::Checked)),
             ("folder next".to_owned(), Some(tree::Mark::Checked)),
         ]
     );
@@ -773,6 +774,13 @@ impl Daemon {
         while self.answer_level(folders) {}
     }
 
+    /// What **Try again** asks for is answered, and what is asked once the news of the listing have rested.
+    fn reads_again(&mut self, folders: &[(String, RemoteSubfolder)]) {
+        self.answer_levels(folders);
+        self.pass(Duration::from_secs(3));
+        self.answer_levels(folders);
+    }
+
     /// The connection is lost and comes back; what was asked is never answered.
     fn connect_again(&mut self) {
         self.input(Input::Disconnected);
@@ -852,7 +860,7 @@ fn folders_that_cannot_be_read_start_nothing_and_can_be_tried_again() {
     assert_eq!(daemon.would_leave_out(), None);
     assert_eq!(daemon.waits_for(is_level), 0, "not again and again");
     daemon.act(Action::CheckNow);
-    daemon.answer_levels(&plans());
+    daemon.reads_again(&plans());
     assert_eq!(daemon.left_out_count(), Some(2));
 
     // One on the way to the folder.
@@ -871,7 +879,7 @@ fn folders_that_cannot_be_read_start_nothing_and_can_be_tried_again() {
     assert!(view.note.text.contains("Start syncing waits"));
     assert_eq!(view.note_button.action, Some(Action::CheckNow));
     daemon.act(Action::CheckNow);
-    daemon.answer_levels(&plans());
+    daemon.reads_again(&plans());
     assert_eq!(daemon.would_leave_out(), Some(vec!["other".to_owned()]));
 }
 
@@ -1083,6 +1091,9 @@ proptest! {
             daemon.answer_levels(&folders);
             only_next_starts(&daemon, &folders)?;
         }
+        // Nobody presses **Try again** any more.
+        daemon.reads_again(&folders);
+        only_next_starts(&daemon, &folders)?;
         prop_assert!(daemon.would_leave_out().is_some());
     }
 }

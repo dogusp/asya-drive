@@ -649,7 +649,11 @@ fn items_of_one_name_are_counted_where_that_is_known() {
 fn what_waits_for_nothing_has_a_banner_of_its_own_and_is_no_file_that_cannot_sync() {
     let issues = all(TOLD
         .iter()
-        .map(|(group, _)| counted_in(*group, IssueSection::Fix, 1))
+        // Some are told of only while they are news.
+        .map(|(group, _)| IssueCount {
+            news: true,
+            ..counted_in(*group, IssueSection::Fix, 1)
+        })
         .collect());
     let view = banners(
         AccountState::UpToDate,

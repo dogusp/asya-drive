@@ -23,7 +23,7 @@ Rectangle {
     }
 
     // Tab on its last control; accepted, somebody else places the focus.
-    signal left(var event)
+    signal passedOn(var event)
 
     function focusLast(reason) {
         stop.forceActiveFocus(reason)
@@ -221,7 +221,7 @@ Rectangle {
             variant: Button.Quiet
             text: "Stop syncing…"
             Accessible.name: "Stop syncing " + card.shown.name
-            Keys.onTabPressed: event => card.left(event)
+            Keys.onTabPressed: event => card.passedOn(event)
             onClicked: card.accounts.actOnAccount(card.shown.id, "stopLibrary")
         }
     }

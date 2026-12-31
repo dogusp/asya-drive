@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 7b514f3dad434ec5902b292fe10221874b62d21affcc981a115378e358886595 # shrinks to inputs = [BusFailed(NotInstalled), StartRequested, BusFailed(NotInstalled), StartRequested, BusFailed(NotInstalled), StartRequested, BusFailed(NotInstalled), StartRequested, OwnerAppeared, Connected { request: 4, result: Ok(()) }]
+cc 26d35bb2ffee7904235c3d28256484e6fba2d7aac06354fb99e347dc9196b38e # shrinks to distrust = NotProven

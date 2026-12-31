@@ -1771,11 +1771,8 @@ fn closing_a_dialog_while_the_list_is_unavailable_stops_its_sign_in() {
         daemon.act(Action::SignIn);
         daemon.answer(Ok(Reply::Started(id(100))));
         let effects = daemon.machine.handle(Input::AccountsChanged);
-        let [
-            Effect::Call(request, Call::Accounts),
-            Effect::Call(_, Call::Libraries),
-        ] = effects[..]
-        else {
+        // This daemon knows no libraries, so they are not asked for.
+        let [Effect::Call(request, Call::Accounts)] = effects[..] else {
             panic!("{effects:?}");
         };
         daemon.input(Input::Answered(

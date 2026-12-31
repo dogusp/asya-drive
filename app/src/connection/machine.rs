@@ -1437,7 +1437,10 @@ mod tests {
             prop_assert!(line.chars().count() < 4_300);
             let proved = matches!(
                 distrust,
-                Distrust::NotOurUnit | Distrust::NotMainProcess | Distrust::UntrustedFile(_)
+                Distrust::NotOurUnit
+                    | Distrust::NotMainProcess
+                    | Distrust::NotProven
+                    | Distrust::UntrustedFile(_)
             );
             prop_assert_eq!(distrust.body() == Body::Isnt, proved);
         }
