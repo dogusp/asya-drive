@@ -318,7 +318,7 @@ impl Naming<'_, '_> {
             }
             self.folders.insert(folder, names);
             if let Settled::Stays(reason) = settled {
-                self.stay(node, reason);
+                self.stay(node, reason.or_else(|| self.stays_empty(node)));
             }
         }
         self.current = NONE;
@@ -443,7 +443,7 @@ impl Naming<'_, '_> {
             && (!self.local_there(node) && !self.can_come_here(node, folder)
                 || self.two_way() && !self.remote_there(node) && !self.remote_open(folder))
         {
-            return Settled::Stays(self.stays_empty(node, folder));
+            return Settled::Stays(None);
         } else if has_remote && too_long {
             return Settled::Stays(Some(Reason::PathTooLong));
         } else if !has_remote && self.two_way() && !self.remote_open(folder) {
@@ -557,12 +557,12 @@ impl Naming<'_, '_> {
         Settled::Done
     }
 
-    /// What is told of an item that stays where it is as its folder cannot be made here. While the base knows neither, an
-    /// online-only file gets no content: a program that opens it is refused, and its user has to know why.
-    fn stays_empty(&self, node: u32, folder: u32) -> Option<Reason> {
+    /// What is told of an item that stays where it is, when there is nothing else to tell. While the base does not know an
+    /// online-only file it gets no content: a program that opens it is refused, and its user has to know why.
+    fn stays_empty(&self, node: u32) -> Option<Reason> {
         let current = &self.merge.nodes[at(node)];
         let is_empty = current.base == NONE && !current.folder && current.shown.is_empty();
-        (is_empty && self.merge.nodes[at(folder)].no_local).then_some(Reason::Blocked)
+        is_empty.then_some(Reason::Blocked)
     }
 
     /// The name the item has in `folder` on one side, when that is a conflict name for `name`: given

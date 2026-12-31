@@ -491,6 +491,21 @@ fn an_online_only_file_that_cannot_get_into_its_folder_is_told() {
     );
 }
 
+/// A file that lost its mark has the name it is to get. It is not known yet, so no program gets its content.
+#[test]
+fn an_online_only_file_that_waits_for_a_name_is_told() {
+    check(
+        &on_demand(),
+        &[(
+            "the name is held by one that nobody knows",
+            "2 b=y !online",
+            "1 b=x | 2 b=y !deleted",
+            "51 a=x !online !of:1 | 2 b=y !broken",
+            &["settle b", "tell Blocked a (1)"],
+        )],
+    );
+}
+
 /// The user copied it with its mark and deleted the first one. What takes files away looks for the very one the base knows.
 #[test]
 fn a_copy_that_is_left_of_an_online_only_file_is_recorded_before_it_goes() {
