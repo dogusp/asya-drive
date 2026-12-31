@@ -2805,7 +2805,10 @@ them. Every operation is told what it expects, does nothing when the disk shows 
   is not mounted by itself has no trash it can use, so nothing in a root there can be removed.
 - **Names:** Linux keeps names apart that a provider may take for one (upper and lower case, composed
   and decomposed letters); `Name::clash_key` finds them and the engine reports them, neither is
-  renamed. Names are never normalised. At the top of a root `.Trash`, `.Trash-<number>` and
+  renamed. Names are never normalised, with one exception (2026-12-31): the File Provider of macOS takes the letters of
+  a name apart before it hands it over, also when the user typed them whole. A new name from there is put together
+  again (`Name::composed`), else nobody on Linux or Windows finds the file by typing its name; one the drive has that
+  way stays. At the top of a root `.Trash`, `.Trash-<number>` and
   `lost+found` belong to the system. A path with its root is at most 4,095 bytes. A name may hold
   characters that turn the direction of the text; it is kept, and making them visible is the job of
   the window and the CLI.

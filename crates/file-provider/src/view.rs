@@ -1191,7 +1191,8 @@ impl View {
             held(&self.index).leave_out(parent, &new.name)?;
             return Err(Refusal::LeftOut.into());
         }
-        let name = Name::from_remote(&new.name).map_err(|_| Refusal::CannotSync)?;
+        let given = Name::composed(&new.name);
+        let name = Name::from_remote(&given).map_err(|_| Refusal::CannotSync)?;
         let received = match (file, new.contents) {
             (Some(file), true) => Some(self.receive(file, new.modified)?),
             // It should be here and is not.
@@ -1203,7 +1204,7 @@ impl View {
         };
         let _turn = held(&self.turn);
         let above = self.folder_path(parent)?;
-        let path = above.join(&new.name);
+        let path = above.join(&given);
         let folder = files::folder(self.storage.root(), &relative(&above)?)?;
         let is_folder = new.kind == message::Kind::Folder;
         let there = files::look(self.storage.root(), &relative(&path)?)?;
@@ -1227,7 +1228,7 @@ impl View {
                 return Err(Refusal::CannotSync.into());
             }
             files::sync(&folder)?;
-            let known = self.record(None, (parent, &new.name), &path, received.is_some())?;
+            let known = self.record(None, (parent, &given), &path, received.is_some())?;
             let item = self.item(&known);
             return Ok(Tell::Item { item, fetch: false });
         };
@@ -1271,6 +1272,7 @@ impl View {
         (modified, file): (Option<Time>, Option<Option<File>>),
     ) -> Answer {
         let id = self.number(id)?;
+        let name = name.map(|name| Name::composed(&name));
         let mut parent = parent.map(|parent| self.number(&parent)).transpose()?;
         let received = match &file {
             Some(Some(file)) => Some(self.receive(file, modified)?),
@@ -1289,6 +1291,8 @@ impl View {
             (None, Some(_)) => return Err(Refusal::Later.into()),
             (_, None) => return Err(Refusal::NoSuchItem.into()),
         };
+        // The same name taken apart is no new one: how the drive spells it stays.
+        let name = name.filter(|name| *name != Name::composed(&known.name));
         if received.is_some()
             && let Some(to) = parent
             && held(&self.index).path(to)?.is_none()

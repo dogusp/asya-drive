@@ -157,6 +157,14 @@ impl Name {
     pub fn clash_key(&self) -> Option<String> {
         Some(SameNames::LettersAndCase.key(self.as_text()?))
     }
+
+    /// `name` with each letter as one character where there is one (`é`, not `e` and an accent), as keyboards write it.
+    /// Only for a name that comes from a system which takes letters apart before it hands them over; a name that is
+    /// there already is never changed.
+    #[must_use]
+    pub fn composed(name: &str) -> String {
+        SameNames::Letters.key(name)
+    }
 }
 
 /// What a disk takes for one name.

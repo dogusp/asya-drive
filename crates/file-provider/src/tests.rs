@@ -497,6 +497,45 @@ fn what_is_made_twice_is_there_once_and_what_differs_is_not_replaced() {
     assert_eq!(world.system.signals.load(Ordering::SeqCst), 0);
 }
 
+/// macOS takes the letters of a name apart before it hands it over. On another system nobody finds such a file by typing
+/// its name, so it is put together again, but for one the drive has that way.
+#[test]
+fn a_name_whose_letters_were_taken_apart_is_put_together() {
+    let (apart, whole) = ("g\u{306}u\u{308}", "\u{11f}\u{fc}");
+    let world = World::new();
+    world.comes("a", "one");
+    world.comes("e\u{301}", "two");
+    world.look();
+    let rename = |item: &Item, name: &str| {
+        let ask = Ask::Modify {
+            id: item.id.clone(),
+            base: item.version.clone(),
+            name: Some(name.to_owned()),
+            parent: None,
+            modified: None,
+            contents: false,
+        };
+        done(world.ask(ask, None).0).0.name
+    };
+    let file = world.create(&format!("{apart}.txt"), Kind::File, Some("new"), false);
+    assert_eq!(done(file).0.name, format!("{whole}.txt"));
+    let folder = world.create(&format!("{apart} d"), Kind::Folder, None, false);
+    assert_eq!(done(folder).0.name, format!("{whole} d"));
+    assert_eq!(rename(&world.item("a"), apart), whole);
+    // Its own name once more, as the system says it with an edit.
+    assert_eq!(rename(&world.item("e\u{301}"), "e\u{301}"), "e\u{301}");
+    let mut names = world.names();
+    names.sort();
+    let mut all = [
+        "e\u{301}".to_owned(),
+        whole.to_owned(),
+        format!("{whole} d"),
+        format!("{whole}.txt"),
+    ];
+    all.sort();
+    assert_eq!(names, all);
+}
+
 #[test]
 fn a_rename_replaces_nothing_and_a_folder_does_not_go_into_itself() {
     let world = World::new();
