@@ -4405,7 +4405,13 @@ impl World {
         if self.goes_both_ways() {
             drop(cloud);
             drop(user);
-            let kept = self.database.store().uploads(self.root).unwrap();
+            let mut kept = self.database.store().uploads(self.root).unwrap();
+            if worker.takes_no_changes() {
+                // What is remembered of a library as long as it takes nothing is no upload.
+                kept.retain(|name| {
+                    !crate::writes::is_apart(name) || name.starts_with(crate::overtaken::RECORD)
+                });
+            }
             // One the drive refuses is asked for again.
             let is_whole = worker.issues.list().iter().all(|issue| {
                 is_on_both_sides(issue) || matches!(issue.group, Group::Links | Group::Special)

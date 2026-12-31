@@ -403,6 +403,8 @@ async fn a_library_that_cannot_be_opened_waits_until_it_can() {
     let world = world().await;
     let mut daemon = world.core().await;
     let account = sign_in(&world, &mut daemon, Account::Work).await;
+    // Only an account with a folder can be paused.
+    set_up_at(&daemon, &account, &world.home().join("OneDrive")).await;
     let library = add(&daemon, &account, PLANS).await;
     let reads = || {
         world.microsoft.script(|script| {
@@ -1380,7 +1382,8 @@ async fn a_library_that_was_taken_away_keeps_its_files() {
     daemon.stop().await;
 }
 
-/// Whether the drive was asked to change anything.
+/// Fails when the drive was asked to change anything.
+#[cfg(unix)]
 async fn nothing_reaches(world: &World, daemon: &Daemon, library: &str, drive: &str) {
     for _ in 0..2 {
         until_read_again(world, daemon, library, drive).await;
@@ -1513,42 +1516,6 @@ async fn signing_out_ends_a_library_that_syncs() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(reads(&world, PLANS), before);
     assert_eq!(changes(&world), Vec::<String>::new());
-    daemon.stop().await;
-}
-
-/// Everybody who uses a site loses what is deleted there, so far fewer files than in the user's own drive stop a library and
-/// ask: here 21 of 120, which is below the usual limit.
-#[tokio::test(flavor = "multi_thread")]
-async fn fewer_deletions_stop_a_library() {
-    let world = world_with_a_file().await;
-    let mut daemon = world.core().await;
-    let account = sign_in(&world, &mut daemon, Account::Work).await;
-    let name = |n: usize| format!("{n:03}.txt");
-    world.microsoft.script(|script| {
-        let files = (0..120).map(|n| script.put(&format!("N{n}"), "ROOT", &name(n), "text"));
-        let mut files: Vec<_> = files.collect();
-        files.insert(0, root());
-        files.push(script.put("F3", "ROOT", "c.txt", "gamma"));
-        script.delta.insert("", DeltaReply::Last(files, "first"));
-    });
-    let (library, folder) = synced(&world, &daemon, &account).await;
-    fs::write(folder.join("new.txt"), "made here").unwrap();
-    until_writing(&daemon, &library, Writing::Possible).await;
-    until_state(&daemon, &library, AccountState::UpToDate).await;
-    let before = changes(&world);
-
-    for n in 0..21 {
-        fs::remove_file(folder.join(name(n))).unwrap();
-    }
-    eventually(|| async {
-        daemon.core.check_now(library.clone()).await.unwrap();
-        let status = daemon.core.account_status(library.clone()).await.unwrap();
-        status.state == AccountState::SafetyStop
-    })
-    .await;
-    let stop = daemon.core.safety_stops(library.clone()).await.unwrap();
-    assert_eq!(stop[0].count, 21);
-    assert_eq!(changes(&world), before);
     daemon.stop().await;
 }
 

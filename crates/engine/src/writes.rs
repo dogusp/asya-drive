@@ -27,7 +27,7 @@ use std::{
 
 use asya_drive_local::{Error as DiskError, FileState, Identity, RelPath, SyncRoot};
 use asya_drive_state::{BaseItem, BaseKind, DriveKey, ItemId, LocalIdentity, Lookup, RootKey};
-use asya_drive_sync::Action;
+use asya_drive_sync::{Action, Plan, Reason};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -38,7 +38,7 @@ use crate::{
     execute::{End, Run},
     issues::{Group, Retry},
     overtaken,
-    scan::{self, Found},
+    scan::{self, Found, Here},
     send::content_key,
     worker::{Halt, Next, Worker, is_gone},
 };
@@ -721,6 +721,32 @@ impl<D: Drive> Worker<D> {
         Ok(cfg!(unix)
             && self.drive.is_library()
             && self.written_down::<Taken>(PERMISSIONS)?.is_some())
+    }
+
+    /// What a library that takes no changes has no more, and stays because it was changed here, leaves the base only when the
+    /// library takes changes again. It is the user's own at once.
+    pub(crate) fn what_is_only_here_is_the_users(
+        &self,
+        root: &SyncRoot,
+        found: &Found,
+        here: &Here,
+        plan: &Plan,
+    ) -> Result<(), Halt> {
+        let stays = (plan.reports.iter())
+            .filter(|report| report.reason == Reason::ReadOnly && report.remote.is_none())
+            .filter_map(|report| report.local);
+        let stays: HashSet<PathBuf> = stays.map(|local| here.path(local)).collect();
+        if stays.is_empty() || !self.has_taken_writing()? {
+            return Ok(());
+        }
+        let own = Synced::read(&self.database, self.root)?;
+        for (path, file) in found.files() {
+            // What never was the library's has the permissions it always had.
+            if stays.contains(path.as_path()) && own.has(&path, &file) {
+                self.is_the_users_own(root, &path, &file)?;
+            }
+        }
+        Ok(())
     }
 
     /// The file `path`, seen as `file`, becomes the user's own: a version that conflicts, or one the drive has no more. It

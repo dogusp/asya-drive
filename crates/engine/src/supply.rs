@@ -303,7 +303,7 @@ impl Supply {
 
     /// Calls `then` with what [`knows`](Self::knows) says of the file: at once, but for a file that came back here while its
     /// item is still in the drive's trash, where Asya Drive had put it. The engine takes that out again, so the answer waits
-    /// until it has, for at most [`BACK_WITHIN`] and as long as it `is_wanted`. An item that is gone for good, that somebody
+    /// until it has, for at most twenty seconds and as long as it `is_wanted`. An item that is gone for good, that somebody
     /// else deleted, or that the drive does not give back is not waited for, and none while the drive cannot be reached.
     ///
     /// It waits on no thread of the caller's and takes no turn of a download. `then` may be dropped uncalled when the

@@ -456,6 +456,7 @@ async fn what_google_has_and_a_folder_cannot_have_is_told_and_left_alone() {
             .push("D".to_owned());
         state.file("ONE", "same", "D", b"one");
         state.file("TWO", "same", "D", b"two");
+        state.file("SLASH", "a/b", ROOT, b"slash");
         state.file("SHUT", "shut", ROOT, b"shut");
         state.items.get_mut("SHUT").unwrap().says =
             serde_json::json!({ "capabilities": { "canDownload": false } });
@@ -467,14 +468,16 @@ async fn what_google_has_and_a_folder_cannot_have_is_told_and_left_alone() {
     machine
         .until(&engine, &fake, |view| {
             has(view, Group::SeveralFolders, "BOTH")
-                && has(view, Group::RenameThere, "ONE")
-                && has(view, Group::RenameThere, "TWO")
+                && has(view, Group::RenameThere, "SLASH")
                 && has(view, Group::NotOffered, "SHUT")
                 && has(view, Group::NotSupported, "CUT")
         })
         .await;
     assert_eq!(machine.read("leaves").as_deref(), Some(&b"leaves"[..]));
-    assert!(machine.read("shut").is_none() && machine.read("d/same").is_none());
+    assert!(machine.read("shut").is_none());
+    // Two files of one name are no problem: one of them has a number here.
+    assert_eq!(machine.read("d/same").as_deref(), Some(&b"one"[..]));
+    assert_eq!(machine.read("d/same (2)").as_deref(), Some(&b"two"[..]));
     {
         // Its owner takes the folder away it was in: it still exists.
         let mut state = fake.state();

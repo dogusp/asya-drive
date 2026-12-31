@@ -2,8 +2,12 @@
 //! deletion, a library that takes no changes gets none and loses nobody here a file, and the first upload shows whether it
 //! takes any.
 
-use super::{both_ways::leave_out, online::turn_on, *};
-use crate::{State, Waiting, absence::GONE_AFTER, give_writing_back};
+#[cfg(unix)]
+use super::online::turn_on;
+use super::{both_ways::leave_out, *};
+#[cfg(unix)]
+use crate::give_writing_back;
+use crate::{State, Waiting, absence::GONE_AFTER};
 
 fn is_there(world: &World, id: &str) -> bool {
     world.fake.cloud().nodes.contains_key(id)
@@ -249,6 +253,36 @@ fn a_folder_that_a_library_does_not_find_asks_before_it_goes() {
     }
 }
 
+/// What a site calls deleted may only be hidden from the account, so far fewer files than in the user's own drive stop a
+/// library and ask: 21 of 121, which is below the usual limit. Twenty go to the trash without a question.
+#[test]
+fn more_than_twenty_deletions_in_a_library_ask_before_they_go() {
+    for gone in [20, 21] {
+        let mut world = World::library(41);
+        let files: Vec<_> = (0..121)
+            .map(|n| world.put(ROOT, &format!("{n:03}")).0)
+            .collect();
+        let mut worker = world.sync();
+        for id in &files[..gone] {
+            world.fake.cloud().remove(id);
+        }
+        world.sync_with(&mut worker);
+        later(&mut world, &mut worker, LONG);
+        if gone == 20 {
+            assert_eq!(worker.view.stop, None);
+            assert_eq!(world.trashed().len(), 20);
+            assert_eq!(world.names().len(), 101);
+            continue;
+        }
+        let stop = worker.view.stop.clone().expect("the user is asked");
+        assert!(stop.may_be_hidden);
+        assert_eq!(stop.deletes, Whose::Here);
+        assert_eq!(stop.files.len(), 21);
+        assert!(world.trashed().is_empty());
+        assert_eq!(world.names().len(), 121);
+    }
+}
+
 /// It says twice that the file is not there, and the truth only when it is asked directly before the file goes.
 #[test]
 fn what_turns_out_to_be_hidden_at_the_last_question_stays() {
@@ -471,7 +505,10 @@ fn lost_access_deletes_nothing_wherever_the_program_ends() {
     crash_everywhere(make, |world, worker, after| {
         assert_eq!(world.names(), ["d", "d/hidden", "keep"], "{after}");
         let expected = [(Group::NoAccess, by_system_path("d/hidden"))];
-        assert_eq!(told(worker), expected, "{after}");
+        // A program that ends while a file goes to the trash cannot tell whether it was changed a moment before, and says so.
+        let mut told = told(worker);
+        told.retain(|issue| *issue != (Group::ChangedInTrash, "gone".to_owned()));
+        assert_eq!(told, expected, "{after}");
     });
 }
 
@@ -519,6 +556,10 @@ fn a_file_that_was_edited_here_and_deleted_in_a_library_that_takes_no_changes_st
     let mine = save(&world, "a");
     world.fake.cloud().remove(&id);
     world.sync_with(&mut worker);
+    // One look is not enough to believe that it is gone.
+    assert_eq!(world.read("a"), Some(mine));
+    assert_eq!(told(&worker), [(Group::TryLater, "a".to_owned())]);
+    later(&mut world, &mut worker, LONG);
     assert_eq!(world.read("a"), Some(mine));
     assert_eq!(told(&worker), [(Group::ReadOnlyHere, "a".to_owned())]);
 }
@@ -698,7 +739,14 @@ fn the_first_upload_ends_the_same_wherever_the_program_ends() {
                 (2, Writes::Allowed)
             };
             assert_eq!(cloud.uploads, uploads, "{after}");
-            assert_eq!(worker.view.writes, expected, "{after}");
+            // That the library takes changes is kept by the program around the engine. When it ends before it could, the next
+            // file shows it anew.
+            let is_forgotten = !checks_out && worker.view.writes == Writes::Untried;
+            assert!(
+                worker.view.writes == expected || is_forgotten,
+                "{after}: {:?}",
+                worker.view.writes
+            );
             assert!(cloud.library().checked_out.is_empty(), "{after}");
             drop(cloud);
             assert_eq!(all_here(world).len(), 3, "{after}");
@@ -794,6 +842,7 @@ fn a_folder_that_was_wrongly_taken_for_one_that_takes_nothing_goes_on() {
         world.fake.cloud().library().picky.insert(name.to_owned());
         world.write(&format!("d/{name}"));
     }
+    world.sync_with(&mut worker);
     for at in 0..5 {
         world.write(&format!("d/new {at}"));
     }
@@ -852,13 +901,9 @@ fn a_folder_that_takes_nothing_can_be_left_out() {
     world.sync_with(&mut worker);
     assert!(!world.path("d/old").exists());
     assert!(mine.iter().all(|number| all_here(&world).contains(number)));
-    assert!(
-        told(&worker)
-            .iter()
-            .all(|(group, _)| *group == Group::OnlyHere),
-        "{:?}",
-        told(&worker)
-    );
+    let mut expected = vec![(Group::LikeUnsynced, "d".to_owned())];
+    expected.extend((0..4).map(|at| (Group::OnlyHere, by_system_path(&format!("d/new {at}")))));
+    assert_eq!(told(&worker), expected);
     world.check().unwrap();
 }
 

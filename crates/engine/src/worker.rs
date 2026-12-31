@@ -1045,6 +1045,7 @@ impl<D: Drive> Worker<D> {
         }
         self.look_again |= here.look_again;
         self.report(bound, (&there, &here), &plan);
+        self.what_is_only_here_is_the_users(root, &found, &here, &plan)?;
         self.asks_about_documents(&there, &plan)?;
         self.keep_not_freed(root);
         self.tell_standings((&there, &here), &plan);

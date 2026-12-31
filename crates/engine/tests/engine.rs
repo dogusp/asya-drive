@@ -219,6 +219,7 @@ async fn a_file_arrives_and_goes_as_the_drive_says() {
     machine.feed(vec![listed(&setup)]);
     engine.tree_changed();
     let view = until(&engine, is_up_to_date).await;
+    assert!(view.issues.is_empty(), "{:?}", view.issues);
     assert_eq!(fs::read(machine.file()).unwrap(), bytes(300_000));
     assert_eq!(view.activity[0].what, Done::Downloaded);
     assert!(view.last_sync.is_some() && view.transfers.is_empty());

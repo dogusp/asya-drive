@@ -493,6 +493,13 @@ fn with_two_of_a_name(seed: u64) -> (World, [(String, usize); 2], Worker<Fake>) 
     (world, two, worker)
 }
 
+/// Synchronizes until the feed had its time to say who has a name that is taken, and did not: only then is it told.
+fn sync_past_the_feed(world: &mut World, worker: &mut Worker<Fake>) {
+    world.sync_with(worker);
+    *world.now.lock().unwrap() += 6 * 60;
+    world.sync_with(worker);
+}
+
 #[test]
 fn files_of_one_name_come_under_names_of_their_own() {
     let mut world = googles(11);
@@ -619,7 +626,7 @@ fn a_crash_gives_nobody_another_name() {
     let moments = [
         "write down the names here",
         "write the journal",
-        "record a step",
+        "record a download",
         "close a line of the journal",
     ];
     for at in moments {
@@ -669,7 +676,7 @@ fn a_numbered_file_moved_to_another_of_its_name_stays_and_is_told() {
     world.put(&folder, "a.txt");
     world.sync_with(&mut worker);
     fs::rename(world.path("a (2).txt"), world.path("d/a (2).txt")).unwrap();
-    world.sync_with(&mut worker);
+    sync_past_the_feed(&mut world, &mut worker);
     assert_eq!(world.read("d/a (2).txt"), Some(second));
     assert_eq!(world.fake.cloud().nodes[&two].parent, ROOT);
     assert_eq!(told(&worker), [(Group::RenameHere, two.clone())]);
@@ -691,7 +698,7 @@ fn a_new_file_with_the_drives_name_of_a_numbered_one_names_that_one() {
     world.sync_with(&mut worker);
     assert_eq!(world.names(), ["a (2).txt", "keep"]);
     let mine = world.write("a.txt");
-    world.sync_with(&mut worker);
+    sync_past_the_feed(&mut world, &mut worker);
     assert_eq!(world.read("a.txt"), Some(mine));
     assert_eq!(world.read("a (2).txt"), Some(second));
     assert_eq!(called(&world, &two), "a.txt");

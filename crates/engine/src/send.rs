@@ -571,7 +571,9 @@ impl<D: Drive> Worker<D> {
         let now = self.now();
         let mut probes = HashMap::new();
         for (folder, new) in new {
-            if !(self.issues).is(&content_key(folder.as_str()), Group::NoPermission) {
+            let mark = content_key(folder.as_str());
+            // Until its time has come nothing more is sent there: it would be refused as the last one was.
+            if !self.issues.is(&mark, Group::NoPermission) || self.issues.is_waiting(&mark, now) {
                 continue;
             }
             let refused = self.refused_in.get(&folder);
