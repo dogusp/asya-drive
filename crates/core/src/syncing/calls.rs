@@ -225,13 +225,23 @@ impl Running {
         };
         set(true);
         if let Err(error) = self.shared.persist().await {
-            set(false);
+            // A disk can say that a write failed which reached it, as one of another computer whose answer was lost. After a
+            // crash the file would count, so it counts now.
+            let (file, id) = (self.shared.file(), account.to_owned());
+            let is_written = blocking(move || file.syncs_both_ways(&id))
+                .await
+                .unwrap_or(false);
+            if !is_written {
+                set(false);
+            }
             // Whatever the file holds after the failure, it gets what is true.
             self.shared.persist_until_written();
-            return Err(DaemonError::Failed(format!(
-                "cannot write the account file: {}",
-                chain(&error)
-            )));
+            if !is_written {
+                return Err(DaemonError::Failed(format!(
+                    "cannot write the account file: {}",
+                    chain(&error)
+                )));
+            }
         }
         info!(account = %account, "an account that only downloaded syncs both ways");
         self.shared.emit(Event::AccountChanged(account.to_owned()));

@@ -822,6 +822,24 @@ impl AccountFile {
         Ok(())
     }
 
+    /// Whether the file says that the account or library `id` syncs both ways; false when it cannot be read. Blocking.
+    pub(crate) fn syncs_both_ways(&self, id: &str) -> bool {
+        let read = self.open_folder().and_then(|folder| self.read(&folder));
+        let Ok(Some(bytes)) = read else {
+            return false;
+        };
+        let Parsed::Read(stored, _) = parse(&bytes) else {
+            return false;
+        };
+        let accounts = stored.accounts.iter();
+        let accounts = accounts.map(|record| (&record.id, &record.folder));
+        let libraries = stored.libraries.iter();
+        let libraries = libraries.map(|record| (&record.id, &record.folder));
+        accounts
+            .chain(libraries)
+            .any(|(of, folder)| of == id && folder.as_ref().is_some_and(|folder| folder.two_way))
+    }
+
     /// Writes `text` to the file `name` beside the account file, in the same way. Blocking.
     ///
     /// # Errors
@@ -1784,6 +1802,39 @@ pub(crate) mod tests {
         // Version 1.0.0 can read it.
         assert!(text.contains("\"version\": 6,"), "{text}");
         assert!(!text.contains("libraries"), "{text}");
+    }
+
+    /// What decides whether a word is kept whose write is reported as failed: only what the file says.
+    #[test]
+    fn the_file_says_who_syncs_both_ways() {
+        let (_dir, file) = folder();
+        let (account, below) = (record(1), library(1, &record(1)));
+        assert!(!file.syncs_both_ways(&account.id), "there is no file");
+        let save = |of_account: bool, of_library: bool| {
+            let folder = |path: &str, two_way| FolderRecord {
+                two_way,
+                ..crate::syncing::record::tests::folder(path)
+            };
+            let mut stored = Stored {
+                accounts: vec![account.clone()],
+                libraries: vec![below.clone()],
+                ..Stored::default()
+            };
+            stored.accounts[0].folder = Some(folder("/home/ada/OneDrive", of_account));
+            stored.libraries[0].folder = Some(FolderRecord {
+                marker: format!("{:032x}", 9),
+                ..folder("/home/ada/Plans", of_library)
+            });
+            file.save(&stored).unwrap();
+        };
+        for (of_account, of_library) in [(false, false), (true, false), (false, true)] {
+            save(of_account, of_library);
+            assert_eq!(file.syncs_both_ways(&account.id), of_account);
+            assert_eq!(file.syncs_both_ways(&below.id), of_library);
+        }
+        assert!(!file.syncs_both_ways(&record(2).id));
+        std::fs::write(file.path(), "{").unwrap();
+        assert!(!file.syncs_both_ways(&below.id));
     }
 
     #[test]

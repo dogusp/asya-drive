@@ -27,12 +27,18 @@ rustix = { workspace = true, features = ["fs", "process", "system"] }
 
 [target.'cfg(windows)'.dependencies]
 asya-drive-portable.workspace = true
-# Microsoft's own projection of the Windows Runtime: toasts have no other interface.
+# Microsoft's own projection of the Windows Runtime: toasts have no other interface. And of COM, for the list of
+# the Explorer's windows.
 windows = { version = "0.62.2", features = [
     "Data_Xml_Dom",
     "Foundation",
     "UI_Notifications",
     "UI_ViewManagement",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
 ] }
 # Microsoft's own declarations of Windows' calls.
 windows-sys = { version = "0.61.2", features = [
