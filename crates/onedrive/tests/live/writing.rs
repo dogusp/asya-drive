@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use asya_drive_onedrive::{
-    Cancelled, ChildrenFrom, Destination, DriveId, DriveItem, FileContent, Graph, GraphLink,
-    ItemAnswer, ItemChange, ItemId, ItemKind, ItemName, KnownVersion, NameFor, QuickXorHash,
-    Recycled, Relocated, Relocation, Timestamp, Upload, UploadEnd, UploadRecord, UploadSession,
-    UploadStart, UploadTo, UploadUrl, WriteRefusal, Written, probing,
+    Cancelled, CheckedIn, ChildrenFrom, Destination, DriveId, DriveItem, FileContent, Graph,
+    GraphLink, ItemAnswer, ItemChange, ItemId, ItemKind, ItemName, KnownVersion, NameFor,
+    PublicationLevel, QuickXorHash, Recycled, Relocated, Relocation, Timestamp, Upload, UploadEnd,
+    UploadRecord, UploadSession, UploadStart, UploadTo, UploadUrl, WriteRefusal, Written, probing,
 };
 
 use super::{
@@ -589,7 +589,8 @@ fn without_tempauth(session: &UploadSession) -> Result<UploadUrl, String> {
 
 /// The addresses of April 2027, today: the same upload session with `tempauth` taken out of its
 /// address, which `SharePoint` then opens only with its own token. Needs the work test account and
-/// its agreement to `MyFiles.Write` (ROADMAP, M4); it says which of the two is missing.
+/// its agreement to `MyFiles.Write` (`sites::live_browser_sign_in_for_uploads`); it says which of the
+/// two is missing.
 #[tokio::test]
 #[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
 async fn live_an_upload_address_without_tempauth_opens_with_sharepoints_token() -> Live {
@@ -658,6 +659,51 @@ async fn live_a_small_file_arrives_whatever_sharepoint_says_to_the_token() -> Li
             return Err(format!("another size: {:?}", item.size));
         }
         Ok(())
+    })
+    .await
+}
+
+/// A file is checked out and in again, with the account's own permission and an empty comment. It
+/// prints whether the upload's answer told the publication unasked. That an upload leaves a new
+/// file checked out is a setting of some libraries, which the user's own drive does not have.
+#[tokio::test]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and a stored test account sign-in; writes to its folder"]
+async fn live_a_checked_out_file_is_checked_in() -> Live {
+    in_a_folder("check in", async |place| {
+        if place.drive.as_str().len() <= 16 {
+            eprintln!("skipped: a personal drive has no check-out");
+            return Ok(());
+        }
+        let data = bytes(6, 1000);
+        let upload = place.new_file("a.bin", &data);
+        let item = done("the upload", place.put_small(&upload, &data).await?)?;
+        eprintln!("the answer had it unasked: {}", item.publication.is_some());
+        let level = async || {
+            let now = place.graph.publication(&place.drive, &item.id).await;
+            Ok::<_, String>(now.map_err(text)?.map(|now| now.level))
+        };
+        let before = level().await?;
+        if before != Some(PublicationLevel::Published) {
+            return Err(format!("a new file is {before:?}"));
+        }
+        let path = format!("drives/{}/items/{}/checkout", place.drive, item.id);
+        let answer = probing::graph(&place.graph, "POST", &path, None, String::new()).await;
+        let (status, _) = answer.map_err(text)?;
+        let out = level().await?;
+        if out != Some(PublicationLevel::CheckedOut) {
+            return Err(format!("after a check-out ({status}) it is {out:?}"));
+        }
+        for expected in [CheckedIn::Done, CheckedIn::AlreadyIn] {
+            let checked = place.graph.check_in(&place.drive, &item.id).await;
+            let checked = checked.map_err(text)?;
+            if checked != expected {
+                return Err(format!("the check-in: {}", told(&checked)));
+            }
+        }
+        match level().await? {
+            Some(PublicationLevel::Published) => Ok(()),
+            other => Err(format!("after the check-in it is {other:?}")),
+        }
     })
     .await
 }

@@ -143,11 +143,15 @@
 //!   An upload's address ([`UploadUrl`]) is a secret, and only Microsoft's hosts get content.
 //! - **`SharePoint`'s own token** is got only when an upload address of a work or school drive does
 //!   not open by itself, kept in memory for exactly that address's `*.sharepoint.com` host, and sent
-//!   nowhere else. When it is refused ([`Error::UploadPermission`]), everything else goes on.
+//!   nowhere else. When it is refused ([`Error::UploadPermission`]), everything else goes on; only
+//!   [`OAuthClient::start_browser_sign_in_for_uploads`] asks the user for its permission.
 //! - **`SharePoint` sites** ([`Graph::sites_page`], [`Graph::site_at`]) are looked for with a token of their
 //!   own, whose permission only [`OAuthClient::start_browser_sign_in_for_sites`] asks for. Without it
 //!   ([`Error::SitesPermission`]) everything else goes on, and a library is still found by its address
-//!   ([`Graph::library_at`]).
+//!   ([`Graph::library_at`]). The same token tells which columns a library requires
+//!   ([`Graph::required_columns`]).
+//! - **Checked out files**: what an answer says of it is in [`DriveItem::publication`]; nothing is checked
+//!   in but by [`Graph::check_in`], and never what is known to be checked out to somebody else.
 //!
 //! # The loopback listener
 //!
@@ -157,6 +161,7 @@
 //! so idle connections cannot lock the browser out, and the redirect counts the moment it is
 //! read.
 
+mod columns;
 mod download;
 mod endpoints;
 mod error;
@@ -182,6 +187,7 @@ mod write;
 pub use asya_drive_auth::{
     AccessToken, CancelHandle, NotTaken, PastedRedirect, RefreshToken, SignInUrl,
 };
+pub use columns::RequiredColumns;
 pub use download::{
     Checked, DownloadError, Downloaded, FileVersion, MAX_CONCURRENT_DOWNLOADS, MAX_RESTARTS,
     Partial, PartialFile, Progress, Refusal, RemoteFile,
@@ -196,9 +202,9 @@ pub use identity::{
 };
 pub use item::{GoneProof, ItemAnswer};
 pub use items::{
-    DeletedItem, DriveId, DriveItem, FileHash, InvalidValue, ItemChange, ItemId, ItemKind,
-    ItemName, MAX_ID_LEN, MAX_NAME_LEN, MAX_PAGE_ITEMS, ParentReference, RemoteKind, RemoteTarget,
-    UnusableItem, UnusableReason,
+    CheckedOutBy, DeletedItem, DriveId, DriveItem, FileHash, InvalidValue, ItemChange, ItemId,
+    ItemKind, ItemName, MAX_ID_LEN, MAX_NAME_LEN, MAX_PAGE_ITEMS, ParentReference, Publication,
+    PublicationLevel, RemoteKind, RemoteTarget, UnusableItem, UnusableReason,
 };
 pub use listing::{
     ChildrenFrom, ChildrenPage, DeltaAnswer, DeltaFrom, DeltaPage, DeltaPageLink, GraphLink,
@@ -215,8 +221,8 @@ pub use quickxor::{InvalidQuickXorHash, QuickXorHash, QuickXorHasher};
 pub use session::Session;
 pub use sharepoint::UploadProblem;
 pub use sites::{
-    AddressProblem, Found, LibrariesFrom, LibrariesPage, Library, SharePointAddress, Site, SiteId,
-    SitesFrom, SitesPage, SitesProblem,
+    AddressProblem, Found, LibrariesFrom, LibrariesPage, Library, LibraryFolder, LibraryPlace,
+    SharePointAddress, Site, SiteId, SitesFrom, SitesPage, SitesProblem,
 };
 pub use timestamp::Timestamp;
 pub use upload::{
@@ -227,7 +233,8 @@ pub use upload::{
 #[doc(hidden)]
 pub use write::probing;
 pub use write::{
-    Destination, FileContent, KnownVersion, Recycled, Relocated, Relocation, WriteRefusal, Written,
+    CheckedIn, Destination, FileContent, KnownVersion, Recycled, Relocated, Relocation,
+    WriteRefusal, Written,
 };
 
 /// Entry points for the fuzz targets (`fuzz/`) and the property tests: the parsers of input
@@ -272,10 +279,14 @@ pub mod fuzzing {
         if let Ok(endpoints) = crate::endpoints::Endpoints::microsoft() {
             let _ = crate::sites::parse_sites_page(body, &endpoints);
             let _ = crate::sites::parse_libraries_page(body, &endpoints);
+            let _ = crate::columns::parse_columns(body, &endpoints);
         }
         let _ = crate::sites::parse_site(body);
-        if let Ok(drive) = crate::sites::parse_shared(body) {
-            let _ = crate::sites::parse_library(body, &drive);
+        if let Ok(shared) = crate::sites::parse_shared(body) {
+            let _ = crate::sites::parse_library(body, &shared.drive);
+        }
+        if let Ok(asked) = crate::ItemId::new("A1B2C3D4E5F6A7B!101") {
+            let _ = crate::write::parse_publication(body, &asked);
         }
         if let Ok(text) = std::str::from_utf8(body) {
             let _ = crate::oauth::parse_id_token(text, &BUILTIN_CLIENT_ID);

@@ -2031,7 +2031,14 @@ read that day: driveItem
     it on the old address: when a `tempauth` opened before and only aged, and when a session from before a
     restart answers `401` to two tokens. A new session that opens no better then gives the error, so a file
     never fails again and again without a reason.
-  - The sign-in does not ask for the permission yet (ROADMAP, M4).
+  - **Asking for the permission** (2026-12-31) is a sign-in of its own as the same account
+    (`start_browser_sign_in_for_uploads`, and with a device code); the ordinary one does not ask. One request to
+    `/authorize` may ask for [several resources](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow#request-an-authorization-code),
+    while one for tokens is for a single one: the code is exchanged for Graph's tokens as always, and SharePoint's
+    comes from the refresh token. As no host is known then, SharePoint is named by its application id,
+    `00000003-0000-0ff1-ce00-000000000000/MyFiles.Write`, also in the administrator's address
+    (`TenantId::uploads_consent_address`). **To be seen live:** that Microsoft takes this name, and two resources with a
+    device code, of which its page says nothing. The app registration has to list the permission.
 - **Names** (`check_name`, `path_fits`): what OneDrive refuses and Linux allows, from Microsoft's
   [restrictions page](https://support.microsoft.com/office/restrictions-and-limitations-in-onedrive-and-sharepoint-64883a5d-228e-48f5-b3d2-eb39e07630fa),
   each with a reason to show; refused before anything is sent. The 400 characters
@@ -2052,7 +2059,7 @@ read that day: driveItem
 
 A document library of a SharePoint site as a folder on the computer, with the safety, the files on demand and the
 choice of folders the user's own drive has. What is said of Microsoft here was read in its documentation on
-2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs` is written with its tests against made-up answers, and the core
+2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs`, `columns.rs` and `write/check_in.rs` are written with their tests against made-up answers, and the core
 keeps the records of libraries (`crates/core/src/libraries.rs`). Nothing makes such a record yet, and nothing is started for one.
 
 **Permissions.** Syncing a library needs none that an account does not have. `Files.ReadWrite.All` opens "all files the
@@ -2075,7 +2082,7 @@ more:
 - **The ordinary sign-in stays word for word as it is.** The permission is asked for in a sign-in of its own (Microsoft's
   [incremental consent](https://learn.microsoft.com/entra/identity-platform/consent-types-developer)), as the same
   account, whose earlier sign-in is kept until the new one succeeded. It gives a second access token, in memory only, which is
-  sent for these three questions alone. Were the permission taken back, the libraries that are synced go on.
+  sent for these three questions and the one for a library's required columns alone. Were the permission taken back, the libraries that are synced go on.
 - **An administrator.** By Microsoft's reference none of these needs one. But the consent setting Microsoft recommends, the
   [default of new organisations](https://learn.microsoft.com/entra/identity/enterprise-apps/manage-app-consent-policies),
   lets no user agree to `Files.ReadWrite.All` or `Sites.Read.All`. There the administrator approved Asya Drive for the
@@ -2098,6 +2105,8 @@ more:
   `/teams/…`, or the organisation's root site). Only `https` on one label under `sharepoint.com` is accepted, and nothing is sent to the address
   itself. That `shares` takes the plain address of a library, and not only one made with "Share", is **to be seen live**.
   No `Prefer: redeemSharingLink` is sent: looking accepts nothing in the user's name.
+  `library_at` also gives the folder the address leads to (for a file, the one it lies in), by its id and, to show, its path,
+  so that only that folder starts chosen. A folder that Graph does not name is an error, never the whole library.
 - **A site's libraries:** its drives of type `documentLibrary`. Those SharePoint keeps for itself stay hidden, as Graph
   leaves them out unless asked. An OneDrive of somebody else is no library.
 
@@ -2152,12 +2161,15 @@ more:
   write permission, and nothing is uploaded, renamed or deleted there. A file changed here all the same is **never
   overwritten and never thrown away**: it stays, is reported, and the library's version comes beside it as a conflict copy.
   A file deleted here comes back.
-- **How it is known.** Required columns are in Graph (`columnDefinition.required`), for `Sites.Read.All`. Required check-out
+- **How it is known.** Required columns are in Graph (`columnDefinition.required`), for `Sites.Read.All`; without that
+  permission they are "not known" (`Graph::required_columns`), and one that only a content type requires is not seen. Required check-out
   and approval are not: [`list`](https://learn.microsoft.com/graph/api/resources/list) has no field for them. So a library counts as
   "may be written" only until its first upload shows otherwise: an answer whose
   [`publication.level`](https://learn.microsoft.com/graph/api/resources/publicationfacet) is `checkout` means that
   [nobody else sees the file](https://support.microsoft.com/office/set-up-a-library-to-require-check-out-of-files-0c73792b-f727-4e19-a1f9-3173899e695b).
-  It is checked in once (`POST …/checkin`), the library becomes read-only, and the user is told, also when the check-in was
+  Graph gives `publication` [only when asked](https://learn.microsoft.com/graph/api/resources/driveitem), so when the answer
+  has none, `Graph::publication` asks for it.
+  It is checked in once ([`POST …/checkin`](https://learn.microsoft.com/graph/api/driveitem-checkin), with the account's own permission), the library becomes read-only, and the user is told, also when the check-in was
   refused. So the first upload to a library goes **alone**: at most one file is ever in that state.
 - **Read-only for this user, in whole or in places.** Graph has no field for it that every user may read. The first `403` to a write is
   `NoPermission`, as today, for that item. The items below a folder that refused are not tried one by one; the folder is
@@ -2208,11 +2220,13 @@ that folder alone chosen. That needs no further permission. Removing the shortcu
 
 **To be seen live,** with a work account that has a test site: whether `followedSites`, `sites` and `drives` honour `$select`;
 what `shares` says to a library's plain address; which refusal comes for a permission that was never agreed to; what a
-loss of access looks like in delta and by id; `publication` in the answer to an upload; and SharePoint's upload addresses, whose
+loss of access looks like in delta and by id; `publication` in the answer to an upload; whether `checkin` takes an empty comment, and what it
+says where a required column is empty; and SharePoint's upload addresses, whose
 host for a library is `{organisation}.sharepoint.com` and not `…-my…`.
 
 **A token for uploads** ("A token for SharePoint's upload addresses" above): `MyFiles.Write` is by its name for the
-user's own files. Whether it opens an upload address of a library, or `AllSites.Write` is needed there, is not known.
+user's own files. Microsoft's [file picker](https://learn.microsoft.com/onedrive/developer/controls/file-pickers) names it for writing to sites too.
+Whether it opens an upload address of a library, or `AllSites.Write` is needed there, is to be seen live.
 Until it is, the way of today holds: files up to 250 MB through Graph, and a larger one is reported.
 
 ## 6. The sync engine

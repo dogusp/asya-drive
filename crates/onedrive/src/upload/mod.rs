@@ -35,7 +35,7 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::http;
 use crate::item::ItemAnswer;
-use crate::items::{DriveId, DriveItem, ItemChange, ItemId, ItemKind};
+use crate::items::{DriveId, DriveItem, ItemChange, ItemId, ItemKind, publication_in};
 use crate::listing::drive_address;
 use crate::names::{NameFor, check_name};
 use crate::quickxor::QuickXorHasher;
@@ -43,7 +43,7 @@ use crate::timestamp::Timestamp;
 use crate::write::request::{Fault, Payload, Reply, child_address, classify};
 use crate::write::{
     Destination, FileContent, KnownVersion, Match, UNCONFIRMED, WriteRefusal, Written, file_times,
-    is_at, misplaced, read_item, refused, same_id,
+    is_at, misplaced, published_as, read_item, refused, same_id,
 };
 use session::{Ask, Part, SessionReply, WrongKey, parse_session};
 
@@ -727,18 +727,20 @@ impl Graph {
         if !placed(upload, &now) {
             return Ok(Some(misplaced(*now)));
         }
+        // Kept only on the version this upload made.
+        let published = publication_in(answer);
         let tagged = said.etag.is_some() || said.ctag.is_some();
         let same_version = KnownVersion::new(said.etag.as_deref(), said.ctag.as_deref(), None)
             .is_ok_and(|made| made.has_a_tag_of(&now));
         match upload.content.compare(&now) {
-            Match::Same => Ok(Some(Written::Done(now))),
-            Match::Different if same_version => Ok(Some(altered(now))),
+            Match::Same => Ok(Some(Written::Done(published_as(now, published)))),
+            Match::Different if same_version => Ok(Some(altered(published_as(now, published)))),
             // No hash anywhere: the sizes have to do, and the answer's says nothing of an item
             // that is another version by now.
             Match::Unknown
                 if (same_version && (sized || now.size.is_some())) || (sized && !tagged) =>
             {
-                Ok(Some(Written::Done(now)))
+                Ok(Some(Written::Done(published_as(now, published))))
             }
             Match::Unknown => Err(UNCONFIRMED),
             Match::Different => Ok(Some(Written::Refused(match upload.to {

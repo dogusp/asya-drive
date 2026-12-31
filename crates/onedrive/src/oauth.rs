@@ -31,8 +31,9 @@ use crate::sites;
 /// work and school accounts and names the organisation's tenant), `profile` (the ID token's
 /// `oid`, which Microsoft includes only with it), `offline_access` (a refresh token),
 /// `User.Read` (`/me`) and `Files.ReadWrite.All` (own files and files shared with the user).
-/// Looking for `SharePoint` sites needs one more, which only a sign-in of its own asks for
-/// ([`OAuthClient::start_browser_sign_in_for_sites`]).
+/// Looking for `SharePoint` sites needs one more, and large uploads to some organisations another; only
+/// a sign-in of its own asks for each ([`OAuthClient::start_browser_sign_in_for_sites`],
+/// [`OAuthClient::start_browser_sign_in_for_uploads`]).
 pub const SCOPES: &str = "openid profile offline_access User.Read Files.ReadWrite.All";
 
 /// The scopes the token must carry; a sign-in granting fewer is refused.
@@ -181,6 +182,25 @@ impl OAuthClient {
         self.start_browser(options, &sites::sign_in_scopes()).await
     }
 
+    /// As [`start_browser_sign_in`](Self::start_browser_sign_in), asking also for `SharePoint`'s
+    /// permission for uploads: for a work or school account that is signed in, when a large file needs it
+    /// ([`Error::UploadPermission`] with
+    /// [`UploadProblem::ConsentMissing`](crate::UploadProblem::ConsentMissing)). Its tokens are an ordinary
+    /// sign-in's, for Graph. Whether the permission was given shows when the next upload needs it; the
+    /// account keeps its earlier sign-in until this one succeeded, and what was agreed to before
+    /// stays agreed to.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_browser_sign_in`](Self::start_browser_sign_in).
+    pub async fn start_browser_sign_in_for_uploads(
+        &self,
+        options: &BrowserSignInOptions,
+    ) -> Result<BrowserSignIn, Error> {
+        self.start_browser(options, &sharepoint::sign_in_scopes())
+            .await
+    }
+
     async fn start_browser(
         &self,
         options: &BrowserSignInOptions,
@@ -223,6 +243,17 @@ impl OAuthClient {
     /// As [`start_device_sign_in`](Self::start_device_sign_in).
     pub async fn start_device_sign_in_for_sites(&self) -> Result<DeviceSignIn, Error> {
         self.start_device(&sites::sign_in_scopes()).await
+    }
+
+    /// As [`start_browser_sign_in_for_uploads`](Self::start_browser_sign_in_for_uploads), with a device
+    /// code. Microsoft documents a request for the permissions of two resources for the browser's
+    /// sign-in, and says nothing of it for this one (ARCHITECTURE §5, to be seen live).
+    ///
+    /// # Errors
+    ///
+    /// As [`start_device_sign_in`](Self::start_device_sign_in).
+    pub async fn start_device_sign_in_for_uploads(&self) -> Result<DeviceSignIn, Error> {
+        self.start_device(&sharepoint::sign_in_scopes()).await
     }
 
     async fn start_device(&self, scope: &str) -> Result<DeviceSignIn, Error> {

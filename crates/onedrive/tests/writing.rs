@@ -16,10 +16,10 @@ mod fake_drive;
 use std::sync::{Arc, Mutex};
 
 use asya_drive_onedrive::{
-    Cancelled, Destination, DriveId, Error, FileContent, FileHash, ItemId, ItemKind, ItemName,
-    KnownVersion, NameFor, NameProblem, QuickXorHash, Recycled, Relocated, Relocation,
-    SMALL_UPLOAD_MAX, Timestamp, Upload, UploadEnd, UploadRecord, UploadSession, UploadSource,
-    UploadStart, UploadTo, UploadUrl, WriteRefusal, Written,
+    Cancelled, CheckedIn, Destination, DriveId, Error, FileContent, FileHash, ItemId, ItemKind,
+    ItemName, KnownVersion, NameFor, NameProblem, PublicationLevel, QuickXorHash, Recycled,
+    Relocated, Relocation, SMALL_UPLOAD_MAX, Timestamp, Upload, UploadEnd, UploadRecord,
+    UploadSession, UploadSource, UploadStart, UploadTo, UploadUrl, WriteRefusal, Written,
 };
 use fake_drive::{DRIVE, Elsewhere, FakeDrive, Fault, ROOT, WORK_DRIVE};
 use proptest::prelude::*;
@@ -1930,4 +1930,140 @@ proptest! {
             assert!(state.find(ROOT, "New").is_some());
         });
     }
+}
+
+/// A work drive that checks every new file out, and one file uploaded to it.
+async fn checked_out() -> (FakeDrive, DriveId, ItemId) {
+    let fake = FakeDrive::start_sharepoint().await;
+    fake.state().checks_out_new = true;
+    let drive = DriveId::new(WORK_DRIVE).unwrap();
+    let data = Arc::new(bytes(1, 5));
+    let upload = new_file("a", &data);
+    let written = fake.graph.upload_small(&drive, &upload, &data).await;
+    let item = done(written.unwrap());
+    // The answer did not say it, so it is not known from the item.
+    assert_eq!(item.publication, None);
+    (fake, drive, item.id)
+}
+
+fn check_ins(fake: &FakeDrive) -> usize {
+    let state = fake.state();
+    let sent = |seen: &&fake_drive::Seen| seen.path.ends_with("/checkin");
+    state.seen.iter().filter(sent).count()
+}
+
+fn publish(fake: &FakeDrive, item: &ItemId, level: &str, holder: &str) {
+    let holder = serde_json::json!({ "user": { "id": holder } });
+    let publication = serde_json::json!({ "level": level, "checkedOutBy": holder });
+    (fake.state().publications).insert(item.as_str().to_owned(), publication);
+}
+
+#[tokio::test]
+async fn an_uploads_answer_keeps_what_it_says_of_the_publication() {
+    // Also when the item is read again for its hash or its time, whose answers do not say it.
+    for (terse_uploads, small) in [(false, true), (true, true), (false, false), (true, false)] {
+        let fake = FakeDrive::start_with(WORK_DRIVE).await;
+        {
+            let mut state = fake.state();
+            state.checks_out_new = true;
+            state.tells_publication = true;
+            state.terse_uploads = terse_uploads;
+        }
+        let drive = DriveId::new(WORK_DRIVE).unwrap();
+        let data = Arc::new(bytes(1, 5));
+        let upload = new_file("a", &data);
+        let item = done(if small {
+            let written = fake.graph.upload_small(&drive, &upload, &data).await;
+            written.unwrap()
+        } else {
+            whole_upload(&fake, &upload, &data).await
+        });
+        let publication = item.publication.expect("a publication");
+        assert_eq!(publication.level, PublicationLevel::CheckedOut);
+        let by = publication.checked_out_by.unwrap();
+        assert_eq!(by.name.as_deref(), Some("Alex Doe"));
+    }
+}
+
+#[tokio::test]
+async fn a_checked_out_file_is_checked_in_once() {
+    let (fake, drive, item) = checked_out().await;
+    let now = fake.graph.publication(&drive, &item).await.unwrap();
+    assert_eq!(now.unwrap().level, PublicationLevel::CheckedOut);
+    let first = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert_eq!(first, CheckedIn::Done);
+    let second = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert_eq!(second, CheckedIn::AlreadyIn);
+    assert_eq!(check_ins(&fake), 1);
+}
+
+#[tokio::test]
+async fn a_check_in_whose_answer_is_lost_is_looked_up_and_not_sent_again() {
+    for fault in [Fault::LostAfter, Fault::FailedAfter(502)] {
+        let (fake, drive, item) = checked_out().await;
+        fake.state().faults.extend([Fault::Fine, fault]);
+        let checked = fake.graph.check_in(&drive, &item).await.unwrap();
+        assert_eq!(checked, CheckedIn::AlreadyIn, "{fault:?}");
+        assert_eq!(check_ins(&fake), 1, "{fault:?}");
+    }
+    let (fake, drive, item) = checked_out().await;
+    fake.state().faults.extend([Fault::Fine, Fault::LostBefore]);
+    let lost = fake.graph.check_in(&drive, &item).await;
+    assert!(matches!(lost, Err(Error::Offline { .. })), "{lost:?}");
+    assert_eq!(check_ins(&fake), 1);
+    let again = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert_eq!(again, CheckedIn::Done);
+}
+
+#[tokio::test]
+async fn what_somebody_else_has_checked_out_is_left_alone() {
+    let (fake, drive, item) = checked_out().await;
+    publish(&fake, &item, "checkout", "somebody-else");
+    let checked = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert_eq!(checked, CheckedIn::Refused(WriteRefusal::Locked));
+    assert_eq!(check_ins(&fake), 0);
+    // The user's own id counts in either letter case.
+    publish(
+        &fake,
+        &item,
+        "checkout",
+        "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+    );
+    fake.state()
+        .faults
+        .extend([Fault::Fine, Fault::RefuseAs(423, "resourceLocked")]);
+    let checked = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert_eq!(checked, CheckedIn::Refused(WriteRefusal::Locked));
+    assert_eq!(check_ins(&fake), 1);
+}
+
+#[tokio::test]
+async fn a_refused_check_in_keeps_its_reason() {
+    let (fake, drive, item) = checked_out().await;
+    let refuse = |status, code| {
+        fake.state()
+            .faults
+            .extend([Fault::Fine, Fault::RefuseAs(status, code)]);
+    };
+    refuse(400, "invalidRequest");
+    let checked = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert!(
+        matches!(&checked, CheckedIn::Refused(WriteRefusal::Rejected(details))
+            if details.http_status == Some(400)),
+        "{checked:?}"
+    );
+    refuse(403, "accessDenied");
+    let checked = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert!(
+        matches!(checked, CheckedIn::Refused(WriteRefusal::NoPermission(_))),
+        "{checked:?}"
+    );
+    // A `404` of a file that is still there proves nothing.
+    refuse(404, "itemNotFound");
+    let result = fake.graph.check_in(&drive, &item).await;
+    assert!(matches!(result, Err(Error::Provider { .. })), "{result:?}");
+
+    fake.state().items.remove(item.as_str());
+    let checked = fake.graph.check_in(&drive, &item).await.unwrap();
+    assert_eq!(checked, CheckedIn::Refused(WriteRefusal::Gone));
 }

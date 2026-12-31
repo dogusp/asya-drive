@@ -1,9 +1,11 @@
-//! Looking for `SharePoint` sites and their libraries with the work test account. Reading only; counts and
-//! kinds of answers are printed, never a name or an address of the organisation's.
+//! `SharePoint` with the work test account: signing in again for its two permissions, and looking for sites
+//! and their libraries. Reading only; counts and kinds of answers are printed, never a name or an
+//! address of the organisation's.
 
 use asya_drive_onedrive::{
-    AccountKind, BrowserSignInOptions, DeltaAnswer, DeltaFrom, Error, Found, Graph, LibrariesFrom,
-    Session, SharePointAddress, SitesFrom, SitesProblem,
+    AccountIdentity, AccountKind, BrowserSignIn, BrowserSignInOptions, DeltaAnswer, DeltaFrom,
+    Error, Found, Graph, LibrariesFrom, RequiredColumns, Session, SharePointAddress, SitesFrom,
+    SitesProblem,
 };
 
 use crate::sign_in::{client, live_account, store_refresh_token, stored_identity, stored_session};
@@ -33,11 +35,58 @@ async fn live_browser_sign_in_for_sites() -> Live {
     };
     let stored = stored_identity(kind)?;
     let attempt = client()
-        .start_browser_sign_in_for_sites(&BrowserSignInOptions {
-            login_hint: Some(stored.email().to_owned()),
-        })
+        .start_browser_sign_in_for_sites(&hint(&stored))
         .await
         .map_err(|error| told(&error))?;
+    let graph = finished(kind, &stored, attempt).await?;
+    let page = graph.sites_page(SitesFrom::Followed).await;
+    let page = page.map_err(|error| told(&error))?;
+    eprintln!("followed sites on the first page: {}", page.sites.len());
+    Ok(())
+}
+
+/// Whether Microsoft takes one request for the permissions of two resources, `SharePoint`'s named by its
+/// application id. That the permission opens an upload address is then told by
+/// `writing::live_an_upload_address_without_tempauth_opens_with_sharepoints_token`.
+#[tokio::test]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1, the work test account and a person at the browser"]
+async fn live_browser_sign_in_for_uploads() -> Live {
+    let Some(kind @ AccountKind::WorkOrSchool) = live_account()? else {
+        return Ok(());
+    };
+    let stored = stored_identity(kind)?;
+    let attempt = client()
+        .start_browser_sign_in_for_uploads(&hint(&stored))
+        .await
+        .map_err(|error| told(&error))?;
+    finished(kind, &stored, attempt).await?;
+    Ok(())
+}
+
+/// The same with a device code, of which Microsoft's page does not say that it takes two resources.
+/// Nobody has to sign in: the code alone shows that the request is taken, and it runs out by itself.
+#[tokio::test]
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and the work test account"]
+async fn live_a_device_code_is_given_for_the_permission_for_uploads() -> Live {
+    let Some(AccountKind::WorkOrSchool) = live_account()? else {
+        return Ok(());
+    };
+    let attempt = client().start_device_sign_in_for_uploads().await;
+    attempt.map(drop).map_err(|error| told(&error))
+}
+
+fn hint(stored: &AccountIdentity) -> BrowserSignInOptions {
+    BrowserSignInOptions {
+        login_hint: Some(stored.email().to_owned()),
+    }
+}
+
+/// Waits for the person at the browser and stores the sign-in when it is the same account's.
+async fn finished(
+    kind: AccountKind,
+    stored: &AccountIdentity,
+    attempt: BrowserSignIn,
+) -> Result<Graph, String> {
     eprintln!(
         "Open this address and agree to it with the work test account:\n{}",
         attempt.sign_in_url().as_str()
@@ -48,12 +97,9 @@ async fn live_browser_sign_in_for_sites() -> Live {
         store_refresh_token(kind, token);
     }));
     let now = graph.account_identity().await;
-    is_same(&stored, &now.map_err(|error| told(&error))?)?;
+    is_same(stored, &now.map_err(|error| told(&error))?)?;
     store_refresh_token(kind, &refresh);
-    let page = graph.sites_page(SitesFrom::Followed).await;
-    let page = page.map_err(|error| told(&error))?;
-    eprintln!("followed sites on the first page: {}", page.sites.len());
-    Ok(())
+    Ok(graph)
 }
 
 #[tokio::test]
@@ -105,9 +151,20 @@ async fn live_a_library_is_found_by_its_address_and_has_a_delta() -> Live {
     };
     let address = SharePointAddress::parse(&text).map_err(|problem| problem.to_string())?;
     let library = match graph.library_at(&address).await {
-        Ok(Found::There(library)) => library,
+        Ok(Found::There(place)) => {
+            // For the address of a folder it has to be one, and of the library itself none.
+            let folder = place.folder.as_ref();
+            let depth = folder.map(|folder| folder.path.as_ref().map(Vec::len));
+            eprintln!("in a folder: {}, how deep: {depth:?}", folder.is_some());
+            place.library
+        }
         other => return Err(format!("the library: {}", told(&other))),
     };
+    let required = graph.required_columns(&library.drive).await;
+    match required.map_err(|error| told(&error))? {
+        RequiredColumns::Required(names) => eprintln!("required columns: {}", names.len()),
+        other => eprintln!("required columns: {}", told(&other)),
+    }
     // With the ordinary permission alone.
     match graph.delta_page(&library.drive, DeltaFrom::Start).await {
         Ok(DeltaAnswer::Page(page)) => {

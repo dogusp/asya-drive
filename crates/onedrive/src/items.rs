@@ -32,6 +32,7 @@ use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, SeqAccess, Visitor};
 
 use crate::error::Error;
 use crate::quickxor::QuickXorHash;
+use crate::sites::shown;
 use crate::timestamp::Timestamp;
 
 /// The longest item or drive id accepted, in bytes (the state database's limit too).
@@ -362,6 +363,48 @@ pub struct DriveItem {
     pub modified: Option<Timestamp>,
     /// When the service last saw the item change (`lastModifiedDateTime`).
     pub last_modified: Option<Timestamp>,
+    /// Whether it is checked out, when the answer said so. The drive's listing never does, and an answer
+    /// to a write may not: [`Graph::publication`](crate::Graph::publication) asks.
+    pub publication: Option<Box<Publication>>,
+}
+
+/// Whether others see a file of a library, and who has it checked out (`publication`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Publication {
+    /// Which it is.
+    pub level: PublicationLevel,
+    /// Who has it checked out, when Graph says.
+    pub checked_out_by: Option<CheckedOutBy>,
+}
+
+/// The two states Graph has for a file of a library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PublicationLevel {
+    /// Everybody who may read it sees it as it is.
+    Published,
+    /// Somebody has it checked out: others see the version before, and nothing of a file that has
+    /// none.
+    CheckedOut,
+    /// Graph said something else.
+    Unknown,
+}
+
+/// Who has a file checked out. `Debug` shows neither the id nor the name: it is a person.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CheckedOutBy {
+    /// The user's id in the organisation, when it is a user and Graph says it.
+    pub id: Option<String>,
+    /// The name to show.
+    pub name: Option<String>,
+}
+
+impl fmt::Debug for CheckedOutBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CheckedOutBy").finish_non_exhaustive()
+    }
 }
 
 /// An item Graph reports deleted (the `deleted` facet). Personal drives leave out its size and
@@ -483,7 +526,7 @@ pub(crate) enum Facet<T> {
 }
 
 impl<T> Facet<T> {
-    fn is_present(&self) -> bool {
+    pub(crate) fn is_present(&self) -> bool {
         matches!(self, Self::Present(_))
     }
 
@@ -535,6 +578,34 @@ pub(crate) struct RawItem {
     folder: Facet<RawFolder>,
     #[serde(default)]
     file: Facet<RawFile>,
+    #[serde(default)]
+    publication: Facet<RawPublication>,
+}
+
+/// Graph's `publicationFacet`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawPublication {
+    #[serde(default)]
+    level: Lenient<String>,
+    #[serde(default)]
+    checked_out_by: Lenient<RawIdentitySet>,
+}
+
+/// Of Graph's `identitySet` only the user: an app or a device has no name of a person to show.
+#[derive(Deserialize)]
+struct RawIdentitySet {
+    #[serde(default)]
+    user: Lenient<RawPerson>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPerson {
+    #[serde(default)]
+    id: Lenient<String>,
+    #[serde(default)]
+    display_name: Lenient<String>,
 }
 
 #[derive(Deserialize)]
@@ -885,7 +956,37 @@ pub(crate) fn convert(raw: RawItem, drive: &DriveId) -> Result<ItemChange, Error
         created,
         modified,
         last_modified: timestamp(raw.last_modified_date_time.0.as_deref()),
+        publication: raw.publication.content().map(publication).map(Box::new),
     }))
+}
+
+/// What a write's answer says of the publication, also when the item in it cannot be used.
+pub(crate) fn publication_in(answer: &[u8]) -> Option<Box<Publication>> {
+    #[derive(Deserialize)]
+    struct Raw {
+        #[serde(default)]
+        publication: Facet<RawPublication>,
+    }
+    let raw: Raw = serde_json::from_slice(answer).ok()?;
+    raw.publication.content().map(publication).map(Box::new)
+}
+
+pub(crate) fn publication(raw: RawPublication) -> Publication {
+    let level = raw.level.0.unwrap_or_default();
+    let person = raw.checked_out_by.0.and_then(|by| by.user.0);
+    Publication {
+        level: if level.eq_ignore_ascii_case("published") {
+            PublicationLevel::Published
+        } else if level.eq_ignore_ascii_case("checkout") {
+            PublicationLevel::CheckedOut
+        } else {
+            PublicationLevel::Unknown
+        },
+        checked_out_by: person.map(|person| CheckedOutBy {
+            id: capped(person.id.0, MAX_SHORT_TEXT_LEN),
+            name: shown(person.display_name.0),
+        }),
+    }
 }
 
 /// Every item of a page of `drive`, checked: refuses the page when an item's id is not valid, and
@@ -1104,6 +1205,53 @@ mod tests {
             panic!();
         };
         assert_eq!(item.kind, ItemKind::Unknown);
+    }
+
+    #[test]
+    fn a_publication_is_read_as_far_as_it_is_said() {
+        let said = |publication: &str| {
+            let start = r#"{"id":"i","name":"x","parentReference":{"id":"p"},"file":{}"#;
+            match one(&format!(r#"{start},"publication":{publication}}}"#)).unwrap() {
+                ItemChange::Present(item) => item.publication.map(|said| *said),
+                other => panic!("{other:?}"),
+            }
+        };
+        let level = |publication: &str| said(publication).map(|said| said.level);
+        assert_eq!(
+            said(r#"{"level":"published","versionId":"1.0"}"#),
+            Some(Publication {
+                level: PublicationLevel::Published,
+                checked_out_by: None
+            })
+        );
+        let out = r#"{"level":"checkout","checkedOutBy":{"user":{"id":"U-1","displayName":"Alex\u0000 Doe"}}}"#;
+        let out = said(out).unwrap();
+        assert_eq!(out.level, PublicationLevel::CheckedOut);
+        // A person's name and id stay out of whatever prints an item.
+        let printed = format!("{out:?}");
+        assert!(!printed.contains("Alex") && !printed.contains("U-1"));
+        let by = out.checked_out_by.unwrap();
+        assert_eq!(by.id.as_deref(), Some("U-1"));
+        assert_eq!(by.name.as_deref(), Some("Alex Doe"));
+
+        for unknown in ["{}", r#"{"level":7}"#, r#"{"level":"later"}"#] {
+            assert_eq!(level(unknown), Some(PublicationLevel::Unknown), "{unknown}");
+        }
+        // Never a reason to refuse the item.
+        for silent in ["null", "7", "[]", "\"checkout\""] {
+            assert_eq!(level(silent), None, "{silent}");
+        }
+        for by in [
+            "7",
+            "{}",
+            r#"{"user":null}"#,
+            r#"{"application":{"id":"A"}}"#,
+        ] {
+            let text = format!(r#"{{"level":"checkout","checkedOutBy":{by}}}"#);
+            let out = said(&text).unwrap();
+            assert_eq!(out.level, PublicationLevel::CheckedOut, "{text}");
+            assert_eq!(out.checked_out_by, None, "{text}");
+        }
     }
 
     #[test]

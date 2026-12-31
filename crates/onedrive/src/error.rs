@@ -155,7 +155,9 @@ pub enum Error {
     /// and only where `SharePoint` does not open its upload addresses by themselves
     /// (ARCHITECTURE §5). It never ends the sign-in: everything else goes on. The answer is kept for
     /// an hour, or until [`Session::refresh_now`](crate::Session::refresh_now); only a `403`, which
-    /// may be about one place in the drive, is asked for again with every upload.
+    /// may be about one place in the drive, is asked for again with every upload. A sign-in that asks
+    /// for the permission ([`OAuthClient::start_browser_sign_in_for_uploads`](crate::OAuthClient::start_browser_sign_in_for_uploads))
+    /// makes a new session, which knows nothing of it.
     #[error("this upload needs a permission for SharePoint: {problem}")]
     UploadPermission {
         /// What is in the way, and so who can change it.

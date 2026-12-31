@@ -1,6 +1,11 @@
 {
-  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#shares('fake')/driveItem(id,parentReference)/$entity",
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#shares('fake')/driveItem(id,name,root,folder,parentReference)/$entity",
   "id": "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1",
+  "name": "root",
+  "root": {},
+  "folder": {
+    "childCount": 3
+  },
   "parentReference": {
     "driveType": "documentLibrary",
     "driveId": "b!LiBrArY0000000000000000000000000000000000000000000000000000000001",

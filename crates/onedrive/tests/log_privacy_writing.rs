@@ -226,7 +226,7 @@ async fn writing_logs_ids_never_names_addresses_or_tokens() {
     said.push_str(&logged.lock().unwrap());
     assert!(said.contains("made another content"), "{said}");
     assert!(said.contains("not one of Microsoft's"), "{said}");
-    assert!(said.contains("no access token for uploads"), "{said}");
+    assert!(said.contains("no such access token"), "{said}");
     for private in [
         "PRIVATE",
         "SECRET",

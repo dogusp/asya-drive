@@ -1,0 +1,16 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#shares('fake')/driveItem(id,name,root,folder,parentReference)/$entity",
+  "id": "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3",
+  "name": "Floor 1",
+  "folder": {
+    "childCount": 2
+  },
+  "parentReference": {
+    "driveType": "documentLibrary",
+    "driveId": "b!LiBrArY0000000000000000000000000000000000000000000000000000000001",
+    "id": "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA2",
+    "name": "Old & new",
+    "path": "/drives/b!LiBrArY0000000000000000000000000000000000000000000000000000000001/root:/Old%20%26%20new",
+    "siteId": "11111111-aaaa-4aaa-8aaa-000000000001"
+  }
+}

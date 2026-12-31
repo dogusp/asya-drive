@@ -117,10 +117,14 @@ caller as `Throttled`, never slept on.
 
 ## SharePoint libraries (ARCHITECTURE §5, "SharePoint libraries"; designed, only the provider's part is written)
 - A library is a drive: every call above takes its `DriveId`, with the permissions of the ordinary sign-in.
-- `Graph::sites_page(SitesFrom::{Followed, Search, Link})` and `Graph::site_at(&SharePointAddress)` alone need
+- `Graph::sites_page(SitesFrom::{Followed, Search, Link})` and `Graph::site_at(&SharePointAddress)`, and `Graph::required_columns(&DriveId)`, alone need
   `Sites.Read.All`: a token of its own (`Session::sites_token`), asked for by `start_browser_sign_in_for_sites`. Never add it to
   `SCOPES`. Without it `Error::SitesPermission`, which never ends the sign-in.
 - `Graph::libraries_page`, `Graph::library` and `Graph::library_at` (a pasted address, through `/shares`) go without it.
+- `MyFiles.Write` of SharePoint, for uploads over 250 MB, has a sign-in of its own as well: `start_browser_sign_in_for_uploads`,
+  `TenantId::uploads_consent_address`.
+- After an upload to a library ask `Graph::publication`: `None` in an item means "not said", never "published". `Graph::check_in` only for a
+  file we just created; the item is read again afterwards, as its eTag may have changed.
 - Names and addresses of sites are never logged. Tests: `tests/sites.rs`, live `sites::…` (`tests/live/sites.rs`).
 
 ## Limits and errors

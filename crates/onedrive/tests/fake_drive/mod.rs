@@ -21,6 +21,8 @@ pub const DRIVE: &str = "0a1b2c3d4e5f6a7b";
 /// A work drive: its id is not a personal one, and its sessions may be committed.
 pub const WORK_DRIVE: &str = "b!fakeWorkDriveId-0123456789";
 pub const ROOT: &str = "R!1";
+/// The user of a work drive, as Graph names people.
+const USER: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 /// The host the second address of [`FakeDrive::start_sharepoint`] stands for.
 pub const SHAREPOINT_HOST: &str = "contoso-my.sharepoint.com";
 /// Stands for the refresh token of the request in a refusal of it.
@@ -156,6 +158,12 @@ pub struct State {
     pub graph_refusal: Option<Answer>,
     /// The refresh tokens the session handed over.
     pub rotated: Vec<String>,
+    /// What `publication` says of a file, by its id.
+    pub publications: BTreeMap<String, Value>,
+    /// Every new file is checked out to the user, as in a library that is set up so.
+    pub checks_out_new: bool,
+    /// An upload's answer says `publication` unasked; Graph's pages say that it need not.
+    pub tells_publication: bool,
 }
 
 pub struct FakeDrive {
@@ -305,7 +313,42 @@ impl State {
         });
         let id = self.new_id();
         self.add(&id, parent, &name, content.as_deref());
+        if self.checks_out_new && content.is_some() {
+            let holder = json!({ "user": { "id": USER, "displayName": "Alex Doe" } });
+            let publication = json!({ "level": "checkout", "checkedOutBy": holder });
+            self.publications.insert(id.clone(), publication);
+        }
         Ok(id)
+    }
+
+    fn describe_published(&self, id: &str) -> Value {
+        let mut value = self.describe(id);
+        if let Some(publication) = self.publications.get(id) {
+            value["publication"] = publication.clone();
+        }
+        value
+    }
+
+    /// The answer to an upload.
+    fn describe_upload(&self, id: &str) -> Value {
+        if self.tells_publication {
+            self.describe_published(id)
+        } else {
+            self.describe(id)
+        }
+    }
+
+    fn check_in(&mut self, id: &str) -> Answer {
+        let said = self.publications.get_mut(id).expect("a publication");
+        if said["level"] != "checkout" {
+            return error(400, "invalidRequest");
+        }
+        if said["checkedOutBy"]["user"]["id"] != USER {
+            return error(423, "resourceLocked");
+        }
+        *said = json!({ "level": "published", "versionId": "1.0" });
+        self.items.get_mut(id).unwrap().etag += 1;
+        (204, Value::Null)
     }
 
     fn elsewhere(&mut self) {
@@ -362,7 +405,7 @@ impl State {
                 ("PUT", "content") => {
                     assert_eq!(request.query, "@microsoft.graph.conflictBehavior=fail");
                     match self.create(&parent, &name, Some(request.body.clone())) {
-                        Ok(id) => (201, self.describe(&id)),
+                        Ok(id) => (201, self.describe_upload(&id)),
                         Err(answer) => answer,
                     }
                 }
@@ -385,6 +428,9 @@ impl State {
             return error(404, "itemNotFound");
         }
         match (method, action) {
+            ("GET", "") if request.query.contains("publication") => {
+                (200, self.describe_published(&id))
+            }
             ("GET", "") => (200, self.describe(&id)),
             ("GET", "content") if self.items[&id].content.is_none() => error(400, "notAFile"),
             // The content is on a host of its own, which needs no token.
@@ -404,12 +450,18 @@ impl State {
                     Err(answer) => answer,
                 }
             }
+            // It leaves the content alone, and Graph has no condition for it.
+            ("POST", "checkin") => {
+                assert!(body["comment"].is_string());
+                assert!(body["checkInAs"].is_null());
+                self.check_in(&id)
+            }
             // Everything below changes an item: never without the version it is about.
             (_, _) if if_match.is_none() => panic!("a blind {method} {action}"),
             // Graph does not document that this one looks at the condition.
             ("PUT", "content") if !self.checks_at_the_end => {
                 self.write(&id, request.body.clone());
-                (200, self.describe(&id))
+                (200, self.describe_upload(&id))
             }
             (_, _) if !self.matches(&id, if_match.as_deref()) => error(412, "resourceModified"),
             ("PATCH", "") => {
@@ -440,7 +492,7 @@ impl State {
             }
             ("PUT", "content") => {
                 self.write(&id, request.body.clone());
-                (200, self.describe(&id))
+                (200, self.describe_upload(&id))
             }
             ("POST", "createUploadSession") => {
                 assert_eq!(body["item"]["@microsoft.graph.conflictBehavior"], "replace");
@@ -617,7 +669,7 @@ impl State {
         self.uploads.remove(key);
         let terse = self.terse;
         self.terse = terse || self.terse_uploads;
-        let answer = self.describe(&id);
+        let answer = self.describe_upload(&id);
         self.terse = terse;
         (201, answer)
     }

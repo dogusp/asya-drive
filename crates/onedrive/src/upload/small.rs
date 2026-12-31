@@ -23,6 +23,7 @@ use crate::write::request::{
 };
 use crate::write::{
     FileContent, KnownVersion, Relocated, UNCONFIRMED, WriteRefusal, Written, has_time,
+    published_as,
 };
 
 /// The most content [`Graph::upload_small`] takes: Graph's limit for the request ("up to 250
@@ -226,9 +227,11 @@ impl Graph {
         let Ok(known) = KnownVersion::of(item) else {
             return written;
         };
+        let published = item.publication.clone();
         if let Ok(Relocated::Done(item) | Relocated::AlreadyThere(item)) =
             self.set_modified(drive, &item.id, &known, modified).await
         {
+            let item = published_as(item, published);
             match written {
                 Written::Done(_) => Written::Done(item),
                 Written::Altered(_) => Written::Altered(item),

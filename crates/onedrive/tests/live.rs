@@ -23,7 +23,8 @@
 //! - `ASYA_DRIVE_LIVE_CLIENT_ID`: optional, a client id other than the built-in one.
 //! - `ASYA_DRIVE_LIVE_LIBRARY`: optional, for `sites::…` with the work account: the address of a document
 //!   library made for tests, copied from the browser. The permission to look for sites comes from
-//!   `sites::live_browser_sign_in_for_sites`, which also needs a person and is skipped with the other one.
+//!   `sites::live_browser_sign_in_for_sites`, and `SharePoint`'s for uploads from
+//!   `sites::live_browser_sign_in_for_uploads`; both also need a person and are skipped with the other one.
 //! - `ASYA_DRIVE_LIVE_DELETED_ITEM`: optional, the id of an item deleted by hand; it has to be gone.
 //!
 //! The refresh token and the account's identity live in the Secret Service only, under the

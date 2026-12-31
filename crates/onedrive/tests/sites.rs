@@ -11,14 +11,14 @@
 mod common;
 
 use asya_drive_onedrive::{
-    BrowserSignInOptions, DriveId, Error, Found, Graph, LibrariesFrom, SCOPES, SharePointAddress,
-    SiteId, SitesFrom, SitesProblem,
+    BrowserSignInOptions, DriveId, Error, Found, Graph, ItemName, LibrariesFrom, LibraryFolder,
+    LibraryPlace, RequiredColumns, SCOPES, SharePointAddress, SiteId, SitesFrom, SitesProblem,
 };
 use common::{
     Account, AuthorizeRequest, DEVICE_CODE_PATH, FakeMicrosoft, Rotations, TOKEN_PATH, fixture,
     json, token_fixture,
 };
-use wiremock::matchers::{body_string_contains, header, method, path, query_param};
+use wiremock::matchers::{body_string_contains, header, method, path, path_regex, query_param};
 use wiremock::{Mock, ResponseTemplate};
 
 /// The account's own access token, and the one for looking for sites.
@@ -418,6 +418,10 @@ async fn a_library_is_found_by_its_address_without_the_permission() {
     };
     Mock::given(method("GET"))
         .and(path(format!("/v1.0/shares/u!{token}/driveItem")))
+        .and(query_param(
+            "$select",
+            "id,name,root,folder,parentReference",
+        ))
         .and(header("authorization", format!("Bearer {OWN}").as_str()))
         .respond_with(json(200, &fixture("share-item.json")))
         .expect(1)
@@ -433,9 +437,13 @@ async fn a_library_is_found_by_its_address_without_the_permission() {
         .library_at(&address(&format!("{text}/Forms/AllItems.aspx?viewid=1")))
         .await
         .unwrap();
-    let Found::There(library) = found else {
+    let Found::There(LibraryPlace {
+        library, folder, ..
+    }) = found
+    else {
         panic!("{found:?}");
     };
+    assert_eq!(folder, None);
     assert_eq!(library.drive.as_str(), LIBRARY);
     assert_eq!(library.name, "Documents");
     // Looking at a link accepts nothing.
@@ -445,6 +453,94 @@ async fn a_library_is_found_by_its_address_without_the_permission() {
             .iter()
             .all(|request| !request.headers.contains_key("prefer"))
     );
+}
+
+/// Where any pasted address leads when Graph answers `item` to it.
+async fn led_to(fake: &FakeMicrosoft, graph: &Graph, item: &str) -> Found<LibraryPlace> {
+    Mock::given(method("GET"))
+        .and(path_regex("^/v1.0/shares/u![A-Za-z0-9_-]+/driveItem$"))
+        .respond_with(json(200, item))
+        .up_to_n_times(1)
+        .mount(&fake.server)
+        .await;
+    graph
+        .library_at(&address("https://contoso.sharepoint.com/:f:/s/plans/Abc"))
+        .await
+        .unwrap()
+}
+
+fn folder_of(found: Found<LibraryPlace>) -> Option<LibraryFolder> {
+    match found {
+        Found::There(place) => place.folder,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn names(path: Option<&[ItemName]>) -> Option<Vec<&str>> {
+    path.map(|path| path.iter().map(ItemName::as_str).collect())
+}
+
+#[tokio::test]
+async fn an_address_of_a_folder_says_which_folder() {
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    let library = json(200, &fixture("drive-library.json"));
+    fake.on_graph(&format!("drives/{LIBRARY}"), OWN, library)
+        .await;
+    let found = led_to(&fake, &graph, &fixture("share-folder.json")).await;
+    let folder = folder_of(found).unwrap();
+    assert_eq!(folder.id.as_str(), "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3");
+    assert_eq!(folder.name.as_ref().map(ItemName::as_str), Some("Floor 1"));
+    assert_eq!(
+        names(folder.path.as_deref()),
+        Some(vec!["Old & new", "Floor 1"])
+    );
+    // The share and the library: nothing else is asked.
+    assert_eq!(graph_requests(&fake).await, 2);
+
+    // A file, whose folder Graph names by its id alone.
+    let item = |id: &str, rest: &str| {
+        format!(r#"{{"id":"{id}","parentReference":{{"driveId":"{LIBRARY}"{rest}"#)
+    };
+    let in_folder = |parent: &str| {
+        let file = item("X", &format!(r#","id":"{parent}"}}"#));
+        format!(r#"{file},"name":"a.txt","file":{{}}}}"#)
+    };
+    let plans = item("P", r#","id":"R","path":"/drives/x/root:"}"#);
+    let plans = format!(r#"{plans},"name":"Plans","folder":{{}}}}"#);
+    fake.on_graph(&format!("drives/{LIBRARY}/items/P"), OWN, json(200, &plans))
+        .await;
+    let root = format!(r#"{},"name":"root","root":{{}}}}"#, item("R", "}"));
+    fake.on_graph(&format!("drives/{LIBRARY}/items/R"), OWN, json(200, &root))
+        .await;
+    let folder = folder_of(led_to(&fake, &graph, &in_folder("P")).await).unwrap();
+    assert_eq!(folder.id.as_str(), "P");
+    assert_eq!(names(folder.path.as_deref()), Some(vec!["Plans"]));
+    // One that lies outside all folders.
+    assert_eq!(
+        folder_of(led_to(&fake, &graph, &in_folder("R")).await),
+        None
+    );
+
+    // A folder of which Graph names nothing above: the top, or one whose parent the user may not see.
+    let alone = |id: &str| format!(r#"{},"name":"Plans","folder":{{}}}}"#, item(id, "}"));
+    assert_eq!(folder_of(led_to(&fake, &graph, &alone("R")).await), None);
+    let answer = json(200, &alone("H"));
+    fake.on_graph(&format!("drives/{LIBRARY}/items/H"), OWN, answer)
+        .await;
+    let folder = folder_of(led_to(&fake, &graph, &alone("H")).await).unwrap();
+    assert_eq!((folder.id.as_str(), folder.path), ("H", None));
+}
+
+#[tokio::test]
+async fn a_folder_in_somebodys_onedrive_is_no_library() {
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    let drive = r#"{"id":"b!Another","driveType":"business","name":"OneDrive"}"#;
+    fake.on_graph("drives/b!Another", OWN, json(200, drive))
+        .await;
+    let file = r#"{"id":"X","name":"a","parentReference":{"driveId":"b!Another","id":"P"}}"#;
+    assert_eq!(led_to(&fake, &graph, file).await, Found::SomethingElse);
+    // Its folder is nobody's question then.
+    assert_eq!(graph_requests(&fake).await, 2);
 }
 
 #[tokio::test]
@@ -558,4 +654,188 @@ async fn a_device_code_can_ask_for_the_permission_too() {
         .mount(&fake.server)
         .await;
     fake.oauth.start_device_sign_in_for_sites().await.unwrap();
+}
+
+/// `SharePoint`'s permission for uploads, as a sign-in names it.
+const FOR_UPLOADS: &str = "00000003-0000-0ff1-ce00-000000000000/MyFiles.Write";
+
+#[tokio::test]
+async fn the_sign_in_for_uploads_asks_for_two_resources_and_gets_graphs_tokens() {
+    assert!(!SCOPES.contains("MyFiles"));
+    let fake = FakeMicrosoft::start().await;
+    let options = BrowserSignInOptions {
+        login_hint: Some("user@contoso.example".to_owned()),
+    };
+    let attempt = fake
+        .oauth
+        .start_browser_sign_in_for_uploads(&options)
+        .await
+        .unwrap();
+    let request = AuthorizeRequest::from(&attempt);
+    assert_eq!(request.params["scope"], format!("{SCOPES} {FOR_UPLOADS}"));
+    assert_eq!(request.params["login_hint"], "user@contoso.example");
+    let answer = token_fixture("token.json", &fake.client_id(), Account::Work);
+    Mock::given(method("POST"))
+        .and(path(TOKEN_PATH))
+        .respond_with(json(200, &answer))
+        .expect(1)
+        .mount(&fake.server)
+        .await;
+    let finish = tokio::spawn(attempt.finish());
+    request.redirect_with_code("fake-code").await;
+    let tokens = finish.await.unwrap().unwrap();
+    assert_eq!(tokens.access_token().expose_secret(), OWN);
+    // The token endpoint takes the scopes of one resource only.
+    let received = fake.server.received_requests().await.unwrap();
+    let form: Vec<(String, String)> = form_urlencoded::parse(&received[0].body)
+        .into_owned()
+        .collect();
+    let scope = form.iter().find(|(name, _)| name == "scope").unwrap();
+    assert_eq!(scope.1, SCOPES);
+}
+
+#[tokio::test]
+async fn an_administrators_approval_is_told_by_the_sign_in_for_uploads() {
+    let fake = FakeMicrosoft::start().await;
+    let attempt = fake
+        .oauth
+        .start_browser_sign_in_for_uploads(&BrowserSignInOptions::default())
+        .await
+        .unwrap();
+    let request = AuthorizeRequest::from(&attempt);
+    let finish = tokio::spawn(attempt.finish());
+    request
+        .redirect_with_error(
+            "access_denied",
+            "AADSTS90094: The grant requires admin permission.",
+        )
+        .await;
+    let result = finish.await.unwrap();
+    assert!(
+        matches!(result, Err(Error::AdminConsentRequired { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_device_code_can_ask_for_the_permission_for_uploads_too() {
+    let fake = FakeMicrosoft::start().await;
+    Mock::given(method("POST"))
+        .and(path(DEVICE_CODE_PATH))
+        .respond_with(json(200, &fixture("devicecode.json")))
+        .expect(1)
+        .mount(&fake.server)
+        .await;
+    fake.oauth.start_device_sign_in_for_uploads().await.unwrap();
+    let received = fake.server.received_requests().await.unwrap();
+    let asked = form_urlencoded::parse(&received[0].body)
+        .into_owned()
+        .find(|(name, _)| name == "scope")
+        .unwrap();
+    // Graph's first: were a token given for one of the two alone, it has to be Graph's.
+    assert_eq!(asked.1, format!("{SCOPES} {FOR_UPLOADS}"));
+}
+
+#[tokio::test]
+async fn the_required_columns_of_a_library_are_read_with_the_token_for_sites() {
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    on_sites_token(&fake, sites_token(&fake), 1).await;
+    let library = DriveId::new(LIBRARY).unwrap();
+    let columns = format!("/v1.0/drives/{LIBRARY}/list/columns");
+    let bearer = format!("Bearer {FOR_SITES}");
+    Mock::given(method("GET"))
+        .and(path(columns.as_str()))
+        .and(query_param("$skiptoken", "fake-page-2"))
+        .and(header("authorization", bearer.as_str()))
+        .respond_with(json(200, r#"{"value":[{"name":"B","required":true}]}"#))
+        .expect(1)
+        .mount(&fake.server)
+        .await;
+    // On one page, and then with another one after it.
+    let mut first: serde_json::Value =
+        serde_json::from_str(&fixture("library-columns.json")).unwrap();
+    let mut pages = vec![first.to_string()];
+    first["@odata.nextLink"] = serde_json::json!(format!(
+        "{}{columns}?$skiptoken=fake-page-2",
+        fake.server.uri()
+    ));
+    pages.push(first.to_string());
+    for page in pages {
+        Mock::given(method("GET"))
+            .and(path(columns.as_str()))
+            .and(query_param(
+                "$select",
+                "id,name,displayName,required,readOnly",
+            ))
+            .and(header("authorization", bearer.as_str()))
+            .respond_with(json(200, &page))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&fake.server)
+            .await;
+    }
+    let required = |names: &[&str]| {
+        RequiredColumns::Required(names.iter().map(|name| (*name).to_owned()).collect())
+    };
+    // Not the file's own name, which every library requires.
+    assert_eq!(
+        graph.required_columns(&library).await.unwrap(),
+        required(&["Project number"])
+    );
+    assert_eq!(
+        graph.required_columns(&library).await.unwrap(),
+        required(&["Project number", "B"])
+    );
+}
+
+#[tokio::test]
+async fn without_the_permission_the_required_columns_are_not_known() {
+    let library = DriveId::new(LIBRARY).unwrap();
+    for (number, problem) in [
+        (65001, SitesProblem::ConsentMissing),
+        (90094, SitesProblem::AdminApproval),
+    ] {
+        let (fake, graph, _) = signed_in(Account::Work).await;
+        on_sites_token(&fake, refusal("invalid_grant", number), 1).await;
+        assert_eq!(
+            graph.required_columns(&library).await.unwrap(),
+            RequiredColumns::NotKnown(problem)
+        );
+        assert_eq!(graph_requests(&fake).await, 0);
+    }
+    let (fake, graph, _) = signed_in(Account::Personal).await;
+    assert_eq!(
+        graph.required_columns(&library).await.unwrap(),
+        RequiredColumns::NotKnown(SitesProblem::PersonalAccount)
+    );
+    assert_eq!(graph_requests(&fake).await, 0);
+}
+
+#[tokio::test]
+async fn columns_that_cannot_be_read_are_never_none_required() {
+    let library = DriveId::new(LIBRARY).unwrap();
+    let columns = format!("drives/{LIBRARY}/list/columns");
+    for status in [403, 404] {
+        let (fake, graph, _) = signed_in(Account::Work).await;
+        on_sites_token(&fake, sites_token(&fake), 1).await;
+        fake.on_graph(&columns, FOR_SITES, graph_error(status, "accessDenied"))
+            .await;
+        let result = graph.required_columns(&library).await;
+        assert!(
+            matches!(&result, Err(Error::Provider { details }) if details.http_status == Some(status)),
+            "{result:?}"
+        );
+    }
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    on_sites_token(&fake, sites_token(&fake), 1).await;
+    // Every page names the same next one.
+    let again = format!("{}/v1.0/{columns}?$skiptoken=again", fake.server.uri());
+    let page = serde_json::json!({ "value": [], "@odata.nextLink": again }).to_string();
+    fake.on_graph(&columns, FOR_SITES, json(200, &page)).await;
+    let result = graph.required_columns(&library).await;
+    assert!(
+        matches!(result, Err(Error::InvalidResponse { .. })),
+        "{result:?}"
+    );
+    assert_eq!(graph_requests(&fake).await, 2);
 }

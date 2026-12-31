@@ -12,6 +12,7 @@
 //! at the drive and answers [`Written::AlreadyThere`]. Within one call a lost answer is looked up
 //! the same way at once.
 
+mod check_in;
 #[cfg(feature = "test-endpoints")]
 pub mod probing;
 pub(crate) mod request;
@@ -25,13 +26,16 @@ use crate::graph::{Answer, Graph, bearer};
 use crate::http;
 use crate::item::ItemAnswer;
 use crate::items::{
-    DriveId, DriveItem, FileHash, InvalidValue, ItemChange, ItemId, ItemKind, ItemName, RawItem,
-    convert,
+    DriveId, DriveItem, FileHash, InvalidValue, ItemChange, ItemId, ItemKind, ItemName,
+    Publication, RawItem, convert, publication_in,
 };
 use crate::listing::{ChildrenFrom, SELECT, drive_address};
 use crate::names::{NameFor, NameProblem, check_name};
 use crate::quickxor::QuickXorHash;
 use crate::timestamp::Timestamp;
+pub use check_in::CheckedIn;
+#[cfg(feature = "fuzzing")]
+pub(crate) use check_in::parse_publication;
 use request::{Answered, FAIL_WHEN_TAKEN, Fault, Payload, Reply, child_address, classify};
 
 /// The longest `eTag` or `cTag` sent, in bytes.
@@ -801,7 +805,7 @@ impl Graph {
             ItemChange::Deleted(_) => return None,
         };
         match self.item(drive, &id).await {
-            Ok(ItemAnswer::Present(item)) => Some(*item),
+            Ok(ItemAnswer::Present(item)) => Some(*published_as(item, publication_in(answer))),
             Ok(ItemAnswer::Gone(_)) => None,
             _ => partial,
         }
@@ -889,6 +893,18 @@ enum Patched {
 pub(crate) fn read_item(body: &[u8], drive: &DriveId) -> Option<ItemChange> {
     let raw: RawItem = serde_json::from_slice(body).ok()?;
     convert(raw, drive).ok()
+}
+
+/// `item`, read again or changed once more, with what the write's own answer `said` of its
+/// publication: no later answer is asked for that.
+pub(crate) fn published_as(
+    mut item: Box<DriveItem>,
+    said: Option<Box<Publication>>,
+) -> Box<DriveItem> {
+    if item.publication.is_none() {
+        item.publication = said;
+    }
+    item
 }
 
 /// `fileSystemInfo` with the modification time. The creation time is left to the service: what

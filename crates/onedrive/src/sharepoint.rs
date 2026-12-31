@@ -20,13 +20,17 @@ use crate::error::{
     ADMIN_CONSENT_CODES, CONSENT_MISSING, Error, POLICY_CODES, ProviderDetails,
     refresh_error_is_terminal,
 };
+use crate::oauth::SCOPES;
 
 /// The delegated permission of `SharePoint` an upload needs: writing the user's files. The same one
 /// Microsoft's file picker asks for to write to `OneDrive`.
 pub(crate) const PERMISSION: &str = "MyFiles.Write";
 
-/// `SharePoint` Online's own application id: how a granted scope may name the resource.
-const SHAREPOINT_APP_ID: &str = "00000003-0000-0ff1-ce00-000000000000";
+/// `SharePoint` Online's own application id, the same in every organisation ("this value is always the
+/// constant", Microsoft's page on `SharePoint`'s OAuth flow): how a granted scope may name the resource,
+/// and how a sign-in names it, which knows no host yet. What is agreed to is agreed to for all of the
+/// organisation's hosts, as they are one resource.
+pub(crate) const SHAREPOINT_APP_ID: &str = "00000003-0000-0ff1-ce00-000000000000";
 
 /// How long a refusal is taken for the answer before Microsoft is asked again. Somebody has to do
 /// something about it first, and until then every upload would ask in vain.
@@ -39,10 +43,12 @@ const REFUSAL_KEPT: Duration = Duration::from_secs(3600);
 #[non_exhaustive]
 pub enum UploadProblem {
     /// The permission was not agreed to, or Microsoft wants to see the user for it. The user agrees
-    /// on Microsoft's page, in a sign-in that asks for it. Asya Drive's sign-in does not ask yet
-    /// (ROADMAP, M4), so until then signing in again changes nothing.
+    /// on Microsoft's page, in a sign-in that asks for it
+    /// ([`OAuthClient::start_browser_sign_in_for_uploads`](crate::OAuthClient::start_browser_sign_in_for_uploads));
+    /// an ordinary one changes nothing.
     ConsentMissing,
-    /// Only an administrator of the organisation can agree to it.
+    /// Only an administrator of the organisation can agree to it
+    /// ([`TenantId::uploads_consent_address`](crate::TenantId::uploads_consent_address)).
     AdminApproval,
     /// The app registration does not list the permission: whoever owns it adds it. Asya Drive's
     /// maintainer for the built-in client id, the user for one of their own.
@@ -116,6 +122,14 @@ pub(crate) fn organisation_host(url: &Url) -> Option<String> {
 pub(crate) fn opens_by_itself(url: &Url) -> bool {
     url.query_pairs()
         .any(|(name, value)| name.eq_ignore_ascii_case("tempauth") && !value.is_empty())
+}
+
+/// The scopes of a sign-in that asks for the permission. Such a request "can cover multiple resources"
+/// (Microsoft's page on the authorisation code flow), while each request for tokens is for one alone: the
+/// sign-in's own are Graph's, which is named first, and `SharePoint`'s come from the refresh token
+/// ([`scopes`]).
+pub(crate) fn sign_in_scopes() -> String {
+    format!("{SCOPES} {SHAREPOINT_APP_ID}/{PERMISSION}")
 }
 
 /// The scopes to ask for: the permission at `host`, and what brings the ID token and the rotated

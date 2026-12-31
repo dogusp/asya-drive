@@ -177,13 +177,32 @@ impl TenantId {
     /// which names the permission, so nobody who approves the ordinary sign-in is asked for it.
     #[must_use]
     pub fn sites_consent_address(&self, client_id: &ClientId) -> Option<String> {
+        let resource = "https%3A%2F%2Fgraph.microsoft.com";
+        self.permission_consent_address(client_id, resource, crate::sites::PERMISSION)
+    }
+
+    /// As [`sites_consent_address`](Self::sites_consent_address), for `SharePoint`'s permission for
+    /// uploads alone (ARCHITECTURE §5, "A token for `SharePoint`'s upload addresses").
+    #[must_use]
+    pub fn uploads_consent_address(&self, client_id: &ClientId) -> Option<String> {
+        let resource = crate::sharepoint::SHAREPOINT_APP_ID;
+        self.permission_consent_address(client_id, resource, crate::sharepoint::PERMISSION)
+    }
+
+    /// Microsoft's v2 address for `permission` of `resource`, both fixed text of our own that needs no
+    /// more encoding.
+    fn permission_consent_address(
+        &self,
+        client_id: &ClientId,
+        resource: &'static str,
+        permission: &'static str,
+    ) -> Option<String> {
         if self.is_personal_accounts() {
             return None;
         }
         Some(format!(
             "https://login.microsoftonline.com/{self}/v2.0/adminconsent?client_id={client_id}\
-             &scope=https%3A%2F%2Fgraph.microsoft.com%2F{}&redirect_uri=http%3A%2F%2Flocalhost",
-            crate::sites::PERMISSION
+             &scope={resource}%2F{permission}&redirect_uri=http%3A%2F%2Flocalhost"
         ))
     }
 }
@@ -262,29 +281,39 @@ mod tests {
     }
 
     #[test]
-    fn the_address_that_approves_looking_for_sites_names_that_permission_alone() {
+    fn the_address_that_approves_one_permission_names_it_alone() {
         let tenant = TenantId::parse("11111111-2222-3333-4444-555555555555").unwrap();
-        let address = tenant.sites_consent_address(&BUILTIN_CLIENT_ID).unwrap();
-        let url = url::Url::parse(&address).unwrap();
-        assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
-        assert_eq!(
-            url.path(),
-            "/11111111-2222-3333-4444-555555555555/v2.0/adminconsent"
-        );
-        let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
-        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
-        assert_eq!(
-            query,
-            [
-                pair("client_id", &BUILTIN_CLIENT_ID.to_string()),
-                pair("scope", "https://graph.microsoft.com/Sites.Read.All"),
-                pair("redirect_uri", crate::REDIRECT_URI),
-            ]
-        );
-        assert_eq!(
-            PERSONAL_ACCOUNTS_TENANT.sites_consent_address(&BUILTIN_CLIENT_ID),
-            None
-        );
+        let app = &BUILTIN_CLIENT_ID;
+        for (address, scope) in [
+            (
+                tenant.sites_consent_address(app),
+                "https://graph.microsoft.com/Sites.Read.All",
+            ),
+            (
+                tenant.uploads_consent_address(app),
+                "00000003-0000-0ff1-ce00-000000000000/MyFiles.Write",
+            ),
+        ] {
+            let url = url::Url::parse(&address.unwrap()).unwrap();
+            assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
+            assert_eq!(
+                url.path(),
+                "/11111111-2222-3333-4444-555555555555/v2.0/adminconsent"
+            );
+            let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+            let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+            assert_eq!(
+                query,
+                [
+                    pair("client_id", &app.to_string()),
+                    pair("scope", scope),
+                    pair("redirect_uri", crate::REDIRECT_URI),
+                ]
+            );
+        }
+        let personal = PERSONAL_ACCOUNTS_TENANT;
+        assert_eq!(personal.sites_consent_address(app), None);
+        assert_eq!(personal.uploads_consent_address(app), None);
     }
 
     #[test]

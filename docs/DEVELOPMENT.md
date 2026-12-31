@@ -421,6 +421,12 @@ account with real files, a company's or a private one:
    ```bash
    ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact sites::live_browser_sign_in_for_sites
    ```
+8. OneDrive work or school, for SharePoint's upload addresses: sign in once more for the permission `MyFiles.Write`, which
+   the app registration has to list; an administrator may have to agree here too:
+
+   ```bash
+   ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact sites::live_browser_sign_in_for_uploads
+   ```
 
 ## Third-party licences
 

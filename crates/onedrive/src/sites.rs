@@ -4,7 +4,8 @@
 //!
 //! - **Permissions.** Looking for sites ([`Graph::sites_page`], [`Graph::site_at`]) needs
 //!   [`PERMISSION`], which the ordinary sign-in does not ask for: these two go out with a token of
-//!   their own, and are refused with [`Error::SitesPermission`] without it. Everything else goes
+//!   their own, and are refused with [`Error::SitesPermission`] without it. So does the question for a
+//!   library's required columns ([`Graph::required_columns`]). Everything else here goes
 //!   out with the account's own token, which has no such token's powers.
 //! - **Addresses the user pasted** are only read for what they name. Nothing is ever sent to them: Graph
 //!   is asked about them. A link made with "Share" is looked at, never accepted.
@@ -18,12 +19,14 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use url::Url;
 
 use crate::endpoints::Endpoints;
 use crate::error::{Error, ProviderDetails};
 use crate::graph::{Answer, Graph};
-use crate::items::{DriveId, InvalidValue, Lenient, MAX_ID_LEN};
+use crate::item::ItemAnswer;
+use crate::items::{DriveId, Facet, InvalidValue, ItemId, ItemKind, ItemName, Lenient, MAX_ID_LEN};
 use crate::listing::{
     GraphLink, checked_link, encode_segment, graph_address, link_url, plain_address, provider,
 };
@@ -43,8 +46,11 @@ const SITE_FIELDS: &str = "$select=id,displayName,name,webUrl,isPersonalSite";
 /// The fields asked of a library.
 const LIBRARY_FIELDS: &str = "$select=id,name,driveType,webUrl";
 
+/// The fields asked of what an address leads to.
+const PLACE_FIELDS: &str = "$select=id,name,root,folder,parentReference";
+
 /// The most bytes read of one answer: sites and libraries come with a few short fields.
-const ANSWER_CAP: usize = 2 * 1024 * 1024;
+pub(crate) const ANSWER_CAP: usize = 2 * 1024 * 1024;
 
 /// The longest text searched for, in characters.
 const MAX_SEARCH: usize = 200;
@@ -209,6 +215,41 @@ impl Library {
     }
 }
 
+/// Where an address leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LibraryPlace {
+    /// The library.
+    pub library: Library,
+    /// The folder in it: the address's own, or the one its file lies in. `None` for the library as a
+    /// whole, and for a file outside its folders.
+    pub folder: Option<LibraryFolder>,
+}
+
+/// A folder of a library that an address leads to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LibraryFolder {
+    /// The folder. This is what it is known by: names and places change.
+    pub id: ItemId,
+    /// Its name, when Graph says one that can be used.
+    pub name: Option<ItemName>,
+    /// The folders from the library's top down to it, itself the last, when Graph says. Only to show:
+    /// a local path is never built from it.
+    pub path: Option<Vec<ItemName>>,
+}
+
+impl LibraryFolder {
+    /// The folder `name` in the folders `above` it.
+    fn below(id: ItemId, above: Option<Vec<ItemName>>, name: Option<ItemName>) -> Self {
+        let path = above.zip(name.clone()).map(|(mut path, name)| {
+            path.push(name);
+            path
+        });
+        Self { id, name, path }
+    }
+}
+
 /// Where a request for sites starts.
 #[derive(Clone, Copy, Debug)]
 pub enum SitesFrom<'a> {
@@ -261,6 +302,17 @@ pub enum Found<T> {
     NoAccess,
     /// Something else: somebody's `OneDrive`, or a link that names no site.
     SomethingElse,
+}
+
+impl<T> Found<T> {
+    fn map<U>(self, change: impl FnOnce(T) -> U) -> Found<U> {
+        match self {
+            Self::There(found) => Found::There(change(found)),
+            Self::Nothing => Found::Nothing,
+            Self::NoAccess => Found::NoAccess,
+            Self::SomethingElse => Found::SomethingElse,
+        }
+    }
 }
 
 /// Why a text is no address of a site or a library.
@@ -406,7 +458,7 @@ fn decoded(segment: &str) -> String {
 }
 
 /// A name as it may be shown: without control characters, not empty, and not longer than names are.
-fn shown(name: Option<String>) -> Option<String> {
+pub(crate) fn shown(name: Option<String>) -> Option<String> {
     let name: String = name?
         .chars()
         .filter(|letter| !letter.is_control())
@@ -567,6 +619,14 @@ pub(crate) fn parse_library(body: &[u8], asked: &DriveId) -> Result<Found<Librar
 #[serde(rename_all = "camelCase")]
 struct RawShared {
     #[serde(default)]
+    id: Lenient<String>,
+    #[serde(default)]
+    name: Lenient<String>,
+    #[serde(default)]
+    root: Facet<IgnoredAny>,
+    #[serde(default)]
+    folder: Facet<IgnoredAny>,
+    #[serde(default)]
     parent_reference: Lenient<RawParent>,
 }
 
@@ -575,15 +635,78 @@ struct RawShared {
 struct RawParent {
     #[serde(default)]
     drive_id: Lenient<String>,
+    #[serde(default)]
+    id: Lenient<String>,
+    #[serde(default)]
+    path: Lenient<String>,
 }
 
-/// The drive the item behind an address lies in.
-pub(crate) fn parse_shared(body: &[u8]) -> Result<DriveId, Error> {
+/// What an address leads to: the drive, and the place in it.
+pub(crate) struct Shared {
+    pub(crate) drive: DriveId,
+    place: Place,
+}
+
+enum Place {
+    /// The drive as a whole, or a file outside its folders.
+    Top,
+    Folder(LibraryFolder),
+    /// The folder with this id, of which Graph said no more. It may be the drive's top.
+    Unsure(ItemId),
+}
+
+/// The drive the item behind an address lies in, and the folder it leads to.
+pub(crate) fn parse_shared(body: &[u8]) -> Result<Shared, Error> {
+    let invalid = |reason| Error::InvalidResponse { reason };
     let raw: Option<RawShared> = serde_json::from_slice(body).ok();
-    raw.and_then(|raw| DriveId::new(&raw.parent_reference.0?.drive_id.0?).ok())
-        .ok_or(Error::InvalidResponse {
-            reason: "Graph does not say in which drive an item lies",
+    let (raw, parent) = raw
+        .and_then(|mut raw| {
+            let parent = raw.parent_reference.0.take()?;
+            Some((raw, parent))
         })
+        .ok_or(invalid("Graph does not say in which drive an item lies"))?;
+    let drive = parent.drive_id.0.and_then(|id| DriveId::new(&id).ok());
+    let drive = drive.ok_or(invalid("Graph does not say in which drive an item lies"))?;
+
+    if raw.root.is_present() {
+        let place = Place::Top;
+        return Ok(Shared { drive, place });
+    }
+    // From here on a folder that cannot be told is an error: taken for the whole library, all of it
+    // would be fetched in place of one folder.
+    let unknown = || invalid("Graph does not say to which folder an address leads");
+    let id = |id: Option<String>| id.and_then(|id| ItemId::new(&id).ok()).ok_or_else(unknown);
+    let above = parent.path.0.as_deref().and_then(folders_in);
+    let place = if raw.folder.is_present() && parent.id.0.is_none() && parent.path.0.is_none() {
+        // The drive's top, or a folder whose parent the user may not see.
+        Place::Unsure(id(raw.id.0)?)
+    } else if raw.folder.is_present() {
+        let name = raw.name.0.and_then(|name| ItemName::new(&name).ok());
+        Place::Folder(LibraryFolder::below(id(raw.id.0)?, above, name))
+    } else {
+        match above {
+            Some(path) if path.is_empty() => Place::Top,
+            Some(path) => Place::Folder(LibraryFolder {
+                id: id(parent.id.0)?,
+                name: path.last().cloned(),
+                path: Some(path),
+            }),
+            None => Place::Unsure(id(parent.id.0)?),
+        }
+    };
+    Ok(Shared { drive, place })
+}
+
+/// The folders of a `parentReference.path` (`/drives/{id}/root:/Plans/2026`), from the drive's top
+/// down: "you can safely ignore everything up to the first `:`", says Microsoft's `itemReference`
+/// page. `None` when one of them has no name that can be used.
+fn folders_in(path: &str) -> Option<Vec<ItemName>> {
+    let (_, below) = path.split_once(':')?;
+    below
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| ItemName::new(&decoded(segment)).ok())
+        .collect()
 }
 
 /// What a refusal says of the one thing that was asked for.
@@ -596,10 +719,10 @@ fn missing<T>(details: ProviderDetails) -> Result<Found<T>, Error> {
 }
 
 /// A page that names itself as the next one would never end.
-fn ends(from: Option<&GraphLink>, next: Option<&GraphLink>) -> Result<(), Error> {
+pub(crate) fn ends(from: Option<&GraphLink>, next: Option<&GraphLink>) -> Result<(), Error> {
     if from.is_some() && from == next {
         return Err(Error::InvalidResponse {
-            reason: "a page of sites or libraries names itself as the next page",
+            reason: "a page names itself as the next page",
         });
     }
     Ok(())
@@ -719,30 +842,62 @@ impl Graph {
         }
     }
 
-    /// The library an address lies in: its own, one of a folder or file in it, or a link made with
-    /// "Share" (`GET /shares/{address}/driveItem`), with the account's own permission. So a library can be
+    /// The library an address lies in, and the folder in it that the address leads to: the library's own
+    /// address, one of a folder or file in it, or a link made with "Share"
+    /// (`GET /shares/{address}/driveItem`), with the account's own permission. So a library can be
     /// added without the permission to look for sites. The link is not accepted for the user:
     /// one that would first have to be opened in the browser is [`Found::NoAccess`] or [`Found::Nothing`].
     ///
     /// # Errors
     ///
-    /// The errors of every Graph call.
-    pub async fn library_at(&self, address: &SharePointAddress) -> Result<Found<Library>, Error> {
+    /// [`Error::InvalidResponse`] when Graph names a place in the library but not which, so that it is
+    /// never taken for the whole library; and the errors of every Graph call.
+    pub async fn library_at(
+        &self,
+        address: &SharePointAddress,
+    ) -> Result<Found<LibraryPlace>, Error> {
         let token = address.token();
         let url = graph_address(
             self.endpoints(),
             "shares",
             &[&token, "driveItem"],
-            Some("$select=id,parentReference"),
+            Some(PLACE_FIELDS),
         )?;
         match self.get_url(url, ANSWER_CAP, None).await? {
-            Answer::Ok(body) => self.library(&parse_shared(&body)?).await,
+            Answer::Ok(body) => {
+                let Shared { drive, place } = parse_shared(&body)?;
+                let found = self.library(&drive).await?;
+                let folder = match place {
+                    Place::Folder(folder) => Some(folder),
+                    Place::Unsure(folder) if matches!(found, Found::There(_)) => {
+                        self.folder_at(&drive, folder).await?
+                    }
+                    Place::Top | Place::Unsure(_) => None,
+                };
+                Ok(found.map(|library| LibraryPlace { library, folder }))
+            }
             // The request is a fixed, valid one but for the address: a `400` is about that.
             Answer::Failed { details, .. } if details.http_status == Some(400) => {
                 Ok(Found::Nothing)
             }
             Answer::Failed { details, .. } => missing(details),
         }
+    }
+
+    /// The folder `id` of a library; `None` for the library's top.
+    async fn folder_at(&self, drive: &DriveId, id: ItemId) -> Result<Option<LibraryFolder>, Error> {
+        Ok(match self.item(drive, &id).await? {
+            ItemAnswer::Present(item) if item.kind == ItemKind::Root => None,
+            ItemAnswer::Present(item) => {
+                let above = item.parent.and_then(|parent| parent.path);
+                let above = above.as_deref().and_then(folders_in);
+                Some(LibraryFolder::below(id, above, Some(item.name)))
+            }
+            // Gone since, or without a name: the listing of the library will say so.
+            ItemAnswer::Unusable(_) | ItemAnswer::Gone(_) => {
+                Some(LibraryFolder::below(id, None, None))
+            }
+        })
     }
 }
 
@@ -876,6 +1031,100 @@ mod tests {
             (None, None),
         ] {
             assert_eq!(library(address).site_in_address().as_deref(), site);
+        }
+    }
+
+    /// What an address leads to, as text: the folder's id, its name and its path.
+    fn place(json: &str) -> Result<String, &'static str> {
+        let text = |name: &ItemName| name.as_str().to_owned();
+        match parse_shared(json.as_bytes()) {
+            Ok(shared) => Ok(match shared.place {
+                Place::Top => "top".to_owned(),
+                Place::Unsure(id) => format!("ask {id}"),
+                Place::Folder(folder) => {
+                    let path = folder.path.map(|path| {
+                        let names: Vec<String> = path.iter().map(text).collect();
+                        names.join(" > ")
+                    });
+                    format!(
+                        "{} {:?} {path:?}",
+                        folder.id,
+                        folder.name.as_ref().map(text)
+                    )
+                }
+            }),
+            Err(Error::InvalidResponse { reason }) => Err(reason),
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_address_leads_to_a_folder_or_to_the_whole_library() {
+        let below = r#""parentReference":{"driveId":"b!x","id":"P","path":"/drives/b!x/root:"#;
+        for (item, expected) in [
+            (
+                r#"{"id":"R","name":"root","root":{},"folder":{},"parentReference":{"driveId":"b!x"}}"#.to_owned(),
+                "top",
+            ),
+            // Nothing above it and no facet: never the whole library without a look.
+            (
+                r#"{"id":"R","folder":{},"parentReference":{"driveId":"b!x"}}"#.to_owned(),
+                "ask R",
+            ),
+            (
+                format!(r#"{{"id":"F","name":"Plans","folder":{{}},{below}"}}}}"#),
+                r#"F Some("Plans") Some("Plans")"#,
+            ),
+            (
+                format!(r#"{{"id":"F","name":"50% + c","folder":{{}},{below}/A%20b/c%2Bd+e:f%25"}}}}"#),
+                r#"F Some("50% + c") Some("A b > c+d+e:f% > 50% + c")"#,
+            ),
+            // As far as Graph says it.
+            (
+                r#"{"id":"F","name":"Plans","folder":{},"parentReference":{"driveId":"b!x","id":"P"}}"#.to_owned(),
+                r#"F Some("Plans") None"#,
+            ),
+            (
+                format!(r#"{{"id":"F","folder":{{}},{below}/A"}}}}"#),
+                "F None None",
+            ),
+            (
+                format!(r#"{{"id":"F","name":"Plans","folder":{{}},{below}/a%2Fb"}}}}"#),
+                r#"F Some("Plans") None"#,
+            ),
+            // A file, and a notebook, are in a folder.
+            (
+                format!(r#"{{"id":"X","name":"a.txt",{below}/A/B"}}}}"#),
+                r#"P Some("B") Some("A > B")"#,
+            ),
+            (format!(r#"{{"id":"X","name":"a.txt",{below}"}}}}"#), "top"),
+            (
+                r#"{"id":"X","name":"a.txt","parentReference":{"driveId":"b!x","id":"P"}}"#.to_owned(),
+                "ask P",
+            ),
+        ] {
+            assert_eq!(place(&item).as_deref(), Ok(expected), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_told_is_never_the_whole_library() {
+        for item in [
+            r#"{"folder":{},"parentReference":{"driveId":"b!x","id":"P"}}"#,
+            r#"{"id":"not an id","folder":{},"parentReference":{"driveId":"b!x","id":"P"}}"#,
+            r#"{"id":"X","parentReference":{"driveId":"b!x","path":"/drive/root:/A"}}"#,
+            r#"{"id":"X","parentReference":{"driveId":"b!x","id":"not an id"}}"#,
+            r#"{"id":"X","parentReference":{"driveId":"b!x"}}"#,
+        ] {
+            assert!(place(item).unwrap_err().contains("which folder"), "{item}");
+        }
+        for item in [
+            "",
+            "[]",
+            r#"{"id":"F","folder":{}}"#,
+            r#"{"id":"F","folder":{},"parentReference":{"driveId":"not an id"}}"#,
+        ] {
+            assert!(place(item).unwrap_err().contains("which drive"), "{item}");
         }
     }
 
