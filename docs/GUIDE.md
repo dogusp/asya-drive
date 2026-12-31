@@ -2,8 +2,8 @@
 
 How to use Asya Drive, from the first sign-in to the day something goes wrong. [README](../README.md) says what it is.
 
-> **Not released yet.** Asya Drive has been built and tested on Linux alone, against stand-ins for Microsoft and Google. Don't use it with files
-> you have no other copy of. What this guide says of Windows and macOS is what the first release is to do; where they differ it will say so.
+> **Not released yet.** Asya Drive is built and tested on Linux, Windows and macOS against stand-ins for Microsoft and Google. With real
+> accounts it has been tried on Linux, and with OneDrive on macOS. Don't use it with files you have no other copy of.
 
 ## Contents
 
@@ -162,7 +162,7 @@ opened, a notification says why.
 
 Explorer on Windows and Finder on a Mac have such choices on a right click too. For Dolphin and GNOME Files there are add-ons in packages of their own.
 
-- **On Linux** it needs the .rpm or .deb package; the Flatpak can't do it. While Asya Drive is stopped, the folder is empty but for a note that says so.
+- **On Linux** it needs the .rpm or .deb package. While Asya Drive is stopped, the folder is empty but for a note that says so.
 - **On a Mac** macOS chooses the folder. You find it in the sidebar of Finder. The first time, open it there and choose
   **Enable** at the top of the window: until then macOS shows nothing in it. Asya Drive notices it by itself.
 

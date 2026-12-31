@@ -28,6 +28,8 @@ documents and in the code.
 
 ## Later
 
+- **The Flatpak**, for other distributions and older ones: it is built and checked, but its window does not accept its own daemon
+  until the handshake between the two is built (ARCHITECTURE §4). Until then no release has one.
 - **Google Drive for everyone** (phase 2): a client of our own at Google, so that nobody has to make one. Google asks for a
   verification and perhaps a yearly security assessment.
 - **Uploads over 250 MB to some organisations** after 1 April 2027: a second permission at sign-in, for SharePoint

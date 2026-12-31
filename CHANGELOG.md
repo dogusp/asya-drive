@@ -48,7 +48,6 @@ Nothing has been released yet.
 - An installer for Windows, which needs no administrator, and a disk image for macOS, for Apple silicon and Intel. Both
   can go over an older version, and removing them leaves your files where they are. They have no paid certificate, so
   Windows and macOS warn once for each version you download; the guide shows what to do.
-- Packages for Fedora, openSUSE, Debian and Ubuntu. A Flatpak can be built too, but it is not usable
-  yet: its window does not accept its own background service.
+- Packages for Fedora, openSUSE, Debian and Ubuntu.
 
 [Unreleased]: https://github.com/dogusp/asya-drive/commits/main

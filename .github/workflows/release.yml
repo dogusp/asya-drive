@@ -241,7 +241,8 @@ jobs:
         run: .github/ports/qt.sh sources "$RUNNER_TEMP/sources"
 
       # Each package job wrote the checksums of its own files; they are checked after the way
-      # here, and one list of all files goes with the release.
+      # here, and one list of all files goes with the release. The Flatpak stays out: its window does
+      # not accept its own daemon yet (packaging/README.md, "Flatpak").
       - name: Collect the files and their checksums
         run: |
           mkdir "$RUNNER_TEMP/release"
@@ -249,7 +250,7 @@ jobs:
           for folder in "$RUNNER_TEMP"/packages/*/; do
             (cd "$folder" && sha256sum --check --strict SHA256SUMS)
             find "$folder" -maxdepth 1 -type f \
-              \( -name '*.rpm' -o -name '*.deb' -o -name '*.flatpak' -o -name '*.exe' -o -name '*.dmg' \) \
+              \( -name '*.rpm' -o -name '*.deb' -o -name '*.exe' -o -name '*.dmg' \) \
               -not -name '*debuginfo*' -not -name '*debugsource*' -not -name '*dbgsym*' \
               -exec cp --no-clobber --target-directory="$RUNNER_TEMP/release" {} +
           done
