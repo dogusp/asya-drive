@@ -24,9 +24,9 @@ pub(crate) fn private_folder(path: &Path) -> io::Result<()> {
 /// Makes a link at `path` that leads nowhere.
 pub(crate) fn broken_link(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    return std::os::unix::fs::symlink("/nowhere", path);
+    return std::os::unix::fs::symlink("/nowhere/at/all", path);
     #[cfg(windows)]
-    std::os::windows::fs::symlink_file(r"C:\nowhere", path)
+    std::os::windows::fs::symlink_file(r"C:\nowhere\at\all", path)
 }
 
 /// Opens a file without waiting for the engine, which may hold a lease on it. Only Linux has these.

@@ -4935,3 +4935,22 @@ fn one_course_of_two() {
 
 mod plain;
 mod scenarios;
+
+/// Who may write everywhere, as the administrator of a test machine with Windows, wrote through a broken link of the model's: what
+/// was "made here" then lay outside the folder.
+#[test]
+fn a_broken_link_leads_nowhere_for_an_administrator_too() {
+    let place = tempfile::tempdir().unwrap();
+    let link = place.path().join("link");
+    // On Windows not everybody may make one.
+    if by_system::broken_link(&link).is_ok() {
+        assert!(link.is_symlink() && !link.exists());
+        assert!(fs::write(&link, "through it").is_err());
+        assert!(!link.exists());
+    }
+    play_in(
+        World::google(8_815_195_613_694_901_765).on_demand(),
+        8_815_195_613_694_901_765,
+    )
+    .unwrap();
+}
