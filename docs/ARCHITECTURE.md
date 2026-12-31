@@ -3374,7 +3374,8 @@ Rules, each with tests that try to break it (§6 comes first):
      comes back with the file. In neither case is a content lost.
 
 **Known limit:** when the mark and the database are lost together, an empty file is all there is, and nothing tells it
-from one the user made. It is uploaded as an ordinary new empty file, or beside the drive's file as a conflict copy;
+from one the user made. The same when a file whose mark was lost goes to the desktop's trash and comes back after the
+database has forgotten it. It is uploaded as an ordinary new empty file, or beside the drive's file as a conflict copy;
 nothing on the drive is overwritten or deleted by it.
 
 **Linux: FUSE** (`crates/vfs`, `fuser`), in the .rpm and .deb only; the Flatpak says why it lacks it. The sync folder

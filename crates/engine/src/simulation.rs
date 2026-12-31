@@ -2367,6 +2367,9 @@ struct World {
     /// There was a resync after which the drive may be behind: what is only here may have been kept,
     /// also where it was deleted there.
     was_listed_again: bool,
+    /// There was a resync of any kind. What left the drive's trash for good before it is in no list: nobody says so
+    /// until the user wants it back.
+    was_resynced: bool,
     /// The user chooses which folders are synced.
     chooses: bool,
     /// Stop the workers made so far, the last one last.
@@ -2548,6 +2551,7 @@ impl World {
             pages: Rc::new(RefCell::new(Pages::new(None))),
             halts: Vec::new(),
             was_listed_again: false,
+            was_resynced: false,
             chooses: false,
             stoppers: Rc::default(),
             teller: Rc::default(),
@@ -2670,6 +2674,31 @@ impl World {
         if self.plain().is_some() && script.one_in(2) {
             let left_out = self.left_out();
             self.user.borrow_mut().use_bin(script, &left_out);
+            self.take_away_what_nobody_knows();
+        }
+    }
+
+    /// A file lost its mark, the base forgot it while it was in the trash, and it came back: an empty file as any the
+    /// user makes, which goes up as one (§7, the known limit). The user has no use for it and removes it.
+    fn take_away_what_nobody_knows(&self) {
+        let Some(plain) = self.plain() else {
+            return;
+        };
+        let items = self.database.store().base_items(self.root).unwrap();
+        let known: BTreeSet<u64> = (items.iter())
+            .map(|item| item.local.identity.inode)
+            .collect();
+        let mut user = self.user.borrow_mut();
+        let mut paths = Vec::new();
+        below(&user.root, &mut paths);
+        for path in paths {
+            let is_known = by_system::number(&path).is_ok_and(|number| known.contains(&number));
+            if !is_known && plain.stood_for(&path).is_some() {
+                std::fs::remove_file(&path).unwrap();
+                user.log
+                    .push(format!("user: removes the empty {}", path.display()));
+                user.reported.push((path, Depth::Entry));
+            }
         }
     }
 
@@ -3290,7 +3319,16 @@ impl World {
             let mut places = cloud.places(id);
             let was = self.synced_path(id);
             let at = places.iter().position(|place| Some(place) == was.as_ref());
-            let path = places.swap_remove(at.unwrap_or(0));
+            // It is not shown in a folder that is left out while another one has it.
+            let folders = std::iter::once(&cloud.nodes[id].parent).chain(&cloud.nodes[id].also_in);
+            let out: Vec<bool> = folders
+                .map(|folder| self.is_left_out(&cloud, folder))
+                .collect();
+            let at = at
+                .or_else(|| out.iter().position(|is_out| !is_out))
+                .unwrap_or(0);
+            let is_out = out[at] || out.len() == 1 && self.is_left_out(&cloud, id);
+            let path = places.swap_remove(at);
             // The user moved it into a folder that does not sync, and was told of that folder.
             let is_put_away = || self.synced_path(id).is_some_and(|path| is_told(&path));
             // Left out on the other side too, just above. Nor is a folder deleted there while it holds what
@@ -3301,10 +3339,13 @@ impl World {
             };
             let is_kept_folder = cloud.shown(id).is_none()
                 && (holds_one(&path) || !here.contains_key(&path) && holds_told());
-            if has_issue || is_taken(&path, cloud.shown(id).is_some()) {
+            // Also when the drive has moved it on: nobody knows whether the file in its old place is this one.
+            let had = self.base_place(id);
+            let is_had_taken = had.is_some_and(|had| is_taken(&had, cloud.shown(id).is_some()));
+            if has_issue || is_had_taken || is_taken(&path, cloud.shown(id).is_some()) {
                 held.insert(id.as_str());
             } else if is_put_away() || is_kept_folder {
-            } else if !is_told(&path) && !self.is_left_out(&cloud, id) {
+            } else if !is_told(&path) && !is_out {
                 there.insert(path, cloud.shown(id));
             }
         }
@@ -3332,6 +3373,18 @@ impl World {
                 "the sides differ: here {here:?}, there {there:?}, and the user was told of {issues:?}"
             ))
         }
+    }
+
+    /// Where the base has `id`, whatever is there by now.
+    fn base_place(&self, id: &str) -> Option<PathBuf> {
+        let store = self.database.store();
+        let mut names = Vec::new();
+        let mut at = id.to_owned();
+        while let Some(item) = store.base_item(self.root, &item_id(&at)).unwrap() {
+            names.push(item.name.as_str().to_owned());
+            at = item.parent.as_str().to_owned();
+        }
+        (!names.is_empty()).then(|| names.iter().rev().collect())
     }
 
     /// Where the synced item `id` is here, wherever the user moved it.
@@ -3559,6 +3612,7 @@ impl World {
                 };
                 self.resync(kind);
                 self.was_listed_again |= kind == ResyncKind::UploadDifferences;
+                self.was_resynced = true;
                 let line = format!("drive: a resync, {kind:?}");
                 self.user.borrow_mut().log.push(line);
             }
@@ -3896,7 +3950,11 @@ impl World {
             while let Some(one) = at {
                 // Or of the file that has its place, and stays until the user says what becomes of it: nobody knows
                 // what it was, or the drive does not have it any more.
-                has_issue |= worker.issues.has(one) || is_taken_by_unknown(&cloud, one);
+                has_issue |= worker.issues.has(one)
+                    || is_taken_by_unknown(&cloud, one)
+                    || self
+                        .base_place(one)
+                        .is_some_and(|had| unknown.contains(&place_here(&had)));
                 at = cloud.nodes.get(one).map(|node| node.parent.as_str());
             }
             if !here.contains(&content) && !changed_here && !has_issue {
@@ -3964,7 +4022,13 @@ impl World {
                         .all(|path| self.is_told_at(path, worker));
                 // After a crash it may have come again, and one the trash did not take is kept.
                 let was_hit = user.log.iter().any(|line| cut_short(line));
-                if !has_issue && !was_hit && !self.was_listed_again {
+                // It went up, the answer never came, and somebody deleted it there: here it never was synced.
+                let is_unheard = id.starts_with("own")
+                    && user
+                        .log
+                        .iter()
+                        .any(|line| line.starts_with("cycle: Err(Drive("));
+                if !has_issue && !was_hit && !is_unheard && !self.was_listed_again {
                     return Err(format!("{id} = {content} was deleted there and is here"));
                 }
             }
@@ -4062,7 +4126,7 @@ impl World {
             let is_refused = issues.iter().any(|issue| {
                 issue.group == Group::LinkInTrash
                     && issue.id.as_deref() == Some(id)
-                    && issue.detail.is_some()
+                    && (issue.detail.is_some() || self.was_resynced)
             });
             let is_told = is_out
                 || issues.iter().any(|issue| {
@@ -4298,7 +4362,7 @@ fn decide(
             _ => continue,
         };
         let mut user = user.borrow_mut();
-        let number = |path: &Path| user.number_here(&user.root.join(path));
+        let number = |path: &Path| user.number_at(&user.root.join(path));
         let versions = (number(&shown.local.path), number(&shown.remote.path));
         let (seen, may_write) = (&shown.generation, || true);
         let answer = keep_version(database, (drive, root), shown.key, seen, keep, may_write);
