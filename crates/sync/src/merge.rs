@@ -1769,10 +1769,12 @@ impl<'a> Merge<'a> {
     /// Whether the user put the page of another item in the place of this one, which is an ordinary file. The remote
     /// side never gets a page as the content of anything.
     fn is_foreign_page(&self, node: &Node<'_>) -> bool {
-        node.has_local()
-            && self.local.item(node.local).page.is_some()
-            && !self.is_link(node)
-            && !self.is_own_page(node)
+        self.is_page_of_another(node) && !self.is_link(node)
+    }
+
+    /// Whether what is here is the page of another item, whatever this one is.
+    fn is_page_of_another(&self, node: &Node<'_>) -> bool {
+        node.has_local() && self.local.item(node.local).page.is_some() && !self.is_own_page(node)
     }
 
     /// Whether the user deleted something here that the remote side has in several folders, or that
@@ -1895,8 +1897,8 @@ impl<'a> Merge<'a> {
             (Seen::Present, Seen::Gone) if is_link && !node.edited_l || self.is_own_page(node) => {
                 Fate::DeleteLocal
             }
-            // Nor does the page of another item go up in the place of what is gone there.
-            (Seen::Present, Seen::Gone) if node.edited_l && self.is_foreign_page(node) => {
+            // Nor does the page of another item go up in the place of what is gone there, a page or not.
+            (Seen::Present, Seen::Gone) if node.edited_l && self.is_page_of_another(node) => {
                 self.report(node.local, NONE, Reason::LinkCopy);
                 Fate::Leave
             }

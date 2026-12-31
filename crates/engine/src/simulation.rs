@@ -3303,8 +3303,18 @@ impl World {
                 path.starts_with(&keeper) || is_file && keeper.starts_with(&path)
             })
         };
+        // The planner tells that a file waits for a name once no step is left that could clear the way, and one that
+        // is tried again later is such a step. The user knows of the one that has the name.
+        let is_told_later = |path: &Path| {
+            let is_group = |group: Group| move |issue: &&Issue| issue.group == group;
+            issues.iter().any(|issue| is_group(Group::TryLater)(&issue))
+                && (issues.iter().filter(is_group(Group::NameTakenHere))).any(|issue| {
+                    path.ancestors()
+                        .any(|path| place_of(path) == place_of(&issue.path))
+                })
+        };
         let mut here = self.map();
-        here.retain(|path, _| !is_told(path) && !holds_one(path));
+        here.retain(|path, _| !is_told(path) && !is_told_later(path) && !holds_one(path));
         let cloud = self.fake.cloud();
         let mut there = BTreeMap::new();
         // What the drive has in a place that cannot be made here, which the user was told of, is still here
@@ -4970,6 +4980,17 @@ fn a_kept_file_in_the_desktops_trash_is_not_filled() {
     play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
     let seed = 5_590_380_428_470_279_612;
     play_in(World::google(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// Courses that found something, once and for all.
+#[test]
+fn courses_of_before_come_to_rest() {
+    // A file waits for the name of one that waits itself, while a third is tried again later.
+    let seed = 16_176_009_204_688_686_141;
+    play_in(World::new(seed), seed).unwrap();
+    // The page of a document in the place of one that is gone.
+    let seed = 6_848_897_265_255_786_771;
+    play_in(World::google(seed), seed).unwrap();
 }
 
 /// `ENGINE_SEED=1234 cargo test -p asya-drive-engine -- --ignored one_course --nocapture`.

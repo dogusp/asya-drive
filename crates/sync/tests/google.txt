@@ -91,6 +91,13 @@ here 51 Other.html=o !page:77
 here 50 d/ | 51 d/Other.html=o !page:77
 > tell LinkCopy d/Other.html
 
+== a document deleted there, and the page of another in the place of its page
+base 1 Plan.html=p !doc !page:1 | 2 Other.html=o !doc !page:2
+there 1 Plan.html=p !doc !deleted | 2 Other.html=o !doc
+here 1 Plan.html=o !page:2 | 2 Other.html=o !page:2
+> forget 1
+> tell LinkCopy Plan.html
+
 == a document deleted there takes its page with it
 base 1 Plan.html=p !doc !page:1
 there 1 Plan.html=p !doc !deleted

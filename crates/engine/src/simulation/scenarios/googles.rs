@@ -275,6 +275,24 @@ fn a_copy_of_a_page_is_no_file_of_the_drive_and_can_take_its_place() {
     world.agree().unwrap();
 }
 
+/// Nobody takes a page for a content, also not in the place of a document that is gone: it is told, and the engine rests.
+#[test]
+fn a_copy_of_a_page_in_the_place_of_a_deleted_document_is_told() {
+    let mut world = googles(152);
+    let gone = document(&world, ROOT, "Gone");
+    let id = document(&world, ROOT, "Plan");
+    let mut worker = world.sync();
+    world.fake.cloud().remove(&gone);
+    fs::remove_file(world.path("Gone.html")).unwrap();
+    fs::copy(world.path("Plan.html"), world.path("Gone.html")).unwrap();
+    world.sync_with(&mut worker);
+    assert_eq!(world.fake.cloud().uploads, 0);
+    assert_eq!(world.names(), ["Gone.html", "Plan.html"]);
+    let told = told(&worker);
+    assert!(told.contains(&(Group::LinkCopy, String::new())), "{told:?}");
+    assert!(told.contains(&(Group::Documents, id)), "{told:?}");
+}
+
 /// A page that could not be read when the pages were looked for is no file of the user's all the same.
 #[test]
 fn a_copy_of_a_page_that_cannot_be_read_at_first_is_not_uploaded() {
