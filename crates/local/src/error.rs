@@ -102,7 +102,7 @@ pub enum Error {
     #[error("the file was not read to its end")]
     NotRead,
     /// Another failure of the system.
-    #[error("cannot {what}")]
+    #[error("cannot {what}: {source}")]
     Io {
         /// What failed.
         what: &'static str,

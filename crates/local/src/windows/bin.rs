@@ -373,7 +373,14 @@ mod tests {
         let inner = folder.path().join("asya drive test");
         std::fs::create_dir(&inner).unwrap();
         std::fs::write(inner.join("b"), "y").unwrap();
-        for path in [&file, &inner] {
+        // As the paths of items in folders are: the shell itself takes no `/`.
+        std::fs::create_dir(folder.path().join("in")).unwrap();
+        let below = PathBuf::from(format!(
+            "{}/in/asya drive test.txt",
+            folder.path().display()
+        ));
+        std::fs::write(&below, "z").unwrap();
+        for path in [&file, &inner, &below] {
             let before = Stat::at_path(path).unwrap();
             let now = take_to_the_trash(path, holding(path).as_ref()).unwrap();
             assert!(!path.exists());

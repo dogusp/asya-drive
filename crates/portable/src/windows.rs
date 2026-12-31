@@ -376,7 +376,8 @@ pub fn plain(path: &Path) -> Option<PathBuf> {
         return None;
     };
     match prefix.kind() {
-        Prefix::Disk(_) => Some(path.to_owned()),
+        // Put together anew, as below: the shell takes no `/` between names.
+        Prefix::Disk(_) => Some(path.components().collect()),
         Prefix::VerbatimDisk(letter) => {
             let mut plain = PathBuf::from(format!("{}:\\", char::from(letter)));
             plain.extend(parts.filter(|part| *part != Component::RootDir));
@@ -970,6 +971,9 @@ mod tests {
                 "{path}"
             );
         }
+        // Paths alike are equal, however they are written; the shell reads the text.
+        let text = plain(Path::new(r"C:\Users/ada/a.txt")).unwrap();
+        assert_eq!(text.as_os_str(), r"C:\Users\ada\a.txt");
     }
 
     /// That it gets nothing of this program's is tested where the daemon is started (`crates/ipc`, `direct_start`).
