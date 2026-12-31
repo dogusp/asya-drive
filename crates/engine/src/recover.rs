@@ -402,14 +402,25 @@ impl<D: Drive> Worker<D> {
 
     /// Removes the temporary file of `entry` and its line. What cannot be removed keeps its line.
     pub(crate) fn discard(&mut self, root: &SyncRoot, entry: &Entry) -> Result<(), Halt> {
-        let removed = match (entry.record(), entry.folder(), entry.temp_name()) {
-            (Some(record), _, _) => root.discard_temp(&record),
-            (None, Some(folder), Some(name)) => root.discard_empty_temp(&folder, &name),
-            _ => Ok(false),
+        self.discard_all(root, std::slice::from_ref(entry))
+    }
+
+    /// The same for several, whose lines are closed together.
+    pub(crate) fn discard_all(&mut self, root: &SyncRoot, entries: &[Entry]) -> Result<(), Halt> {
+        let is_away = |entry: &&Entry| {
+            let removed = match (entry.record(), entry.folder(), entry.temp_name()) {
+                (Some(record), _, _) => root.discard_temp(&record),
+                (None, Some(folder), Some(name)) => root.discard_empty_temp(&folder, &name),
+                _ => Ok(false),
+            };
+            if let Err(error) = &removed {
+                tracing::debug!(%error, "a temporary file is left for later");
+            }
+            removed.is_ok()
         };
-        match removed {
-            Ok(_) => self.journal.close(entry)?,
-            Err(error) => tracing::debug!(%error, "a temporary file is left for later"),
+        let away: Vec<&Entry> = entries.iter().filter(is_away).collect();
+        if !away.is_empty() {
+            self.journal.close_all(away)?;
         }
         Ok(())
     }

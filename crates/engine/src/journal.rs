@@ -626,6 +626,40 @@ impl Journal {
         Ok(())
     }
 
+    /// Writes down several entries, all or none.
+    pub(crate) fn write_all<'a>(
+        &mut self,
+        root: RootId,
+        entries: impl IntoIterator<Item = &'a Entry>,
+    ) -> Result<(), JournalError> {
+        crate::step("write the journal").map_err(JournalError)?;
+        let transaction = self.connection.transaction()?;
+        for entry in entries {
+            transaction
+                .prepare_cached(
+                    "INSERT INTO temp_file (name, root, entry) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (name) DO UPDATE SET entry = excluded.entry",
+                )?
+                .execute((&entry.name, root.to_bytes(), serde_json::to_string(entry)?))?;
+        }
+        Ok(transaction.commit()?)
+    }
+
+    /// Closes the lines of `entries`, all or none.
+    pub(crate) fn close_all<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a Entry>,
+    ) -> Result<(), JournalError> {
+        crate::step("close a line of the journal").map_err(JournalError)?;
+        let transaction = self.connection.transaction()?;
+        for entry in entries {
+            transaction
+                .prepare_cached("DELETE FROM temp_file WHERE name = ?1")?
+                .execute([&entry.name])?;
+        }
+        Ok(transaction.commit()?)
+    }
+
     /// Closes the line of `entry`.
     pub(crate) fn close(&self, entry: &Entry) -> Result<(), JournalError> {
         crate::step("close a line of the journal").map_err(JournalError)?;

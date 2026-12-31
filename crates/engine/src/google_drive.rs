@@ -670,6 +670,7 @@ impl Drive for GoogleDrive {
             provider::Written::Done(item) | provider::Written::AlreadyThere(item) => {
                 boxed(&item).map(Restored::Done)
             }
+            provider::Written::Refused(provider::WriteRefusal::Gone) => Ok(Restored::Gone),
             provider::Written::OtherContent(_) | provider::Written::Refused(_) => Ok(Restored::Not),
         }
     }

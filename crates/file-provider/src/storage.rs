@@ -22,8 +22,8 @@ use std::{
 };
 
 use asya_drive_engine::{
-    FileKey, HeldFile, HeldFor, Marking, Needed, NoContent, NotDone, NotHeld, OnlineMark,
-    Placeholders, Shows, Sink, Standing, Supply, WhenFetched,
+    FileKey, HeldFile, HeldFor, IsWanted, Marking, Needed, NoContent, NotDone, NotHeld, OnlineMark,
+    Placeholders, Shows, Sink, Standing, Supply, WhenFetched, WhenKnown,
 };
 use asya_drive_local::{
     Error as DiskError, FileState, Name, RelPath, SizeOnly, SyncRoot, TempName,
@@ -61,6 +61,14 @@ pub trait Contents: Send + Sync + 'static {
     /// Whether the database has this very file, with this very mark, as online only.
     fn knows(&self, file: FileKey, mark: &OnlineMark) -> bool;
 
+    /// Calls `then` with what [`knows`](Self::knows) says, before a file is filled. It may do so later, from another thread,
+    /// when the file is about to be known: its item is on its way out of the drive's trash. That has a limit, and ends when
+    /// it is not `is_wanted` any more. It returns at once; a `then` that is dropped is a `false`.
+    fn when_known(&self, file: FileKey, mark: &OnlineMark, is_wanted: IsWanted, then: WhenKnown) {
+        let _ = is_wanted;
+        then(self.knows(file, mark));
+    }
+
     /// A content of the user's is about to take the place of this online-only file. **This blocks**, on the disk.
     ///
     /// # Errors
@@ -81,6 +89,10 @@ pub trait Contents: Send + Sync + 'static {
 impl Contents for Arc<Supply> {
     fn knows(&self, file: FileKey, mark: &OnlineMark) -> bool {
         Supply::knows(self, file, mark)
+    }
+
+    fn when_known(&self, file: FileKey, mark: &OnlineMark, is_wanted: IsWanted, then: WhenKnown) {
+        Supply::when_known(self, file, mark, is_wanted, then);
     }
 
     fn cutting(&self, file: FileKey, mark: &OnlineMark) -> Result<(), NoContent> {
@@ -485,19 +497,17 @@ impl Storage {
             inode: key.inode,
             shows: shows.clone(),
             at: 0,
+            is_begun: false,
             is_over: false,
         };
-        // Now that nobody else is at it: is it still what was seen, and what does an earlier fetch leave in it?
-        let is_ready = match mark::read(&sink.file) {
-            Ok(Marked::OnlineOnly(now)) if now == shows => sink.file.set_len(0).is_ok(),
-            _ => false,
+        let is_wanted = {
+            let fill = Arc::clone(&fill);
+            Box::new(move || !fill.is_stopped.load(Ordering::SeqCst))
         };
-        if is_ready {
-            let needed = Needed { file: key, shows };
-            self.contents.fetch(needed, Box::new(sink));
-        } else {
-            Box::new(sink).fail(NoContent::Changed);
-        }
+        let mark = shows.mark.clone();
+        // A mark from elsewhere means nothing (§7, rule 17), and the file's bytes stay.
+        let then = Box::new(move |is_known| sink.begin(is_known, key));
+        self.contents.when_known(key, &mark, is_wanted, then);
         Some(Waiting { fill, number })
     }
 
@@ -518,11 +528,7 @@ impl Storage {
         match mark::read(&file).map_err(failed)? {
             Marked::No => Ok(None),
             Marked::Damaged => Err(NoContent::Failed),
-            // A mark from elsewhere means nothing (§7, rule 17), and the file's bytes stay.
-            Marked::OnlineOnly(shows) if self.contents.knows(key, &shows.mark) => {
-                Ok(Some((file, shows, key)))
-            }
-            Marked::OnlineOnly(_) => Err(NoContent::Changed),
+            Marked::OnlineOnly(shows) => Ok(Some((file, shows, key))),
         }
     }
 
@@ -656,10 +662,29 @@ struct Filling {
     inode: u64,
     shows: Shows,
     at: u64,
+    /// The file is known, and what is in it is this fetch's.
+    is_begun: bool,
     is_over: bool,
 }
 
 impl Filling {
+    /// Asks for the content, now that it was said whether the database knows the file.
+    fn begin(mut self, is_known: bool, key: FileKey) {
+        if let Err(why) = self.may_go_on() {
+            return Box::new(self).fail(why);
+        }
+        // Nobody else is at it: is it still what was seen, and what does an earlier fetch leave in it?
+        let is_same =
+            matches!(mark::read(&self.file), Ok(Marked::OnlineOnly(now)) if now == self.shows);
+        if !is_known || !is_same || self.file.set_len(0).is_err() {
+            return Box::new(self).fail(NoContent::Changed);
+        }
+        self.is_begun = true;
+        let shows = self.shows.clone();
+        let contents = Arc::clone(&self.storage.contents);
+        contents.fetch(Needed { file: key, shows }, Box::new(self));
+    }
+
     fn may_go_on(&self) -> Result<(), NoContent> {
         if self.is_stopped() {
             Err(held(&self.fill.stop).why.unwrap_or(NoContent::Stopped))
@@ -690,7 +715,7 @@ impl Filling {
         if std::mem::replace(&mut self.is_over, true) {
             return;
         }
-        if came.is_err() {
+        if came.is_err() && self.is_begun {
             // Only from a file that is still marked: anything else is the user's.
             let is_marked = matches!(mark::read(&self.file), Ok(Marked::OnlineOnly(_)));
             if is_marked && let Err(error) = mark::clear(&self.file, &self.shows) {

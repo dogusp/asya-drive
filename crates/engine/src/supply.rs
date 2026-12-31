@@ -10,7 +10,7 @@
 //! to date with every write to the base and after every plan.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     pin::Pin,
@@ -20,7 +20,7 @@ use std::{
         mpsc,
     },
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use asya_drive_local::{Identity, Timestamp};
@@ -50,6 +50,17 @@ const PROGRAMS_AT_A_TIME: usize = 4;
 const MAX_RESTARTS: u32 = 3;
 /// How long the engine waits for a content that is here to be written down.
 const RECORDED_WITHIN: Duration = Duration::from_secs(10);
+/// How long whoever opens a file waits for its item to come out of the drive's trash. Mostly that takes a few seconds; and
+/// Windows gives up a minute after it asked.
+const BACK_WITHIN: Duration = Duration::from_secs(20);
+/// How often it is looked whether the item is back.
+const LOOKS_EVERY: Duration = Duration::from_millis(200);
+
+/// What is called with whether a file is known ([`Supply::when_known`]).
+pub type WhenKnown = Box<dyn FnOnce(bool) + Send>;
+
+/// Whether somebody still waits for that answer.
+pub type IsWanted = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// What tells a file from every other in its sync folder, also from a later one with the same number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -178,7 +189,11 @@ pub(crate) trait Source: Send + Sync {
     fn root(&self) -> RootKey;
     fn runtime(&self) -> &Handle;
     /// Asks the engine for another look, and for what is new on the drive when what it lists `is_stale`.
-    fn look(&self, is_stale: bool);
+    /// `false` when no engine runs that could look.
+    fn look(&self, is_stale: bool) -> bool;
+    /// Whether the item `id` is in the drive's trash because Asya Drive put it there for a deletion here. **This blocks**, on
+    /// the disk.
+    fn is_ours_in_trash(&self, id: &str) -> bool;
     /// Brings `needed` into `sink`. **This blocks.** The hash of what came.
     fn bring(
         &self,
@@ -194,6 +209,9 @@ pub struct Supply {
     source: Mutex<Option<Arc<dyn Source>>>,
     /// The online-only files the base has: by item, which file and which version.
     known: Mutex<HashMap<String, (FileKey, String)>>,
+    /// Items in the drive's trash that do not come out of it for now, though a file here stands for them: the drive or the
+    /// user's settings say so. Nobody waits for them.
+    stay_gone: Mutex<HashSet<String>>,
     standings: Mutex<Arc<Standings>>,
     cuts: Mutex<HashMap<FileKey, Cut>>,
     /// What the engine itself asked for, by item: it waits for its turn there. The number is the last request's.
@@ -279,6 +297,90 @@ impl Supply {
         known
             .get(mark.id.as_str())
             .is_some_and(|(whose, version)| *whose == file && version == mark.version.as_str())
+    }
+
+    /// Calls `then` with what [`knows`](Self::knows) says of the file: at once, but for a file that came back here while its
+    /// item is still in the drive's trash, where Asya Drive had put it. The engine takes that out again, so the answer waits
+    /// until it has, for at most [`BACK_WITHIN`] and as long as it `is_wanted`. An item that is gone for good, that somebody
+    /// else deleted, or that the drive does not give back is not waited for.
+    ///
+    /// It waits on no thread of the caller's and takes no turn of a download. `then` may be dropped uncalled when the
+    /// program ends.
+    pub fn when_known(
+        self: &Arc<Self>,
+        file: FileKey,
+        mark: &OnlineMark,
+        is_wanted: IsWanted,
+        then: WhenKnown,
+    ) {
+        let is_known = self.knows(file, mark);
+        #[cfg(test)]
+        if self.one_by_one.load(Ordering::Relaxed) {
+            return then(is_known);
+        }
+        let source = self.source();
+        let (false, Some(source)) = (is_known, source) else {
+            return then(is_known);
+        };
+        let (supply, mark) = (Arc::clone(self), mark.clone());
+        let runtime = source.runtime().clone();
+        runtime.spawn(async move {
+            supply
+                .until_back(&source, mark.id.as_str(), &*is_wanted)
+                .await;
+            let is_known = supply.knows(file, &mark);
+            // What follows looks at the disk.
+            let work = tokio::task::spawn_blocking(move || then(is_known));
+            if let Err(error) = work.await {
+                tracing::error!(%error, "what waited for a file that came back ended by a fault");
+            }
+        });
+    }
+
+    /// Waits while the item `id` is on its way out of the drive's trash, for at most [`BACK_WITHIN`] and as long as it
+    /// `is_wanted`.
+    async fn until_back(
+        &self,
+        source: &Arc<dyn Source>,
+        id: &str,
+        is_wanted: &(dyn Fn() -> bool + Send + Sync),
+    ) {
+        let until = Instant::now() + BACK_WITHIN;
+        let mut is_asked = false;
+        loop {
+            if Instant::now() >= until || !is_wanted() {
+                return;
+            }
+            if !self.is_coming_back(source, id).await {
+                return;
+            }
+            // The engine may not have looked at the folder since. While none runs nobody takes the item out.
+            if !is_asked && !source.look(false) {
+                return;
+            }
+            is_asked = true;
+            tokio::time::sleep(LOOKS_EVERY).await;
+        }
+    }
+
+    /// Whether the item `id` is on its way out of the drive's trash: Asya Drive put it there, and nothing says that it stays.
+    async fn is_coming_back(&self, source: &Arc<dyn Source>, id: &str) -> bool {
+        if !self.is_still(source) || held(&self.stay_gone).contains(id) {
+            return false;
+        }
+        let (source, id) = (Arc::clone(source), id.to_owned());
+        let asked = tokio::task::spawn_blocking(move || source.is_ours_in_trash(&id));
+        asked.await.unwrap_or(false)
+    }
+
+    /// The item `id` stays in the drive's trash for now, or with `stays` false is asked for again.
+    pub(crate) fn stays_gone(&self, id: &str, stays: bool) {
+        let mut stay_gone = held(&self.stay_gone);
+        if stays {
+            stay_gone.insert(id.to_owned());
+        } else {
+            stay_gone.remove(id);
+        }
     }
 
     /// The file that stands for this version of this item, for a system that names only these two when it asks for a
@@ -396,6 +498,13 @@ impl Supply {
         }
         let runtime = source.runtime().clone();
         runtime.spawn(async move {
+            // The base may still have a file whose item is on its way out of the drive's trash. Before the turn, which others
+            // can use meanwhile; and the engine, which lets programs that wait go first, has to go on for it.
+            if ours.is_none() {
+                let id = needed.shows.mark.id.as_str();
+                // Whoever gives it up in this rare time is seen when the content's turn has come.
+                supply.until_back(&source, id, &|| true).await;
+            }
             // What the engine asked for has had its turn in the plan.
             let _waits = ours.is_none().then(|| Waits::new(&supply));
             let _turn = if ours.is_some() {
@@ -633,6 +742,8 @@ impl Supply {
                 Ok(Some(item)) if item.online.is_some() => {
                     let version = item.online.unwrap_or_default();
                     known.insert(id.as_str().to_owned(), (key_of(&item.local), version));
+                    // Should it go to the trash again, that is a new story.
+                    held(&self.stay_gone).remove(id.as_str());
                 }
                 Ok(_) => {
                     known.remove(id.as_str());
@@ -699,6 +810,7 @@ impl Supply {
         *held(&self.source) = None;
         held(&self.known).clear();
         held(&self.ours).clear();
+        held(&self.stay_gone).clear();
         // Some of what was under way is only told now.
         held(&self.reasons).retain(|_, why| *why == NotOpened::NotServed);
     }
@@ -849,9 +961,21 @@ impl<D: Drive> Source for Of<D> {
         &self.runtime
     }
 
-    fn look(&self, is_stale: bool) {
+    fn look(&self, is_stale: bool) -> bool {
         // The engine may have ended.
-        let _ = self.sender.send(Message::Supplied(is_stale));
+        self.sender.send(Message::Supplied(is_stale)).is_ok()
+    }
+
+    fn is_ours_in_trash(&self, id: &str) -> bool {
+        let Ok(id) = ItemId::new(id) else {
+            return false;
+        };
+        let store = self.database.store();
+        let tree = store.tree(self.key.0);
+        tree.is_own_trash(&id).unwrap_or_else(|error| {
+            tracing::warn!(%error, "whether an item comes out of the trash is not known");
+            false
+        })
     }
 
     fn bring(

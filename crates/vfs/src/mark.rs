@@ -236,12 +236,22 @@ fn has(file: &File, mark: &Mark) -> io::Result<bool> {
 ///
 /// `InvalidInput` when the file is not empty, otherwise what the system says.
 pub fn set(file: &File, mark: &Mark) -> io::Result<()> {
+    set_unwritten(file, mark)?;
+    file.sync_all()
+}
+
+/// The same for a file that nobody can take for the user's yet, such as one with a temporary name: the mark is not on the
+/// disk when this returns. Whoever gives the file its name writes it to the disk before.
+///
+/// # Errors
+///
+/// As [`set`].
+pub fn set_unwritten(file: &File, mark: &Mark) -> io::Result<()> {
     if file.metadata()?.len() != 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     write(file, mark)?;
-    mark.date(file)?;
-    file.sync_all()
+    mark.date(file)
 }
 
 /// Takes every attribute of ours from a file or folder, also from one opened with `O_PATH`. Returns whether there was one.

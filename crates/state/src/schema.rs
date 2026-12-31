@@ -33,10 +33,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 3,
         sql: include_str!("schema/v3.sql"),
     },
+    Migration {
+        version: 4,
+        sql: include_str!("schema/v4.sql"),
+    },
 ];
 
 /// The version this build creates and the newest it reads.
-pub(crate) const LATEST: i64 = 3;
+pub(crate) const LATEST: i64 = 4;
 
 /// The schema version of `conn`'s database.
 pub(crate) fn version(conn: &Connection) -> rusqlite::Result<i64> {
@@ -114,6 +118,7 @@ mod tests {
             (1, 0xace1_9ee9_21f6_0265),
             (2, 0x063d_b0aa_1687_8d99),
             (3, 0xa109_bbf6_b298_6977),
+            (4, 0x1a08_7642_ec5a_7b3f),
         ];
         assert_eq!(pinned.len(), MIGRATIONS.len());
         for (version, expected) in pinned {
@@ -145,6 +150,7 @@ mod tests {
                 "content_wish",
                 "drive",
                 "excluded_folder",
+                "given_name",
                 "recent_deletion",
                 "remote_item",
                 "returned_folder",

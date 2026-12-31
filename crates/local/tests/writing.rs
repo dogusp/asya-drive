@@ -57,6 +57,123 @@ fn a_new_file_is_whole_with_its_time_and_the_users_permissions() {
     }
 }
 
+/// A new file without a content for `folder`, about to be called `new`.
+fn empty(world: &World, folder: &str, new: &str) -> Result<(TempFile, Name, Timestamp), Error> {
+    let temp = world
+        .root
+        .create_temp(&rel(folder), TempName::new().unwrap(), None)?;
+    Ok((temp, name(new), TIME))
+}
+
+/// What a power cut leaves depends on this order alone: every file of the group is on the disk before the first gets its
+/// name, and every folder after the last name in it.
+#[test]
+fn files_of_a_group_are_on_the_disk_before_any_of_them_has_its_name() {
+    for count in [1, 3, 30] {
+        let world = World::new();
+        fs::create_dir(world.path("a")).unwrap();
+        let names: Vec<String> = (0..count).map(|at| format!("{at:02}")).collect();
+        let folder = |at: usize| if at.is_multiple_of(2) { "" } else { "a" };
+        let files = names.iter().enumerate();
+        let files = files
+            .map(|(at, new)| empty(&world, folder(at), new))
+            .collect();
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let told = std::rc::Rc::clone(&steps);
+        let made = at_steps(
+            move |step| {
+                told.borrow_mut().push(step);
+                Ok(())
+            },
+            || world.root.place_together(files),
+        );
+        assert!(made.unwrap().iter().all(Result::is_ok));
+        let steps = steps.borrow();
+        let at = |what: &str| {
+            let found = steps.iter().enumerate().filter(|(_, step)| **step == what);
+            found.map(|(at, _)| at).collect::<Vec<_>>()
+        };
+        let (written, named) = (
+            at("write new files to the disk together"),
+            at("place a new file"),
+        );
+        let (access, folders) = (at("give a new file its permissions"), at("sync a folder"));
+        assert_eq!(
+            (written.len(), named.len(), access.len()),
+            (1, count, count)
+        );
+        assert!(access.last() < written.first() && written.first() < named.first());
+        assert_eq!(folders.len(), count.min(2), "each folder once");
+        assert!(named.last() < folders.first());
+        for (at, name) in names.iter().enumerate() {
+            let state = world.state(&format!("{}/{name}", folder(at)));
+            assert_eq!((state.size, state.mtime), (0, TIME));
+        }
+    }
+}
+
+/// One of a group that cannot have its name is no trouble of the others'.
+#[test]
+fn each_file_of_a_group_has_its_own_end() {
+    let world = World::new();
+    world.write("taken", "mine");
+    let failed: Result<(TempFile, Name, Timestamp), Error> = Err(Error::NotFound);
+    let files = vec![
+        empty(&world, "", "one"),
+        empty(&world, "", "taken"),
+        failed,
+        empty(&world, "", "two"),
+        empty(&world, "", "two"),
+    ];
+    let made = world.root.place_together(files);
+    assert!(made[0].is_ok() && made[3].is_ok(), "{made:?}");
+    assert!(matches!(made[1], Err(Error::Occupied)), "{made:?}");
+    assert!(matches!(made[2], Err(Error::NotFound)), "{made:?}");
+    assert!(made[4].is_err(), "{made:?}");
+    assert_eq!(world.read("taken"), "mine");
+}
+
+/// At every step the disk fails or the program ends: whatever has one of the names is whole, and nothing of the user's is
+/// touched.
+#[test]
+fn a_group_that_is_cut_short_leaves_whole_files_or_none() {
+    let steps = {
+        let world = World::new();
+        let files = (0..9)
+            .map(|at| empty(&world, "", &format!("{at}")))
+            .collect();
+        count_steps(|| drop(world.root.place_together(files)))
+    };
+    for at in 0..steps {
+        for crashes in [false, true] {
+            let world = World::new();
+            world.write("mine", "mine");
+            let files = (0..9)
+                .map(|at| empty(&world, "", &format!("{at}")))
+                .collect();
+            let action = move || {
+                if crashes {
+                    crash();
+                }
+                Err(IoError::from(ErrorKind::Other))
+            };
+            let made = at_steps(once_at(at, action), || world.root.place_together(files));
+            assert_eq!(made.is_none(), crashes, "{at}");
+            for number in 0..9 {
+                let name = format!("{number}");
+                let is_there = world.path(&name).exists();
+                if is_there {
+                    assert_eq!(world.state(&name).mtime, TIME, "{at}");
+                }
+                if let Some(made) = &made {
+                    assert!(is_there || made[number].is_err(), "{at}: {number}");
+                }
+            }
+            assert_eq!(world.read("mine"), "mine");
+        }
+    }
+}
+
 #[test]
 fn a_name_that_is_taken_is_never_replaced_by_a_new_file() {
     let world = World::new();

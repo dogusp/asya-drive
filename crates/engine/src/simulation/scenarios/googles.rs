@@ -375,33 +375,209 @@ fn an_item_in_several_folders_stays_where_it_was() {
     world.agree_but_for(&worker).unwrap();
 }
 
-#[test]
-fn of_equal_names_none_is_chosen_and_all_are_told() {
-    let mut world = googles(11);
-    let (one, _) = world.put(ROOT, "same.html");
-    let (other, _) = world.put(ROOT, "same.html");
-    let third = document(&world, ROOT, "same");
-    let (slash, _) = world.put(ROOT, "a/b");
+/// What `id` is called on the drive.
+fn called(world: &World, id: &str) -> String {
+    world.fake.cloud().nodes[id].shown_name()
+}
+
+/// Two files called "a.txt" on the drive, in step, with what is in each: the second is "a (2).txt" here.
+fn with_two_of_a_name(seed: u64) -> (World, [(String, usize); 2], Worker<Fake>) {
+    let mut world = with_a_file(seed);
+    let two = [world.put(ROOT, "a.txt"), world.put(ROOT, "a.txt")];
     let worker = world.sync();
-    assert_eq!(world.names(), Vec::<String>::new());
-    let reasons: BTreeMap<String, Option<NameReason>> = worker
-        .view
-        .issues
-        .iter()
+    assert!(worker.view.issues.is_empty(), "{:?}", worker.view.issues);
+    assert_eq!(world.read("a.txt"), Some(two[0].1));
+    assert_eq!(world.read("a (2).txt"), Some(two[1].1));
+    world.agree().unwrap();
+    (world, two, worker)
+}
+
+#[test]
+fn files_of_one_name_come_under_names_of_their_own() {
+    let mut world = googles(11);
+    let (one, first) = world.put(ROOT, "same.html");
+    let (other, second) = world.put(ROOT, "same.html");
+    let third = document(&world, ROOT, "same");
+    let (_, real) = world.put(ROOT, "same (2).html");
+    let (slash, _) = world.put(ROOT, "a/b");
+    let mut worker = world.sync();
+    let expected = [
+        "same (2).html",
+        "same (3).html",
+        "same (4).html",
+        "same.html",
+    ];
+    assert_eq!(world.names(), expected);
+    assert_eq!(world.read("same.html"), Some(first));
+    assert_eq!(world.read("same (2).html"), Some(real));
+    assert_eq!(world.read("same (3).html"), Some(second));
+    assert!(is_page(&fs::read(world.path("same (4).html")).unwrap()));
+    for id in [&one, &other, &third] {
+        assert_eq!(called(&world, id), "same.html");
+    }
+    let told: Vec<_> = (worker.view.issues.iter())
         .filter(|issue| issue.group == Group::RenameThere)
         .map(|issue| (issue.id.clone().unwrap(), issue.name))
         .collect();
+    assert_eq!(told, [(slash, Some(NameReason::Slash))]);
+    // Nothing changes by itself afterwards.
+    let before = world.map();
+    world.sync_with(&mut worker);
+    assert_eq!(world.map(), before);
+    assert_eq!(world.fake.cloud().uploads, 0);
+}
+
+/// Folders with one name are not chosen between: what is in one of them would be somewhere else on every computer.
+#[test]
+fn of_folders_with_one_name_none_is_chosen_and_all_are_told() {
+    let mut world = googles(13);
+    let one = world.fake.cloud().add(ROOT, "same", None);
+    let other = world.fake.cloud().add(ROOT, "same", None);
+    let (_, number) = world.put(ROOT, "same");
+    let worker = world.sync();
+    assert_eq!(world.names(), ["same (2)"]);
+    assert_eq!(world.read("same (2)"), Some(number));
     let same = Some(NameReason::SameName {
-        count: 3,
-        with_document: true,
+        count: 2,
+        with_document: false,
     });
-    let expected = BTreeMap::from([
-        (one, same),
-        (other, same),
-        (third, same),
-        (slash, Some(NameReason::Slash)),
-    ]);
-    assert_eq!(reasons, expected);
+    let told: BTreeMap<_, _> = (worker.view.issues.iter())
+        .map(|issue| (issue.id.clone().unwrap(), issue.name))
+        .collect();
+    assert_eq!(told, BTreeMap::from([(one, same), (other, same)]));
+}
+
+/// What the user does here with a numbered file reaches its own item, and no number reaches the drive.
+#[test]
+fn a_numbered_file_is_edited_moved_renamed_and_deleted_as_its_own_item() {
+    let (mut world, [(one, first), (two, _)], mut worker) = with_two_of_a_name(14);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.sync_with(&mut worker);
+
+    let edited = world.write("a (2).txt");
+    world.sync_with(&mut worker);
+    assert_eq!(world.fake.cloud().nodes[&two].content, Some(edited));
+    assert_eq!(world.fake.cloud().nodes[&one].content, Some(first));
+    assert_eq!(called(&world, &two), "a.txt");
+
+    // It keeps its number here, though nothing else has the name there.
+    fs::rename(world.path("a (2).txt"), world.path("d/a (2).txt")).unwrap();
+    world.sync_with(&mut worker);
+    assert_eq!(world.fake.cloud().nodes[&two].parent, folder);
+    assert_eq!(called(&world, &two), "a.txt");
+    assert_eq!(world.read("d/a (2).txt"), Some(edited));
+    world.agree().unwrap();
+
+    // The name it has there anyway: nothing is sent, and it is called so from now on.
+    fs::rename(world.path("d/a (2).txt"), world.path("d/a.txt")).unwrap();
+    world.sync_with(&mut worker);
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("d/a.txt"), Some(edited));
+    assert_eq!(called(&world, &two), "a.txt");
+    world.agree().unwrap();
+
+    fs::rename(world.path("d/a.txt"), world.path("d/b.txt")).unwrap();
+    world.sync_with(&mut worker);
+    assert_eq!(called(&world, &two), "b.txt");
+    world.agree().unwrap();
+
+    world.delete("d/b.txt");
+    world.sync_with(&mut worker);
+    assert!(!is_there(&world, &two) && is_there(&world, &one));
+    assert_eq!(world.read("a.txt"), Some(first));
+    assert!(worker.view.issues.is_empty(), "{:?}", worker.view.issues);
+    world.agree().unwrap();
+}
+
+/// What happens to one of them on the drive renames none of the others here.
+#[test]
+fn what_happens_to_one_there_leaves_the_others_names_alone() {
+    let (mut world, [(one, _), (two, second)], mut worker) = with_two_of_a_name(15);
+    let (three, third) = world.put(ROOT, "a.txt");
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a (3).txt"), Some(third));
+    // The one with the plain name gets another, and then goes.
+    world.fake.cloud().relocate(&one, ROOT, "b.txt");
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["a (2).txt", "a (3).txt", "b.txt", "keep"]);
+    assert_eq!(world.read("a (2).txt"), Some(second));
+    world.fake.cloud().remove(&three);
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["a (2).txt", "b.txt", "keep"]);
+    // Only its own new name is one here.
+    world.fake.cloud().relocate(&two, ROOT, "c.txt");
+    world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["b.txt", "c.txt", "keep"]);
+    assert_eq!(world.read("c.txt"), Some(second));
+    world.agree().unwrap();
+}
+
+/// The program ends at any moment of giving the name and of the first steps after it.
+#[test]
+fn a_crash_gives_nobody_another_name() {
+    let moments = [
+        "write down the names here",
+        "write the journal",
+        "record a step",
+        "close a line of the journal",
+    ];
+    for at in moments {
+        for nth in 1..=3 {
+            let mut world = with_a_file(16);
+            let (one, first) = world.put(ROOT, "a.txt");
+            let (two, second) = world.put(ROOT, "a.txt");
+            let has_crashed = crash_at(&mut world, at, nth);
+            assert!(has_crashed || nth > 1, "{at} {nth}");
+            let worker = world.sync();
+            assert_eq!(world.names(), ["a (2).txt", "a.txt", "keep"], "{at} {nth}");
+            assert_eq!(world.read("a.txt"), Some(first), "{at} {nth}");
+            assert_eq!(world.read("a (2).txt"), Some(second), "{at} {nth}");
+            for id in [&one, &two] {
+                assert_eq!(called(&world, id), "a.txt", "{at} {nth}");
+            }
+            assert_eq!(world.fake.cloud().uploads, 0, "{at} {nth}");
+            assert!(worker.view.issues.is_empty(), "{at} {nth}");
+        }
+    }
+}
+
+/// The number is also kept while the file is in the trash, and nobody else's file is taken for it.
+#[test]
+fn a_numbered_file_comes_back_from_the_trash_as_what_it_was() {
+    let mut world = googles(17).on_demand();
+    world.put(ROOT, "keep");
+    let (one, _) = world.put(ROOT, "a.txt");
+    let (two, _) = world.put(ROOT, "a.txt");
+    let mut worker = world.sync();
+    let away = take_away(&world, "a (2).txt");
+    world.sync_with(&mut worker);
+    assert!(!is_there(&world, &two));
+    fs::rename(&away, world.path("a (2).txt")).unwrap();
+    world.sync_with(&mut worker);
+    assert!(is_there(&world, &one) && is_there(&world, &two));
+    assert_eq!(called(&world, &two), "a.txt");
+    assert_eq!(world.names(), ["a (2).txt", "a.txt", "keep"]);
+    world.agree().unwrap();
+}
+
+/// A place where the drive has the name already is refused there: the file stays here, and the user is told.
+#[test]
+fn a_numbered_file_moved_to_another_of_its_name_stays_and_is_told() {
+    let (mut world, [_, (two, second)], mut worker) = with_two_of_a_name(18);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.put(&folder, "a.txt");
+    world.sync_with(&mut worker);
+    fs::rename(world.path("a (2).txt"), world.path("d/a (2).txt")).unwrap();
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("d/a (2).txt"), Some(second));
+    assert_eq!(world.fake.cloud().nodes[&two].parent, ROOT);
+    assert_eq!(told(&worker), [(Group::RenameHere, two.clone())]);
+    // Another name is the way out.
+    fs::rename(world.path("d/a (2).txt"), world.path("d/b.txt")).unwrap();
+    world.sync_with(&mut worker);
+    assert_eq!(called(&world, &two), "b.txt");
+    assert_eq!(world.fake.cloud().nodes[&two].parent, folder);
+    world.agree().unwrap();
 }
 
 #[test]
@@ -1166,6 +1342,48 @@ fn a_safety_stop_stays_when_the_trash_is_emptied() {
     assert_eq!(answered, Answered::Accepted);
     world.sync_with(&mut worker);
     assert_eq!(world.names(), ["f4", "f5"]);
+}
+
+/// Nothing tells that a document left the trash for good, after a full listing. The drive says so when it is asked for it,
+/// and then the user is told that at once, and not that it is in the trash.
+#[test]
+fn a_document_that_is_gone_for_good_is_told_so_as_soon_as_the_drive_is_asked() {
+    for (seed, by_word) in [(742, false), (743, true)] {
+        let mut world = with_a_file(seed);
+        let id = document(&world, ROOT, "Plan");
+        let mut worker = world.sync();
+        let away = if by_word {
+            // Somebody else puts the document there, and a copy of its page stays here.
+            fs::copy(world.path("Plan.html"), world.path("copy.html")).unwrap();
+            world.sync_with(&mut worker);
+            world.fake.cloud().remove(&id);
+            None
+        } else {
+            let away = take_away(&world, "Plan.html");
+            world.sync_with(&mut worker);
+            answer(&world, &id, LinkAnswer::Trash);
+            Some(away)
+        };
+        world.sync_with(&mut worker);
+        assert!(world.fake.cloud().trash.contains_key(&id));
+        world.fake.cloud().purge(&id);
+        world.resync(ResyncKind::ApplyDifferences);
+        world.sync_with(&mut worker);
+        match away {
+            Some(away) => fs::rename(&away, world.path("Plan.html")).unwrap(),
+            None => assert_eq!(world.shared.desk().want(vec![item_id(&id)]), 1),
+        }
+        world.sync_with(&mut worker);
+        let gone = (worker.view.issues.iter()).filter(|issue| issue.group == Group::LinkCopy);
+        assert!(gone.clone().count() == 1 && gone.clone().all(|issue| issue.detail.is_some()));
+        assert!(
+            told(&worker)
+                .iter()
+                .all(|(group, _)| *group != Group::LinkInTrash)
+        );
+        let store = world.database.store();
+        assert!(!store.tree(world.drive).is_in_trash(&item_id(&id)).unwrap());
+    }
 }
 
 /// A plan made without the answer would make another folder of the name.

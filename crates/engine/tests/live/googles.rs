@@ -19,7 +19,7 @@ use crate::{
     guard::everything,
     machine::{FEED, LIMIT, Machine, exactly, in_step, tree},
     pairs::{HERE, Pair, THERE, choose, conflicting, done, is_over, settled},
-    scenarios::{Files, id, is_still, synced, told_to_rename},
+    scenarios::{Files, id, is_still, synced},
     watched::Moment,
 };
 
@@ -35,7 +35,8 @@ fn is_told(laptop: &Machine<'_, Google>, group: Group, item: &ItemId) -> Live<bo
     Ok(issues.any(|issue| issue.group == group && issue.id.as_deref() == Some(item.as_str())))
 }
 
-/// Of two files with one name neither is chosen, and nothing happens to them before one has another name.
+/// Two files with one name both come, one under a number, and an edit of that one reaches its own file there, which
+/// keeps its name.
 pub(crate) async fn equal_names(bench: &Bench<Google>) -> Live {
     let cloud = bench.cloud();
     let run = bench.folder();
@@ -72,13 +73,22 @@ pub(crate) async fn equal_names(bench: &Bench<Google>) -> Live {
         })?;
         tokio::time::sleep(FEED).await;
     };
-    for twin in &twins {
-        told_to_rename(&mut laptop, "same.txt", twin).await?;
-    }
     laptop.rest().await?;
+    // The lowest id has the plain name, and Google makes the ids.
+    let is_other_first = twins.iter().all(|twin| twin.id.as_str() >= other.as_str());
+    let (plain, numbered): (&[u8], &[u8]) = if is_other_first {
+        (b"another", b"one")
+    } else {
+        (b"one", b"another")
+    };
     let here = laptop.here()?;
-    ensure(here == tree::<Google>(&[("keep.txt", b"keep")]), || {
-        format!("one of two equal names was chosen: {here:#?}")
+    let expected = tree::<Google>(&[
+        ("keep.txt", b"keep"),
+        ("same.txt", plain),
+        ("same (2).txt", numbered),
+    ]);
+    ensure(here == expected, || {
+        format!("two files of one name did not come both: {here:#?}")
     })?;
     for twin in &twins {
         let now = cloud.look(&twin.id).await?;
@@ -91,11 +101,27 @@ pub(crate) async fn equal_names(bench: &Bench<Google>) -> Live {
         })?;
     }
 
-    cloud.relocate(&other, None, Some("other.txt")).await?;
+    laptop.write("same (2).txt", b"edited here")?;
+    laptop.rest().await?;
+    for twin in &twins {
+        let now = cloud.look(&twin.id).await?;
+        ensure(now.is_some_and(|now| now.name == "same.txt"), || {
+            "a number was sent to the drive".to_owned()
+        })?;
+    }
+    // Another name there is its name here.
+    let numbered = twins
+        .iter()
+        .find(|twin| (twin.id == other) != is_other_first);
+    if let Some(numbered) = numbered {
+        cloud
+            .relocate(&numbered.id, None, Some("other.txt"))
+            .await?;
+    }
     let expected = tree::<Google>(&[
         ("keep.txt", b"keep"),
-        ("same.txt", b"one"),
-        ("other.txt", b"another"),
+        ("same.txt", plain),
+        ("other.txt", b"edited here"),
     ]);
     in_step(&mut [&mut laptop], exactly(expected)).await?;
     let issues = laptop.issues()?;

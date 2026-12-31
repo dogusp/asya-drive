@@ -577,9 +577,14 @@ impl<D: Drive> Worker<D> {
         let Some(seen) = self.as_seen(run, remote)? else {
             return Ok(End::Not);
         };
+        // The name it was given here is none of the drive's.
+        let own = run
+            .there
+            .given
+            .name_there(&run.there.tree.get(remote).id, name);
         let to = Relocation {
             folder: folder.filter(|folder| seen.parent.as_ref() != Some(folder)),
-            name: Some(name.clone()).filter(|name| seen.name.as_ref() != Some(name)),
+            name: Some(own.to_owned()).filter(|name| seen.name.as_ref() != Some(name)),
         };
         let known_as = step
             .id

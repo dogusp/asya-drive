@@ -1522,8 +1522,8 @@ impl<D: Drive> Worker<D> {
     }
 
     fn read(&self, bound: &asya_drive_state::SyncRoot, root: &SyncRoot) -> Result<There, Halt> {
-        let store = self.database.store();
-        Ok(there::read(
+        let mut store = self.database.store();
+        let there = there::read(
             &store,
             bound,
             there::Ways {
@@ -1533,7 +1533,12 @@ impl<D: Drive> Worker<D> {
             },
             &self.said(),
             self.now(),
-        )?)
+        )?;
+        if there.is_given_anew {
+            crate::step("write down the names here").map_err(Halt::Database)?;
+            store.set_given_names(self.root, &there.given.to_keep())?;
+        }
+        Ok(there)
     }
 
     /// What the drive said of items its tree has never had. Where it says the same of what is deleted and of
@@ -2110,15 +2115,40 @@ impl<D: Drive> Worker<D> {
                 page.map_or_else(String::new, |page| self.missing_document(page))
             }
             Reason::OnlineUnknown => {
-                format!(
-                    "It has no content here, and nobody can tell which file on {service} it is."
-                )
+                let mark = report
+                    .local
+                    .and_then(|local| here.tree.get(local).online.as_ref());
+                mark.and_then(|mark| self.newer_than(mark)).unwrap_or_else(|| {
+                    format!(
+                        "It has no content here, and nobody can tell which file on {service} it is."
+                    )
+                })
             }
             Reason::OnlineGone => {
                 format!("It is online only, and {service} does not have it any more.")
             }
             _ => String::new(),
         }
+    }
+
+    /// What is told of an online-only file that stands for an older version of a file the drive still has: only the
+    /// version history there has it, and no request of ours reads that (§7).
+    fn newer_than(&self, mark: &asya_drive_sync::OnlineMark) -> Option<String> {
+        let id = ItemId::new(mark.id.as_str()).ok()?;
+        let (item, names) = {
+            let store = self.database.store();
+            let tree = store.tree(self.key.0);
+            (tree.item(&id).ok()??, tree.path_of(&id).ok()??)
+        };
+        let now = convert::remote_item(&item, Existence::Present, false).version()?;
+        if item.state != asya_drive_state::ItemState::Present || now == mark.version {
+            return None;
+        }
+        let (service, path) = (self.drive.service(), names.join("/"));
+        Some(format!(
+            "It stands for an older version of \u{201c}{path}\u{201d}, which was changed since. If {service} still has \
+             that version, it is in the version history of that file there."
+        ))
     }
 
     /// Why the page of the document `page` opens nothing, when that is known; else nothing.

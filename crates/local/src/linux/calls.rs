@@ -58,6 +58,19 @@ pub(crate) fn sync_file(file: impl AsFd) -> Result<(), Errno> {
     rustix::fs::fsync(file)
 }
 
+/// From how many files on the whole file system is written instead of each by itself. Below that somebody else's large copy
+/// would hold up a few small files.
+const TOGETHER: usize = 8;
+
+/// Writes several files of one file system to the disk, with their attributes.
+pub(crate) fn sync_files(files: &[&File]) -> Result<(), Errno> {
+    match files {
+        // One write of the disk's own log instead of one for each. It fails when any of them could not be written.
+        [one, ..] if files.len() >= TOGETHER => rustix::fs::syncfs(*one),
+        _ => files.iter().try_for_each(|file| rustix::fs::fsync(*file)),
+    }
+}
+
 /// Whether nobody can be changing `file` without its times showing it: a write moves them at once here.
 #[allow(clippy::unnecessary_wraps, reason = "the other systems are asked")]
 pub(crate) fn nobody_writes(_file: &File) -> Result<bool, Errno> {

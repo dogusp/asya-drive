@@ -373,6 +373,8 @@ async fn what_a_folder_cannot_have_is_told_with_its_place_on_the_web() {
         let mut state = setting.drive.state();
         state.file("ONE", "same", "PLANS", b"one");
         state.file("TWO", "same", "PLANS", b"two");
+        state.folder("THREE", "twice", "PLANS");
+        state.folder("FOUR", "twice", "PLANS");
         state.file("SLASH", "a/b", ROOT, b"slash");
         state.file("SHUT", "shut", ROOT, b"shut");
         let shut = state.items.get_mut("SHUT").unwrap();
@@ -380,7 +382,7 @@ async fn what_a_folder_cannot_have_is_told_with_its_place_on_the_web() {
     }
     let (daemon, id) = setting.synced().await;
     let core = &daemon.core;
-    for item in ["ONE", "TWO"] {
+    for item in ["THREE", "FOUR"] {
         let same = until_told(core, &id, IssueGroup::RenameThere, item).await;
         assert_eq!(same.reason, Some(IssueReason::SameName), "{same:?}");
         assert_eq!((same.same_name, same.folder.as_str()), (Some(2), "Plans"));
@@ -390,16 +392,24 @@ async fn what_a_folder_cannot_have_is_told_with_its_place_on_the_web() {
     until_told(core, &id, IssueGroup::NotOffered, "SHUT").await;
     // Each once, though the tree and the engine both know of them.
     assert_eq!(told(core, &id, IssueGroup::RenameThere).await.len(), 3);
+    // Files of one name come under names of their own, and keep the drive's there.
+    let plans = setting.folder().join("Plans");
+    until(core, &id, || {
+        let read = |name: &str| fs::read(plans.join(name)).unwrap_or_default();
+        // The lower id has the plain name.
+        read("same") == b"one" && read("same (2)") == b"two"
+    })
+    .await;
     assert_eq!(told(core, &id, IssueGroup::NotOffered).await.len(), 1);
 
     let page = |item: &str| core.web_page(id.clone(), Some(item.to_owned()));
     let at = |id: &str| Ok(format!("https://drive.google.com/open?id={id}"));
     // Where the name is the matter, the folder with all that is beside it.
-    assert_eq!(page("ONE").await, at("PLANS"));
+    assert_eq!(page("THREE").await, at("PLANS"));
     assert_eq!(page("SLASH").await, at(ROOT));
     assert_eq!(page("SHUT").await, at("SHUT"));
     // One that is fine is not told of, and what is no id reaches no address.
-    for item in ["KEEP", "NOBODY", "../trash", "a&b=c"] {
+    for item in ["KEEP", "ONE", "NOBODY", "../trash", "a&b=c"] {
         let refused = page(item).await;
         assert!(
             matches!(refused, Err(DaemonError::InvalidArgument(_))),

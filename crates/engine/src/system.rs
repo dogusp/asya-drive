@@ -68,6 +68,19 @@ pub struct Shows {
     pub modified: Timestamp,
 }
 
+/// An online-only file that is to be made.
+#[derive(Debug)]
+pub struct NewOnline {
+    /// The folder it goes into.
+    pub folder: RelPath,
+    /// Its name there.
+    pub name: Name,
+    /// What it is called before, for a system that makes it under another name first.
+    pub temp: TempName,
+    /// What it stands for.
+    pub shows: Shows,
+}
+
 /// What a file is held for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldFor {
@@ -397,6 +410,19 @@ pub trait Placeholders: Send + Sync + 'static {
         temp: TempName,
         shows: &Shows,
     ) -> Result<(), DiskError>;
+
+    /// Makes several online-only files, each as [`create`](Self::create) does: what came of each, in the order of `files`. A
+    /// system that can write many to the disk at once does so here. **When this returns, all that were made are on the disk**
+    /// as `create` leaves one, and at no moment before has one its name without its mark being there for certain.
+    fn create_together(
+        &self,
+        root: &SyncRoot,
+        files: Vec<NewOnline>,
+    ) -> Vec<Result<(), DiskError>> {
+        let make =
+            |new: NewOnline| self.create(root, (&new.folder, &new.name), new.temp, &new.shows);
+        files.into_iter().map(make).collect()
+    }
 
     /// Holds the file `path`. It waits for no program.
     ///

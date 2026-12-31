@@ -172,7 +172,7 @@ live_tests! {
 }
 
 live_tests_of_google! {
-    live_google_two_files_of_one_name_are_both_left_alone: equal_names,
+    live_google_two_files_of_one_name_both_come: equal_names,
     live_google_a_file_in_several_folders: several_folders,
     live_google_a_document_is_renamed_and_moved_with_its_page: document_is_its_page,
     live_google_a_deleted_page_deletes_no_document_without_an_answer: deleted_page_asks,

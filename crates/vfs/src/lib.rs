@@ -63,7 +63,8 @@ pub use contents::{Contents, FetchFailed, FileId, Keep, Place, State, Told, Want
 pub use fetches::{Filling, Progress};
 pub use hold::{Held, NotDone, NotHeld, Purpose, Seen};
 pub use mark::{
-    ATTRIBUTE, Mark, MarkProblem, Marked, Moment, damage, open_content, read, set, strip,
+    ATTRIBUTE, Mark, MarkProblem, Marked, Moment, damage, open_content, read, set, set_unwritten,
+    strip,
 };
 pub use mounting::{MountProblem, is_mounted, mount, unmount, unmount_all_of};
 pub use mounts::{MountId, mounted_at, places_of};

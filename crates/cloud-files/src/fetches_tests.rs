@@ -15,11 +15,35 @@ type Opened = (u64, Option<String>, Result<(), FetchFailed>);
 struct Given {
     to: Mutex<Sender<Filling>>,
     opened: Arc<Mutex<Vec<Opened>>>,
+    later: Arc<Mutex<Vec<Later>>>,
 }
+
+/// Whether somebody waits for the answer, and where it goes.
+type Later = (
+    Box<dyn Fn() -> bool + Send + Sync>,
+    Box<dyn FnOnce(bool) + Send>,
+);
+
+/// The files from this number on are about to be known.
+const LATER: u64 = 1000;
 
 impl Contents for Given {
     fn knows(&self, file: u64, _: &Mark) -> bool {
         file < 100
+    }
+
+    fn when_known(
+        &self,
+        file: u64,
+        mark: &Mark,
+        is_wanted: Box<dyn Fn() -> bool + Send + Sync>,
+        then: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        if file < LATER {
+            then(self.knows(file, mark));
+        } else {
+            held(&self.later).push((is_wanted, then));
+        }
     }
 
     fn fetch(&self, _: Wanted, to: Filling) {
@@ -96,6 +120,7 @@ struct Fixture {
     fetches: Arc<Fetches>,
     given: Receiver<Filling>,
     opened: Arc<Mutex<Vec<Opened>>>,
+    later: Arc<Mutex<Vec<Later>>>,
     /// The most bytes there is room for, where contents wait and in their files.
     room: Arc<AtomicU64>,
     _spool: tempfile::TempDir,
@@ -105,9 +130,11 @@ fn fixture() -> Fixture {
     let (sender, given) = channel();
     let spool = tempfile::tempdir().unwrap();
     let (opened, room) = (Arc::default(), Arc::new(AtomicU64::new(u64::MAX)));
+    let later: Arc<Mutex<Vec<Later>>> = Arc::default();
     let given_out = Given {
         to: Mutex::new(sender),
         opened: Arc::clone(&opened),
+        later: Arc::clone(&later),
     };
     let most = Arc::clone(&room);
     let has_room = Box::new(move |needs: Needs| {
@@ -117,6 +144,7 @@ fn fixture() -> Fixture {
         fetches: Fetches::new(Arc::new(given_out), spool.path().to_owned(), has_room),
         given,
         opened,
+        later,
         room,
         _spool: spool,
     }
@@ -182,6 +210,46 @@ fn nothing_goes_to_the_file_before_all_of_it_is_proven() {
     assert_eq!(*held(&door.file), whole);
     assert_eq!(door.told(), [Told::Came]);
     assert!(fixture.is_idle());
+}
+
+/// The item is on its way out of the drive's trash. Who gives up meanwhile begins no download, and nobody waits for ever.
+#[test]
+fn a_file_that_is_about_to_be_known_is_waited_for() {
+    let fixture = fixture();
+    let next = || held(&fixture.later).remove(0);
+    let door = fixture.ask(wanted(LATER, "one", 3), 1);
+    let (is_wanted, then) = next();
+    assert!(is_wanted() && fixture.is_idle());
+    assert_eq!(door.told(), []);
+    then(true);
+    let mut filling = fixture.given.try_recv().unwrap();
+    filling.write(&[1; 3]).unwrap();
+    filling.done().unwrap();
+    assert_eq!(door.told(), [Told::Came]);
+
+    let door = fixture.ask(wanted(LATER, "one", 3), 2);
+    let (_, then) = next();
+    then(false);
+    assert_eq!(door.told(), [Told::Refused(FetchFailed::Changed)]);
+
+    let door = fixture.ask(wanted(LATER, "one", 3), 3);
+    let other = fixture.ask(wanted(LATER, "one", 3), 4);
+    let (is_wanted, then) = next();
+    let (is_other_wanted, unanswered) = next();
+    fixture.fetches.take_back(LATER, (3, 3));
+    assert!(!is_wanted() && is_other_wanted());
+    then(true);
+    assert!(fixture.given.try_recv().is_err() && fixture.is_idle());
+    assert_eq!(door.told(), [Told::Refused(FetchFailed::Interrupted)]);
+    drop(unanswered);
+    assert_eq!(other.told(), [Told::Refused(FetchFailed::Stopped)]);
+
+    let door = fixture.ask(wanted(LATER, "one", 3), 5);
+    let (is_wanted, then) = next();
+    fixture.fetches.end();
+    assert!(!is_wanted());
+    then(true);
+    assert_eq!(door.told(), [Told::Refused(FetchFailed::Stopped)]);
 }
 
 #[test]

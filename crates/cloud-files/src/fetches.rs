@@ -34,6 +34,21 @@ pub trait Contents: Send + Sync + 'static {
     /// It answers from memory and waits for nothing.
     fn knows(&self, file: u64, mark: &Mark) -> bool;
 
+    /// Calls `then` with what [`knows`](Self::knows) says, before a file is filled. It may do so later, from another thread,
+    /// when the file is about to be known: its item is on its way out of the drive's trash. That has a limit well below the
+    /// minute after which Windows gives up, and ends when it is not `is_wanted` any more. It returns at once; a `then` that is
+    /// dropped is a `false`.
+    fn when_known(
+        &self,
+        file: u64,
+        mark: &Mark,
+        is_wanted: Box<dyn Fn() -> bool + Send + Sync>,
+        then: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        let _ = is_wanted;
+        then(self.knows(file, mark));
+    }
+
     /// Brings what `wanted` names into `to`.
     ///
     /// It hands both to a task and returns: it is called on a thread of Windows'. The content's hash is checked here, before
@@ -166,11 +181,58 @@ impl Fetch {
 #[derive(Default)]
 struct Table {
     under_way: HashMap<u64, Arc<Fetch>>,
+    /// Questions of which it is not known yet whether there is a content for them.
+    asked: HashSet<(u64, Question)>,
     /// Files that the engine has for itself.
     held: HashSet<u64>,
     /// Why the last download of a file failed, for whoever only gets a number from Windows.
     failed: HashMap<u64, FetchFailed>,
     is_ended: bool,
+}
+
+/// Somebody at a door before it is known whether the database knows the file. When this is dropped, he is told that nothing
+/// comes.
+struct Asking {
+    fetches: Arc<Fetches>,
+    wanted: Wanted,
+    question: Question,
+    door: Option<Arc<dyn Door>>,
+}
+
+impl Asking {
+    /// The answer came.
+    fn go_on(mut self, is_known: bool) {
+        let is_wanted = self.takes_question();
+        let Some(door) = self.door.take() else {
+            return;
+        };
+        if !is_wanted {
+            // Windows takes nothing for him any more, and he hears of it all the same.
+            door.refuse(FetchFailed::Interrupted);
+        } else if is_known {
+            (self.fetches).join(self.wanted.clone(), self.question, door);
+        } else {
+            // It was a moment ago, or never.
+            self.fetches
+                .refuses(&self.wanted, &*door, FetchFailed::Changed);
+        }
+    }
+
+    /// Takes the question out of those that wait; whether it was still one.
+    fn takes_question(&self) -> bool {
+        let mut table = held(&self.fetches.table);
+        table.asked.remove(&(self.wanted.file, self.question))
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if let Some(door) = self.door.take() {
+            self.takes_question();
+            self.fetches
+                .refuses(&self.wanted, &*door, FetchFailed::Stopped);
+        }
+    }
 }
 
 /// The downloads of one folder.
@@ -205,11 +267,27 @@ impl Fetches {
 
     /// Somebody waits at `door` for a content. It joins the download of the same content, if there is one.
     pub(crate) fn ask(self: &Arc<Self>, wanted: Wanted, question: Question, door: Arc<dyn Door>) {
-        if !self.contents.knows(wanted.file, &wanted.mark) {
-            // It was a moment ago, or never.
-            self.refuses(&wanted, &*door, FetchFailed::Changed);
-            return;
-        }
+        let (file, mark) = (wanted.file, wanted.mark.clone());
+        held(&self.table).asked.insert((file, question));
+        let is_wanted = {
+            let this = Arc::clone(self);
+            Box::new(move || {
+                let table = held(&this.table);
+                !table.is_ended && table.asked.contains(&(file, question))
+            })
+        };
+        let asking = Asking {
+            fetches: Arc::clone(self),
+            wanted,
+            question,
+            door: Some(door),
+        };
+        let then = Box::new(move |is_known| asking.go_on(is_known));
+        self.contents.when_known(file, &mark, is_wanted, then);
+    }
+
+    /// The same, for a file that the database knows.
+    fn join(self: &Arc<Self>, wanted: Wanted, question: Question, door: Arc<dyn Door>) {
         let file = wanted.file;
         let mut table = held(&self.table);
         if table.is_ended || table.held.contains(&file) {
@@ -270,6 +348,9 @@ impl Fetches {
     /// Whoever asked `question` waits no more. When nobody does, the download ends.
     pub(crate) fn take_back(&self, file: u64, question: Question) {
         let mut table = held(&self.table);
+        if table.asked.remove(&(file, question)) {
+            return;
+        }
         let Some(fetch) = table.under_way.get(&file).cloned() else {
             return;
         };

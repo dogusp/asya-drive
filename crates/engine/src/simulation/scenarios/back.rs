@@ -10,6 +10,7 @@ use super::{
     *,
 };
 use crate::{State, trash::AT_ONCE};
+use std::sync::atomic::Ordering;
 
 /// More than a day: long enough for whatever is asked again later.
 const A_DAY: i64 = 25 * 3600;
@@ -109,6 +110,64 @@ fn an_online_only_file_brings_its_item_back_a_day_and_a_start_later() {
     let worker = world.sync();
     world.agree().unwrap();
     is_whole(&world, &worker, "a", (&id, number));
+}
+
+/// Asks whether the file `path` is known, as whoever shows the folder does before it fills it; and where the answer comes.
+fn asks_for(world: &World, path: &str) -> mpsc::Receiver<bool> {
+    let plain = world.plain().unwrap();
+    let marked = plain.at(&world.path(path)).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let then = Box::new(move |is_known| drop(sender.send(is_known)));
+    let supply = plain.supply();
+    supply.when_known(marked.file, &marked.shows.mark, Box::new(|| true), then);
+    receiver
+}
+
+/// Whoever opens the file before its item is out of the drive's trash waits for that, and for nothing that stays there.
+#[test]
+fn a_file_that_came_back_is_waited_for_until_its_item_is_out_of_the_trash() {
+    let soon = Duration::from_millis(600);
+    // Well below the time after which it is given up.
+    let at_once = Duration::from_secs(10);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    for (seed, is_refused) in [(740, false), (741, true)] {
+        let (mut world, id, number, mut worker, away) = with_a_in_the_trash(seed);
+        let supply = world.plain().unwrap().supply();
+        supply.one_by_one.store(false, Ordering::Relaxed);
+        let (sender, receiver) = mpsc::channel();
+        let (_stopper, stopping) = watch::channel(false);
+        let drive = Arc::new(world.fake.clone());
+        supply.connect(
+            (&world.database, &drive),
+            (world.drive, world.root),
+            runtime.handle(),
+            &sender,
+            &stopping,
+        );
+        fs::rename(&away, world.path("a")).unwrap();
+        let answer = asks_for(&world, "a");
+        assert!(answer.recv_timeout(soon).is_err(), "it waits");
+        // The engine is asked to look, once.
+        assert!(matches!(receiver.try_recv(), Ok(Message::Supplied(false))));
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(supply.waiting(), 0, "it holds nobody up");
+        if is_refused {
+            world.fake.cloud().purge(&id);
+        }
+        supply.one_by_one.store(true, Ordering::Relaxed);
+        world.sync_with(&mut worker);
+        assert_eq!(answer.recv_timeout(at_once), Ok(!is_refused));
+        if is_refused {
+            supply.one_by_one.store(false, Ordering::Relaxed);
+            assert_eq!(asks_for(&world, "a").recv_timeout(at_once), Ok(false));
+        } else {
+            is_whole(&world, &worker, "a", (&id, number));
+        }
+    }
 }
 
 /// Also after a full listing, which says nothing of what is in the trash.
@@ -482,6 +541,33 @@ fn a_copy_that_was_here_all_the_time_stands_for_the_file_after_it() {
     world.sync_with(&mut worker);
     assert_eq!(world.fake.cloud().path(&id), Path::new("copy"));
     assert_eq!(world.fake.cloud().nodes.len(), 2);
+    assert_eq!(world.fake.cloud().uploads, 0);
+}
+
+/// What stands for a version that was replaced since can't be opened: the user is told where that version may be.
+#[test]
+fn of_an_older_version_it_is_told_where_it_may_be() {
+    let (mut world, id, _, mut worker) = with_a(744);
+    let item = known(&world, &id).unwrap();
+    fs::write(world.path("old"), "").unwrap();
+    let (_, _, state) = look(&world, "old");
+    let plain = world.plain().unwrap();
+    plain.set(state.identity, shows(&item, item.online.as_ref().unwrap()));
+    let newer = world.user.borrow_mut().new_content();
+    world.fake.cloud().edit(&id, newer);
+    world.sync_with(&mut worker);
+    let issue = (worker.view.issues.iter())
+        .find(|issue| issue.path == Path::new("old"))
+        .unwrap();
+    assert_eq!(issue.group, Group::OnlineUnknown);
+    let detail = issue.detail.as_deref().unwrap();
+    assert!(
+        detail.contains("\u{201c}a\u{201d}") && detail.contains("version history"),
+        "{detail}"
+    );
+    // Nothing is done with either of them.
+    assert!(world.path("old").exists());
+    assert_eq!(world.fake.cloud().nodes[&id].content, Some(newer));
     assert_eq!(world.fake.cloud().uploads, 0);
 }
 

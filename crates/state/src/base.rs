@@ -922,6 +922,33 @@ impl Store {
         })
     }
 
+    /// Several changes, each as [`update_base_if`](Self::update_base_if) makes one, in one transaction: which of them were
+    /// recorded. `is_still_so` is asked with the number of the change.
+    ///
+    /// # Errors
+    ///
+    /// As [`update_base`](Self::update_base); then none is recorded.
+    pub fn update_bases_if(
+        &mut self,
+        root: RootKey,
+        changes: &[(ItemId, Option<BaseContent>, BaseUpdate)],
+        mut is_still_so: impl FnMut(usize) -> bool,
+    ) -> Result<Vec<bool>, Error> {
+        self.with_root(root, |transaction, path| {
+            let mut recorded = Vec::with_capacity(changes.len());
+            for (at, (id, before, update)) in changes.iter().enumerate() {
+                let now =
+                    select(transaction, root, id).map_err(|error| from_sqlite(path, error))?;
+                let is_it = now.map(|item| item.content()) == *before && is_still_so(at);
+                if is_it {
+                    change_base(transaction, path, root, update)?;
+                }
+                recorded.push(is_it);
+            }
+            Ok(recorded)
+        })
+    }
+
     /// Writes down what the content of `id` here is, `now`, when the base still says `before` of it and
     /// `is_still_so`, as [`update_base_if`](Self::update_base_if) does. Nothing else of the item changes. An
     /// item the base does not have is not recorded.

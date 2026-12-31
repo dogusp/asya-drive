@@ -6,8 +6,20 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ## [Unreleased]
 
+### Changed
+
+- Files with the same name in one folder of Google Drive all come to this computer: one under its own name, the others with a number, such as
+  `Report (2).pdf`. Their names on Google Drive stay as they are. Folders with the same name are still listed for you to rename.
+
 ### Fixed
 
+- An online-only file that you take out of the trash opens at once. Until its original was out of Google Drive's trash too, for a few
+  seconds, it gave an error; now it waits for that.
+- A Google document that was deleted for good is no longer listed as in Google Drive's trash after you ask to restore it.
+- An online-only file from the trash that stands for an older version of a file you edited since can't be opened. Its details now say of which
+  file it is a version, and that Google Drive or OneDrive may still have it in the version history.
+- Adding a drive with many files takes far less time when files take no space until you open them: new files are written to the disk
+  many at a time.
 - On Windows and macOS the background service starts again by itself after a crash, as it does on Linux, whether or not Asya Drive starts at
   login. If it fails again and again it stops trying. **Quit** is still the end.
 - **Start at login** stays as you chose it when Asya Drive is removed and installed again, with the .rpm and on Windows. Removing 1.0.0

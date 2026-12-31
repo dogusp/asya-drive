@@ -31,7 +31,7 @@ use crate::{
     fetch::{self, Failed, Fetch, Trouble},
     issues::{Group, Left, Retry, Way, key},
     journal::{Coming, Entry, Purpose, version_key},
-    online::Filling,
+    online::{Filling, GROUP},
     recover::{Stands, left_as},
     scan::{Found, Here},
     send::{NotSent, Sent, is_for_the_drive},
@@ -389,6 +389,19 @@ impl<'a> Ready<'a> {
         others.find(|index| !goes_out(&self.steps[*index]))
     }
 
+    /// The steps that make an online-only file and can be done together with `index`, which is the first of them; none when
+    /// that does something else.
+    fn new_online(&self, index: usize) -> Vec<usize> {
+        let is_new =
+            |index: &usize| matches!(self.steps[*index].action, Action::CreateOnline { .. });
+        if !is_new(&index) {
+            return Vec::new();
+        }
+        let others = self.others.iter().copied();
+        let others = others.filter(|other| *other != index && is_new(other));
+        std::iter::once(index).chain(others).take(GROUP).collect()
+    }
+
     /// The one to begin next, while `fetching` transfers from the drive and `asked` other requests are
     /// under way, of `limit` at most.
     fn next(&self, fetching: usize, asked: usize, limit: usize) -> Option<usize> {
@@ -699,9 +712,19 @@ impl<D: Drive> Worker<D> {
                 let fetching = run.jobs.len() + run.filling.len();
                 let next = ready.next(fetching, asked.len(), limit);
                 if let Some(index) = next {
-                    ready.remove(index);
-                    let end = self.start(root, found, &mut run, index, &mut brought);
-                    went(&mut run, index, end, &mut asked, &mut ended, &mut halt);
+                    let group = ready.new_online(index);
+                    if group.len() > 1 {
+                        for index in &group {
+                            ready.remove(*index);
+                        }
+                        for (index, end) in self.show_online(root, &run, &group) {
+                            went(&mut run, index, end, &mut asked, &mut ended, &mut halt);
+                        }
+                    } else {
+                        ready.remove(index);
+                        let end = self.start(root, found, &mut run, index, &mut brought);
+                        went(&mut run, index, end, &mut asked, &mut ended, &mut halt);
+                    }
                 }
                 // `None` and nothing under way: the plan is through.
                 if next.is_none()
@@ -930,7 +953,10 @@ impl<D: Drive> Worker<D> {
                     ..now.clone()
                 } == *left
             });
-            let as_planned = || convert::remote_item(now, seen.existence, seen.excluded) == *seen;
+            let as_planned = || {
+                let now = convert::remote_item(now, seen.existence, seen.excluded);
+                run.there.given.as_shown(now) == *seen
+            };
             now.state == ItemState::Present && (as_left || as_planned())
         }))
     }

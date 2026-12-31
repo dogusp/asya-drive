@@ -59,6 +59,16 @@ impl Contents for FromTheDrive {
         self.supply.knows(key(file), &version_of(mark))
     }
 
+    fn when_known(
+        &self,
+        file: u64,
+        mark: &Mark,
+        is_wanted: Box<dyn Fn() -> bool + Send + Sync>,
+        then: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        (self.supply).when_known(key(file), &version_of(mark), is_wanted, then);
+    }
+
     fn fetch(&self, wanted: Wanted, to: Filling) {
         let mark = version_of(&wanted.mark);
         // It was known a moment ago: whoever opens it again finds what is there now.

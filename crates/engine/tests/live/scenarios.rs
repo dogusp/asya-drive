@@ -9,9 +9,7 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use asya_drive_engine::{
-    Answered, Done, Group, Issue, Limits, NameReason, StopReason, Verdict, Whose,
-};
+use asya_drive_engine::{Answered, Done, Group, Limits, StopReason, Verdict, Whose};
 use asya_drive_state::ItemId;
 
 use crate::{
@@ -512,16 +510,22 @@ pub(crate) async fn two_computers<C: Cloud>(bench: &Bench<C>) -> Live {
     if C::NAMES_REPEAT
         && let Some(twins) = twins(bench, [&mut laptop, &mut desktop], "both.txt").await?
     {
+        // Each computer had its own first, so which of them has the number is not the same on both.
         for machine in [&mut laptop, &mut desktop] {
-            for twin in &twins {
-                told_to_rename(machine, "both.txt", twin).await?;
+            let here = machine.here()?;
+            let all = [here.get("both.txt"), here.get("both (2).txt")];
+            for content in [&b"of the laptop"[..], b"of the desktop"] {
+                ensure(all.contains(&Some(&Node::file::<C>(content))), || {
+                    format!("one of two files of one name did not come: {here:#?}")
+                })?;
             }
         }
-        // As the user is told to.
         let cloud = bench.cloud();
-        cloud.relocate(&twins[1].id, None, Some("two.txt")).await?;
+        for (twin, name) in twins.iter().zip(["one.txt", "two.txt"]) {
+            cloud.relocate(&twin.id, None, Some(name)).await?;
+        }
         in_step(&mut [&mut laptop, &mut desktop], |found: &Tree| {
-            let (one, other) = (found.get("both.txt"), found.get("two.txt"));
+            let (one, other) = (found.get("one.txt"), found.get("two.txt"));
             let laptops = Node::file::<C>(b"of the laptop");
             let desktops = Node::file::<C>(b"of the desktop");
             let (laptops, desktops) = (Some(&laptops), Some(&desktops));
@@ -568,26 +572,6 @@ async fn twins<C: Cloud>(
         })?;
         tokio::time::sleep(FEED).await;
     }
-}
-
-/// Waits until the user is told that `item` there is one of two called `name`.
-pub(crate) async fn told_to_rename<C: Cloud>(
-    machine: &mut Machine<'_, C>,
-    name: &str,
-    item: &Seen,
-) -> Live {
-    let count = Some(NameReason::SameName {
-        count: 2,
-        with_document: false,
-    });
-    let said = format!("that {name} is there twice");
-    let is_it = |issue: &Issue| {
-        issue.group == Group::RenameThere
-            && issue.id.as_deref() == Some(item.id.as_str())
-            && issue.name == count
-    };
-    let told = machine.until(&said, |view| view.issues.iter().any(is_it));
-    told.await.map(drop)
 }
 
 pub(crate) async fn merge<C: Cloud>(bench: &Bench<C>) -> Live {

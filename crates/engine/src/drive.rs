@@ -237,7 +237,9 @@ pub enum Recycled {
 pub enum Restored {
     /// It is there again, or was.
     Done(Box<RemoteEntry>),
-    /// It cannot be: it is gone for good, or a folder above it is in the trash.
+    /// It is gone for good, and the drive proves it as it does for [`Drive::ask`].
+    Gone,
+    /// It cannot be, for now or for ever: a folder above it is in the trash, or the drive refuses and does not say more.
     Not,
 }
 

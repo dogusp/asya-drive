@@ -285,6 +285,11 @@ pub(super) fn set_attributes(file: impl AsHandle, attributes: u32) -> Result<(),
     open::tell(file, FileBasicInformation, &info)
 }
 
+/// Writes several files to the disk. There is no call for many at once here.
+pub(crate) fn sync_files(files: &[&File]) -> Result<(), Errno> {
+    files.iter().try_for_each(|file| sync_file(*file))
+}
+
 /// Writes a file's content to the disk, and what is needed to read it.
 pub(crate) fn sync_content(file: impl AsHandle) -> Result<(), Errno> {
     sync_file(file)

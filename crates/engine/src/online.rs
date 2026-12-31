@@ -9,7 +9,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use asya_drive_local::{FileState, Item, RelPath, SyncRoot, TempName, Timestamp};
@@ -29,7 +29,9 @@ use crate::{
     journal::{Entry, Purpose, version_key},
     on_demand::not_available,
     supply::Trouble,
-    system::{HeldFile, HeldFor, Marking, NoContent, NotDone, NotHeld, Placeholders, Shows},
+    system::{
+        HeldFile, HeldFor, Marking, NewOnline, NoContent, NotDone, NotHeld, Placeholders, Shows,
+    },
     view::Done,
     worker::{Halt, Worker},
 };
@@ -47,6 +49,23 @@ struct Target {
     state: FileState,
     /// Its mark then.
     mark: Option<OnlineMark>,
+    shows: Shows,
+}
+
+/// How many files are made together at most. Each keeps two descriptors until all of them are on the disk, and nothing else
+/// is done meanwhile.
+pub(crate) const GROUP: usize = 50;
+
+/// A file that is about to stand for an item of the drive.
+struct New {
+    /// The step's.
+    index: usize,
+    item: RemoteItem,
+    path: RelPath,
+    /// As the user knows it.
+    shown: PathBuf,
+    version: String,
+    entry: Entry,
     shows: Shows,
 }
 
@@ -99,8 +118,10 @@ impl<D: Drive> Worker<D> {
             return Ok(End::Not);
         }
         match &step.action {
-            Action::CreateOnline { remote, to } => {
-                self.show_online(&*system, root, (&*run, step), *remote, to)
+            Action::CreateOnline { .. } => {
+                let ends = self.show_online(root, run, &[index]);
+                let end = ends.into_iter().next();
+                end.map_or(Ok(End::Not), |(_, end)| end)
             }
             Action::RenewOnline { remote, local, at } => {
                 match self.target(run, (*remote, *local, at))? {
@@ -364,28 +385,111 @@ impl<D: Drive> Worker<D> {
         }
     }
 
-    /// Makes what stands for a file of the drive that is not here.
-    fn show_online(
+    /// Makes what stands for files of the drive that are not here, those of the steps `indices`; how each step ended.
+    ///
+    /// Adding a drive makes one of these for every file in it, and nearly all of the time goes into waiting for the disk. So
+    /// each of the four things that have to be on the disk before the next one is written for the whole group: the lines
+    /// of the journal, the marked files, their names, and what the base has of them. The order is that of one file, so a
+    /// crash or a power cut in between leaves of each file what it leaves of one.
+    pub(crate) fn show_online(
         &mut self,
-        system: &dyn Placeholders,
         root: &SyncRoot,
-        (run, step): (&Run<'_>, &Step),
-        remote: RemoteRef,
-        to: &LocalPath,
-    ) -> Result<End, Halt> {
-        let Some(item) = self.as_seen(run, remote)? else {
-            return Ok(End::Not);
+        run: &Run<'_>,
+        indices: &[usize],
+    ) -> Vec<(usize, Result<End, Halt>)> {
+        let mut ends = Vec::with_capacity(indices.len());
+        let halt = self.show_group(root, run, indices, &mut ends).err();
+        if let Some(halt) = halt {
+            let open = indices.iter().copied();
+            let open = open.filter(|index| ends.iter().all(|(ended, _)| ended != index));
+            let mut open: Vec<_> = open.map(|index| (index, Ok(End::Waits))).collect();
+            // A full disk ends no plan, so none of the others may be forgotten.
+            match open.first_mut() {
+                Some(first) => first.1 = Err(halt),
+                None => ends.extend(indices.first().map(|index| (*index, Err(halt)))),
+            }
+            ends.append(&mut open);
+        }
+        ends
+    }
+
+    fn show_group(
+        &mut self,
+        root: &SyncRoot,
+        run: &Run<'_>,
+        indices: &[usize],
+        ends: &mut Vec<(usize, Result<End, Halt>)>,
+    ) -> Result<(), Halt> {
+        let Some(system) = self.system.clone() else {
+            return Err(not_available());
+        };
+        let (mut group, mut files) = (Vec::new(), Vec::new());
+        for index in indices {
+            match self.new_online(root, run, *index)? {
+                Ok((one, file)) => {
+                    group.push(one);
+                    files.push(file);
+                }
+                Err(end) => ends.push((*index, Ok(end))),
+            }
+        }
+        if group.is_empty() {
+            return Ok(());
+        }
+        let (count, began) = (group.len(), Instant::now());
+        let entries: Vec<Entry> = group.iter().map(|one| one.entry.clone()).collect();
+        self.journal.write_all(root.record().id, &entries)?;
+        crate::step("make an online-only file").map_err(Halt::Database)?;
+        let made = system.create_together(root, files);
+        let made_after = began.elapsed();
+        // Whatever is still called that is empty.
+        self.discard_all(root, &entries)?;
+        let mut there = Vec::with_capacity(group.len());
+        for (one, made) in group.into_iter().zip(made) {
+            match made {
+                Ok(()) => there.push(one),
+                Err(error) => {
+                    let (id, denied) = (one.item.id.as_str(), Group::Unreadable);
+                    let end = self.failed(root, &error, id, &one.shown, &one.version, denied);
+                    // What the others are is written down whatever this one met.
+                    ends.push((one.index, end));
+                }
+            }
+        }
+        self.record_group(root, run, there, ends)?;
+        // Where the time of a first listing goes: into the files, or into the two databases.
+        tracing::debug!(count, ?made_after, recorded_after = ?began.elapsed(), "online-only files were made");
+        Ok(())
+    }
+
+    /// What has to be known of a new online-only file before it is made, and what the system gets of it.
+    fn new_online(
+        &mut self,
+        root: &SyncRoot,
+        run: &Run<'_>,
+        index: usize,
+    ) -> Result<Result<(New, NewOnline), End>, Halt> {
+        let plan = run.plan;
+        let step = &plan.steps[index];
+        let Action::CreateOnline { remote, to } = &step.action else {
+            return Ok(Err(End::Not));
+        };
+        if !self.are_marked_as_scanned(root, run, &step.action) || !self.holds(root, run, step)? {
+            return Ok(Err(End::Not));
+        }
+        let Some(item) = self.as_seen(run, *remote)? else {
+            return Ok(Err(End::Not));
         };
         let (shown, now) = (to.path(), self.now());
         let (id, version) = (item.id.as_str().to_owned(), version_key(&item));
         if self.issues.defers(&key(Some(&id), &shown), &version, now) {
-            return Ok(End::Waits);
+            return Ok(Err(End::Waits));
         }
         let Some((folder, name)) = self.name_here(root, &id, to) else {
-            return Ok(End::Waits);
+            return Ok(Err(End::Waits));
         };
-        let Some(stands_for) = self.shows(&item, now) else {
-            return Ok(self.cannot_stand(&item, &shown));
+        let Some(shows) = self.shows(&item, now) else {
+            return Ok(Err(self.cannot_stand(&item, &shown)));
         };
         // What there is of an earlier download is not gone on with.
         if let Some(entry) = self.partials.remove(&id) {
@@ -394,32 +498,104 @@ impl<D: Drive> Worker<D> {
         let temp = match TempName::new() {
             Ok(temp) => temp,
             Err(error) => {
-                return self.failed(root, &error, &id, &shown, &version, Group::Unreadable);
+                let end = self.failed(root, &error, &id, &shown, &version, Group::Unreadable);
+                return end.map(Err);
             }
         };
-        let entry = Entry::new(&temp, &folder, &name, Purpose::New, &item);
-        self.journal.write(root.record().id, &entry)?;
-        crate::step("make an online-only file").map_err(Halt::Database)?;
-        let made = system.create(root, (&folder, &name), temp, &stands_for);
-        // Whatever is still called that is empty.
-        self.discard(root, &entry)?;
-        if let Err(error) = made {
-            return self.failed(root, &error, &id, &shown, &version, Group::Unreadable);
-        }
-        self.record_standing(root, (run, step), &folder.join(&name), &item, &stands_for)
+        let one = New {
+            index,
+            entry: Entry::new(&temp, &folder, &name, Purpose::New, &item),
+            path: folder.join(&name),
+            shows: shows.clone(),
+            item,
+            shown,
+            version,
+        };
+        let file = NewOnline {
+            folder,
+            name,
+            temp,
+            shows,
+        };
+        Ok(Ok((one, file)))
     }
 
-    /// Writes into the base that `path` stands for `item`, if it does.
-    fn record_standing(
+    /// Writes into the base what the files of `group` stand for, in one transaction.
+    fn record_group(
+        &mut self,
+        root: &SyncRoot,
+        run: &Run<'_>,
+        group: Vec<New>,
+        ends: &mut Vec<(usize, Result<End, Halt>)>,
+    ) -> Result<(), Halt> {
+        use asya_drive_state::Error as StateError;
+        use asya_drive_sync::Before;
+
+        let mut changes = Vec::with_capacity(group.len());
+        let mut recorded = Vec::with_capacity(group.len());
+        let mut alone = Vec::new();
+        for one in group {
+            let step = &run.plan.steps[one.index];
+            if step.base.before == Before::Any {
+                // Another step of the plan changes what the base has of it.
+                alone.push(one);
+                continue;
+            }
+            // As the base knows it so far.
+            let id = (step.id.as_ref()).and_then(|id| ItemId::new(id.as_str()).ok());
+            let standing = self.standing_of(root, (run, step), &one.path, &one.item, &one.shows);
+            if let (Some(id), Some((state, update))) = (id, standing) {
+                changes.push((id, convert::content_before(&step.base.before), update));
+                recorded.push((one, state));
+            } else {
+                ends.push((one.index, Ok(End::Not)));
+            }
+        }
+        if !changes.is_empty() {
+            crate::step("record a step").map_err(Halt::Database)?;
+            let system = self.system.clone();
+            let is_still_so = |at: usize| {
+                let (one, state) = &recorded[at];
+                let now = (system.as_ref()).map(|system| system.mark(root, &one.path, state));
+                matches!(now, Some(Ok(Marking::OnlineOnly(now))) if now == one.shows.mark)
+            };
+            let database = Arc::clone(&self.database);
+            let mut store = database.store();
+            match store.update_bases_if(self.root, &changes, is_still_so) {
+                Ok(done) => {
+                    for ((one, _), is_done) in recorded.iter().zip(done) {
+                        ends.push((one.index, Ok(if is_done { End::Done } else { End::Not })));
+                    }
+                    for (_, _, update) in &changes {
+                        self.supply_follows(&store, update);
+                    }
+                }
+                // The base cannot have one of them as it is, and the others are not to wait for that.
+                Err(StateError::InvalidBase(_)) => {
+                    alone.extend(recorded.into_iter().map(|(one, _)| one));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        for one in alone {
+            let step = &run.plan.steps[one.index];
+            let end = self.record_standing(root, (run, step), &one.path, &one.item, &one.shows)?;
+            ends.push((one.index, Ok(end)));
+        }
+        Ok(())
+    }
+
+    /// The file `path` as it is now, and what the base is to have when it stands for `item`.
+    fn standing_of(
         &mut self,
         root: &SyncRoot,
         (run, step): (&Run<'_>, &Step),
         path: &RelPath,
         item: &RemoteItem,
         shows: &Shows,
-    ) -> Result<End, Halt> {
+    ) -> Option<(FileState, BaseUpdate)> {
         let Ok(Some(Item::File(state))) = root.look(path) else {
-            return Ok(End::Not);
+            return None;
         };
         self.hashes.remove(&state.identity);
         let facts = BaseFacts {
@@ -435,7 +611,21 @@ impl<D: Drive> Worker<D> {
             altered: false,
         };
         let id = RemoteId::new(item.id.as_str());
-        let Some(update) = update_for(step, Some(&id), Some(facts), self.now(), &run.made) else {
+        let update = update_for(step, Some(&id), Some(facts), self.now(), &run.made)?;
+        Some((state, update))
+    }
+
+    /// Writes into the base that `path` stands for `item`, if it does.
+    fn record_standing(
+        &mut self,
+        root: &SyncRoot,
+        (run, step): (&Run<'_>, &Step),
+        path: &RelPath,
+        item: &RemoteItem,
+        shows: &Shows,
+    ) -> Result<End, Halt> {
+        let standing = self.standing_of(root, (run, step), path, item, shows);
+        let Some((state, update)) = standing else {
             return Ok(End::Not);
         };
         let system = self.system.clone();

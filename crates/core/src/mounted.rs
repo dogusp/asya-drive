@@ -12,18 +12,17 @@
 use std::{fs::File, io, os::unix::fs::FileExt as _, path::Path, sync::Arc};
 
 use asya_drive_engine::{
-    FileKey, HeldFile, HeldFor, Kept, Marking, Needed, NoContent, NotDone, NotHeld, OnlineMark,
-    Opened as OpenedFile, Placeholders, RemoteId, Shows, Sink, Standing, Supply, Version,
-    WhenFetched, Where,
+    FileKey, HeldFile, HeldFor, Kept, Marking, Needed, NewOnline, NoContent, NotDone, NotHeld,
+    OnlineMark, Opened as OpenedFile, Placeholders, RemoteId, Shows, Sink, Standing, Supply,
+    Version, WhenFetched, Where,
 };
 use asya_drive_local::{
-    Error as DiskError, FileState, Name, RelPath, SizeOnly, SyncRoot, TempName, Timestamp,
-    open_item_to_show,
+    Error as DiskError, FileState, Name, RelPath, SyncRoot, TempName, Timestamp, open_item_to_show,
 };
 use asya_drive_vfs::{
     Contents, FetchFailed, FileId, Filling, Held, Keep, Mark, Marked, Moment,
     NotDone as NotDoneHere, NotHeld as NotHeldHere, Place, Purpose, Seen, Served, State, Told,
-    Wanted, read, set, strip,
+    Wanted, read, set, set_unwritten, strip,
 };
 
 /// What the mount gets: the contents, and what the database knows of each file.
@@ -33,6 +32,19 @@ pub(crate) struct FromTheDrive(pub(crate) Arc<Supply>);
 impl Contents for FromTheDrive {
     fn knows(&self, file: FileId, mark: &Mark) -> bool {
         key(file).is_some_and(|file| self.0.knows(file, &version_of(mark)))
+    }
+
+    fn when_known(
+        &self,
+        file: FileId,
+        mark: &Mark,
+        is_wanted: Box<dyn Fn() -> bool + Send + Sync>,
+        then: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        match key(file) {
+            Some(file) => (self.0).when_known(file, &version_of(mark), is_wanted, then),
+            None => then(false),
+        }
     }
 
     fn cutting(&self, file: FileId, mark: &Mark) -> Result<(), FetchFailed> {
@@ -154,11 +166,29 @@ impl Placeholders for Mounted {
         temp: TempName,
         shows: &Shows,
     ) -> Result<(), DiskError> {
-        let mark = mark_for(shows)?;
-        let temp = root.create_temp(folder, temp, None)?;
-        temp.mark(|file| set(file, &mark))?;
-        let ready = temp.finish(0, SizeOnly, Some(shows.modified))?;
-        root.place(&ready, name).map(|_| ())
+        let new = NewOnline {
+            folder: folder.clone(),
+            name: name.clone(),
+            temp,
+            shows: shows.clone(),
+        };
+        let mut made = self.create_together(root, vec![new]);
+        made.pop().unwrap_or(Err(DiskError::NotFound))
+    }
+
+    fn create_together(
+        &self,
+        root: &SyncRoot,
+        files: Vec<NewOnline>,
+    ) -> Vec<Result<(), DiskError>> {
+        let marked = |new: NewOnline| {
+            let mark = mark_for(&new.shows)?;
+            let temp = root.create_temp(&new.folder, new.temp, None)?;
+            // It goes to the disk with the others, before any of them gets its name.
+            temp.mark(|file| set_unwritten(file, &mark))?;
+            Ok((temp, new.name, new.shows.modified))
+        };
+        root.place_together(files.into_iter().map(marked).collect())
     }
 
     fn hold<'a>(

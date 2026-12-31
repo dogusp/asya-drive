@@ -326,6 +326,45 @@ fn a_wish_for_a_folder_ends_the_earlier_ones_in_it() {
     assert_eq!(wishes(&store, root).len(), 5);
 }
 
+/// Each of a group is recorded or not by itself, all of them at once, and one that the base cannot have takes back the rest.
+#[test]
+fn a_group_is_recorded_together_and_each_by_its_own_check() {
+    let (mut store, drive) = memory_store();
+    let root = bind(&mut store, drive, "root", 1);
+    let stub = |name: &str| step(name, facts(Some("hash:h"), None));
+    let known = store.update_base_if(root, &id("known"), None, || true, &stub("known"));
+    assert!(known.unwrap());
+    let then = item(&store, root, "known").content();
+    let changes = [
+        (id("a"), None, stub("a")),
+        // The base has it by now, and the plan did not know.
+        (id("known"), None, stub("known")),
+        (id("b"), None, stub("b")),
+        (id("known"), Some(then), stub("known")),
+        (id("c"), None, stub("c")),
+    ];
+    let mut asked = Vec::new();
+    let recorded = store.update_bases_if(root, &changes, |at| {
+        asked.push(at);
+        at != 2
+    });
+    assert_eq!(recorded.unwrap(), [true, false, false, true, true]);
+    assert_eq!(asked, [0, 2, 3, 4]);
+    for (name, is_there) in [("a", true), ("b", false), ("c", true)] {
+        let item = store.base_item(root, &id(name)).unwrap();
+        assert_eq!(item.is_some(), is_there, "{name}");
+    }
+    // Something to record without the item's id is refused.
+    let nameless = BaseUpdate {
+        id: None,
+        ..stub("e")
+    };
+    let changes = [(id("d"), None, stub("d")), (id("e"), None, nameless)];
+    let refused = store.update_bases_if(root, &changes, |_| true);
+    assert!(matches!(refused, Err(Error::InvalidBase(_))), "{refused:?}");
+    assert!(store.base_item(root, &id("d")).unwrap().is_none());
+}
+
 /// A program cut the file to nothing after the plan was made: the plan must not say again that it is online
 /// only.
 #[test]

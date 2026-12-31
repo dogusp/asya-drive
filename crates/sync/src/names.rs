@@ -35,7 +35,8 @@ pub trait NameRules {
     }
 
     /// Whether a folder of the provider can hold several items of one name, as Google Drive's can.
-    /// No disk can, and nobody may choose for the user: none of them is synced, unless it was before
+    /// No disk can. The engine gives files names of their own before it asks for a plan; of what still shares a name, as
+    /// folders do, nobody may choose for the user: none is synced, unless it was before
     /// ([`Reason::SameName`](crate::Reason::SameName)). Names are one when they share a
     /// [`clash_key`](Self::clash_key).
     fn names_repeat(&self) -> bool {

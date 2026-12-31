@@ -785,9 +785,12 @@ impl<D: Drive> Worker<D> {
             let (Some(base), Some(item)) = (base, item) else {
                 return Ok(true);
             };
+            let name = (item.name.as_deref())
+                .map(|name| store.name_here(self.root, id, name))
+                .transpose()?;
             if convert::is_other_content(&base, &item)
                 || item.parent.as_ref() != Some(&base.parent)
-                || item.name.as_ref() != Some(&base.name)
+                || name.as_ref() != Some(&base.name)
             {
                 return Ok(true);
             }

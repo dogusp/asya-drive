@@ -84,6 +84,38 @@ pub struct ReadyFile {
     sealed: Sealed,
 }
 
+/// A finished file of a group, before the group is on the disk.
+struct Nameless {
+    ready: ReadyFile,
+    /// The folder it is in.
+    dir: Open,
+    /// The name it is to get.
+    name: Name,
+}
+
+/// What is told of the other files of a group when one error is for all of them.
+fn with_the_others() -> Error {
+    Error::Io {
+        what: "write new files to the disk",
+        source: io::Error::other("the files it was written with could not be written"),
+    }
+}
+
+/// Ends all of a group with `error`.
+fn fail_all<T>(group: &mut [Result<T, Error>], error: Error) {
+    let is_full = matches!(error, Error::NoSpace);
+    let mut error = Some(error);
+    for one in group.iter_mut().filter(|one| one.is_ok()) {
+        *one = Err(error.take().unwrap_or_else(|| {
+            if is_full {
+                Error::NoSpace
+            } else {
+                with_the_others()
+            }
+        }));
+    }
+}
+
 /// The content that was announced, compared with what was written.
 pub trait ContentCheck {
     /// The next piece of the content.
@@ -471,6 +503,83 @@ impl SyncRoot {
         Ok(placed)
     }
 
+    /// Gives new files without a content, which are marked already, their times and their names, and writes them to the disk
+    /// together: what came of each, in the order of `files`. What failed before stays as it is.
+    ///
+    /// The order is that of one file, and holds for the group. **No file gets its name before every file of the group is on
+    /// the disk with its mark, its time and its permissions**; and when this returns, the names are on the disk too. So
+    /// whatever a power cut leaves has its own name and its mark, or still the temporary name. Whoever writes down
+    /// afterwards that these files are there finds them after a power cut.
+    ///
+    /// # Errors
+    ///
+    /// For each file as [`place`](Self::place). When the group cannot be written to the disk, none of them got its name.
+    pub fn place_together(
+        &self,
+        files: Vec<Result<(TempFile, Name, Timestamp), Error>>,
+    ) -> Vec<Result<(), Error>> {
+        let ready = |(temp, name, modified)| self.ready_to_place(temp, name, modified);
+        let mut group: Vec<Result<Nameless, Error>> =
+            files.into_iter().map(|file| file.and_then(ready)).collect();
+        let written = {
+            let files: Vec<&File> = group.iter().flatten().map(|one| &one.ready.file).collect();
+            step("write new files to the disk together")
+                .and_then(|()| sys::sync_files(&files).during("write new files to the disk"))
+        };
+        if let Err(error) = written {
+            fail_all(&mut group, error);
+        }
+        let mut folders: Vec<(Identity, Open)> = Vec::new();
+        let mut placed: Vec<Result<Identity, Error>> = Vec::with_capacity(group.len());
+        for one in group {
+            let one = one.and_then(|one| self.give_name(&one).map(|()| one));
+            placed.push(one.map(|one| {
+                let folder = one.ready.record.folder_identity;
+                if folders.iter().all(|(known, _)| *known != folder) {
+                    folders.push((folder, one.dir));
+                }
+                folder
+            }));
+        }
+        for (folder, dir) in folders {
+            if let Err(error) = self.sync_folder(&dir) {
+                let mut error = Some(error);
+                for one in &mut placed {
+                    if one.as_ref().is_ok_and(|known| *known == folder) {
+                        *one = Err(error.take().unwrap_or_else(with_the_others));
+                    }
+                }
+            }
+        }
+        placed.into_iter().map(|one| one.map(|_| ())).collect()
+    }
+
+    /// Everything about a new file without a content but its name, and nothing of that on the disk for certain.
+    fn ready_to_place(
+        &self,
+        temp: TempFile,
+        name: Name,
+        modified: Timestamp,
+    ) -> Result<Nameless, Error> {
+        refuse_ours(&name)?;
+        let dir = self.folder_of(&temp.record)?;
+        if self.item_at(&dir, &name)?.is_some() {
+            return Err(Error::Occupied);
+        }
+        let ready = temp.seal(0, SizeOnly, Some(modified), false)?;
+        step("give a new file its permissions")?;
+        sys::access_of_a_new_file(&dir, &name, &ready.file)?;
+        Ok(Nameless { ready, dir, name })
+    }
+
+    fn give_name(&self, one: &Nameless) -> Result<(), Error> {
+        let Nameless { ready, dir, name } = one;
+        self.expect_temp(dir, &ready.record)?;
+        step("place a new file")?;
+        sys::rename_new(dir, ready.record.name.as_name(), dir, name.as_os_str())
+            .map_err(|errno| rename_error("place a new file", errno))
+    }
+
     /// The new file right after it got its name. Its content is what was sealed before: what is
     /// there now may be the user's edit of it, or another file.
     fn look_at_placed(&self, dir: &Open, name: &Name, ready: &ReadyFile) -> Result<Placed, Error> {
@@ -746,6 +855,17 @@ impl TempFile {
         check: impl ContentCheck,
         modified: Option<Timestamp>,
     ) -> Result<ReadyFile, Error> {
+        self.seal(size, check, modified, true)
+    }
+
+    /// The same, and with `writes` false without writing it to the disk: whoever places it does that before.
+    fn seal(
+        self,
+        size: u64,
+        check: impl ContentCheck,
+        modified: Option<Timestamp>,
+        writes: bool,
+    ) -> Result<ReadyFile, Error> {
         let look = || Stat::of(&self.file).during("read a temporary file");
         let before = look()?;
         if before.size != size {
@@ -770,8 +890,10 @@ impl TempFile {
             step("set the time")?;
             sys::set_modified(&self.file, modified).during("set a file's time")?;
         }
-        step("write a finished file to the disk")?;
-        sys::sync_file(&self.file).during("write a file to the disk")?;
+        if writes {
+            step("write a finished file to the disk")?;
+            sys::sync_file(&self.file).during("write a file to the disk")?;
+        }
         // Read back: some file systems keep less than nanoseconds.
         let sealed = Sealed {
             size,

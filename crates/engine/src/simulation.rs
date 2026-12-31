@@ -1348,6 +1348,8 @@ impl Drive for Fake {
             cloud.ended += 1;
             if cloud.bring_back(id) {
                 Restored::Done(Box::new(cloud.describe(id)))
+            } else if !cloud.trash.contains_key(id) {
+                Restored::Gone
             } else {
                 Restored::Not
             }
@@ -2987,7 +2989,11 @@ impl World {
                     Whose::Here => {
                         is_there
                             || cloud.gone_since(id) != asked.when
-                            || cloud.nodes.keys().any(|one| cloud.path(one) == asked.path)
+                            || cloud.nodes.iter().any(|(one, node)| {
+                                let name = node.shown_name();
+                                let name = store.name_here(self.root, &item_id(one), &name);
+                                cloud.path(one).with_file_name(name.unwrap()) == asked.path
+                            })
                             || cloud.is_followed(id)
                     }
                     Whose::There => here.contains(content),
@@ -3329,6 +3335,10 @@ impl World {
             }
             // One in several folders is in one of them here, and stays where it was.
             let mut places = cloud.places(id);
+            let name = cloud.nodes[id].shown_name();
+            for place in &mut places {
+                *place = self.as_here(id, &name, place);
+            }
             let was = self.synced_path(id);
             let at = places.iter().position(|place| Some(place) == was.as_ref());
             // Only that place says whether it is left out: another folder that has it too brings it back to nobody.
@@ -3436,9 +3446,28 @@ impl World {
         map
     }
 
+    /// `place`, one of the drive's item `id`, as it is called here: a file whose name another item of its folder has too
+    /// was given one of its own.
+    fn as_here(&self, id: &str, name: &str, place: &Path) -> PathBuf {
+        let store = self.database.store();
+        place.with_file_name(store.name_here(self.root, &item_id(id), name).unwrap())
+    }
+
     /// Whether both sides have the same, but for the folders that are left out.
     fn agree(&self) -> Result<(), String> {
-        let (here, mut there) = (self.map(), self.fake.cloud().map());
+        let here = self.map();
+        let mut there = {
+            let cloud = self.fake.cloud();
+            let place = |(id, node): (&String, &Node)| {
+                let path = self.as_here(id, &node.shown_name(), &cloud.path(id));
+                (path, cloud.shown(id))
+            };
+            let there: BTreeMap<_, _> = cloud.nodes.iter().map(place).collect();
+            if there.len() != cloud.nodes.len() {
+                return Err(format!("two items have one name here: {there:?}"));
+            }
+            there
+        };
         let excluded = self.database.store().tree(self.drive).exclusions().unwrap();
         for folder in excluded {
             let cloud = self.fake.cloud();
@@ -4131,17 +4160,16 @@ impl World {
                     Group::OnlyHere | Group::LikeUnsynced | Group::StillHere
                 ) && relative.starts_with(&issue.path)
             });
-            // What the drive did not give back is told as in its trash until the drive tells that it is gone: it refuses both in
-            // the same way. The user knows of it, and is asked nothing that could go wrong.
-            let is_refused = issues.iter().any(|issue| {
-                issue.group == Group::LinkInTrash
-                    && issue.id.as_deref() == Some(id)
-                    && (issue.detail.is_some() || self.was_resynced)
-            });
+            // After a full listing nobody tells that something left the trash for good. It is found out when the drive is asked
+            // for it, and until then it is told as in the trash. The user knows of it, and is asked nothing that could go wrong.
+            let is_unheard = self.was_resynced
+                && issues.iter().any(|issue| {
+                    issue.group == Group::LinkInTrash && issue.id.as_deref() == Some(id)
+                });
             let is_told = is_out
                 || issues.iter().any(|issue| {
                     issue.path == relative
-                        && if is_in_trash || is_refused {
+                        && if is_in_trash || is_unheard {
                             issue.group == Group::LinkInTrash && issue.id.as_deref() == Some(id)
                         } else {
                             issue.group == Group::LinkCopy && issue.detail.is_some()

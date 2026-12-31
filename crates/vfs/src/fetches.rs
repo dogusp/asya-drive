@@ -34,7 +34,7 @@ use rustix::{
 };
 
 use crate::{
-    Contents, FetchFailed, Marked, State, Told, Wanted, mark,
+    Contents, FetchFailed, FileId, Mark, Marked, State, Told, Wanted, mark,
     pool::Pool,
     sys::{Stat, although_read_only, held, itself},
 };
@@ -100,6 +100,22 @@ struct Course {
     heard: Option<Instant>,
     watched: bool,
     on_stop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Course {
+    /// What the marked file is now.
+    fn look(&self) -> Result<(Marked, Stat), FetchFailed> {
+        let disk = |problem: io::Error| {
+            tracing::warn!(error = %problem, "an online-only file can't be read or filled");
+            FetchFailed::Disk
+        };
+        if self.over {
+            return Err(FetchFailed::Changed);
+        }
+        let marked = self.marked.as_ref().ok_or(FetchFailed::Failed)?;
+        let stat = Stat::of(marked).map_err(|problem| disk(problem.into()))?;
+        Ok((mark::read(marked).map_err(disk)?, stat))
+    }
 }
 
 struct Fetch {
@@ -341,8 +357,8 @@ impl Fetches {
         self.pool.run(move || begins.begin());
     }
 
-    /// Looks at the mark and opens the file for its content. `None` for a file that has its content.
-    fn prepare(&self, fetch: &Arc<Fetch>) -> Result<Option<Wanted>, FetchFailed> {
+    /// Looks at the mark. `None` for a file that has its content.
+    fn look_at(&self, fetch: &Arc<Fetch>) -> Result<Option<(FileId, Mark)>, FetchFailed> {
         let mut table = held(&self.table);
         while table.has(fetch)
             && table
@@ -353,35 +369,30 @@ impl Fetches {
             table = self.wait(table);
         }
         drop(table);
-        let disk = |problem: io::Error| {
-            tracing::warn!(error = %problem, "an online-only file can't be read or filled");
-            FetchFailed::Disk
-        };
-        let look = |course: &mut Course| -> Result<(Marked, Stat), FetchFailed> {
-            if course.over {
-                return Err(FetchFailed::Changed);
-            }
-            let marked = course.marked.as_ref().ok_or(FetchFailed::Failed)?;
-            let stat = Stat::of(marked).map_err(|problem| disk(problem.into()))?;
-            Ok((mark::read(marked).map_err(disk)?, stat))
-        };
         let mut course = held(&fetch.course);
-        let (mark, stat) = match look(&mut course)? {
-            (Marked::OnlineOnly(mark), stat) => (mark, stat),
-            (Marked::Damaged, _) => return Err(FetchFailed::Failed),
+        match course.look()? {
+            (Marked::OnlineOnly(mark), stat) => Ok(Some((stat.id(), mark))),
+            (Marked::Damaged, _) => Err(FetchFailed::Failed),
             (Marked::No, _) => {
                 course.over = true;
                 course.marked = None;
-                return Ok(None);
+                Ok(None)
             }
-        };
-        drop(course);
-        if !self.contents.knows(stat.id(), &mark) {
+        }
+    }
+
+    /// Opens the file for its content, of which it was asked whether the database knows this `mark` of it.
+    fn prepare(fetch: &Fetch, mark: Mark, is_known: bool) -> Result<Wanted, FetchFailed> {
+        let mut course = held(&fetch.course);
+        // It may have waited for that answer.
+        if course.over {
+            return Err(FetchFailed::Changed);
+        }
+        if !is_known {
             tracing::warn!("a file has a mark that is not known; it is left as it is");
             return Err(FetchFailed::Failed);
         }
-        let mut course = held(&fetch.course);
-        if look(&mut course)?.0 != Marked::OnlineOnly(mark.clone()) {
+        if course.look()?.0 != Marked::OnlineOnly(mark.clone()) {
             return Err(FetchFailed::Changed);
         }
         if let Some(marked) = course.marked.take() {
@@ -394,7 +405,7 @@ impl Fetches {
         };
         // Only this sets it, once.
         let _ = fetch.wanted.set(wanted.clone());
-        Ok(Some(wanted))
+        Ok(wanted)
     }
 
     fn to_fill(marked: &File) -> Result<File, FetchFailed> {
@@ -735,10 +746,28 @@ impl Beginning {
         let Some(fetch) = &self.fetch else {
             return;
         };
-        match self.fetches.prepare(fetch) {
+        match self.fetches.look_at(fetch) {
             Err(why) => self.fetches.give_up(fetch, why),
             Ok(None) => self.fetches.leave(fetch, Ok(())),
-            Ok(Some(wanted)) => {
+            Ok(Some((file, mark))) => {
+                let (contents, asked) = (Arc::clone(&self.fetches.contents), Arc::clone(fetch));
+                let is_wanted = Box::new(move || !held(&asked.course).over);
+                let asked_of = mark.clone();
+                let then = Box::new(move |is_known| self.go_on(mark, is_known));
+                return contents.when_known(file, &asked_of, is_wanted, then);
+            }
+        }
+        self.fetch = None;
+    }
+
+    /// The database's answer came.
+    fn go_on(mut self, mark: Mark, is_known: bool) {
+        let Some(fetch) = &self.fetch else {
+            return;
+        };
+        match Fetches::prepare(fetch, mark, is_known) {
+            Err(why) => self.fetches.give_up(fetch, why),
+            Ok(wanted) => {
                 let filling = Filling {
                     fetches: Arc::clone(&self.fetches),
                     fetch: Arc::clone(fetch),
@@ -945,7 +974,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{FileId, Mark, Moment};
+    use crate::Moment;
 
     const LONG: Duration = Duration::from_secs(20);
 
@@ -964,9 +993,16 @@ mod tests {
         knows: AtomicBool,
         /// What was said of cuts; a word that is there already is the answer to the first question.
         cuts: Mutex<Vec<&'static str>>,
+        /// The answers to whether a file is known wait in here for the test, instead of being given at once.
+        later: Mutex<Option<Vec<Later>>>,
         /// What was said of programs that waited: path, program, version, and what they got.
         opened: Mutex<Vec<Opened>>,
     }
+
+    type Later = (
+        Box<dyn Fn() -> bool + Send + Sync>,
+        Box<dyn FnOnce(bool) + Send>,
+    );
 
     type Opened = (
         Option<PathBuf>,
@@ -978,6 +1014,22 @@ mod tests {
     impl Contents for Handed {
         fn knows(&self, _: FileId, _: &Mark) -> bool {
             self.knows.load(Ordering::SeqCst)
+        }
+
+        fn when_known(
+            &self,
+            file: FileId,
+            mark: &Mark,
+            is_wanted: Box<dyn Fn() -> bool + Send + Sync>,
+            then: Box<dyn FnOnce(bool) + Send>,
+        ) {
+            let mut later = held(&self.later);
+            if let Some(later) = later.as_mut() {
+                later.push((is_wanted, then));
+                return;
+            }
+            drop(later);
+            then(self.knows(file, mark));
         }
 
         fn cutting(&self, _: FileId, _: &Mark) -> Result<(), FetchFailed> {
@@ -1036,6 +1088,7 @@ mod tests {
         let drive = Arc::new(Handed {
             to: Mutex::new(send),
             knows: AtomicBool::new(true),
+            later: Mutex::default(),
             cuts: Mutex::default(),
             opened: Mutex::default(),
         });
@@ -1218,6 +1271,7 @@ mod tests {
         let drive = Arc::new(Handed {
             to: Mutex::new(send),
             knows: AtomicBool::new(true),
+            later: Mutex::default(),
             cuts: Mutex::default(),
             opened: Mutex::default(),
         });
@@ -1425,6 +1479,56 @@ mod tests {
         assert_eq!(bench.content(), b"mine");
         assert_eq!(bench.mark(), Marked::OnlineOnly(mark("a", 6)));
         assert!(held(&bench.begun).try_recv().is_err());
+    }
+
+    /// The item is on its way out of the drive's trash: nothing of the file is touched before the answer, everybody waits
+    /// for the one answer, and who gives up is let go at once.
+    #[test]
+    fn a_file_that_is_about_to_be_known_is_waited_for() {
+        let bench = bench(LONG);
+        bench.file.write_all_at(b"mine", 0).unwrap();
+        *held(&bench.drive.later) = Some(Vec::new());
+        let next = || {
+            until(|| (held(&bench.drive.later).as_ref()).is_some_and(|later| !later.is_empty()));
+            held(&bench.drive.later).as_mut().unwrap().remove(0)
+        };
+        let (one, two) = (bench.ask(1), bench.ask(2));
+        let (is_wanted, then) = next();
+        assert!(is_wanted() && one.try_recv().is_err());
+        assert_eq!(bench.content(), b"mine");
+        then(true);
+        let (_, mut to) = bench.begun();
+        to.write(b"conent").unwrap();
+        to.done().unwrap();
+        for answer in [one, two] {
+            assert_eq!(answer.recv_timeout(LONG).unwrap(), Ok(()));
+        }
+        assert!(held(&bench.drive.later).as_ref().unwrap().is_empty());
+
+        // It was not known in the end; it is given up; and the answer never comes.
+        for (gives_up, answer) in [(false, Some(false)), (true, Some(true)), (false, None)] {
+            mark::write(&bench.file, &mark("a", 6)).unwrap();
+            bench.file.write_all_at(b"mine", 0).unwrap();
+            let asked = bench.ask(3);
+            let (is_wanted, then) = next();
+            if gives_up {
+                bench.fetches.stop(false);
+                assert!(!is_wanted());
+            }
+            match answer {
+                Some(answer) => then(answer),
+                None => drop(then),
+            }
+            let why = if gives_up {
+                FetchFailed::Stopped
+            } else {
+                FetchFailed::Failed
+            };
+            assert_eq!(asked.recv_timeout(LONG).unwrap(), Err(why));
+            bench.until_idle();
+            assert_eq!(&bench.content()[..4], b"mine");
+            assert!(held(&bench.begun).try_recv().is_err());
+        }
     }
 
     #[test]

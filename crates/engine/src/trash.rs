@@ -302,6 +302,15 @@ enum Above {
     NoAnswer,
 }
 
+/// What came of taking a folder out of the drive's trash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Folder {
+    IsOut,
+    Stays,
+    /// It is gone for good, and that is recorded.
+    IsGone,
+}
+
 /// How many cycles in a row wait for a whole look at a page that came back, and how often the drive is asked
 /// for one item before a plan is made without its answer. One item that never gets an answer must not keep all
 /// others from syncing.
@@ -466,14 +475,28 @@ impl<D: Drive> Worker<D> {
         Ok(is_answered)
     }
 
-    /// Takes `folder` out of the trash, the first of this cycle or not; whether that was possible, or
-    /// `None` when the drive did not say.
-    fn take_folder_out(&mut self, folder: &ItemId, is_first: bool) -> Result<Option<bool>, Halt> {
+    /// The drive was asked for `item`, and it is gone for good. That is written down at once: the change feed may tell it
+    /// later or, after a full listing, never.
+    fn is_gone_for_good(&mut self, item: &RemoteItem) -> Result<(), Halt> {
+        let change = gone_as(item, &Recycled::WasGone);
+        self.record_there(&[change], &BaseUpdate::default(), None)
+    }
+
+    /// Takes `folder` out of the trash, the first of this cycle or not; what came of it, or `None` when the drive did not
+    /// say.
+    fn take_folder_out(&mut self, folder: &ItemId, is_first: bool) -> Result<Option<Folder>, Halt> {
         crate::step("take a folder out of the trash there").map_err(Halt::Database)?;
         let drive = Arc::clone(&self.drive);
         let entry = match self.wait_for(drive.restore(folder))? {
             None => return Ok(None),
-            Some(Restored::Not) => return Ok(Some(false)),
+            Some(Restored::Not) => return Ok(Some(Folder::Stays)),
+            Some(Restored::Gone) => {
+                let seen = self.database.store().tree(self.key.0).item(folder)?;
+                if let Some(seen) = seen {
+                    self.is_gone_for_good(&seen)?;
+                }
+                return Ok(Some(Folder::IsGone));
+            }
             Some(Restored::Done(entry)) => *entry,
         };
         if is_first {
@@ -489,7 +512,7 @@ impl<D: Drive> Worker<D> {
             seen,
         };
         self.record_there(&[change], &BaseUpdate::default(), None)?;
-        Ok(Some(true))
+        Ok(Some(Folder::IsOut))
     }
 
     /// Takes the folders that took something `along` out of the trash. Whether the drive answered.
@@ -509,11 +532,11 @@ impl<D: Drive> Worker<D> {
                         is_answered = false;
                         continue 'items;
                     }
-                    Some(false) => {
+                    Some(Folder::Stays | Folder::IsGone) => {
                         is_out = false;
                         break;
                     }
-                    Some(true) => out.insert(folder),
+                    Some(Folder::IsOut) => out.insert(folder),
                 };
             }
             if is_out {
@@ -659,6 +682,15 @@ impl<D: Drive> Worker<D> {
                     }
                     continue;
                 }
+                Some(Restored::Gone) => {
+                    if let Some(seen) = &seen {
+                        self.is_gone_for_good(seen)?;
+                    }
+                    self.shared.desk().wanted.remove(&id);
+                    // The next look finds a page whose document is gone for good, and tells that.
+                    back.is_any = true;
+                    continue;
+                }
                 Some(Restored::Not) => {
                     self.shared.desk().wanted.remove(&id);
                     let again = if came_back { Retry::Later } else { Retry::Seen };
@@ -708,17 +740,21 @@ impl<D: Drive> Worker<D> {
                 break;
             }
             if self.issues.defers(&name, id.as_str(), self.now()) {
+                self.stays_gone(id, true);
                 continue;
             }
             // Of the file itself, and of a folder above it: only the folder would be made anew by a plan.
             let (no_answer, no_way) = (unheard(id, false), format!("{id} folder unheard"));
             if self.issues.defers(&name, &no_answer, self.now()) {
+                self.stays_gone(id, true);
                 continue;
             }
             if self.issues.defers(&name, &no_way, self.now()) {
+                self.stays_gone(id, true);
                 self.hold_the_plan(&name, back);
                 continue;
             }
+            self.stays_gone(id, false);
             match self.open_the_way(id, false, back)? {
                 Above::Open => {}
                 Above::Shut => {
@@ -752,6 +788,11 @@ impl<D: Drive> Worker<D> {
             let drive = Arc::clone(&self.drive);
             match self.wait_for(restore_or_look(&*drive, id))? {
                 None => self.tell_gone(path, id, (None, Some(no_answer)), Retry::Soon),
+                Some(Restored::Gone) => {
+                    self.is_gone_for_good(&seen)?;
+                    // From now on it is told as what the drive does not have any more.
+                    back.is_any = true;
+                }
                 Some(Restored::Not) => {
                     let service = self.drive.service();
                     let detail = format!("{service} did not restore this file.");
@@ -853,8 +894,9 @@ impl<D: Drive> Worker<D> {
         seen: RemoteItem,
         one: &Loose,
     ) -> Result<(), Halt> {
+        let name = (self.database.store()).name_here(self.root, &entry.id, &entry.name)?;
         let place = match &entry.parent {
-            Some(folder) if self.has_folder(folder)? => Some((folder.clone(), entry.name.clone())),
+            Some(folder) if self.has_folder(folder)? => Some((folder.clone(), name)),
             // The two are strangers then, and nothing is done with this.
             _ => None,
         };
@@ -880,6 +922,15 @@ impl<D: Drive> Worker<D> {
         self.record_there(&[change], &update, None)
     }
 
+    /// Whether programs that open what stands for the item `id` are to wait for it ([`Supply::when_known`]).
+    ///
+    /// [`Supply::when_known`]: crate::Supply::when_known
+    fn stays_gone(&self, id: &ItemId, stays: bool) {
+        if let Some(supply) = &self.supply {
+            supply.stays_gone(id.as_str(), stays);
+        }
+    }
+
     /// Tells that the drive does not have the item `id`, for which `path` stands; with a detail when more is
     /// known. Under a version it is not asked for again before its time ([`Issues::defers`]).
     ///
@@ -891,6 +942,7 @@ impl<D: Drive> Worker<D> {
         (detail, version): (Option<String>, Option<String>),
         again: Retry,
     ) {
+        self.stays_gone(id, true);
         let (name, now) = (key(None, path.as_path()), self.now());
         let service = self.drive.service();
         let detail = detail.unwrap_or_else(|| {
@@ -946,12 +998,10 @@ impl<D: Drive> Worker<D> {
             // The page is as it was made; should the document be called otherwise by now, it is
             // made again.
             (facts.size, facts.hash) = (Some(state.size), Some(hash));
+            let name = (self.database.store()).name_here(self.root, &entry.id, &entry.name)?;
             BaseUpdate {
                 id: Some(entry.id.clone()),
-                place: entry
-                    .parent
-                    .clone()
-                    .map(|folder| (folder, entry.name.clone())),
+                place: entry.parent.clone().map(|folder| (folder, name)),
                 facts: Some(facts),
                 ..BaseUpdate::default()
             }
@@ -1034,12 +1084,17 @@ impl<D: Drive> Worker<D> {
             }
             self.show_state(State::Syncing);
             let why = match self.take_folder_out(&folder, back.out.is_empty())? {
-                Some(true) => {
+                Some(Folder::IsOut) => {
                     back.is_any = true;
                     back.out.insert(folder);
                     continue;
                 }
-                Some(false) => Above::Shut,
+                // As one of which that was known before: what comes of the item the drive says.
+                Some(Folder::IsGone) => {
+                    back.is_any = true;
+                    continue;
+                }
+                Some(Folder::Stays) => Above::Shut,
                 None => Above::NoAnswer,
             };
             back.stay.insert(folder, why);

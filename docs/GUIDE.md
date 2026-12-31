@@ -242,10 +242,17 @@ empty. This protection can't be turned off.
 A file that can't sync stays where it is, and the others go on. The account's page says how many there are; the list says why, and what to do:
 
 - **The name doesn't fit.** OneDrive takes no names with `" * : < > ? |`, among others, and Linux none with `/`. Rename the file on the side the list names.
+- **Two folders on Google Drive have the same name.** Neither comes until you rename one of them there. Files are no problem, see below.
 - **It is open in another program.** It syncs once it is saved and closed.
 - **The drive is full, or this disk is.** It waits for space.
 - **It is a link, a socket or another special file.** Asya Drive doesn't follow links.
 - **You may not change it.** Somebody shared it with you for reading only. Your version stays here.
+
+## Files with the same name on Google Drive
+
+A folder on Google Drive can hold several files with the same name, a folder on this computer can't. All of them come: one under its own name, the
+others with a number, such as `Report (2).pdf`. On Google Drive they keep their name. Edit, move or delete one here and that very file changes there; give
+it another name here and it has that name on Google Drive too.
 
 ## Google's documents
 

@@ -2689,7 +2689,10 @@ user's files was taken.
   (`Group::LinkCopy`); a root that only downloads is the one exception, and says nothing of such a copy. While the
   drive gives no answer about a page that came back there is no plan: a plan would make a second folder there. It is
   asked again after one, two and four minutes, and not in between; then the rest goes on without it. A page whose folder
-  stays in the trash is not asked for at all: Google would put the document somewhere else.
+  stays in the trash is not asked for at all: Google would put the document somewhere else. What Google proves to be gone
+  for good when it is asked for it (`Restored::Gone`) is recorded at that moment (2026-12-31), of a document, a file and a
+  folder alike: the change feed may tell it later or, after a full listing, never, and until then it would be told as in
+  the trash. A refusal without that proof stays "in the trash".
 - **Deleting goes item by item, the deepest first** (`trash.rs`). Google trashes a folder with all that is in it and does
   not say what that was. So each item goes alone and its answer is recorded at once; a folder is empty when its turn
   comes. A long deletion goes in groups of 8 (`send.rs`), and before each one the engine looks whether the items are still
@@ -2708,10 +2711,33 @@ user's files was taken.
   still lacks our version after 5 minutes, or cannot be read for 24 hours, the user is told that it may have
   happened (`Group::MaybeOvertaken`), and also when the question was lost. At most 30 versions of one file are asked about. These notices stay until they are read
   (`Engine::dismiss_group`), and reading them covers no notice that comes later, whatever number the caller gives.
-- **Several items may have one name in a folder.** One that was synced already goes on. Of several new ones none is
-  chosen: all are reported (`NameReason`, same name) and not touched. An item that is missing here is never taken to be
-  another one of the same name: its deletion says nothing of the other, which is downloaded as new. On a disk
-  that takes `a` and `A` for one name, those are one here too (§8, "Windows and macOS", Names).
+- **Several files of one name** (2026-12-31; until then none came and all were reported). All come: one under its own name,
+  the others as `name (2).txt`, `name (3).txt`. Their names on the drive stay as they are, and a number is never sent there.
+  The planner knows nothing of it: it is shown the drive as if each file had its name here there too (`given.rs`), and
+  what goes to the drive has the drive's name again (`Given::name_there`). Which name a file has is in the state database
+  (`given_name`, schema 4), written before the first step that uses it, together with the drive's name it was made from.
+  - **Who has which name.** Folders keep theirs. Then come files synced here under their own name, then those with a number
+    already, then the others in the order of their ids: the lowest has the plain name, the rest the first number that nobody
+    has. An id never changes, so a second computer or a new database that begins with the same files gives the same names.
+    One that saw them come one after the other may have them otherwise.
+  - **Nobody's file is renamed because another came or went.** When the plain one is deleted, moved or renamed there, the
+    numbered one stays numbered. A file really called `name (2).txt` that comes later gets a number itself. The one exception
+    is a folder that comes with a file's name: the file gives way, as folders are not numbered.
+  - **Here:** editing, moving and deleting a numbered file does that to its own item. Moved to another folder it keeps its
+    number here. Renamed, the drive gets the new name; renamed to the name it has there anyway, nothing is sent and the number
+    is gone. A copy of it is a new file with the name it has here, and so is one that is uploaded anew because its item was
+    deleted there while it was edited here.
+  - **There:** a new name on the drive is its name here. From our own trash it comes back under its number.
+  - Names are compared as the disk and the drive do (`clash_key`), so on a disk that takes `a` and `A` for one name those are
+    two files of one name too (§8, "Windows and macOS", Names). Documents count with the name of their link.
+  - **Update from 1.0.0:** what was synced keeps its name, and the reported ones come. When the user has a file `name (2).txt`
+    of their own that was not synced yet, the two are one if they are equal, and else both are kept, as for any file.
+  - **A crash** before the names are written gives the same names again; after it they are known.
+  - **Still reported** (`NameReason`, same name): folders of one name, since everything in them would have another path on
+    each computer. And a file that is moved, or made, here where the drive has another one of that name already, although
+    that is called otherwise here: `crates/gdrive` makes no second item of a name. It stays here, and another name
+    helps.
+  - An item that is missing here is never taken to be another one of the same name.
 - **An item in several folders** is shown in one of them, the one it was in before if it still is there; that is a remark
   (`Group::SeveralFolders`), as are documents and encrypted files (`Group::is_synced`), and no problem.
 - **What was synced and is no longer in the user's drive** is reported (`Group::LeftDrive`), only when there was something of
@@ -3533,6 +3559,11 @@ Rules, each with tests that try to break it (§6 comes first):
    (`own_trash`, kept in the state database, so also a day and a restart later); what anybody else deleted, or what no
    answer came for, is never brought back. In those cases, when Google refuses, while only downloading, and on
    OneDrive, which has no such request for every account, the file stays and the user is told (`Group::OnlineGone`).
+   - A program that opens the file before the item is out waits for it (2026-12-31), at most 20 seconds and as long as the
+     program does. Whoever shows the folder asks `Supply::when_known` before it touches a byte of the file (rule 17). It
+     waits only for an item that is in the trash by our own request, only while an engine runs, and not after the engine
+     found that the item stays there (`Supply::stays_gone`): every other file is answered at once. The wait takes no thread
+     of the mount's and no turn of a download, and it asks the engine to look at the folder.
    - While a folder above the item stays in the trash, because somebody else put it there or Google does not give it
      back, the item is not asked for: Google would put it somewhere else, and it would look as if a folder of ours had
      taken it along.
@@ -3545,6 +3576,34 @@ Rules, each with tests that try to break it (§6 comes first):
      and a file that was put back somewhere else goes there. And when somebody takes the item out and deletes it again
      between two looks of the engine, that looks as if nothing had happened: it still counts as put there by us, and
      comes back with the file. In neither case is a content lost.
+   - **An older version** (2026-12-31). A file that went to the trash here unread may come back after its item was edited:
+     it then stands for a version that only the drive's history has. It is not fetched from there, and the user is told of
+     which file it is an older version and where that may still be (`Group::OnlineUnknown`, its details). Microsoft
+     gives such a content with the permission we have
+     ([`driveItemVersion` content](https://learn.microsoft.com/en-us/graph/api/driveitemversion-get-contents)). Google gives
+     only revisions marked "Keep Forever", which would be a change in the user's drive for every look, and purges the others,
+     typically after 30 days ([revisions](https://developers.google.com/workspace/drive/api/guides/manage-revisions)). Neither
+     says which of its versions had the tag or hash the mark names without more requests, and one that is not certainly the
+     right one may not be shown.
+20. **New online-only files are made in groups** (2026-12-31), 50 at a time. Adding a drive makes one for every file in it, and
+   by itself each waited seven times for the disk: for its mark, its content twice, its folder, the journal twice and the
+   database. Now each of these is written once for the group, in the order of one file:
+   1. the lines of the journal, in one transaction;
+   2. the empty files under temporary names, with mark, time and permissions, and then **all of them to the disk**;
+   3. their real names, and then each folder to the disk;
+   4. the journal's lines are closed, in one transaction;
+   5. the base, in one transaction, in which each file is compared by itself (rule 15).
+
+   A file gets its name only after its mark is on the disk, so a power cut leaves no empty file without a mark under a real
+   name. The base says that a file is there only after its name is on the disk, so none looks deleted afterwards. What a crash
+   leaves is what it left before: an empty temporary file that the journal knows, or a marked file the base does not know
+   yet, which the next plan records. One file that can't be made costs the others nothing. From eight files on, Linux writes
+   the whole file system once (`syncfs`) in place of each file, which also reports what could not be written; the other
+   systems have no such call and write each file, once.
+
+   Counted by reading the code, not measured: on Linux, seven waits for each file became five for a group in one folder, and one more
+   for each further folder.
+   The log says at the level `debug` how long each group took in the files and in the databases ("online-only files were made").
 
 **Known limit:** when the mark and the database are lost together, an empty file is all there is, and nothing tells it
 from one the user made. The same when a file whose mark was lost goes to the desktop's trash and comes back after the

@@ -39,6 +39,7 @@ mod drive;
 mod engine;
 mod execute;
 mod fetch;
+mod given;
 mod google_drive;
 mod issues;
 mod journal;
@@ -96,10 +97,10 @@ pub use on_demand::OnDemandError;
 pub use one_drive::OneDrive;
 pub use opened::{NoRoom, NotOpened, Opened, StillKept};
 pub use serving::Serving;
-pub use supply::{FileKey, Kept, Needed, Standing, Supply, Where};
+pub use supply::{FileKey, IsWanted, Kept, Needed, Standing, Supply, WhenKnown, Where};
 pub use system::{
-    Extras, HeldFile, HeldFor, Marking, NoContent, NotDone, NotHeld, OnlineMark, Pin, Placeholders,
-    RemoteId, Shows, Sink, Version, WhenFetched,
+    Extras, HeldFile, HeldFor, Marking, NewOnline, NoContent, NotDone, NotHeld, OnlineMark, Pin,
+    Placeholders, RemoteId, Shows, Sink, Version, WhenFetched,
 };
 pub use view::{
     Activity, Answered, Done, FolderProblem, LinkAnswer, Phase, State, Stop, StopFile, StopReason,

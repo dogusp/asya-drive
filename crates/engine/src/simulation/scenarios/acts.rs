@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     both_ways::{both_ways, leave_out, read_there},
-    googles::at_step,
+    googles::{at_step, crash_at},
     online::{free, shows, turn_on, wish, wishes, with_online},
     questions::{cycle, delete_there},
     *,
@@ -867,5 +867,134 @@ fn a_new_file_never_takes_the_place_of_the_users() {
     world.sync_with(&mut worker);
     assert!(World::numbers_in(&world.path("")).contains(&mine));
     assert_eq!(world.names().len(), 3, "both are kept");
+    world.check().unwrap();
+}
+
+/// A drive with more files than one group takes, none of them here yet.
+fn with_new_files(seed: u64, count: usize) -> (World, Vec<String>) {
+    let mut world = both_ways(seed).on_demand();
+    world.put(ROOT, "keep");
+    drop(world.sync());
+    let ids = (0..count).map(|n| world.put(ROOT, &format!("n{n:03}")).0);
+    let ids = ids.collect();
+    (world, ids)
+}
+
+/// Adding a drive makes one for every file in it: they are written to the disk in groups.
+#[test]
+fn many_new_files_are_written_to_the_disk_together() {
+    let (mut world, ids) = with_new_files(354, 120);
+    let count = Rc::new(std::cell::RefCell::new(std::collections::BTreeMap::new()));
+    let (here, there) = (Rc::clone(&count), Rc::clone(&count));
+    asya_drive_local::on_step(move |what| {
+        *here.borrow_mut().entry(what).or_insert(0) += 1;
+        Ok(())
+    });
+    crate::STEPS.set(Some(Box::new(move |what| {
+        *there.borrow_mut().entry(what).or_insert(0) += 1;
+        Ok(())
+    })));
+    world.feed();
+    let mut worker = world.worker();
+    worker.cycle().unwrap();
+    unhook();
+    asya_drive_local::no_hook();
+    let count = count.borrow();
+    let of = |what| count.get(what).copied().unwrap_or(0);
+    // 120 files in groups of 50.
+    assert_eq!(of("write new files to the disk together"), 3, "{count:?}");
+    assert_eq!(of("place a new file"), 120, "{count:?}");
+    assert_eq!(of("make an online-only file"), 3, "{count:?}");
+    assert_eq!(of("write a finished file to the disk"), 0, "{count:?}");
+    for n in 0..ids.len() {
+        assert!(is_online(&world, &format!("n{n:03}")), "{n}");
+    }
+    world.sync_with(&mut worker);
+    world.agree().unwrap();
+    assert_eq!(world.fake.cloud().uploads, 0);
+}
+
+/// The program ends at any moment of a group: every file is there once and online only in the end, and nothing is sent.
+#[test]
+fn a_group_goes_on_after_a_crash_at_any_moment() {
+    let moments = [
+        ("write the journal", 1),
+        ("make an online-only file", 1),
+        ("mark a temporary file", 1),
+        ("mark a temporary file", 5),
+        ("close a line of the journal", 1),
+        ("record a step", 1),
+    ];
+    for (at, nth) in moments {
+        let (mut world, ids) = with_new_files(355, 7);
+        let has_crashed = crash_at(&mut world, at, nth);
+        assert!(has_crashed || at == "mark a temporary file", "{at}");
+        let mut worker = world.sync();
+        world.sync_with(&mut worker);
+        assert_eq!(parts(&world, &worker), 0, "{at}");
+        assert_eq!(world.names().len(), 8, "{at}: {:?}", world.names());
+        for n in 0..ids.len() {
+            assert!(is_online(&world, &format!("n{n:03}")), "{at} {n}");
+        }
+        assert_eq!(world.fake.cloud().uploads, 0, "{at}");
+        world.agree().unwrap();
+    }
+    // The same in the steps of the folder itself.
+    for nth in 1..=7 {
+        for at in [
+            "write new files to the disk together",
+            "place a new file",
+            "sync a folder",
+        ] {
+            let (mut world, ids) = with_new_files(356, 7);
+            let mut met = 0;
+            asya_drive_local::on_step(move |what| {
+                met += usize::from(what == at);
+                if what == at && met == nth {
+                    return Err(std::io::Error::from_raw_os_error(by_system::DENIED));
+                }
+                Ok(())
+            });
+            world.feed();
+            let mut worker = world.worker();
+            // Whether it says so or goes on makes no difference.
+            let _ = worker.cycle();
+            asya_drive_local::no_hook();
+            *world.now.lock().unwrap() += 3600;
+            world.sync_with(&mut worker);
+            assert_eq!(parts(&world, &worker), 0, "{at} {nth}");
+            assert_eq!(world.names().len(), 8, "{at} {nth}: {:?}", world.names());
+            for n in 0..ids.len() {
+                assert!(is_online(&world, &format!("n{n:03}")), "{at} {nth} {n}");
+            }
+            assert_eq!(world.fake.cloud().uploads, 0, "{at} {nth}");
+        }
+    }
+}
+
+/// One file of a group that finds something of the user's in its place does not hold up the others.
+#[test]
+fn one_of_a_group_that_cannot_be_made_costs_the_others_nothing() {
+    let (mut world, _) = with_new_files(357, 9);
+    let mine = {
+        let mut user = world.user.borrow_mut();
+        let mine = user.new_content();
+        user.own.insert(mine);
+        mine
+    };
+    let written = world.path("n004");
+    at_step("make an online-only file", move || {
+        fs::write(&written, content(mine)).unwrap();
+    });
+    world.feed();
+    let mut worker = world.worker();
+    worker.cycle().unwrap();
+    unhook();
+    assert_eq!(world.read("n004"), Some(mine));
+    for n in (0..9).filter(|n| *n != 4) {
+        assert!(is_online(&world, &format!("n{n:03}")), "{n}");
+    }
+    world.sync_with(&mut worker);
+    assert!(World::numbers_in(&world.path("")).contains(&mine));
     world.check().unwrap();
 }

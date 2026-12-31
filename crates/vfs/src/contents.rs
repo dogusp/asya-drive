@@ -15,6 +15,20 @@ pub trait Contents: Send + Sync + 'static {
     /// It answers from memory and waits for nothing.
     fn knows(&self, file: FileId, mark: &Mark) -> bool;
 
+    /// Calls `then` with what [`knows`](Self::knows) says, before a file is filled. It may do so later, from another thread,
+    /// when the file is about to be known: its item is on its way out of the drive's trash. That has a limit, and ends when
+    /// it is not `is_wanted` any more. It returns at once; a `then` that is dropped is a `false`.
+    fn when_known(
+        &self,
+        file: FileId,
+        mark: &Mark,
+        is_wanted: Box<dyn Fn() -> bool + Send + Sync>,
+        then: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        let _ = is_wanted;
+        then(self.knows(file, mark));
+    }
+
     /// A program cuts this online-only file to nothing, which takes its mark away. Said before that, so that the database
     /// can write it down: a step that was planned earlier must not bring the drive's content back. It may wait for the
     /// disk.

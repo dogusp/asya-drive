@@ -25,8 +25,7 @@ use std::{
 };
 
 use asya_drive_local::{
-    Error as DiskError, FileState, Identity, Item, Name, RelPath, SizeOnly, SyncRoot, TempName,
-    Timestamp,
+    Error as DiskError, FileState, Identity, Item, Name, RelPath, SyncRoot, TempName, Timestamp,
 };
 
 use super::{Fake, below, number_of};
@@ -34,8 +33,8 @@ use crate::{
     FilesOnDemand, by_system,
     supply::{FileKey, Needed, Supply},
     system::{
-        Extras, HeldFile, HeldFor, Marking, NoContent, NotDone, NotHeld, OnlineMark, Pin,
-        Placeholders, RemoteId, Shows, Sink, Version, WhenFetched,
+        Extras, HeldFile, HeldFor, Marking, NewOnline, NoContent, NotDone, NotHeld, OnlineMark,
+        Pin, Placeholders, RemoteId, Shows, Sink, Version, WhenFetched,
     },
 };
 
@@ -1200,11 +1199,33 @@ impl Placeholders for Plain {
         if self.is_like_explorer() {
             return self.create_as_in_explorer(root, &folder.join(name), shows);
         }
-        let temp = root.create_temp(folder, temp, None)?;
-        at("mark a temporary file")?;
-        self.set(temp.record().identity, shows.clone());
-        let ready = temp.finish(0, SizeOnly, Some(shows.modified))?;
-        root.place(&ready, name).map(|_| ())
+        let new = NewOnline {
+            folder: folder.clone(),
+            name: name.clone(),
+            temp,
+            shows: shows.clone(),
+        };
+        self.create_together(root, vec![new]).remove(0)
+    }
+
+    fn create_together(
+        &self,
+        root: &SyncRoot,
+        files: Vec<NewOnline>,
+    ) -> Vec<Result<(), DiskError>> {
+        if self.is_like_explorer() {
+            let make = |new: NewOnline| {
+                self.create_as_in_explorer(root, &new.folder.join(&new.name), &new.shows)
+            };
+            return files.into_iter().map(make).collect();
+        }
+        let marked = |new: NewOnline| {
+            let temp = root.create_temp(&new.folder, new.temp, None)?;
+            at("mark a temporary file")?;
+            self.set(temp.record().identity, new.shows.clone());
+            Ok((temp, new.name, new.shows.modified))
+        };
+        root.place_together(files.into_iter().map(marked).collect())
     }
 
     fn hold<'a>(

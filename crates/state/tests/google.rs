@@ -531,3 +531,59 @@ fn what_was_in_the_trash_is_known_after_it_is_gone_for_good() {
     check_tree(&store.tree(drive));
     store.check_integrity().unwrap();
 }
+
+/// The names files have here whose own another item has: all of them at once, each only for the name it was made from.
+#[test]
+fn names_given_here_are_kept_for_the_name_they_were_made_from() {
+    use asya_drive_state::{GivenName, LocalIdentity, RootMark};
+
+    let dir = tempfile::tempdir().unwrap();
+    let name = |id: &str, here: &str| GivenName {
+        id: ItemId::new(id).unwrap(),
+        here: here.to_owned(),
+        there: "a.txt".to_owned(),
+    };
+    let (b, c) = (name("b", "a (2).txt"), name("c", "a (3).txt"));
+    let root = {
+        let (mut store, drive) = common::store_in(dir.path());
+        let who = LocalIdentity {
+            fs_id: 7,
+            inode: 1,
+            birth: None,
+        };
+        let mark = RootMark {
+            id: [1; 16],
+            disk: None,
+            round: 0,
+        };
+        let path = common::absolute("/home/u/drive");
+        let root = store.add_sync_root(drive, &id("root"), &path, who, &mark);
+        let root = root.unwrap();
+        assert!(store.given_names(root).unwrap().is_empty());
+        store
+            .set_given_names(root, &[c.clone(), b.clone()])
+            .unwrap();
+        root
+    };
+    let (mut store, _) = common::store_in(dir.path());
+    assert_eq!(store.given_names(root).unwrap(), [b.clone(), c.clone()]);
+    let here = |store: &Store, id: &str, there: &str| {
+        store
+            .name_here(root, &ItemId::new(id).unwrap(), there)
+            .unwrap()
+    };
+    assert_eq!(here(&store, "b", "a.txt"), "a (2).txt");
+    assert_eq!(here(&store, "b", "b.txt"), "b.txt");
+    assert_eq!(here(&store, "d", "a.txt"), "a.txt");
+    // One that cannot be is refused with all of them, and the old ones stay.
+    let wrong = GivenName {
+        here: "a.txt".to_owned(),
+        ..b.clone()
+    };
+    assert!(store.set_given_names(root, &[wrong]).is_err());
+    assert_eq!(store.given_names(root).unwrap().len(), 2);
+    store
+        .set_given_names(root, std::slice::from_ref(&c))
+        .unwrap();
+    assert_eq!(store.given_names(root).unwrap(), [c]);
+}

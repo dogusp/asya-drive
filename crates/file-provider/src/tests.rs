@@ -15,8 +15,8 @@ use std::{
 };
 
 use asya_drive_engine::{
-    FileKey, HeldFile as _, HeldFor, Needed, NoContent, NotDone, NotHeld, OnlineMark, RemoteId,
-    Shows, Sink, Standing, Version,
+    FileKey, HeldFile as _, HeldFor, IsWanted, Needed, NoContent, NotDone, NotHeld, OnlineMark,
+    RemoteId, Shows, Sink, Standing, Version, WhenKnown,
 };
 use asya_drive_local::{FileState, Name, RelPath, Timestamp};
 use proptest::prelude::*;
@@ -42,6 +42,9 @@ struct Drive {
     /// Fetches are answered by the test.
     by_hand: AtomicBool,
     sinks: Mutex<Vec<Box<dyn Sink>>>,
+    /// Whether a file is known is answered by the test too.
+    is_told_later: AtomicBool,
+    later: Mutex<Vec<(IsWanted, WhenKnown)>>,
     /// Done once, when the file with this name is looked at.
     meanwhile: Mutex<Option<Meanwhile>>,
 }
@@ -55,6 +58,14 @@ impl Contents for Shared {
             .lock()
             .unwrap()
             .contains_key(mark.id.as_str())
+    }
+
+    fn when_known(&self, file: FileKey, mark: &OnlineMark, is_wanted: IsWanted, then: WhenKnown) {
+        if self.0.is_told_later.load(Ordering::SeqCst) {
+            self.0.later.lock().unwrap().push((is_wanted, then));
+        } else {
+            then(self.knows(file, mark));
+        }
     }
 
     fn cutting(&self, _: FileKey, _: &OnlineMark) -> Result<(), NoContent> {
@@ -631,6 +642,53 @@ fn a_file_is_fetched_when_the_system_asks_and_is_the_same_version_before_and_aft
     );
     world.look();
     assert_eq!(world.item("a.txt"), item);
+}
+
+/// The item is on its way out of the drive's trash: before the answer nothing of the file is touched, and a file that is not
+/// known in the end keeps its bytes.
+#[test]
+fn a_file_that_is_about_to_be_known_is_waited_for() {
+    let world = World::new();
+    world.is_online("a.txt", "item", "hello");
+    world.look();
+    let id = world.item("a.txt").id;
+    let ask = || Ask::Fetch {
+        id: id.clone(),
+        finder: false,
+    };
+    world.drive.is_told_later.store(true, Ordering::SeqCst);
+    let next = || world.drive.later.lock().unwrap().remove(0);
+    let length = || fs::metadata(world.at("a.txt")).unwrap().len();
+    let unknown = world.ask_as(1, ask(), None);
+    let (is_wanted, then) = next();
+    assert!(is_wanted());
+    let file = fs::OpenOptions::new().append(true).open(world.at("a.txt"));
+    file.unwrap().write_all(b"mine").unwrap();
+    then(false);
+    assert_eq!(
+        refused(&unknown.recv_timeout(LONG).unwrap().0),
+        Refusal::Later
+    );
+    assert_eq!(length(), 4);
+    // Nobody waits any more, and the answer comes all the same.
+    let stopped = world.ask_as(2, ask(), None);
+    let (is_wanted, then) = next();
+    world.storage.stop_fetches();
+    assert!(!is_wanted());
+    then(true);
+    assert_eq!(
+        refused(&stopped.recv_timeout(LONG).unwrap().0),
+        Refusal::Stopped
+    );
+    assert_eq!(length(), 4);
+    let came = world.ask_as(3, ask(), None);
+    let (_, then) = next();
+    then(true);
+    assert!(matches!(
+        came.recv_timeout(LONG).unwrap().0,
+        Tell::Content { .. }
+    ));
+    assert_eq!(fs::read(world.at("a.txt")).unwrap(), b"hello");
 }
 
 #[test]

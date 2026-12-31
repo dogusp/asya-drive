@@ -16,6 +16,7 @@ use asya_drive_sync::{
 
 use crate::{
     convert,
+    given::{self, Given},
     issues::{Group, NameReason},
 };
 
@@ -47,6 +48,10 @@ pub(crate) struct There {
     pub(crate) returned: Vec<(ItemId, u64)>,
     /// The folder and the name of each of the drive's folders.
     pub(crate) folders: Folders,
+    /// The files that are called otherwise here than on the drive, whose names [`tree`](Self::tree) has as they are here.
+    pub(crate) given: Given,
+    /// Whether that is not what the database has. It has to be written down before anything is done with it.
+    pub(crate) is_given_anew: bool,
     /// Where several items of a folder can have one name: each that shares its own, with how many do.
     twins: HashMap<RemoteId, Twins>,
     /// The files the drive lists without a hash, each with its folder.
@@ -209,12 +214,27 @@ pub(crate) fn read(
             local: deleted(Side::Local)?,
             remote: deleted(Side::Remote)?,
         };
-        Ok((status, (top.id, excluded, returned), items, base, lately))
+        let given = store.given_names(root.key)?;
+        let mut is_kept = HashSet::new();
+        for name in &given {
+            // It may come out of the trash again, and the file here with it.
+            if tree.is_own_trash(&name.id)? {
+                is_kept.insert(convert::remote_id(&name.id));
+            }
+        }
+        let given = (Given::kept(given), is_kept);
+        Ok((
+            status,
+            (top.id, excluded, returned),
+            items,
+            (base, given),
+            lately,
+        ))
     });
     if missing_root {
         return Err(NotNow::NoTop(service));
     }
-    let (status, (top, excluded, returned), (items, special), base, lately) = there?;
+    let (status, (top, excluded, returned), (items, special), (base, given), lately) = there?;
     let input = |error: asya_drive_sync::InputError| NotNow::Database(error.to_string());
     let base = Base::new(
         Binding {
@@ -225,7 +245,15 @@ pub(crate) fn read(
     )
     .map_err(input)?
     .deleted_lately(lately);
-    let items = complete(items, &base, asked);
+    let mut items = complete(items, &base, asked);
+    let (before, is_kept) = given;
+    let given = if rules.names_repeat() {
+        let top = convert::remote_id(&top);
+        given::give(&mut items, &top, &base, &before, &is_kept, rules)
+    } else {
+        Given::default()
+    };
+    let is_given_anew = given != before;
     let folders: Folders = items
         .iter()
         .filter(|item| item.kind == RemoteKind::Folder)
@@ -267,6 +295,8 @@ pub(crate) fn read(
         excluded,
         returned,
         folders,
+        given,
+        is_given_anew,
         twins,
         hashless,
     })

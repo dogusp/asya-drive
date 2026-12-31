@@ -31,6 +31,7 @@ mod conflicts;
 mod delta;
 mod error;
 mod folder;
+mod given;
 mod ids;
 mod model;
 mod outline;
@@ -59,6 +60,7 @@ pub use conflicts::{
 };
 pub use delta::{MAX_FAILURES, MAX_IDLE_PAGES};
 pub use error::Error;
+pub use given::GivenName;
 pub use ids::{
     AccountKey, DatabaseId, DeltaLink, DriveId, InvalidValue, ItemId, MAX_ID_LEN, MAX_LINK_LEN,
 };
