@@ -1812,6 +1812,28 @@ impl User {
         }
     }
 
+    /// What came back to `path` may stand for items that were renamed meanwhile: another file of the user's in such an item's
+    /// place comes after it, whether it is there already or comes later.
+    fn is_out_of_its_place(&mut self, plain: &Plain, path: &Path) {
+        let mut paths = vec![path.to_owned()];
+        below(path, &mut paths);
+        for path in paths {
+            let place = plain.place_there(&path).map(|place| self.root.join(place));
+            let (Some(place), Some(number)) = (place, self.number_at(&path)) else {
+                continue;
+            };
+            if place_of(&place) == place_of(&path) {
+                continue;
+            }
+            if place.is_file() {
+                self.succeeded.insert(number);
+            } else {
+                let left = self.left_place.entry(place_of(&place));
+                left.or_default().push(number);
+            }
+        }
+    }
+
     /// What is at `path`, or below it, is about to be moved.
     fn leaves_place(&mut self, path: &Path) {
         let mut paths = vec![path.to_owned()];
@@ -1920,6 +1942,7 @@ impl User {
             self.in_bin.swap_remove(at);
             self.moved_to.insert(to.clone());
             self.placed(&to);
+            self.is_out_of_its_place(&plain, &to);
             self.log.push(format!("user: restore {}", to.display()));
             self.reported.push((to, Depth::Tree));
             return;
@@ -2911,6 +2934,7 @@ impl World {
             return Ok(());
         }
         let (mut here, trashed) = (self.user.borrow().here(), self.taken());
+        let in_trash = self.trashed();
         if let Some(plain) = self.plain() {
             // What has only lost its mark is still to come again.
             here.extend(plain.bare_in(&self.user.borrow().root));
@@ -2937,7 +2961,12 @@ impl World {
                 return false;
             }
             let went = match asked.deletes {
-                Whose::Here => !here.contains(content) && trashed.contains(content),
+                // The user may have written over what had lost its mark: then it is not in the trash.
+                Whose::Here => {
+                    let is_overwritten =
+                        user.let_go.contains(content) && !in_trash.contains(content);
+                    !here.contains(content) && trashed.contains(content) && !is_overwritten
+                }
                 Whose::There => !is_there && cloud.recycled.contains(id),
             };
             if went && !asked.goes {
@@ -3803,13 +3832,9 @@ impl World {
             // An empty drive: nothing is done, not even with what is left of a download.
             return Ok(());
         }
-        if !worker
-            .journal
-            .temp_files(self.bound_id())
-            .unwrap()
-            .is_empty()
-        {
-            return Err("a temporary file is still written down".to_owned());
+        let left = worker.journal.temp_files(self.bound_id()).unwrap();
+        if !left.is_empty() {
+            return Err(format!("a temporary file is still written down: {left:?}"));
         }
         self.has_whole_pairs(worker)?;
         let mut paths = Vec::new();
@@ -4915,6 +4940,24 @@ fn one_course_of_two_on_demand() {
 fn one_course_as_on_windows() {
     let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
     play_in(World::new(seed).like_explorer(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The same with a Google Drive.
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_google_course_as_on_windows() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_in(World::google(seed).like_explorer(), seed)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The same for two computers.
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_course_of_two_as_on_windows() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_two_in(World::new(seed).like_explorer(), seed)
+        .unwrap_or_else(|problem| panic!("{problem}"));
 }
 
 /// The same for two computers.

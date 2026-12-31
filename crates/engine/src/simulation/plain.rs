@@ -425,6 +425,14 @@ impl Plain {
         lock(&self.problem).clone().map_or(Ok(()), Err)
     }
 
+    /// Where the item is on the drive that the file `path` stands for.
+    pub(super) fn place_there(&self, path: &Path) -> Option<PathBuf> {
+        let marked = self.at(path)?;
+        let id = marked.shows.mark.id.as_str();
+        let cloud = self.fake.cloud();
+        cloud.nodes.contains_key(id).then(|| cloud.path(id))
+    }
+
     /// The contents that went from here, though the drive has them, or had.
     pub(super) fn taken(&self) -> BTreeSet<usize> {
         lock(&self.files.taken).clone()

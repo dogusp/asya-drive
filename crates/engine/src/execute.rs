@@ -1983,7 +1983,7 @@ impl<D: Drive> Worker<D> {
     pub(crate) fn discard_unwanted(
         &mut self,
         root: &SyncRoot,
-        there: &There,
+        (there, here): (&There, &Here),
         plan: &Plan,
     ) -> Result<(), Halt> {
         if self.partials.is_empty() {
@@ -1993,6 +1993,8 @@ impl<D: Drive> Worker<D> {
             .steps
             .iter()
             .filter_map(|step| match &step.action {
+                // Its content goes into the file itself, not into one with a temporary name.
+                Action::Fetch { local, .. } if here.tree.get(*local).online.is_some() => None,
                 Action::Download { remote, .. }
                 | Action::Replace { remote, .. }
                 | Action::KeepBoth { remote, .. }

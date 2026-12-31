@@ -808,6 +808,41 @@ fn a_part_of_a_content_is_never_taken_for_one() {
     world.agree().unwrap();
 }
 
+/// What there is of a download into a file with a temporary name is of no use once the file is online only: its content
+/// then goes into the file itself. It goes even while that fails.
+#[test]
+fn a_part_of_a_download_goes_once_its_file_is_online_only() {
+    let mut world = both_ways(356);
+    let (id, _) = world.put(ROOT, "a");
+    world.put(ROOT, "keep");
+    world.sync();
+    world.user.borrow_mut().contents = 13;
+    world.edit_there(&id);
+    world.fake.cloud().moods = vec![Mood::Breaks];
+    world.feed();
+    let mut worker = world.worker();
+    worker.cycle().unwrap();
+    let parts = |world: &World, worker: &Worker<Fake>| {
+        let entries = worker.journal.temp_files(world.bound_id());
+        entries.unwrap().len()
+    };
+    assert_eq!(parts(&world, &worker), 1);
+    drop(worker);
+    turn_on(&world);
+    let plain = world.with_plain();
+    free(&world, &plain, "a", &id);
+    wish(&world, &id, Wish::Fetch);
+    world.fake.cloud().moods = vec![Mood::Fails; 20];
+    *world.now.lock().unwrap() += 61;
+    let mut worker = world.worker();
+    for _ in 0..3 {
+        // Whether the drive answers makes no difference.
+        let _ = worker.cycle();
+    }
+    assert!(plain.at(&world.path("a")).is_some(), "it did not come");
+    assert_eq!(parts(&world, &worker), 0);
+}
+
 /// A new file where something of the user's has the name by then.
 #[test]
 fn a_new_file_never_takes_the_place_of_the_users() {

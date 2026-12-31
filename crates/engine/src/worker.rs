@@ -1274,7 +1274,7 @@ impl<D: Drive> Worker<D> {
             self.end_unsynced_conflicts()?;
         }
         if says_all {
-            self.discard_unwanted(root, there, plan)?;
+            self.discard_unwanted(root, (there, here), plan)?;
         }
         // After a cycle that did not finish the plan says nothing of what is missing here.
         if is_through && !root.is_unfinished() && self.conclude(there, plan)? {
