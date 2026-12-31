@@ -194,7 +194,8 @@ New versions go on coming. What you change stays on this computer and is never o
 ### When you lose access
 
 When a site no longer lets you in, syncing of its library stops and the files on this computer stay. SharePoint doesn't always say whether something was
-deleted or is only hidden from you, so Asya Drive waits before it believes a deletion there, and asks when many files are gone.
+deleted or is only hidden from you, so what somebody deleted there leaves this computer only after at least
+six hours, and Asya Drive asks when many files are gone.
 
 ### Stopping
 
