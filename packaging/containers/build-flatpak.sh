@@ -51,7 +51,7 @@ lint() {
 python3 -I /packaging/tests/flatpak_lint.py manifest \
     <(lint manifest "$id.yml" 2>&1 || true)
 python3 -I /packaging/tests/flatpak_lint.py repo \
-    <(lint repo repo 2>&1 || true)
+    <(lint repo repo 2>&1 || true) "$VERSION"
 
 flatpak build-bundle repo "$id-$VERSION-$(uname -m).flatpak" "$id" \
     --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo

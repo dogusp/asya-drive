@@ -174,6 +174,7 @@ powershell.exe -NoProfile -Command '(Get-Process -Name asya-drive).Modules.FileN
 grep -i 'qt6\|vcruntime\|msvcp' "$kept/libraries.txt"
 if grep -i '\\qt6' "$kept/libraries.txt" | grep -v -i -F 'Programs\Asya Drive'; then fail "it uses another Qt"; fi
 # Windows 11 opens its snap layouts over the button that the window names as its maximise button (HTMAXBUTTON, 9).
+# shellcheck disable=SC2016 # The dollars are PowerShell's.
 names_its_maximise_button() {
   [[ $(powershell.exe -NoProfile -Command '
     Add-Type -Namespace Asya -Name Native -MemberDefinition @"
