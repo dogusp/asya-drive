@@ -30,6 +30,7 @@ class Judging(unittest.TestCase):
     def test_known_findings_pass_and_others_fail(self) -> None:
         # What it said of 1.0.0's.
         self.assertEqual(self.report(["appid-url-not-reachable",
+                                      "appstream-external-screenshot-url",
                                       "appstream-screenshots-not-mirrored-in-ostree"]), 0)
         self.assertEqual(self.report(["metainfo-missing-screenshots"]), 1)
         self.assertEqual(self.report(["appid-url-not-reachable", "finish-args-host"]), 1)

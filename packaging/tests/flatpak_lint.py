@@ -18,6 +18,8 @@ EXPECTED = {
         "only Flathub asks for that",
     "appstream-screenshots-not-mirrored-in-ostree":
         "the mirror is Flathub's own",
+    "appstream-external-screenshot-url":
+        "the same mirror: the pictures are read from this repository",
 }
 
 # This holds only while nothing has been released: from the first version on it fails.

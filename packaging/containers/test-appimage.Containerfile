@@ -10,6 +10,6 @@ RUN apt-get update \
         dbus-daemon dbus-bin fuse3 python3 util-linux procps \
         libegl1 libgl1 libx11-6 libx11-xcb1 libxcb1 libxcb-glx0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 \
         libwayland-client0 libdbus-1-3 libfontconfig1 libfreetype6 libglib2.0-0t64 libgssapi-krb5-2 libbrotli1 \
-        libzstd1 zlib1g libstdc++6 fonts-dejavu-core \
+        libzstd1 zlib1g libstdc++6 fonts-dejavu-core xkb-data \
     && apt-get clean
 RUN useradd --create-home --uid 1001 --user-group --shell /bin/bash tester
