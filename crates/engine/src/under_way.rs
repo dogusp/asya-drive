@@ -443,7 +443,7 @@ impl<D: Drive> Worker<D> {
         }
         if matches!(kept.made.what, What::File { .. }) {
             let is_new = matches!(kept.made.to, To::New { .. });
-            self.was_tried_with(&item.id, is_new)?;
+            self.was_uploaded_unheard(&item.id, is_new)?;
         }
         let Some(update) = self.as_sent(&kept.made, &item)? else {
             // The base has it, or the file has a history the plan looks after.

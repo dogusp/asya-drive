@@ -499,8 +499,11 @@ impl Drive for GoogleDrive {
     }
 
     /// Nor this: nothing is checked out.
-    fn is_checked_out(&self, _: &ItemId) -> impl Future<Output = Result<bool, DriveError>> + Send {
-        std::future::ready(Ok(false))
+    fn is_checked_out(
+        &self,
+        _: &ItemId,
+    ) -> impl Future<Output = Result<Option<bool>, DriveError>> + Send {
+        std::future::ready(Ok(Some(false)))
     }
 
     /// Nor this.

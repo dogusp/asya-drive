@@ -260,7 +260,7 @@ fn is_offered(record: &ConflictRecord, keep: Keep, two_way: bool) -> bool {
 }
 
 /// The root `key` in the database, and its folder.
-fn open(
+pub(crate) fn open(
     roots: impl Fn() -> Result<Vec<asya_drive_state::SyncRoot>, asya_drive_state::Error>,
     key: RootKey,
 ) -> Result<(asya_drive_state::SyncRoot, SyncRoot), ConflictError> {

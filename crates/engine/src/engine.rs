@@ -12,7 +12,7 @@ use std::{
 };
 
 use asya_drive_state::{DriveKey, ItemId, RemoteItem, RootKey};
-use asya_drive_sync::{Choice, Decision, RemoteId, Side};
+use asya_drive_sync::{Choice, Decision, Plan, RemoteId, Side};
 use asya_drive_watch::{Kind, Mode, Options, Scan, Update, Watcher};
 use tokio::{runtime::Handle, sync::watch};
 
@@ -100,12 +100,31 @@ pub(crate) struct Desk {
     pub(crate) is_newer: bool,
     /// Changes go to the drive too.
     pub(crate) both_ways: bool,
+    /// The drive is the library of a site: what is missing there may only be hidden from the account.
+    pub(crate) is_of_a_library: bool,
 }
 
 impl Desk {
     /// Whether a stop waits for the user's answer.
     pub(crate) fn waits(&self) -> bool {
         self.stop.as_ref().is_some_and(|stop| !stop.answered)
+    }
+
+    /// Whether the stop that is shown was answered, and no step of `plan` is about any of its files.
+    pub(crate) fn has_nothing_left(&self, plan: &Plan) -> bool {
+        let Some(stop) = self.stop.as_ref().filter(|stop| stop.answered) else {
+            return false;
+        };
+        let steps = plan.steps.iter();
+        let planned: HashSet<&str> = steps
+            .flat_map(|step| step.id.iter().chain(&step.base.remove))
+            .map(RemoteId::as_str)
+            .collect();
+        plan.stops.is_empty()
+            && !stop
+                .files
+                .iter()
+                .any(|file| planned.contains(file.id.as_str()))
     }
 
     /// `items` are about to be asked for the drive's trash.
@@ -183,6 +202,7 @@ impl Desk {
                 files: Arc::new(files(&stop.files)),
                 synced: stop.synced,
                 answered: false,
+                may_be_hidden: self.is_of_a_library && deletes == Whose::Here,
             });
             self.next += 1;
         }
@@ -256,7 +276,11 @@ impl Desk {
     pub(crate) fn shows_again(&mut self, stop: Stop) {
         // The clock may have been put back since.
         self.next = self.next.max(stop.id.saturating_add(1));
-        self.stop = Some(stop);
+        let may_be_hidden = self.is_of_a_library && stop.deletes == Whose::Here;
+        self.stop = Some(Stop {
+            may_be_hidden,
+            ..stop
+        });
     }
 
     /// The last answer for a document counts.
@@ -346,6 +370,7 @@ impl Shared {
             answered: HashSet::new(),
             is_newer: false,
             both_ways: false,
+            is_of_a_library: false,
         };
         let shared = Self {
             desk: Mutex::new(desk),
@@ -711,6 +736,8 @@ impl<D: Drive> Running<D> {
         let retry = self.worker.issues.next_retry(self.worker.now());
         let times = retry.into_iter().chain(self.worker.stale_until());
         let times = times.chain(self.worker.written_until());
+        let times = times.chain(self.worker.missing_until());
+        let times = times.chain(self.worker.trial_until());
         if let Some(at) = times.chain(self.worker.wakes).min() {
             let left = u64::try_from(at.saturating_sub(self.worker.now())).unwrap_or(0);
             pause = pause.min(Duration::from_secs(left.max(1)));

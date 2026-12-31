@@ -20,7 +20,7 @@ mod fake_drive;
 
 use std::{collections::BTreeMap, ffi::OsStr, fs, path::PathBuf, sync::Arc, time::Duration};
 
-use asya_drive_engine::{Database, Engine, Limits, OneDrive, Settings, State, View};
+use asya_drive_engine::{Database, Engine, Limits, OneDrive, Settings, State, View, Writes};
 use asya_drive_local::Places;
 use asya_drive_onedrive::QuickXorHash;
 use asya_drive_state::{
@@ -94,6 +94,11 @@ impl Machine {
     }
 
     fn start(&self, fake: &FakeDrive) -> Engine {
+        self.start_as(fake, None)
+    }
+
+    /// With `library`, the drive is a site's, of which that is known.
+    fn start_as(&self, fake: &FakeDrive, library: Option<Writes>) -> Engine {
         let mut settings = Settings::new(
             self.dir.path().join("journal.db"),
             by_system::trash(&self.dir.path().join("home")),
@@ -104,9 +109,14 @@ impl Machine {
         // One of two files may go.
         settings.limits = Limits::new(90, 10_000).unwrap();
         let drive = asya_drive_onedrive::DriveId::new(DRIVE).unwrap();
+        let mut drive = OneDrive::new(fake.graph.clone(), drive);
+        if let Some(writes) = library {
+            drive = drive.of_a_site();
+            settings.writes = writes;
+        }
         Engine::start(
             Arc::clone(&self.database),
-            OneDrive::new(fake.graph.clone(), drive),
+            drive,
             (self.drive, self.root),
             settings,
             tokio::runtime::Handle::current(),
@@ -248,6 +258,41 @@ async fn changes_here_reach_the_drive_once_whatever_answer_is_lost() {
         assert_eq!(fake.state().recycled.len(), 1, "{fault:?}");
         assert!(engine.view().borrow().issues.is_empty(), "{fault:?}");
         stop(engine).await;
+    }
+}
+
+/// Whether the answer to the upload says so or only a question does, and whatever was known of the library before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_file_that_a_library_checks_out_is_checked_in_and_nothing_follows_it() {
+    for (tells, before) in [
+        (true, Writes::Allowed),
+        (true, Writes::Untried),
+        (false, Writes::Allowed),
+        (false, Writes::Untried),
+    ] {
+        let fake = FakeDrive::start().await;
+        {
+            let mut state = fake.state();
+            state.checks_out_new = true;
+            state.tells_publication = tells;
+        }
+        let mut machine = Machine::new();
+        machine.feed(&fake);
+        fs::write(machine.folder.join("new"), b"new").unwrap();
+        let engine = machine.start_as(&fake, Some(before));
+        until(&engine, |view| view.writes == Writes::Never).await;
+        fs::write(machine.folder.join("later"), b"later").unwrap();
+        engine.look();
+        until(&engine, |view| {
+            let mut issues = view.issues.iter();
+            issues.any(|issue| issue.path == std::path::Path::new("later"))
+        })
+        .await;
+        stop(engine).await;
+        let state = fake.state();
+        let id = state.find(ROOT, "new").unwrap();
+        assert_eq!(state.publications[&id]["level"], "published");
+        assert!(state.find(ROOT, "later").is_none(), "{tells} {before:?}");
     }
 }
 

@@ -35,7 +35,7 @@ use asya_drive_state::{
     Answer, BaseFacts, BaseKind, BaseUpdate, DeltaItem, DriveKey, ItemId, ItemKind, ItemState,
     OwnChange, RemoteEntry, RemoteItem, Side, Tombstone, TookAlong,
 };
-use asya_drive_sync::OnlineMark;
+use asya_drive_sync::{Choice, OnlineMark, Plan, Reason, RemoteId};
 
 use crate::{
     convert,
@@ -46,7 +46,7 @@ use crate::{
     scan::Found,
     send::{NotSent, facts_of},
     system::Marking,
-    there::NotNow,
+    there::{NotNow, There},
     view::{Done, State},
     worker::{Halt, Worker},
 };
@@ -1112,6 +1112,73 @@ impl<D: Drive> Worker<D> {
             return Ok(why);
         }
         Ok(Above::Open)
+    }
+
+    /// Writes down which documents the user is asked about by `plan`, whose page was deleted here, and when each was last
+    /// changed. One they have answered for already keeps what they saw then.
+    pub(crate) fn asks_about_documents(&mut self, there: &There, plan: &Plan) -> Result<(), Halt> {
+        let asked = plan.reports.iter();
+        let asked = asked.filter(|report| report.reason == Reason::LinkDeleted);
+        let asked: HashSet<RemoteId> = asked
+            .filter_map(|report| report.remote)
+            .map(|remote| there.tree.get(remote).id.clone())
+            .collect();
+        let answered: HashSet<RemoteId> = {
+            let desk = self.shared.desk();
+            let there = desk
+                .decisions
+                .iter()
+                .filter(|decided| decided.side == asya_drive_sync::Side::Remote);
+            there.map(|decided| decided.id.clone()).collect()
+        };
+        (self.asked_links).retain(|id, _| asked.contains(id) || answered.contains(id));
+        for id in asked {
+            if !(answered.contains(&id) && self.asked_links.contains_key(&id)) {
+                let changed = self.last_changed(&id)?;
+                self.asked_links.insert(id, changed);
+            }
+        }
+        Ok(())
+    }
+
+    /// The user's word that a document may go to the drive's trash is about what it was when they were asked. One that
+    /// somebody has edited since is asked about once more.
+    pub(crate) fn only_as_asked(&mut self) -> Result<(), Halt> {
+        let may_go: Vec<RemoteId> = {
+            let desk = self.shared.desk();
+            let may_go = desk.decisions.iter().filter(|decided| {
+                (decided.side, decided.choice) == (asya_drive_sync::Side::Remote, Choice::Delete)
+                    && self.asked_links.contains_key(&decided.id)
+            });
+            may_go.map(|decided| decided.id.clone()).collect()
+        };
+        let mut edited = Vec::new();
+        for id in may_go {
+            let now = self.last_changed(&id)?;
+            if now.is_some()
+                && self.asked_links.get(&id) != Some(&now)
+                && let Ok(id) = ItemId::new(id.as_str())
+            {
+                edited.push(id);
+            }
+        }
+        if !edited.is_empty() {
+            tracing::info!(
+                count = edited.len(),
+                "documents were edited after the user was asked about them, and are asked about again"
+            );
+            self.ask_again(&edited);
+        }
+        Ok(())
+    }
+
+    /// When the item `id` was last changed on the drive, as far as its tree says; `None` when it says nothing.
+    fn last_changed(&self, id: &RemoteId) -> Result<Option<i64>, Halt> {
+        let Ok(id) = ItemId::new(id.as_str()) else {
+            return Ok(None);
+        };
+        let item = self.database.store().tree(self.key.0).item(&id)?;
+        Ok(item.and_then(|item| item.modified_ms))
     }
 
     /// What is deleted there is not to be, for now: an answer of the user's to whether a document goes

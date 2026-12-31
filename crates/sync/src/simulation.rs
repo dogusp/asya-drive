@@ -1282,12 +1282,14 @@ impl World<'_> {
         }
         self.done.forgotten += missing.len();
         for id in &missing {
-            // Deleted by the engine and in the base still: a crash came before that was counted, and it goes with its
-            // folder now. A known limit (ARCHITECTURE §6): the safety limit counts these few less.
-            for (.., ids) in &mut self.deleted {
-                ids.remove(id);
+            // One with the mark was about to be deleted by the engine when a crash came, before that was counted.
+            if let Some(item) = self.engine.base.remove(id)
+                && let Some(side) = item.removing
+                && item.kind == Kind::File
+                && self.bug != Bug::DeletionsForgotten
+            {
+                self.engine.lately.push((self.cycles, side, 1));
             }
-            self.engine.base.remove(id);
         }
         let known = |id: &String, when: &u64| seen.get(id) == Some(when);
         let is_known = self
@@ -1771,6 +1773,7 @@ impl World<'_> {
                 Limits::new(60, 6)
             }
             .ok_or("limits")?,
+            doubts_deletions: false,
             device: "laptop".to_owned(),
             date: "2026-12-22".to_owned(),
             resync: self.engine.resync,
@@ -1873,16 +1876,26 @@ impl World<'_> {
             return Ok(false);
         }
         if plan.is_empty() {
-            // What stays only because of an answer needs it still.
-            let is_open = |side: Side, id: &RemoteId| {
-                self.online && plan.still_asked.contains(&(side, id.clone()))
-            };
+            // What stays only because of an answer needs it still, and so does what cannot be judged now.
+            let is_open =
+                |side: Side, id: &RemoteId| plan.still_asked.contains(&(side, id.clone()));
             let engine = &mut self.engine;
             engine
                 .decisions
                 .retain(|decided| is_open(decided.side, &decided.id));
             engine.asked.retain(|(side, id)| is_open(*side, id));
-            if std::mem::take(&mut self.engine.answered) {
+            // The question is over once only such files are left as stay because the user said so.
+            let stays = |(side, id): &(Side, RemoteId)| {
+                let is_online = (engine.base.get(id)).is_some_and(|item| item.online.is_some());
+                let mut decided = engine.decisions.iter();
+                *side == Side::Local
+                    && is_online
+                    && decided.any(|decided| {
+                        (decided.side, &decided.id, decided.choice)
+                            == (*side, id, Choice::BringBack)
+                    })
+            };
+            if engine.asked.iter().all(stays) && std::mem::take(&mut engine.answered) {
                 self.engine.lately.clear();
                 self.deleted.clear();
             }

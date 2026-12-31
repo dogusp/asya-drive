@@ -540,7 +540,10 @@ fn a_question_stays_while_nobody_can_tell_what_is_missing_here() {
         issues.any(|issue| issue.group == Group::Unreadable && issue.path == Path::new(path))
     };
     assert!(told("d") && !told(""), "{:?}", worker.view.issues);
-    assert!(worker.view.stop.as_ref().unwrap().answered);
+    // Nothing of what was answered is under way, maybe for good, so it is not shown; the question is open all the same.
+    assert_eq!(worker.view.stop, None);
+    assert_eq!(world.shared.desk().asked.len(), 4);
+    assert_eq!(world.shared.desk().decisions.len(), 4);
     unhook();
     world.sync_with(&mut worker);
     assert_eq!(world.fake.cloud().nodes.len(), 9);

@@ -1,8 +1,8 @@
 //! The same with changes that go both ways.
 
-use super::*;
+use super::{googles::crash_at, *};
 use crate::{
-    Way,
+    UploadProblem, Way,
     view::{Done, State, Whose},
 };
 
@@ -1333,6 +1333,8 @@ fn what_the_drive_refuses_is_told_and_tried_again() {
         let issues = Arc::clone(&worker.view.issues);
         assert_eq!((issues.len(), issues[0].group), (1, group));
         assert_eq!(issues[0].path, Path::new("a"));
+        let needs = (group == Group::UploadPermission).then_some(UploadProblem::AdminApproval);
+        assert_eq!(issues[0].uploads, needs);
         assert_eq!(world.fake.cloud().uploads, 0);
         // Not before its time.
         world.sync_with(&mut worker);
@@ -1608,6 +1610,40 @@ fn what_was_deleted_in_a_folder_that_was_left_out_comes_again_with_it() {
             world.sync_with(&mut worker);
             assert!(there(&world, "d/a").is_none() && there(&world, "d/e/b").is_some());
             world.check().unwrap();
+        }
+    }
+}
+
+/// The program dies right after the drive deleted a folder's files, and before that was counted; the user may leave the
+/// folder out before the next cycle. The safety limits know of them all the same.
+#[test]
+fn a_deletion_cut_short_by_a_crash_is_counted_whatever_becomes_of_its_folder() {
+    for leaves_out in [false, true] {
+        for (is_google, world) in [false, true].into_iter().zip(kinds(96)) {
+            let (mut world, [folder, _], _) = with_a_folder(world);
+            // A folder that is left out has to be there still.
+            for path in ["d/a", "d/e"] {
+                world.delete(path);
+            }
+            let crashed = crash_at(&mut world, "record what was changed there", 1);
+            assert!(crashed);
+            let counted = |world: &World| {
+                let store = world.database.store();
+                let side = asya_drive_state::Side::Remote;
+                store.recent_deletions(world.root, side, 0).unwrap()
+            };
+            assert_eq!(counted(&world), 0, "{is_google}: nothing was counted yet");
+            let went = world.fake.cloud().nodes.len();
+            assert!(went < 5, "{is_google}: the drive deleted something");
+            if leaves_out {
+                leave_out(&world, &[&folder]);
+            }
+            world.sync();
+            let counted = counted(&world);
+            assert!(
+                (1..=2).contains(&counted),
+                "{is_google} {leaves_out}: {counted}"
+            );
         }
     }
 }

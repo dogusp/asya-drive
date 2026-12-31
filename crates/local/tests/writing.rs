@@ -293,6 +293,26 @@ fn a_replaced_file_keeps_its_tags_and_access_list() {
     );
 }
 
+/// The system takes no attribute of a file that not even its owner may write to.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_replaced_file_that_nobody_may_write_to_keeps_its_tags() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let world = World::new();
+    let path = world.path("x");
+    world.write("x", "old");
+    set_attribute(&path, "user.xdg.tags", b"holiday");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let done = world
+        .root
+        .replace(&world.ready("", "new"), &name("x"), &world.state("x"))
+        .unwrap();
+    assert!(!done.attributes_lost);
+    assert_eq!(attribute(&path, "user.xdg.tags").unwrap(), b"holiday");
+    assert_eq!(done.new.synced.state().mode, 0o444);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_new_file_follows_the_folders_default_access_list() {

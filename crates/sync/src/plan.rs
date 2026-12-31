@@ -32,6 +32,10 @@ pub enum Resync {
     UploadDifferences,
 }
 
+/// How many files go from this computer without a question where a deletion may be only an access that was taken away
+/// ([`Options::doubts_deletions`]).
+pub const DOUBTED_FILES: usize = 20;
+
 /// The safety limits (ARCHITECTURE §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -116,6 +120,10 @@ pub struct Options {
     pub mode: Mode,
     /// The safety limits.
     pub limits: Limits,
+    /// Where the remote side says that something is gone it may only not let this account see it any more, as the
+    /// library of a site. Fewer deletions on this computer need the user's word then: more than
+    /// [`DOUBTED_FILES`] files, or any file whose folder is not there any more either.
+    pub doubts_deletions: bool,
     /// This computer's name in conflict copies, as the settings keep it (DESIGN §9.2).
     pub device: String,
     /// Today's date in conflict copies, `YYYY-MM-DD`. The planner has no clock.

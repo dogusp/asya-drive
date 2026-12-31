@@ -565,7 +565,7 @@ fn what_cannot_be_read_from_the_journal_is_not_known() {
         .unwrap();
     // As another root, so that they are read again.
     let another = asya_drive_local::RootId::from_bytes([9; 16]);
-    assert!(worker.load_issues(another).is_err());
+    assert!(worker.load_issues(another, 0).is_err());
     for _ in 0..2 {
         assert!(!worker.view.issues_known && worker.view.issues.is_empty());
         assert!(matches!(worker.cycle(), Err(Halt::Database(_))));

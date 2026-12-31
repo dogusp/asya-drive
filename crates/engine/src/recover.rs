@@ -283,6 +283,10 @@ impl<D: Drive> Worker<D> {
             }
         };
         let new = entry.record().map(|record| record.identity);
+        if let Some(file) = previous.item.as_file() {
+            let place = previous.folder.join(previous.name.as_name());
+            self.is_the_users_own(root, &place, file)?;
+        }
         for number in 1..=COPIES {
             let name = if number == 1 {
                 copy.clone()

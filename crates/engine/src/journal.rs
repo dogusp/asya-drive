@@ -22,7 +22,7 @@
 //! plan has shown what is left.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -131,6 +131,27 @@ const STAYING: &str = "\
         root BLOB NOT NULL CHECK (length(root) = 16),
         id TEXT NOT NULL,
         PRIMARY KEY (root, id)
+    ) STRICT, WITHOUT ROWID;";
+
+/// What the library of a site did not find when it was asked for it, and when it said so first, in seconds since 1970. It
+/// may only not let the account see it any more, so it counts as gone only after some hours
+/// (`crate::absence`), and no start shortens these or begins them anew.
+const NOT_FOUND: &str = "\
+    CREATE TABLE IF NOT EXISTS not_found (
+        root BLOB NOT NULL CHECK (length(root) = 16),
+        id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (root, id)
+    ) STRICT, WITHOUT ROWID;";
+
+/// When each root was bound to its folder, as the database had it ([`SyncRoot::created_at`]), the last time an engine ran
+/// on this journal ([`Journal::runs_for`]).
+///
+/// [`SyncRoot::created_at`]: asya_drive_state::SyncRoot::created_at
+const BOUND: &str = "\
+    CREATE TABLE IF NOT EXISTS bound (
+        root BLOB NOT NULL PRIMARY KEY CHECK (length(root) = 16),
+        at INTEGER NOT NULL
     ) STRICT, WITHOUT ROWID;";
 
 /// Why the journal cannot be used now.
@@ -517,7 +538,7 @@ impl Journal {
                     return Err(Attempt::Unreadable("it is another program's".to_owned()));
                 }
                 connection.execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {SCHEMA} {STOPS} {STAYING} {TRASHED} {LISTED} {UNKNOWN} {SET_UNKNOWN} \
+                    "BEGIN IMMEDIATE; {SCHEMA} {STOPS} {STAYING} {TRASHED} {LISTED} {NOT_FOUND} {BOUND} {UNKNOWN} {SET_UNKNOWN} \
                      PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {VERSION}; COMMIT;"
                 ))?;
             }
@@ -538,7 +559,7 @@ impl Journal {
                 )?;
                 let unknown = if knew_questions { "" } else { SET_UNKNOWN };
                 connection.execute_batch(&format!(
-                    "BEGIN IMMEDIATE; {STOPS} {STAYING} {TRASHED} {LISTED} {UNKNOWN} {unknown} COMMIT;"
+                    "BEGIN IMMEDIATE; {STOPS} {STAYING} {TRASHED} {LISTED} {NOT_FOUND} {BOUND} {UNKNOWN} {unknown} COMMIT;"
                 ))?;
                 remove_unreadable::<Entry>(&connection, "temp_file")?;
                 remove_unreadable::<(String, Issue)>(&connection, "issue")?;
@@ -645,6 +666,44 @@ impl Journal {
         Ok(transaction.commit()?)
     }
 
+    /// An engine is about to run for `root`, whose folder was bound `at` that time. Bound at another time than when the
+    /// last one ran, the folder was let go in between and is synced anew, with a base that was emptied: this journal is one
+    /// that could not be taken over then ([`carry_over`]). What a download is to become is still finished in the folder, and
+    /// the user is still told what they have to know, but nothing of that time says what both sides had.
+    pub(crate) fn runs_for(&mut self, root: RootId, at: i64) -> Result<(), JournalError> {
+        let known: Option<i64> = self
+            .connection
+            .prepare_cached("SELECT at FROM bound WHERE root = ?1")?
+            .query_row([root.to_bytes()], |row| row.get(0))
+            .optional()?;
+        if known == Some(at) {
+            return Ok(());
+        }
+        let mut entries = if known.is_some() {
+            self.temp_files(root)?
+        } else {
+            // It is new, or from before this was written down.
+            Vec::new()
+        };
+        entries.retain(|entry| entry.coming.is_some());
+        crate::step("write down when the folder was bound").map_err(JournalError)?;
+        let transaction = self.connection.transaction()?;
+        for mut entry in entries {
+            entry.coming = None;
+            transaction
+                .prepare_cached("UPDATE temp_file SET entry = ?2 WHERE name = ?1")?
+                .execute((&entry.name, serde_json::to_string(&entry)?))?;
+        }
+        if known.is_some() {
+            transaction.execute("DELETE FROM staying WHERE root = ?1", [root.to_bytes()])?;
+        }
+        transaction.execute(
+            "INSERT OR REPLACE INTO bound (root, at) VALUES (?1, ?2)",
+            (root.to_bytes(), at),
+        )?;
+        Ok(transaction.commit()?)
+    }
+
     /// Closes the lines of `entries`, all or none.
     pub(crate) fn close_all<'a>(
         &mut self,
@@ -746,6 +805,7 @@ impl Journal {
             files: Arc::new(files.collect::<Result<_, JournalError>>()?),
             synced: usize::try_from(synced).map_err(|_| unknown("size"))?,
             answered: false,
+            may_be_hidden: false,
         }))
     }
 
@@ -904,6 +964,44 @@ impl Journal {
         self.connection
             .prepare_cached("INSERT OR REPLACE INTO listed (root, at) VALUES (?1, ?2)")?
             .execute((root.to_bytes(), at))?;
+        Ok(())
+    }
+
+    /// What the drive of `root` did not find, by id, and when it said so first.
+    pub(crate) fn not_found(&self, root: RootId) -> Result<HashMap<String, i64>, JournalError> {
+        let rows: HashMap<String, i64> = self
+            .connection
+            .prepare_cached("SELECT id, at FROM not_found WHERE root = ?1")?
+            .query_map([root.to_bytes()], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Writes down that the drive of `root` did not find each of `found_not` at that time, and forgets it of those
+    /// without one. All of it or nothing.
+    pub(crate) fn note_not_found(
+        &mut self,
+        root: RootId,
+        found_not: &[(String, Option<i64>)],
+    ) -> Result<(), JournalError> {
+        if found_not.is_empty() {
+            return Ok(());
+        }
+        let root = root.to_bytes();
+        let transaction = self.connection.transaction()?;
+        for (id, at) in found_not {
+            match at {
+                Some(at) => transaction
+                    .prepare_cached(
+                        "INSERT OR REPLACE INTO not_found (root, id, at) VALUES (?1, ?2, ?3)",
+                    )?
+                    .execute((root, id, at))?,
+                None => transaction
+                    .prepare_cached("DELETE FROM not_found WHERE root = ?1 AND id = ?2")?
+                    .execute((root, id))?,
+            };
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -1171,6 +1269,50 @@ mod tests {
     }
 
     #[test]
+    fn a_journal_used_again_after_its_folder_was_let_go_says_nothing_of_what_was_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let another = RootId::from_bytes([4; 16]);
+        let mut placed = entry("placed");
+        placed.coming = Some(Coming {
+            id: "placed".to_owned(),
+            forget: None,
+            replaces: None,
+            place: None,
+            size: Some(1),
+            hash: None,
+            etag: None,
+            ctag: None,
+            modified_ms: None,
+            local_hash: "h".to_owned(),
+        });
+        let mut elsewhere = placed.clone();
+        elsewhere.name = "elsewhere".to_owned();
+        let staying: Asked = HashSet::from([(Side::Local, RemoteId::new("a"))]);
+        let mut journal = Journal::open(&path).unwrap();
+        journal.write(root(), &placed).unwrap();
+        journal.write(another, &elsewhere).unwrap();
+        journal.keep_staying(root(), &staying).unwrap();
+        // The first engine, and every start of the same binding, find it as it is.
+        for _ in 0..2 {
+            journal.runs_for(root(), 5).unwrap();
+            assert_eq!(journal.temp_files(root()).unwrap(), [placed.clone()]);
+            assert_eq!(journal.staying(root()).unwrap(), staying);
+            drop(journal);
+            journal = Journal::open(&path).unwrap();
+        }
+
+        journal.runs_for(root(), 6).unwrap();
+        let left = Entry {
+            coming: None,
+            ..placed
+        };
+        assert_eq!(journal.temp_files(root()).unwrap(), [left]);
+        assert_eq!(journal.staying(root()).unwrap(), Asked::new());
+        assert_eq!(journal.temp_files(another).unwrap(), [elsewhere]);
+    }
+
+    #[test]
     fn what_stays_because_the_user_said_so_is_known_after_a_start() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal.db");
@@ -1221,6 +1363,7 @@ mod tests {
             // Not in the order of their names, and one that is no text.
             files: Arc::new(vec![file("z", b"d/z"), file("a", b"\xff\n")]),
             synced: 10,
+            may_be_hidden: false,
             answered: false,
         };
         let other = Stop {
@@ -1229,6 +1372,7 @@ mod tests {
             reason: StopReason::LooksEmpty,
             files: Arc::new(vec![file("b", b"b")]),
             synced: 1,
+            may_be_hidden: false,
             answered: false,
         };
         let mut asked = Asked::from([
@@ -1308,6 +1452,38 @@ mod tests {
     }
 
     #[test]
+    fn what_was_not_found_first_outlives_a_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.db");
+        let another = RootId::from_bytes([9; 16]);
+        {
+            let mut journal = Journal::open(&path).unwrap();
+            let both = [("a".to_owned(), Some(3)), ("b".to_owned(), Some(4))];
+            journal.note_not_found(root(), &both).unwrap();
+            journal.note_not_found(another, &both[..1]).unwrap();
+        }
+        let mut journal = Journal::open(&path).unwrap();
+        let known = journal.not_found(root()).unwrap();
+        assert_eq!(
+            known,
+            HashMap::from([("a".to_owned(), 3), ("b".to_owned(), 4)])
+        );
+        let change = [("a".to_owned(), None), ("b".to_owned(), Some(7))];
+        journal.note_not_found(root(), &change).unwrap();
+        let known = journal.not_found(root()).unwrap();
+        assert_eq!(known, HashMap::from([("b".to_owned(), 7)]));
+        let other = journal.not_found(another).unwrap();
+        assert_eq!(other, HashMap::from([("a".to_owned(), 3)]));
+        journal
+            .connection
+            .execute_batch("DROP TABLE not_found;")
+            .unwrap();
+        drop(journal);
+        let journal = Journal::open(&path).unwrap();
+        assert!(journal.not_found(root()).unwrap().is_empty());
+    }
+
+    #[test]
     fn a_question_that_cannot_be_read_makes_all_of_them_unknown() {
         let good = Stop {
             id: 7,
@@ -1319,6 +1495,7 @@ mod tests {
                 online: None,
             }]),
             synced: 10,
+            may_be_hidden: false,
             answered: false,
         };
         let asked = Asked::from([(Side::Local, RemoteId::new("a"))]);

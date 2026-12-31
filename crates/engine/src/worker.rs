@@ -35,7 +35,7 @@ use crate::{
     online::NotFreed,
     pins::Looked,
     scan::{self, Found, Hashes, Here, OpenFiles, Pages},
-    send::content_key,
+    send::{INTO, Refused, content_key},
     supply::Supply,
     system::{Pin, Placeholders},
     there::{self, NotNow, There},
@@ -45,7 +45,7 @@ use crate::{
         Whose,
     },
     wait::{NEWS_EVERY, Wait},
-    writes::Writes,
+    writes::{Trying, Writes},
 };
 
 /// After how many answers of a library that something is not there it is asked whether the library itself is.
@@ -219,6 +219,9 @@ pub(crate) struct Worker<D> {
     pub(crate) marked: Marked,
     /// What the same look told beside the marks.
     pub(crate) looks: Vec<Looked>,
+    /// The documents the user is asked about since their page was deleted here, each with when it was last changed on
+    /// the drive as that was when they were asked ([`only_as_asked`](Self::only_as_asked)).
+    pub(crate) asked_links: HashMap<RemoteId, Option<i64>>,
     /// The wishes that the system's file manager did not show when it was told to, by the file's number.
     pub(crate) not_shown: HashSet<(u64, Pin)>,
     /// The files, as they were, of which the system did not take that they are as on the drive.
@@ -249,6 +252,10 @@ pub(crate) struct Worker<D> {
     pub(crate) absences: Absences,
     /// Whether the drive takes changes is to be found out again.
     pub(crate) tries_again: bool,
+    /// What is known of the uploads that show it.
+    pub(crate) trying: Trying,
+    /// What each folder of a library refused that was new in it.
+    pub(crate) refused_in: HashMap<ItemId, Refused>,
     /// Whoever started the engine knew that the drive takes none.
     pub(crate) is_known_to_refuse: bool,
     /// Files whose listed version the drive no longer has, by id.
@@ -338,6 +345,8 @@ impl<D: Drive> Worker<D> {
             settings.writes = Writes::Allowed;
         }
         let is_known_to_refuse = settings.writes == Writes::Never;
+        let tries_again = settings.tries_writing_again && parts.drive.is_library();
+        parts.shared.desk().is_of_a_library = parts.drive.is_library();
         let view = View {
             writes: settings.writes,
             ..View::new()
@@ -371,6 +380,7 @@ impl<D: Drive> Worker<D> {
             all_is_here: false,
             wishes: Vec::new(),
             looks: Vec::new(),
+            asked_links: HashMap::new(),
             not_shown: HashSet::new(),
             not_settled: HashMap::new(),
             is_lost: false,
@@ -383,7 +393,9 @@ impl<D: Drive> Worker<D> {
             is_watched: false,
             asked: HashMap::new(),
             absences: Absences::default(),
-            tries_again: false,
+            tries_again,
+            trying: Trying::default(),
+            refused_in: HashMap::new(),
             is_known_to_refuse,
             stale: HashMap::new(),
             wants_listing: false,
@@ -430,7 +442,7 @@ impl<D: Drive> Worker<D> {
         let id = convert::root_record(&bound).id;
         let both_ways = bound.two_way && self.goes_both_ways();
         self.shared.desk().goes(both_ways);
-        if let Err(halt) = self.load_issues(id) {
+        if let Err(halt) = self.load_issues(id, bound.created_at) {
             tracing::warn!(?halt, "what was told and asked before is not known");
         }
         if self.view.stop.is_some() {
@@ -441,8 +453,8 @@ impl<D: Drive> Worker<D> {
 
     /// Reads what the journal knows of the root `id`, when that is not known yet: the issues, the safety stop
     /// that was shown and what the user was asked about. Without the last of these no plan may be made: it
-    /// could delete what nobody answered for.
-    pub(crate) fn load_issues(&mut self, id: RootId) -> Result<(), Halt> {
+    /// could delete what nobody answered for. `bound_at` is when the folder was bound ([`Journal::runs_for`]).
+    pub(crate) fn load_issues(&mut self, id: RootId, bound_at: i64) -> Result<(), Halt> {
         if self.issues_of == Some(id) {
             return Ok(());
         }
@@ -452,7 +464,9 @@ impl<D: Drive> Worker<D> {
         }
         self.issues = Issues::default();
         (self.view.issues, self.view.issues_known) = (Arc::default(), false);
+        self.journal.runs_for(id, bound_at)?;
         self.issues = Issues::load(&self.journal, id)?;
+        self.absences = Absences::begin(self.journal.not_found(id)?);
         (self.view.issues, self.view.issues_known) = (Arc::new(self.issues.list()), true);
         self.load_questions(id)?;
         self.issues_of = Some(id);
@@ -660,6 +674,12 @@ impl<D: Drive> Worker<D> {
         until.filter(|until| *until > now).min()
     }
 
+    /// When something that a site's library did not find is to be asked for the second time. Nothing is shown of that:
+    /// everything else is synced meanwhile.
+    pub(crate) fn missing_until(&self) -> Option<i64> {
+        self.absences.pending_until(self.now())
+    }
+
     /// A step ends that can be done at `at`, when nothing else is in its way: nobody is told, and the engine looks again
     /// then.
     pub(crate) fn waits_until(&mut self, at: i64) -> End {
@@ -715,7 +735,7 @@ impl<D: Drive> Worker<D> {
         if self.system.is_some() {
             root = root.with_online_only();
         }
-        root = self.as_it_takes_changes(root);
+        root = self.as_it_takes_changes(root)?;
         if !settled {
             return Err(Halt::Feed);
         }
@@ -737,7 +757,7 @@ impl<D: Drive> Worker<D> {
         self.began = false;
         self.is_lost = false;
         let id = root.record().id;
-        self.load_issues(id)?;
+        self.load_issues(id, bound.created_at)?;
         self.issues.begin();
         self.issues
             .review(&mut self.journal, &root, &self.dismissed)?;
@@ -858,8 +878,63 @@ impl<D: Drive> Worker<D> {
         Ok(())
     }
 
+    /// Forgets when something was not found first that is there again, or that is not synced any more.
+    fn forget_found(&mut self) -> Result<(), Halt> {
+        let mut found = Vec::new();
+        {
+            let store = self.database.store();
+            let tree = store.tree(self.key.0);
+            for id in self.absences.missing() {
+                let is_over = match ItemId::new(id) {
+                    Ok(known) => {
+                        let item = tree.item(&known)?;
+                        let is_there = item
+                            .is_some_and(|item| item.state == asya_drive_state::ItemState::Present);
+                        is_there || store.base_item(self.root, &known)?.is_none()
+                    }
+                    Err(_) => true,
+                };
+                if is_over {
+                    found.push(id.to_owned());
+                }
+            }
+        }
+        self.are_found(found.iter().map(String::as_str))
+    }
+
+    /// None of `ids` is missing any more: should one be missing again, its time begins anew.
+    fn are_found<'i>(&mut self, ids: impl Iterator<Item = &'i str>) -> Result<(), Halt> {
+        let known: Vec<(String, Option<i64>)> = ids
+            .filter(|id| self.absences.is_found(id))
+            .map(|id| (id.to_owned(), None))
+            .collect();
+        if let Some(root) = self.issues_of.filter(|_| !known.is_empty()) {
+            crate::step("forget that something was not found").map_err(Halt::Database)?;
+            self.journal.note_not_found(root, &known)?;
+        }
+        Ok(())
+    }
+
+    /// The library did not find `missing`, each with the absence that is about. What is not found the first time is written
+    /// down, or a start would begin its time anew.
+    fn are_not_found(&mut self, missing: Vec<(ItemId, Option<i64>)>) -> Result<(), Halt> {
+        let now = self.now();
+        let mut first = Vec::new();
+        for (id, since) in missing {
+            if let Some(at) = self.absences.not_found(&id, since, now) {
+                first.push((id.as_str().to_owned(), Some(at)));
+            }
+        }
+        if let Some(root) = self.issues_of.filter(|_| !first.is_empty()) {
+            crate::step("write down that something was not found").map_err(Halt::Database)?;
+            self.journal.note_not_found(root, &first)?;
+        }
+        Ok(())
+    }
+
     /// Asks the drive everything that is open. An answer that a folder is gone makes questions of what was in it.
     fn ask_all(&mut self, bound: &asya_drive_state::SyncRoot) -> Result<(), Halt> {
+        self.forget_found()?;
         loop {
             let mut open = self.open_questions(bound)?;
             self.drop_denied(&mut open)?;
@@ -965,6 +1040,7 @@ impl<D: Drive> Worker<D> {
         }
         self.look_again |= here.look_again;
         self.report(bound, (&there, &here), &plan);
+        self.asks_about_documents(&there, &plan)?;
         self.keep_not_freed(root);
         self.tell_standings((&there, &here), &plan);
         // What left the base cannot be deleted here any more.
@@ -1487,17 +1563,37 @@ impl<D: Drive> Worker<D> {
             "what is missing here is not taken for deleted, and comes again"
         );
         self.begin(root)?;
-        // Only what Asya Drive had begun to delete here counts as deleted by it.
-        let (begun, others) = self.begun_to_delete(missing)?;
-        let deleted = asya_drive_state::Deleted {
-            side: asya_drive_state::Side::Local,
-            at: self.now(),
-        };
-        for (remove, deleted) in [(begun, Some(deleted)), (others, None)] {
+        self.forget_as_not_deleted(missing)
+    }
+
+    /// Has the base forget `ids`, which are missing here and are not to be deleted for that. What Asya Drive had begun to
+    /// delete before it was cut short counts for the safety limits all the same, on the side where it did: nothing says any
+    /// more whether it came to that, and too many counted only ask the user sooner.
+    fn forget_as_not_deleted(&self, ids: Vec<ItemId>) -> Result<(), Halt> {
+        use asya_drive_state::Side;
+
+        let (mut here, mut there, mut others) = (Vec::new(), Vec::new(), Vec::new());
+        {
+            let store = self.database.store();
+            for id in ids {
+                let item = store.base_item(self.root, &id)?;
+                match item.and_then(|item| item.removing) {
+                    Some(Side::Local) => here.push(id),
+                    Some(Side::Remote) => there.push(id),
+                    None => others.push(id),
+                }
+            }
+        }
+        let at = self.now();
+        for (remove, side) in [
+            (here, Some(Side::Local)),
+            (there, Some(Side::Remote)),
+            (others, None),
+        ] {
             if !remove.is_empty() {
                 self.record_base(&asya_drive_state::BaseUpdate {
                     remove,
-                    deleted,
+                    deleted: side.map(|side| asya_drive_state::Deleted { side, at }),
                     ..asya_drive_state::BaseUpdate::default()
                 })?;
             }
@@ -1545,21 +1641,6 @@ impl<D: Drive> Worker<D> {
         Ok(())
     }
 
-    /// Those of `ids` that Asya Drive had begun to delete here, and the others.
-    fn begun_to_delete(&self, ids: Vec<ItemId>) -> Result<(Vec<ItemId>, Vec<ItemId>), Halt> {
-        let store = self.database.store();
-        let (mut begun, mut others) = (Vec::new(), Vec::new());
-        for id in ids {
-            let item = store.base_item(self.root, &id)?;
-            if item.is_some_and(|item| item.removing == Some(asya_drive_state::Side::Local)) {
-                begun.push(id);
-            } else {
-                others.push(id);
-            }
-        }
-        Ok((begun, others))
-    }
-
     fn read(&self, bound: &asya_drive_state::SyncRoot, root: &SyncRoot) -> Result<There, Halt> {
         let mut store = self.database.store();
         let there = there::read(
@@ -1586,6 +1667,10 @@ impl<D: Drive> Worker<D> {
     /// not have is worth nothing.
     fn said(&self) -> HashMap<String, Existence> {
         let mut said = self.asked.clone();
+        if self.drive.is_library() {
+            let known = self.absences.never_listed(self.now());
+            said.extend(known.map(|(id, existence)| (id.to_owned(), existence)));
+        }
         if !said.is_empty() && self.drive.hides_lost_access() {
             let pages = self.pages.values().filter_map(|(_, page)| page.as_ref());
             let documents: HashSet<&str> = pages.map(RemoteId::as_str).collect();
@@ -1662,10 +1747,7 @@ impl<D: Drive> Worker<D> {
             self.begin(root)?;
             crate::step("forget what is missing in a folder that was left out")
                 .map_err(Halt::Database)?;
-            self.record_base(&asya_drive_state::BaseUpdate {
-                remove,
-                ..asya_drive_state::BaseUpdate::default()
-            })?;
+            self.forget_as_not_deleted(remove)?;
         }
         if let Some(returned) = returned {
             crate::step("forget that folders were left out").map_err(Halt::Database)?;
@@ -1689,7 +1771,13 @@ impl<D: Drive> Worker<D> {
             .iter()
             .map(|item| (item.local.identity, &item.id))
             .collect();
+        let refusing = self.refusing_folders(there, here, &known);
         let is_refused = |entry: &LocalRef| {
+            if is_new_in(there, here, &items, *entry)
+                .is_some_and(|folder| refusing.contains(&folder))
+            {
+                return true;
+            }
             let version = here.version(*entry);
             let is_this = |name: &str| known.get(name) == Some(&version.as_str());
             let id = items.get(&here.tree.get(*entry).facts.identity);
@@ -1703,6 +1791,33 @@ impl<D: Drive> Worker<D> {
                 })
         };
         here.places.keys().copied().filter(is_refused).collect()
+    }
+
+    /// Those of the folders here that take nothing new on the drive, by the issues in `known`.
+    fn refusing_folders(
+        &self,
+        there: &There,
+        here: &Here,
+        known: &HashMap<&str, &str>,
+    ) -> HashSet<LocalRef> {
+        if !self.drive.is_library() {
+            return HashSet::new();
+        }
+        let is_told = |id: &str| {
+            let mark = content_key(id);
+            known.get(mark.as_str()) == Some(&INTO) && self.issues.is(&mark, Group::NoPermission)
+        };
+        let items = there.base.items().iter();
+        let marked = items.filter(|item| is_told(item.id.as_str()));
+        let marked: HashSet<_> = marked.map(|item| item.local.identity).collect();
+        let folders = here.places.keys().copied();
+        let mut refusing: HashSet<LocalRef> = folders
+            .filter(|entry| marked.contains(&here.tree.get(*entry).facts.identity))
+            .collect();
+        if is_told(there.root.as_str()) {
+            refusing.insert(LocalRef::ROOT);
+        }
+        refusing
     }
 
     /// Plans, answers what the plan asks, and plans again until nothing more can be answered. `None` when
@@ -1790,6 +1905,7 @@ impl<D: Drive> Worker<D> {
         (there, here): (&There, &Here),
     ) -> Result<Options, Halt> {
         let on_demand = self.read_wishes(bound)?;
+        self.only_as_asked()?;
         Ok(Options {
             mode: if self.takes_no_changes() {
                 Mode::ReadOnly
@@ -1799,6 +1915,7 @@ impl<D: Drive> Worker<D> {
                 Mode::DownloadOnly
             },
             limits: self.settings.limits,
+            doubts_deletions: self.drive.is_library(),
             device: self.settings.device.clone(),
             date: crate::local_date(self.now()),
             resync: there.resync.map(resync_of),
@@ -2057,7 +2174,7 @@ impl<D: Drive> Worker<D> {
             }
             (answers, denied, trouble)
         });
-        let answered = self.record_said(bound, answers)? | self.record_denied(denied);
+        let answered = self.record_said(bound, answers)? | self.record_denied(denied)?;
         trouble.map_or(Ok(answered), Err)
     }
 
@@ -2075,24 +2192,39 @@ impl<D: Drive> Worker<D> {
         let mut are_back = Vec::new();
         // What the drive's tree learns now that it is gone was asked for, and is not asked for again.
         let mut went = Vec::new();
+        // What a library did not find, and what it has.
+        let (mut missing, mut found) = (Vec::new(), Vec::new());
+        let is_library = self.drive.is_library();
         for (id, about, answer) in answers {
+            let is_missing = is_gone(&answer);
+            if is_library && !is_missing {
+                found.push(id.clone());
+            }
             if let About::Open(question, _) = about {
-                if self.drive.is_library() && is_gone(&answer) {
+                if is_library && is_missing {
                     went.push(id);
                 }
                 kept.push((question, answer));
             } else if let About::Gone(since) = about {
                 answered = true;
-                if is_gone(&answer) {
-                    self.absences
-                        .say(&id, since, Existence::Deleted, self.now());
+                if is_missing {
+                    missing.push((id, since));
                 } else {
                     never_listed = true;
                     are_back.push((id, since));
                 }
+            } else if is_library {
+                answered = true;
+                if is_missing {
+                    missing.push((id, None));
+                } else {
+                    // It is there, and was never listed: the drive's tree has to say where.
+                    never_listed = true;
+                    are_back.push((id, None));
+                }
             } else {
                 answered = true;
-                let existence = if is_gone(&answer) {
+                let existence = if is_missing {
                     Existence::NotFound
                 } else {
                     // It is there, and was never listed: the drive's tree has to say where.
@@ -2114,19 +2246,20 @@ impl<D: Drive> Worker<D> {
                 never_listed = false;
             }
         }
+        for id in went {
+            let since = self.absent_since(&id)?;
+            missing.push((id, since));
+        }
+        self.are_not_found(missing)?;
+        self.are_found(found.iter().map(ItemId::as_str))?;
         if never_listed {
-            // No change will tell of it, only a full listing. It is asked for once: `asked` has the
+            // No change will tell of it, only a full listing. It is asked for once: `asked`, or `absences`, has the
             // item from here on.
             self.database
                 .store()
                 .list_in_full(bound.drive)
                 .map_err(NotNow::from)?;
             self.view.feed_wanted += 1;
-        }
-        for id in went {
-            let since = self.absent_since(&id)?;
-            self.absences
-                .say(&id, since, Existence::Deleted, self.now());
         }
         for (id, since) in are_back {
             self.absences
@@ -2136,27 +2269,65 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Takes in what a library does not let the account see; whether that is anything.
-    fn record_denied(&mut self, denied: Vec<(ItemId, About)>) -> bool {
-        let is_any = !denied.is_empty();
-        for (id, about) in denied {
-            match about {
-                About::Open(_, since) | About::Gone(since) => {
-                    self.absences.say(&id, since, Existence::Lost, self.now());
-                }
-                About::NeverListed => {
-                    self.asked.insert(id.as_str().to_owned(), Existence::Lost);
-                }
-            }
+    fn record_denied(&mut self, denied: Vec<(ItemId, About)>) -> Result<bool, Halt> {
+        // It is there, as far as anybody can know.
+        self.are_found(denied.iter().map(|(id, _)| id.as_str()))?;
+        let now = self.now();
+        for (id, about) in &denied {
+            let since = match about {
+                About::Open(_, since) | About::Gone(since) => *since,
+                About::NeverListed => None,
+            };
+            self.absences.say(id, since, Existence::Lost, now);
         }
-        is_any
+        Ok(!denied.is_empty())
     }
 
     /// A library does not let the account see `id`, which seemed to be gone.
     pub(crate) fn is_denied(&mut self, id: &ItemId) -> Result<(), Halt> {
         let since = self.absent_since(id)?;
-        let about = since.map_or(About::NeverListed, |since| About::Gone(Some(since)));
-        self.record_denied(vec![(id.clone(), about)]);
+        self.record_denied(vec![(id.clone(), About::Gone(since))])?;
         Ok(())
+    }
+
+    /// Whether what a library `said` directly before something goes from here proves that all of it is gone there. What it
+    /// has, or does not let the account see, is known to the next plan, which leaves it here.
+    pub(crate) fn are_all_gone(
+        &mut self,
+        said: Vec<(ItemId, Result<Answer, DriveError>)>,
+    ) -> Result<bool, Halt> {
+        let mut is_gone_there = !said.is_empty();
+        let mut back = Vec::new();
+        for (id, answer) in said {
+            match answer {
+                Ok(answer) if is_gone(&answer) => {}
+                Ok(_) => {
+                    is_gone_there = false;
+                    back.push(id);
+                }
+                Err(DriveError::NoAccess(what)) => {
+                    tracing::info!(what, "the account may not see what seemed to be deleted");
+                    is_gone_there = false;
+                    self.is_denied(&id)?;
+                }
+                Err(DriveError::Failed(what)) => {
+                    tracing::warn!(what, "the drive did not confirm a deletion");
+                    is_gone_there = false;
+                }
+                Err(error) => return Err(Halt::Drive(error)),
+            }
+        }
+        if !back.is_empty() {
+            self.are_found(back.iter().map(ItemId::as_str))?;
+            for id in back {
+                let since = self.absent_since(&id)?;
+                self.absences
+                    .say(&id, since, Existence::Waiting, self.now());
+            }
+            // Only a full listing says where they are.
+            self.wants_listing = true;
+        }
+        Ok(is_gone_there)
     }
 
     fn absent_since(&self, id: &ItemId) -> Result<Option<i64>, Halt> {
@@ -2170,8 +2341,6 @@ impl<D: Drive> Worker<D> {
     /// The user wants everything to be tried again: also what a library does not let the account see.
     pub(crate) fn ask_denied_again(&mut self) {
         self.absences.ask_again();
-        self.asked
-            .retain(|_, existence| *existence != Existence::Lost);
     }
 
     /// Takes those of `ids` out that a library did not let the account see lately.
@@ -2210,11 +2379,23 @@ impl<D: Drive> Worker<D> {
                 now,
             );
         }
+        // What of a library the account may not see. A folder tells for all that is in it.
+        let is_denied = |report: &asya_drive_sync::Report| {
+            self.drive.is_library() && report.reason == Reason::Lost
+        };
+        let denied = plan.reports.iter().filter(|report| is_denied(report));
+        let denied: HashSet<RemoteId> = denied
+            .filter_map(|report| Some(there.tree.get(report.remote?).id.clone()))
+            .collect();
         for report in &plan.reports {
             let Some(mut group) = Group::of(report.reason, bound.two_way) else {
                 continue;
             };
-            if group == Group::LeftDrive && self.drive.is_library() {
+            if is_denied(report) {
+                let id = report.remote.map(|remote| &there.tree.get(remote).id);
+                if id.is_some_and(|id| is_below(there, id, &denied)) {
+                    continue;
+                }
                 group = Group::NoAccess;
             }
             let path = match (report.local, report.remote) {
@@ -2406,6 +2587,11 @@ impl<D: Drive> Worker<D> {
                 }
             }
             let has_asked = !desk.asked.is_empty() || desk.stop.is_some();
+            if !plan.withheld && desk.has_nothing_left(plan) {
+                // What is left of it cannot be judged now, maybe for good: there is nothing under way to show. The answer
+                // holds on for as long as the question does.
+                desk.stop = None;
+            }
             // What stays only because the user said so is asked about for as long as it is there, and there is
             // nothing left to do or to show of that.
             let mut staying = desk.staying(|id| {
@@ -2473,6 +2659,22 @@ impl<D: Drive> Worker<D> {
     }
 }
 
+/// Whether the base has `id` in one of `folders`, however deep.
+fn is_below(there: &There, id: &RemoteId, folders: &HashSet<RemoteId>) -> bool {
+    let mut at = there.based(id);
+    // Were the folders a loop, this ends all the same.
+    for _ in 0..=there.base.items().len() {
+        let Some(item) = at else {
+            return false;
+        };
+        if folders.contains(&item.parent) {
+            return true;
+        }
+        at = there.based(&item.parent);
+    }
+    false
+}
+
 /// What a question to the drive is about.
 #[derive(Debug)]
 enum About {
@@ -2482,6 +2684,29 @@ enum About {
     Gone(Option<i64>),
     /// One the drive's tree has never had.
     NeverListed,
+}
+
+/// The folder the drive has into which `entry` is to go as something new there: the nearest one above it that is synced,
+/// when the entry is not, or was moved into it. `None` when it is there already.
+fn is_new_in(
+    there: &There,
+    here: &Here,
+    items: &HashMap<asya_drive_sync::Identity, &RemoteId>,
+    entry: LocalRef,
+) -> Option<LocalRef> {
+    let known_as = |entry: LocalRef| items.get(&here.tree.get(entry).facts.identity).copied();
+    let mut folder = here.places.get(&entry)?.folder;
+    while folder != LocalRef::ROOT && known_as(folder).is_none() {
+        folder = here.places.get(&folder)?.folder;
+    }
+    let own = known_as(entry).and_then(|id| there.based(id));
+    let id = if folder == LocalRef::ROOT {
+        Some(convert::remote_id(&there.root))
+    } else {
+        known_as(folder).cloned()
+    };
+    own.is_none_or(|own| Some(&own.parent) != id.as_ref())
+        .then_some(folder)
 }
 
 /// Where the files of a stop are deleted, as the planner says it.

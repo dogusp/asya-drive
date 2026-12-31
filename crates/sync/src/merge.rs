@@ -196,6 +196,9 @@ pub(crate) struct Merge<'a> {
     /// Base items that take no part any more.
     pub(crate) dropped: Vec<u32>,
     pub(crate) questions: Vec<Question>,
+    /// What waits for something that a question is to settle, by its node, and what is told of it when there is no question
+    /// and no step left that could.
+    pub(crate) unsaid: Vec<(u32, Reason)>,
     pub(crate) reports: Vec<Report>,
     /// Entries that never sync, by local index.
     pub(crate) local_out: Vec<bool>,
@@ -1031,6 +1034,7 @@ impl<'a> Merge<'a> {
             local_node: vec![NONE; local.items.len()],
             dropped: Vec::new(),
             questions: Vec::new(),
+            unsaid: Vec::new(),
             reports: Vec::new(),
             local_out: vec![false; local.items.len()],
             local_extra: vec![false; local.items.len()],
@@ -1109,6 +1113,22 @@ impl<'a> Merge<'a> {
     pub(crate) fn report_node(&mut self, node: u32, reason: Reason) {
         let Node { local, remote, .. } = self.nodes[at(node)];
         self.report(local, remote, reason);
+    }
+
+    /// Tells what is [`unsaid`](Self::unsaid), each item once and only where nothing else was told of it.
+    pub(crate) fn tell_unsaid(&mut self) {
+        let reports = self.reports.iter();
+        let mut told: HashSet<_> = reports
+            .map(|report| (report.local, report.remote))
+            .collect();
+        for (node, reason) in std::mem::take(&mut self.unsaid) {
+            let Node { local, remote, .. } = self.nodes[at(node)];
+            let local_ref = (local != NONE).then_some(LocalRef(local));
+            let remote_ref = (remote != NONE).then_some(RemoteRef(remote));
+            if told.insert((local_ref, remote_ref)) {
+                self.report(local, remote, reason);
+            }
+        }
     }
 
     /// One node for each item, whatever sides have it; the base's first. Returns each base
@@ -1434,6 +1454,13 @@ impl<'a> Merge<'a> {
     /// back. It has no content that could be brought back, so it only stays.
     fn stays_shown(&self, base: u32, node: &Node<'_>) -> bool {
         node.shown == Shown::Online && self.choice(Side::Local, base) == Some(Choice::BringBack)
+    }
+
+    /// Whether the folder that the base has the file `node` in is not there any more on the remote side, as far as that
+    /// says.
+    pub(crate) fn is_folder_gone(&self, node: &Node<'_>) -> bool {
+        let folder = self.nodes.get(at(node.home));
+        folder.is_some_and(|folder| folder.base != NONE && folder.r != Seen::Present)
     }
 
     /// The side a file goes from without anybody having chosen that for it.
@@ -2897,6 +2924,16 @@ impl<'a> Merge<'a> {
         }
         if edited_l && !edited_r && equal != Some(true) && self.is_foreign_page(node) {
             return Err(Waits::Page);
+        }
+        if self.options.mode == Mode::ReadOnly
+            && edited_l
+            && node.base != NONE
+            && here.hash == LocalHash::Unknown
+            && self.local_edited(node).is_none()
+        {
+            // Its hash may say that nothing was edited at all, and then it is no version of the user's, whatever
+            // changed there.
+            return Err(Waits::Hash);
         }
         let upload = self.options.resync == Some(Resync::UploadDifferences);
         if there.link {

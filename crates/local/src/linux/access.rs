@@ -47,7 +47,7 @@ pub(crate) fn access_of_a_new_file(dir: &OwnedFd, _name: &Name, file: &File) -> 
     match sample {
         Ok(sample) => {
             let from = Stat::of(&sample).during("read a new file's permissions")?;
-            copy_access(&from, &proc_path(&sample), file).map(drop)
+            copy_access(&from, &proc_path(&sample), file, || ()).map(drop)
         }
         // Without nameless files (or a way to make one) the file stays readable only by the user.
         Err(Errno::OPNOTSUPP | Errno::ISDIR | Errno::INVAL) => Ok(()),
@@ -70,14 +70,23 @@ pub(crate) fn access_of(dir: &OwnedFd, name: &Name, file: &File) -> Result<bool,
     })?;
     let from = Stat::of(&old).during("read the file to replace")?;
     let path = proc_path(&old);
-    let whole_access = copy_access(&from, &path, file)?;
-    Ok(!whole_access | !copy_attributes(&path, file))
+    let mut all = true;
+    let whole_access = copy_access(&from, &path, file, || {
+        all = copy_attributes(&path, file);
+    })?;
+    Ok(!whole_access || !all)
 }
 
 /// Whether the group and the access list were copied. When one cannot be, only the user keeps
 /// permissions: whom the group or the list kept out would otherwise count as "others", who may be
-/// allowed more.
-fn copy_access(from: &Stat, path: &str, file: &File) -> Result<bool, Error> {
+/// allowed more. `attributes` copies what else is kept with the file, while the user may write to it: the old file
+/// may allow not even that, and then the system takes no attribute any more.
+fn copy_access(
+    from: &Stat,
+    path: &str,
+    file: &File,
+    attributes: impl FnOnce(),
+) -> Result<bool, Error> {
     let set = |mode| {
         rustix::fs::fchmod(file, Mode::from_raw_mode(mode)).during("set a file's permissions")
     };
@@ -97,6 +106,7 @@ fn copy_access(from: &Stat, path: &str, file: &File) -> Result<bool, Error> {
         Ok(()) | Err(Errno::NODATA | Errno::OPNOTSUPP) => {}
         Err(errno) => return Err(Error::os("set a file's permissions", errno)),
     }
+    attributes();
     let mut whole = group && known;
     match list {
         Ok(Some(list)) if whole => {
@@ -141,7 +151,7 @@ mod tests {
         from.mode = 0o4704;
         let copy = |from: &Stat| {
             let new = tempfile::tempfile().unwrap();
-            let whole = copy_access(from, &path, &new).unwrap();
+            let whole = copy_access(from, &path, &new, || ()).unwrap();
             (whole, Stat::of(&new).unwrap().mode)
         };
         assert_eq!(copy(&from), (true, 0o704));

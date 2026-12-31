@@ -318,7 +318,11 @@ impl Naming<'_, '_> {
             }
             self.folders.insert(folder, names);
             if let Settled::Stays(reason) = settled {
-                self.stay(node, reason.or_else(|| self.stays_empty(node)));
+                let reason = reason.or_else(|| self.stays_empty(node));
+                if reason.is_none() && self.is_uncompared(node) {
+                    self.merge.unsaid.push((node, Reason::Blocked));
+                }
+                self.stay(node, reason);
             }
         }
         self.current = NONE;
@@ -421,7 +425,9 @@ impl Naming<'_, '_> {
             } else {
                 match names.here.get(&here_key) {
                     None | Some(Holder::Unsure(_) | Holder::Asked(_)) => None,
-                    Some(Holder::Fixed(holder)) => Some(self.waits(*holder, Reason::TakenHere)),
+                    Some(Holder::Fixed(holder)) => {
+                        Some(self.waits(node, *holder, Reason::TakenHere))
+                    }
                     Some(Holder::Synced(_)) if ours => {
                         rename = true;
                         None
@@ -454,7 +460,7 @@ impl Naming<'_, '_> {
         if has_local {
             match names.here.get(&here_key) {
                 Some(Holder::Fixed(holder)) if has_remote && !self.local_there(node) => {
-                    let reason = self.waits(*holder, Reason::TakenHere);
+                    let reason = self.waits(node, *holder, Reason::TakenHere);
                     return Settled::Stays(reason);
                 }
                 Some(_) => rename = true,
@@ -480,7 +486,7 @@ impl Naming<'_, '_> {
                 }
                 Holder::Synced(_) => Some(Some(Reason::OnlyCase)),
                 Holder::Fixed(holder) => {
-                    let reason = self.taken_there(folder, *holder, other, &text);
+                    let reason = self.taken_there((node, folder), *holder, other, &text);
                     if reason == Some(Reason::LikeExcluded)
                         && is_folder
                         && !has_remote
@@ -565,6 +571,17 @@ impl Naming<'_, '_> {
         is_empty.then_some(Reason::Blocked)
     }
 
+    /// Whether the base knows neither side of a file that stays where it is, and the two are not the same. Nothing is done
+    /// with them before they have one place, so each hides the other.
+    fn is_uncompared(&self, node: u32) -> bool {
+        let current = &self.merge.nodes[at(node)];
+        current.base == NONE
+            && !current.folder
+            && current.has_local()
+            && current.has_remote()
+            && !matches!(current.content, Content::Nothing | Content::Record)
+    }
+
     /// The name the item has in `folder` on one side, when that is a conflict name for `name`: given
     /// by an earlier plan, or by another computer. A new one with every plan would never end.
     fn has_conflict_name(
@@ -594,16 +611,27 @@ impl Naming<'_, '_> {
             .map(str::to_owned)
     }
 
-    /// The reason to report when a name is held; none when a question is out that settles it.
-    fn waits(&self, holder: u32, reason: Reason) -> Option<Reason> {
+    /// The reason to report of `node` when a name is held; none when a question is out that settles it. What holds it may also
+    /// wait for the user, or for time, without any question: then it is told in the end ([`Merge::unsaid`]).
+    fn waits(&mut self, node: u32, holder: u32, reason: Reason) -> Option<Reason> {
         let asked = holder != NONE && {
             let node = &self.merge.nodes[at(holder)];
             node.fate == Fate::Frozen && node.l != Seen::Held && node.r != Seen::Held
         };
-        (!asked).then_some(reason)
+        if asked {
+            self.merge.unsaid.push((node, reason));
+            return None;
+        }
+        Some(reason)
     }
 
-    fn taken_there(&self, folder: u32, holder: u32, other: &str, name: &str) -> Option<Reason> {
+    fn taken_there(
+        &mut self,
+        (node, folder): (u32, u32),
+        holder: u32,
+        other: &str,
+        name: &str,
+    ) -> Option<Reason> {
         let remote = self.merge.remote;
         let excluded = remote
             .named(
@@ -615,9 +643,9 @@ impl Naming<'_, '_> {
         if excluded {
             Some(Reason::LikeExcluded)
         } else if holder != NONE && other != name {
-            self.waits(holder, Reason::OnlyCase)
+            self.waits(node, holder, Reason::OnlyCase)
         } else {
-            self.waits(holder, Reason::TakenThere)
+            self.waits(node, holder, Reason::TakenThere)
         }
     }
 

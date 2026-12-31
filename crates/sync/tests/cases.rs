@@ -429,6 +429,80 @@ fn a_mass_deletion_stops_and_asks() {
     assert_eq!(alone(&before, &before, &moved, &options).len(), 101);
 }
 
+/// Where the drive may only hide what it calls gone: more than twenty files, or a folder with a file in it.
+#[test]
+fn where_a_deletion_may_be_none_few_of_them_stop_and_ask() {
+    let doubts = with(|options| options.doubts_deletions = true);
+    let before = many(100);
+    let gone = |kept: usize| {
+        let files = (1..=100).map(|number| {
+            let gone = if number > kept { " !deleted" } else { "" };
+            format!("{number} f{number:04}=x{gone}")
+        });
+        files.collect::<Vec<_>>().join(" | ")
+    };
+    assert_eq!(alone(&before, &gone(80), &before, &doubts).len(), 20);
+    assert_eq!(
+        alone(&before, &gone(79), &before, &doubts),
+        ["stop: 21 of 100 Local TooMany"]
+    );
+    assert_eq!(alone(&before, &gone(79), &before, &options()).len(), 21);
+    // What the user deletes here they know of.
+    assert_eq!(alone(&before, &before, &many(79), &doubts).len(), 21);
+    // Those of the last day count too.
+    let base = base_alone(&before).deleted_lately(Lately {
+        local: 5,
+        remote: 0,
+    });
+    let there = remote(&gone(84), "root", false);
+    let (here, paths) = local(&before, 1, false);
+    let found = plan(&base, &there, &here, &doubts, &Rules::default());
+    assert_eq!(
+        text(&found, &there, &paths),
+        ["stop: 16 of 100 Local TooMany"]
+    );
+    // A folder with a single file in it, however deep; an empty one is nothing.
+    for (before, there) in [
+        ("1 d/ | 2 d/a=x", "1 d/ !deleted | 2 d/a=x !deleted"),
+        (
+            "1 d/ | 2 d/e/ | 3 d/e/a=x",
+            "1 d/ | 2 d/e/ !deleted | 3 d/e/a=x !deleted",
+        ),
+    ] {
+        let found = planned(before, there, "=", &doubts);
+        assert_eq!(found, ["stop: 1 of 21 Local TooMany"], "{there}");
+        assert_eq!(planned(before, there, "=", &options()).len(), 1);
+    }
+    let found = planned("1 d/", "1 d/ !deleted", "=", &doubts);
+    assert_eq!(found, ["trash d +0 Deleted"]);
+    let found = planned("1 d/ | 2 d/a=x", "1 d/ | 2 d/a=x !deleted", "=", &doubts);
+    assert_eq!(found, ["trash d/a +0 Deleted"]);
+    // The answer is the user's word, as for any other stop.
+    let decided = with(|options| {
+        options.doubts_deletions = true;
+        options.decisions = vec![Decision {
+            side: Side::Local,
+            id: RemoteId::new("2"),
+            choice: Choice::Delete,
+        }];
+    });
+    let there = "1 d/ !deleted | 2 d/a=x !deleted";
+    let found = planned("1 d/ | 2 d/a=x", there, "=", &decided);
+    assert_eq!(found, ["trash d +1 Deleted"]);
+}
+
+/// A file whose time alone changed is no version of the user's: it is read before anybody is given a copy of it.
+#[test]
+fn of_a_drive_that_takes_no_changes_what_may_be_untouched_is_read_first() {
+    let options = with(|options| options.mode = Mode::ReadOnly);
+    for there in ["=", "1 a=new", "1 a=y"] {
+        let found = planned("1 a=x", there, "1 a=x !touched !unhashed", &options);
+        assert_eq!(found, ["hash a?"], "{there}");
+    }
+    let found = planned("1 a=x", "1 a=new", "1 a=x !touched", &options);
+    assert_eq!(found, ["replace a with 1"]);
+}
+
 #[test]
 fn deletions_not_proven_yet_count_and_are_asked_for_first() {
     let found = alone(&many(100), &many(60), &many(100), &options());
@@ -1404,6 +1478,18 @@ fn a_deleted_page_is_followed_only_by_what_the_user_said() {
             .to_vec();
     });
     assert_eq!(found(&both), ["recycle 2 +2"]);
+}
+
+/// The document waits for the user's answer, and no question to the drive or the disk is out: what wants its name is told
+/// why it does not go up.
+#[test]
+fn what_waits_for_a_name_that_waits_for_the_user_is_told() {
+    let before = "1 Plan.html=p !doc !page:1";
+    let found = planned(before, "1 New.html=n !doc", "51 New.html=z", &options());
+    assert_eq!(found.len(), 2, "{found:?}");
+    for line in ["tell LinkDeleted  (1)", "tell TakenThere New.html"] {
+        assert!(found.iter().any(|found| found == line), "{found:?}");
+    }
 }
 
 /// The first page was removed and a copy of it is left, somewhere else: that is the page now.

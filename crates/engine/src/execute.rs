@@ -20,13 +20,15 @@ use asya_drive_state::{
     Answer, BaseFacts, BaseKind, BaseUpdate, Deleted, Interim, ItemId, ItemState, RemoteItem, Side,
 };
 use asya_drive_sync::{
-    Action, LocalHash, LocalPath, LocalRef, Plan, RemoteFolder, RemoteId, RemoteRef, Step, Why,
+    Action, BaseItem, LocalHash, LocalPath, LocalRef, Plan, RemoteFolder, RemoteId, RemoteRef,
+    Step, Why,
 };
+use futures_util::{StreamExt as _, stream};
 use tokio::sync::watch;
 
 use crate::{
     convert,
-    drive::{Drive, DriveError, FetchError, Fetched, Wanted, Wrote},
+    drive::{Drive, DriveError, FetchError, Fetched, QUESTIONS_AT_A_TIME, Wanted, Wrote},
     engine::Message,
     fetch::{self, Failed, Fetch, Trouble},
     issues::{Group, Left, Retry, Way, key},
@@ -36,7 +38,7 @@ use crate::{
     scan::{Found, Here},
     send::{NotSent, Sent, is_for_the_drive},
     system::NoContent,
-    there::There,
+    there::{There, base_path},
     trash::Went,
     view::{Done, Transfer, TrashTrouble},
     worker::{CUT_AFTER, Halt, LONGEST_CUT_AFTER, SHOW_EVERY, Worker, is_gone, remote_path},
@@ -137,6 +139,9 @@ pub(crate) enum End {
 pub(crate) enum Brought {
     File(Result<(ReadyFile, Fetched), Failed>),
     Answer(Result<Answer, DriveError>),
+    /// Of everything that is to go from here because a site's library does not have it any more, after which the library
+    /// itself was reached.
+    Answers(Result<Vec<(ItemId, Result<Answer, DriveError>)>, DriveError>),
     /// Of a folder made there, or a move.
     Wrote(Result<Wrote, DriveError>),
     /// Of an upload.
@@ -239,10 +244,15 @@ pub(crate) struct Run<'a> {
     pub(crate) wrote: HashMap<RemoteId, RemoteItem>,
     /// The drive had no space for a file of this size: none for larger ones either.
     pub(crate) full: Option<u64>,
-    /// An upload was begun that shows whether the drive takes any ([`Writes::Untried`](crate::Writes::Untried)).
-    pub(crate) is_trying: bool,
-    /// How many new versions of files each folder refused.
-    pub(crate) refusals: HashMap<ItemId, usize>,
+    /// The upload that shows whether the drive takes any ([`Writes::Untried`](crate::Writes::Untried)), and whether it
+    /// was begun.
+    pub(crate) trial: Option<usize>,
+    pub(crate) has_tried: bool,
+    /// Of each folder that is tried again after it refused everything: the issue's name of the one new thing that shows
+    /// whether it takes any.
+    pub(crate) probes: HashMap<ItemId, String>,
+    /// The folders into which something was sent.
+    pub(crate) sent_into: HashSet<ItemId>,
     /// How many steps are left that are no transfers.
     changes: usize,
     /// Uploads that go on though the item did not get its new name or folder there.
@@ -272,8 +282,10 @@ impl<'a> Run<'a> {
             made: HashMap::new(),
             wrote: HashMap::new(),
             full: None,
-            is_trying: false,
-            refusals: HashMap::new(),
+            trial: None,
+            has_tried: false,
+            probes: HashMap::new(),
+            sent_into: HashSet::new(),
             changes: plan.steps.iter().filter(|step| is_change(step)).count(),
             loose: HashSet::new(),
             disk_full: false,
@@ -618,6 +630,12 @@ fn goes_out(step: &Step) -> bool {
         )
 }
 
+/// `left` and what a file of `size` bytes still has to come or go, `done` of which are over. `None` once a size is not
+/// known: a sum without it would promise an end that comes too early.
+fn and_left(left: Option<u64>, size: Option<u64>, done: u64) -> Option<u64> {
+    Some(left?.saturating_add(size?.saturating_sub(done)))
+}
+
 fn is_upload(action: &Action) -> bool {
     matches!(action, Action::Upload { .. } | Action::Update { .. })
 }
@@ -680,6 +698,29 @@ fn needs_trash(action: &Action) -> bool {
     matches!(action, Action::Replace { .. } | Action::TrashLocal { .. })
 }
 
+/// What the library `drive` says of each of `ids`, as long as it can be asked, and then whether it can still be opened
+/// itself: when it cannot, nothing that it did not find says anything.
+async fn ask_each<D: Drive>(
+    drive: &D,
+    ids: Vec<ItemId>,
+) -> Result<Vec<(ItemId, Result<Answer, DriveError>)>, DriveError> {
+    let mut said = Vec::with_capacity(ids.len());
+    let mut asking = stream::iter(ids)
+        .map(|id| async move {
+            let answer = drive.ask(&id).await;
+            (id, answer)
+        })
+        .buffer_unordered(QUESTIONS_AT_A_TIME);
+    while let Some((id, answer)) = asking.next().await {
+        match answer {
+            Ok(_) | Err(DriveError::NoAccess(_) | DriveError::Failed(_)) => said.push((id, answer)),
+            Err(error) => return Err(error),
+        }
+    }
+    drive.reach().await?;
+    Ok(said)
+}
+
 impl<D: Drive> Worker<D> {
     /// Runs the steps of `plan`. The round was begun.
     pub(crate) fn execute(
@@ -694,6 +735,8 @@ impl<D: Drive> Worker<D> {
         let mut run = Run::new(plan, (here, there), off);
         let trash_error = self.trash_trouble(root, plan);
         run.no_trash = trash_error.is_some();
+        run.trial = self.choose_trial(&run);
+        run.probes = self.choose_probes(&run);
         let mut order = Order::of(plan);
         let mut ready = Ready::of(plan, &order);
         let began = Instant::now();
@@ -787,6 +830,7 @@ impl<D: Drive> Worker<D> {
         did.disk_full = run.disk_full;
         if halt.is_none() {
             (self.view.large_files, self.view.large_bytes) = run.held;
+            self.end_trying(&run);
             self.tell_behind(&run, &order);
         }
         halt.map_or(Ok(did), Err)
@@ -873,12 +917,12 @@ impl<D: Drive> Worker<D> {
 
     /// Counts what is on its way and what is still to come.
     fn queue(&mut self, run: &Run<'_>, ready: &Ready<'_>) {
-        let mut left = 0_u64;
+        let mut left = Some(0);
         let mut transfers = Vec::with_capacity(run.jobs.len());
         for index in run.jobs.keys().copied().collect::<BTreeSet<_>>() {
             let job = &run.jobs[&index];
             let received = job.progress.load(Ordering::Relaxed);
-            left = left.saturating_add(job.item.size.unwrap_or(0).saturating_sub(received));
+            left = and_left(left, job.item.size, received);
             transfers.push(Transfer {
                 path: job.path.clone(),
                 is_upload: false,
@@ -890,7 +934,7 @@ impl<D: Drive> Worker<D> {
             let filling = &run.filling[&index];
             let supply = self.supply.as_ref();
             let received = supply.map_or(0, |supply| supply.received(filling.item.id.as_str()));
-            left = left.saturating_add(filling.item.size.unwrap_or(0).saturating_sub(received));
+            left = and_left(left, filling.item.size, received);
             transfers.push(Transfer {
                 path: filling.path.clone(),
                 is_upload: false,
@@ -900,8 +944,7 @@ impl<D: Drive> Worker<D> {
         }
         for index in run.sent.keys().copied().collect::<BTreeSet<_>>() {
             if let Some(transfer) = run.sent[&index].transfer() {
-                let size = transfer.total.unwrap_or(0);
-                left = left.saturating_add(size.saturating_sub(transfer.received));
+                left = and_left(left, transfer.total, transfer.received);
                 transfers.push(transfer);
             }
         }
@@ -912,7 +955,9 @@ impl<D: Drive> Worker<D> {
             {
                 queued += 1;
                 queued_up += 1;
-                left = left.saturating_add(run.file_now(*local).map_or(0, |file| file.size));
+                // One that is not there any more is not sent.
+                let size = run.file_now(*local).map_or(0, |file| file.size);
+                left = and_left(left, Some(size), 0);
             }
             if let Action::Download { remote, .. }
             | Action::Replace { remote, .. }
@@ -920,7 +965,7 @@ impl<D: Drive> Worker<D> {
             | Action::Fetch { remote, .. } = &run.plan.steps[index].action
             {
                 queued += 1;
-                left = left.saturating_add(run.there.tree.get(*remote).size.unwrap_or(0));
+                left = and_left(left, run.there.tree.get(*remote).size, 0);
             }
         }
         self.view.transfers = transfers;
@@ -1001,7 +1046,7 @@ impl<D: Drive> Worker<D> {
                 Why::Excluded if !self.is_choice_kept(run)? => Ok(End::Not),
                 Why::Excluded => self.act_on_online(root, run, index, brought),
             },
-            Action::Forget => self.forget_step(run, step),
+            Action::Forget => self.forget_step(root, run, step),
             Action::CreateLocalFolder { remote, to } => {
                 self.create_folder(root, run, step, *remote, to)
             }
@@ -1049,7 +1094,7 @@ impl<D: Drive> Worker<D> {
 
     /// Takes something out of the base, and tells when that is the end of a folder that is no longer
     /// synced.
-    fn forget_step(&mut self, run: &Run<'_>, step: &Step) -> Result<End, Halt> {
+    fn forget_step(&mut self, root: &SyncRoot, run: &Run<'_>, step: &Step) -> Result<End, Halt> {
         let left = what_stays(run, step);
         if left.is_some() && !self.is_choice_kept(run)? {
             return Ok(End::Not);
@@ -1057,11 +1102,43 @@ impl<D: Drive> Worker<D> {
         let Some(update) = update_for(step, None, None, self.now(), &run.made) else {
             return Ok(End::Not);
         };
+        self.stays_the_users(root, run, &update)?;
         let end = self.write(&update)?;
         if let Some((path, stayed)) = left {
             self.did(Done::RemovedHere { stayed }, path);
         }
         Ok(end)
+    }
+
+    /// What `update` takes out of the base, and stays here, is the user's own from now on.
+    fn stays_the_users(
+        &self,
+        root: &SyncRoot,
+        run: &Run<'_>,
+        update: &BaseUpdate,
+    ) -> Result<(), Halt> {
+        if !self.drive.is_library() {
+            return Ok(());
+        }
+        let ids = update.remove.iter().chain(&update.forget);
+        let left = ids.filter_map(|id| run.there.based(&convert::remote_id(id)));
+        // A program that saved over it made another file in its place, with the same permissions.
+        let place = |item: &BaseItem| base_path(&run.there.base, &item.id);
+        let left: Vec<_> = left
+            .map(|item| (item.local.identity, place(item)))
+            .collect();
+        for entry in run.here.places.keys() {
+            let (who, at) = (
+                run.here.tree.get(*entry).facts.identity,
+                run.here.path(*entry),
+            );
+            if left.iter().any(|(one, place)| *one == who || *place == at)
+                && let (Some(file), Some(path)) = (run.file_now(*entry), run.path_now(*entry))
+            {
+                self.is_the_users_own(root, &path, &file)?;
+            }
+        }
+        Ok(())
     }
 
     /// Begins to move something to the trash: what was deleted there is asked for first.
@@ -1554,6 +1631,9 @@ impl<D: Drive> Worker<D> {
             return End::Not;
         };
         let drive = Arc::clone(&self.drive);
+        if drive.is_library() {
+            return self.ask_if_all_gone(step, id, index, brought);
+        }
         if self.one_by_one {
             let answer = self.runtime.block_on(drive.ask(&id));
             brought.push((index, Brought::Answer(answer)));
@@ -1569,6 +1649,57 @@ impl<D: Drive> Worker<D> {
             });
         }
         End::Running
+    }
+
+    /// The same in the library of a site, where an item may only be hidden from the account, or be out of the folder that is
+    /// gone: everything that goes is asked for, the item `id` and all that is in it.
+    fn ask_if_all_gone(
+        &mut self,
+        step: &Step,
+        id: ItemId,
+        index: usize,
+        brought: &mut Vec<(usize, Brought)>,
+    ) -> End {
+        let mut ids = vec![id];
+        for one in &step.base.remove {
+            match ItemId::new(one.as_str()) {
+                Ok(one) if one == ids[0] => {}
+                Ok(one) => ids.push(one),
+                Err(_) => return End::Not,
+            }
+        }
+        let drive = Arc::clone(&self.drive);
+        let mut stopping = self.stopping.clone();
+        let work = async move {
+            tokio::select! {
+                said = ask_each(&*drive, ids) => said,
+                _ = stopping.wait_for(|stop| *stop) => Err(DriveError::Offline),
+            }
+        };
+        if self.one_by_one {
+            let said = self.runtime.block_on(work);
+            brought.push((index, Brought::Answers(said)));
+        } else {
+            let report = Report::new(&self.sender, index, || Brought::Answers(Err(cut_off())));
+            self.runtime
+                .spawn(async move { report.done(Brought::Answers(work.await)) });
+        }
+        End::Running
+    }
+
+    /// The drive does not have any more what the step is about: it goes from here.
+    fn goes_here(
+        &mut self,
+        root: &SyncRoot,
+        run: &mut Run<'_>,
+        index: usize,
+        brought: &mut Vec<(usize, Brought)>,
+    ) -> Result<End, Halt> {
+        let step = &run.plan.steps[index];
+        match &step.action {
+            Action::RemoveOnline { .. } => self.act_on_online(root, run, index, brought),
+            _ => self.trash(root, run, step),
+        }
     }
 
     /// Ends the step whose download or answer came, or goes on with it.
@@ -1592,12 +1723,7 @@ impl<D: Drive> Worker<D> {
                     return Ok(End::Not);
                 }
                 match answer {
-                    Ok(answer) if is_gone(&answer) => match &step.action {
-                        Action::RemoveOnline { .. } => {
-                            self.act_on_online(root, run, index, brought)
-                        }
-                        _ => self.trash(root, run, step),
-                    },
+                    Ok(answer) if is_gone(&answer) => self.goes_here(root, run, index, brought),
                     Ok(_) => {
                         // It is there again.
                         self.view.feed_wanted += 1;
@@ -1607,15 +1733,18 @@ impl<D: Drive> Worker<D> {
                         tracing::warn!(what, "the drive did not confirm a deletion");
                         Ok(End::Not)
                     }
-                    Err(DriveError::NoAccess(what)) => {
-                        tracing::info!(what, "the account may not see what seemed to be deleted");
-                        if let Some(Ok(id)) = step.id.as_ref().map(|id| ItemId::new(id.as_str())) {
-                            self.is_denied(&id)?;
-                        }
-                        // The next plan leaves it here, and tells the user.
-                        Ok(End::Not)
-                    }
                     Err(error) => Err(Halt::Drive(error)),
+                }
+            }
+            Brought::Answers(said) => {
+                if halt.is_some() {
+                    return Ok(End::Not);
+                }
+                let said = said.map_err(Halt::Drive)?;
+                if self.are_all_gone(said)? {
+                    self.goes_here(root, run, index, brought)
+                } else {
+                    Ok(End::Not)
                 }
             }
             Brought::Filled(came) => {
@@ -2140,6 +2269,15 @@ fn accepts(inside: &HashMap<PathBuf, Item>, event: &ScanEvent<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_left_is_known_only_with_every_size() {
+        assert_eq!(and_left(Some(5), Some(10), 4), Some(11));
+        assert_eq!(and_left(Some(5), Some(1), 4), Some(5), "it grew meanwhile");
+        assert_eq!(and_left(Some(5), None, 4), None);
+        assert_eq!(and_left(None, Some(10), 0), None);
+        assert_eq!(and_left(Some(1), Some(u64::MAX), 0), Some(u64::MAX));
+    }
 
     #[test]
     fn nobody_waits_for_a_message_that_cannot_come() {

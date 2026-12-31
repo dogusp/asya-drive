@@ -80,7 +80,7 @@ use std::{
 };
 
 pub use asya_drive_local::Trash;
-pub use asya_drive_sync::Limits;
+pub use asya_drive_sync::{DOUBTED_FILES, Limits};
 pub use conflicts::{
     Conflict, ConflictError, ConflictPage, ConflictVersion, KeepAnswer, conflict, conflicts,
     keep_version,
@@ -89,8 +89,8 @@ pub use convert::{kept_identity, kept_mark};
 pub use database::{Database, FeedTurn};
 pub use drive::{
     CheckIn, ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken,
-    PartialDownload, Place, Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo,
-    Wanted, Wrote,
+    PartialDownload, Place, Recycled, Refusal, Relocation, Restored, Source, Upload, UploadProblem,
+    UploadTo, Wanted, Wrote,
 };
 pub use engine::{Engine, StartError};
 pub use google_drive::GoogleDrive;
@@ -109,7 +109,7 @@ pub use view::{
     Activity, Answered, Done, FolderProblem, LinkAnswer, Phase, State, Stop, StopFile, StopReason,
     Transfer, TrashTrouble, Verdict, View, Waiting, Whose,
 };
-pub use writes::Writes;
+pub use writes::{Writes, give_writing_back};
 
 /// How a root is synced.
 #[derive(Clone)]
@@ -127,6 +127,12 @@ pub struct Settings {
     /// [`Writes::Never`] nothing goes there whatever [`two_way`](Self::two_way) says, and what the drive has is always
     /// here, also after it was deleted here.
     pub writes: Writes,
+    /// The user wants to know again whether the drive takes changes, and no engine has begun with that yet: as
+    /// [`Engine::try_writing_again`], but for an engine that starts. Whoever starts it writes the wish down when
+    /// the user says it, so that it outlives a restart, and forgets it when [`View::writes`] is anything but
+    /// [`Writes::Untried`] afterwards. Without it, an engine that found out that the drive takes none, and
+    /// ended before that was kept, says so again whatever [`writes`](Self::writes) is.
+    pub tries_writing_again: bool,
     /// This computer's name in the names of conflict copies.
     pub device: String,
     /// More deletions than this need the user's word.
@@ -169,6 +175,7 @@ impl std::fmt::Debug for Settings {
         f.debug_struct("Settings")
             .field("two_way", &self.two_way)
             .field("writes", &self.writes)
+            .field("tries_writing_again", &self.tries_writing_again)
             .field("limits", &self.limits)
             .field("watch", &self.watch)
             .field("large_files_wait", &self.large_files_wait)
@@ -186,6 +193,7 @@ impl Settings {
             trash,
             two_way: false,
             writes: Writes::default(),
+            tries_writing_again: false,
             device,
             limits: Limits::default(),
             watch: true,

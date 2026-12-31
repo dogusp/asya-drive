@@ -58,9 +58,9 @@ use crate::{
 };
 
 /// What the issue of a folder that takes nothing has for a version.
-const INTO: &str = "into";
-/// How many files of one folder are tried in one plan before the folder counts as refusing all of them.
-const REFUSALS: usize = 3;
+pub(crate) const INTO: &str = "into";
+/// How many different new things a folder refuses before it counts as refusing all of them.
+const REFUSALS: usize = 2;
 
 /// How long the change feed may take to let a change of ours be recorded. After that it is recorded
 /// all the same: a page that is older than the change costs a needless step at worst, and the next
@@ -84,7 +84,7 @@ struct About {
     to: Option<(RemoteId, String)>,
     /// What the file is called here that has that name there, when that is another one.
     numbered: Option<String>,
-    /// The folder of a site's library that it is put into, or is in.
+    /// The folder of a site's library that it is put into, or is deleted from: it waits while that takes nothing.
     folder: Option<ItemId>,
     /// It is new in it.
     is_new: bool,
@@ -245,6 +245,49 @@ impl Sent {
             received: progress.load(Ordering::Relaxed).min(file.size),
             total: Some(file.size),
         })
+    }
+}
+
+/// What a folder of a library refused that was new in it, by the issues' names.
+#[derive(Debug, Default)]
+pub(crate) struct Refused {
+    /// Since it took something the last time; the one refused last at the end.
+    since: Vec<String>,
+    /// Before that. It takes others, so these are refused for a reason of their own and say nothing of the folder.
+    alone: HashSet<String>,
+}
+
+impl Refused {
+    /// Leaves out what `is_new` says is not to go there any more. Whether anything is left.
+    fn keep(&mut self, is_new: impl Fn(&String) -> bool) -> bool {
+        self.since.retain(&is_new);
+        self.alone.retain(&is_new);
+        !self.since.is_empty() || !self.alone.is_empty()
+    }
+
+    /// `name` was refused. Whether that, with what was refused before, says it of the folder.
+    fn note(&mut self, name: &str) -> bool {
+        if self.alone.contains(name) {
+            return false;
+        }
+        self.since.retain(|one| one != name);
+        self.since.push(name.to_owned());
+        self.since.len() >= REFUSALS
+    }
+
+    /// The folder took something.
+    fn took(&mut self) {
+        self.alone.extend(self.since.drain(..));
+    }
+
+    /// When it is the turn of `name` to show whether the folder takes anything: first what it has not refused yet, then
+    /// what it refused the longest ago.
+    fn turn(&self, name: &str) -> usize {
+        if self.alone.contains(name) {
+            return self.since.len() + 1;
+        }
+        let at = self.since.iter().position(|one| one == name);
+        at.map_or(0, |at| at + 1)
     }
 }
 
@@ -468,12 +511,12 @@ impl<D: Drive> Worker<D> {
     }
 
     /// Whether `about` failed before and waits: for its time, or for the change feed.
-    fn has_to_wait(&mut self, about: &About) -> Option<End> {
+    fn has_to_wait(&mut self, run: &Run<'_>, about: &About) -> Option<End> {
         let mut waits = [Some(&about.waits), about.waits_for_name.as_ref()].into_iter();
         if waits.any(|name| name.is_some_and(|name| self.is_stale(name))) {
             return Some(self.waits_for_feed(&about.key));
         }
-        if self.is_refusing(about) {
+        if self.is_refusing(run, about) {
             return Some(End::Waits);
         }
         let now = self.now();
@@ -482,32 +525,108 @@ impl<D: Drive> Worker<D> {
             .then_some(End::Waits)
     }
 
-    /// Whether the folder that `about` is in took nothing the last time, and is not tried again yet. It is told once, and
-    /// not each file in it.
-    fn is_refusing(&mut self, about: &About) -> bool {
+    /// Whether the folder of `about` takes nothing new, and is not tried with this one. It is told once, and not each
+    /// thing that waits for it.
+    fn is_refusing(&mut self, run: &Run<'_>, about: &About) -> bool {
         let Some(folder) = &about.folder else {
             return false;
         };
-        let key = content_key(folder.as_str());
+        let probe = run.probes.get(folder);
+        if probe == Some(&about.key) {
+            return false;
+        }
+        let mark = content_key(folder.as_str());
+        if self.issues.is_met_as(&mark, Group::NoPermission) {
+            return true;
+        }
+        if !self.issues.is(&mark, Group::NoPermission) {
+            return false;
+        }
         let now = self.now();
-        self.issues.is_met_as(&key, Group::NoPermission)
-            || self.issues.is(&key, Group::NoPermission) && self.issues.defers(&key, INTO, now)
+        // Its time has come: one thing shows it for the others.
+        self.issues.defers(&mark, INTO, now) || probe.is_some() && self.issues.goes_on(&mark)
     }
 
-    /// A folder of a library did not take something, for `what`: it is told, and tried again later. A new version of a file
-    /// may be refused for that file alone, so that says it of the folder only when it is the third.
-    fn refuses(&mut self, run: &mut Run<'_>, about: &About, what: String) -> End {
-        let Some(folder) = &about.folder else {
+    /// For each folder of a library that is said to take nothing, the new thing in `run` that shows whether that is still
+    /// so: one that it has not refused yet, else the one whose refusal is the longest ago.
+    pub(crate) fn choose_probes(&mut self, run: &Run<'_>) -> HashMap<ItemId, String> {
+        if !self.drive.is_library() {
+            return HashMap::new();
+        }
+        let mut new: HashMap<ItemId, Vec<String>> = HashMap::new();
+        for step in &run.plan.steps {
+            if let Action::Upload { from, parent, .. }
+            | Action::CreateRemoteFolder { from, parent, .. } = &step.action
+                && let Some(folder) = run.folder_id(parent)
+            {
+                let name = key(None, &from.path());
+                new.entry(folder).or_default().push(name);
+            }
+        }
+        // What is not to go there any more says nothing of the folder.
+        self.refused_in.retain(|folder, refused| {
+            let new = new.get(folder);
+            refused.keep(|name| new.is_some_and(|new| new.contains(name)))
+        });
+        let now = self.now();
+        let mut probes = HashMap::new();
+        for (folder, new) in new {
+            if !(self.issues).is(&content_key(folder.as_str()), Group::NoPermission) {
+                continue;
+            }
+            let refused = self.refused_in.get(&folder);
+            let turn = |name: &String| refused.map_or(0, |refused| refused.turn(name));
+            // What waits for a reason of its own shows nothing.
+            let free = new.iter().filter(|name| !self.issues.is_waiting(name, now));
+            if let Some(probe) = free.min_by_key(|name| turn(name)) {
+                probes.insert(folder, probe.clone());
+            }
+        }
+        probes
+    }
+
+    /// The plan is through: what was to show something and was not even begun leaves its turn to another.
+    pub(crate) fn end_trying(&mut self, run: &Run<'_>) {
+        if let Some(index) = run.trial.filter(|_| !run.has_tried)
+            && let Action::Upload { local, .. } | Action::Update { local, .. } =
+                &run.plan.steps[index].action
+            && let Some(file) = run.file_now(*local)
+        {
+            self.pass_over(file.identity);
+        }
+        let now = self.now();
+        for folder in run.probes.keys() {
+            let mark = content_key(folder.as_str());
+            // Else it would be due again at once.
+            if !run.sent_into.contains(folder)
+                && self.issues.is_met_as(&mark, Group::NoPermission)
+                && !self.issues.is_waiting(&mark, now)
+            {
+                self.issues.is_put_off(&mark, now, writes::LONGEST_PAUSE);
+            }
+        }
+    }
+
+    /// The drive did not take something, for `what`. Of something new in a folder of a library that may be so for all of the
+    /// folder, or for this alone: a name, a kind of file. Only the second one says it of the folder, which is told
+    /// then, once for all, and tried again later.
+    fn refuses(&mut self, about: &About, what: String) -> End {
+        let Some(folder) = about.folder.as_ref().filter(|_| about.is_new) else {
             return self.refused(about, Refusal::NoPermission(what));
         };
-        let refusals = run.refusals.entry(folder.clone()).or_default();
-        *refusals += 1;
-        if !about.is_new && *refusals < REFUSALS {
+        let mark = content_key(folder.as_str());
+        let is_marked = self.issues.is(&mark, Group::NoPermission)
+            || self.issues.is_met_as(&mark, Group::NoPermission);
+        let refused = self.refused_in.entry(folder.clone()).or_default();
+        if !refused.note(&about.key) && !is_marked {
             return self.refused(about, Refusal::NoPermission(what));
+        }
+        for name in &refused.since {
+            self.issues.is_over(name);
         }
         let now = self.now();
         self.issues.meet(
-            content_key(folder.as_str()),
+            mark,
             Group::NoPermission,
             writes::folder_of(&about.path),
             Some(what),
@@ -516,6 +635,21 @@ impl<D: Drive> Worker<D> {
             now,
         );
         End::Waits
+    }
+
+    /// Something new is in the folder of `about`: it takes what comes.
+    fn took(&mut self, about: &About) {
+        if let Some(folder) = about.folder.as_ref().filter(|_| about.is_new) {
+            if let Some(refused) = self.refused_in.get_mut(folder) {
+                refused.took();
+            }
+            let mark = content_key(folder.as_str());
+            if self.issues.is(&mark, Group::NoPermission)
+                || self.issues.is_met_as(&mark, Group::NoPermission)
+            {
+                self.issues.is_over(&mark);
+            }
+        }
     }
 
     /// The folder of a library, for [`About::in_folder`]; of any other drive each item is told by itself.
@@ -582,7 +716,7 @@ impl<D: Drive> Worker<D> {
     ) -> Result<End, Halt> {
         let into = self.of_library(run.folder_id(parent));
         let mut about = About::new(None, from.path(), String::new()).in_folder(into, true);
-        if let Some(end) = self.has_to_wait(&about) {
+        if let Some(end) = self.has_to_wait(run, &about) {
             return Ok(end);
         }
         let (Some(Item::Folder(expected)), Some(path), Some(folder)) = (
@@ -619,6 +753,7 @@ impl<D: Drive> Worker<D> {
             identity: expected.identity,
             record,
         };
+        run.sent_into.extend(about.folder.clone());
         run.sent.insert(index, Sent { about, change });
         let drive = Arc::clone(&self.drive);
         let work = async move {
@@ -659,7 +794,7 @@ impl<D: Drive> Worker<D> {
         let into = self.of_library(into);
         let mut about =
             About::new(Some(id), path, format!("{parent:?} {name}")).in_folder(into, true);
-        if let Some(end) = self.has_to_wait(&about) {
+        if let Some(end) = self.has_to_wait(run, &about) {
             return Ok(end);
         }
         let folder = match parent {
@@ -754,17 +889,15 @@ impl<D: Drive> Worker<D> {
             about.key = content_key(id);
             about = about.of_no_name();
         }
-        let (folder, is_new) = match &to {
-            Ok(place) => (Some(place.folder.clone()), true),
-            Err(seen) => (seen.parent.clone(), false),
-        };
-        about = about.in_folder(self.of_library(folder), is_new);
-        if let Some(end) = self.has_to_wait(&about) {
+        if let Ok(place) = &to {
+            // A new version of a file is taken, or not, by the rights on that file.
+            about = about.in_folder(self.of_library(Some(place.folder.clone())), true);
+        }
+        if let Some(end) = self.has_to_wait(run, &about) {
             return Ok(end);
         }
-        if run.is_trying {
-            // What the one under way shows is waited for, and the next plan knows it.
-            return Ok(End::Not);
+        if self.is_untried() && run.trial != Some(index) {
+            return Ok(self.waits_for_trial(run, &about.key));
         }
         if let Ok(place) = &to {
             about.to = Some((convert::remote_id(&place.folder), place.name.clone()));
@@ -858,8 +991,9 @@ impl<D: Drive> Worker<D> {
             record,
             progress,
         };
+        run.sent_into.extend(about.folder.clone());
         run.sent.insert(index, Sent { about, change });
-        run.is_trying = self.is_untried();
+        run.has_tried |= run.trial == Some(index);
         let (drive, runtime) = (Arc::clone(&self.drive), self.runtime.clone());
         let off = run.off.subscribe();
         if self.one_by_one {
@@ -913,9 +1047,15 @@ impl<D: Drive> Worker<D> {
             || crate::worker::remote_path(run.there, remote),
             |(path, _)| path.path(),
         );
-        let id = run.there.tree.get(remote).id.as_str();
-        let about = About::new(Some(id), path, "deleted".to_owned()).of_no_name();
-        if let Some(end) = self.has_to_wait(&about) {
+        let item = run.there.tree.get(remote);
+        let id = item.id.as_str();
+        // Without the right to change what is in a folder nothing can be deleted from it either.
+        let folder = item.parent.as_ref();
+        let folder = folder.and_then(|folder| ItemId::new(folder.as_str()).ok());
+        let about = About::new(Some(id), path, "deleted".to_owned())
+            .of_no_name()
+            .in_folder(self.of_library(folder), false);
+        if let Some(end) = self.has_to_wait(run, &about) {
             return Ok(end);
         }
         let Some(seen) = self.as_seen(run, remote)? else {
@@ -1184,6 +1324,7 @@ impl<D: Drive> Worker<D> {
             Brought::Sent(Err(NotSent::CalledOff))
             | Brought::File(_)
             | Brought::Answer(_)
+            | Brought::Answers(_)
             | Brought::Filled(_) => {
                 run.sent.remove(&index);
                 return Ok(End::Not);
@@ -1192,10 +1333,14 @@ impl<D: Drive> Worker<D> {
         let Some(mut sent) = run.sent.remove(&index) else {
             return Ok(End::Not);
         };
-        let (entry, is_altered) = match wrote {
-            Wrote::Done(entry) => (*entry, false),
-            Wrote::Altered(entry) => (*entry, true),
+        let (entry, is_altered, is_out) = match wrote {
+            Wrote::Done(entry) => (*entry, false, false),
+            Wrote::Altered(entry) => (*entry, true, false),
+            Wrote::CheckedOut { entry, is_altered } => (*entry, is_altered, true),
             Wrote::Refused(why) => {
+                if let Change::File { file, .. } = &sent.change {
+                    self.pass_over(file.identity);
+                }
                 match sent.record() {
                     Some(record) if why == Refusal::IdUsed => {
                         // With the record goes the id.
@@ -1215,12 +1360,12 @@ impl<D: Drive> Worker<D> {
                 if let Refusal::NoPermission(what) = why
                     && !matches!(sent.change, Change::Move { .. })
                 {
-                    return Ok(self.refuses(run, &sent.about, what));
+                    return Ok(self.refuses(&sent.about, what));
                 }
                 return Ok(self.refused(&sent.about, why));
             }
         };
-        self.changed(run, index, sent, entry, is_altered)
+        self.changed(run, index, sent, entry, (is_altered, is_out))
     }
 
     /// Nobody knows whether it was done.
@@ -1237,20 +1382,24 @@ impl<D: Drive> Worker<D> {
         }
         match (error, sent) {
             (DriveError::Failed(what), Some(sent)) => {
+                if let Change::File { file, .. } = &sent.change {
+                    self.pass_over(file.identity);
+                }
                 Ok(self.told(&sent.about, Group::TryLater, Some(what), Retry::Soon))
             }
             (error, _) => Err(Halt::Drive(error)),
         }
     }
 
-    /// Records a change the drive confirmed.
+    /// Records a change the drive confirmed. `is_altered` when the content there is not what is here, `is_out` when the file
+    /// is checked out there.
     fn changed(
         &mut self,
         run: &mut Run<'_>,
         index: usize,
         sent: Sent,
         entry: RemoteEntry,
-        is_altered: bool,
+        (is_altered, is_out): (bool, bool),
     ) -> Result<End, Halt> {
         let step = &run.plan.steps[index];
         let Sent { about, change } = sent;
@@ -1318,7 +1467,7 @@ impl<D: Drive> Worker<D> {
             self.may_have_overtaken(&now.id, seen.ctag.as_ref(), now.ctag.as_ref())?;
         }
         if is_new_version {
-            self.was_tried_with(&now.id, seen.is_none())?;
+            self.was_uploaded(&now.id, seen.is_none(), is_out)?;
         }
         let changes = [OwnChange {
             item: DeltaItem::Present(entry),
@@ -1328,6 +1477,7 @@ impl<D: Drive> Worker<D> {
         if is_ours {
             run.wrote.insert(id, now);
         }
+        self.took(&about);
         self.stale.remove(&about.waits);
         if let Some(name) = &about.waits_for_name {
             self.stale.remove(name);
@@ -1560,7 +1710,11 @@ impl<D: Drive> Worker<D> {
             }
             Refusal::QuotaFull => (Group::Quota, None, Retry::Soon),
             Refusal::NoPermission(what) => (Group::NoPermission, Some(what), Retry::Later),
-            Refusal::UploadPermission(what) => (Group::UploadPermission, Some(what), Retry::Hourly),
+            Refusal::UploadPermission { problem, text } => {
+                let end = self.told(about, Group::UploadPermission, Some(text), Retry::Hourly);
+                self.issues.uploads_need(&about.key, problem);
+                return end;
+            }
             Refusal::Locked => (Group::Locked, None, Retry::Soon),
             Refusal::Malware => {
                 let detail = format!("{service} says that this file holds malware.");
@@ -1622,5 +1776,29 @@ pub(crate) fn facts_of(
         local_hash,
         online: None,
         altered: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_marked_after_two_different_things_that_it_has_not_refused_before_it_took_one() {
+        let mut refused = Refused::default();
+        assert!(!refused.note("a"));
+        assert!(!refused.note("a"), "the same one again");
+        refused.took();
+        assert!(!refused.note("a"), "refused for a reason of its own");
+        assert!(!refused.note("b"));
+        assert!(refused.note("c"));
+        let turns = ["new", "b", "c", "a"].map(|name| refused.turn(name));
+        assert_eq!(turns, [0, 1, 2, 3]);
+        assert!(refused.note("b"));
+        let turns = ["c", "b"].map(|name| refused.turn(name));
+        assert_eq!(turns, [1, 2], "the one that was refused the longest ago");
+        assert!(refused.keep(|name| name == "a"));
+        assert!(!refused.note("b"), "what is gone does not count");
+        assert!(!refused.keep(|_| false));
     }
 }

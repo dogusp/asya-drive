@@ -84,20 +84,25 @@ pub(crate) fn access_of(dir: &OwnedFd, name: &Name, file: &File) -> Result<bool,
         }
         Err(errno) => return Err(Error::os("open the file to replace", errno)),
     };
-    let whole_access = copy_access(&old, file)?;
-    Ok(!whole_access | !copy_attributes(&old, file))
+    let mut all = true;
+    let whole_access = copy_access(&old, file, || {
+        all = copy_attributes(&old, file);
+    })?;
+    Ok(!whole_access || !all)
 }
 
 /// Whether the group and the access list were copied. When one cannot be, only the user keeps
 /// permissions: whom the group or the list kept out would otherwise count as "others", who may be
-/// allowed more.
-fn copy_access(old: &OwnedFd, file: &File) -> Result<bool, Error> {
+/// allowed more. `attributes` copies what else is kept with the file, while the user may write to it: the old file, or
+/// its list, may allow not even that, and then the system takes no attribute any more.
+fn copy_access(old: &OwnedFd, file: &File, attributes: impl FnOnce()) -> Result<bool, Error> {
     let from = Stat::of(old).during("read the file to replace")?;
     // Nobody else gets in while they are changed.
     set_mode(file, 0o600)?;
     let to = Stat::of(file).during("read a temporary file")?;
     let group = from.owner.gid == to.owner.gid
         || rustix::fs::fchown(file, None, Some(Gid::from_raw(from.owner.gid))).is_ok();
+    attributes();
     // A file of ours has no list yet.
     let list = match lists::of_open(old) {
         Ok(None) => true,
@@ -173,6 +178,21 @@ mod tests {
         assert_eq!(attribute(&new, b"user.tag").unwrap(), b"red");
         assert_eq!(attribute(&new, b"user.empty").unwrap(), b"");
         assert!(attribute(&new, QUARANTINE.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn the_tags_of_a_file_nobody_may_write_to_are_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = OwnedFd::from(File::open(folder.path()).unwrap());
+        let path = folder.path().join("old");
+        std::fs::write(&path, "old").unwrap();
+        let old = File::open(&path).unwrap();
+        rustix::fs::fsetxattr(&old, "user.tag", b"red", XattrFlags::empty()).unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
+        let new = tempfile::tempfile_in(folder.path()).unwrap();
+        assert!(!access_of(&dir, &Name::from_disk("old").unwrap(), &new).unwrap());
+        assert_eq!(Stat::of(&new).unwrap().mode, 0o444);
+        assert_eq!(attribute(&OwnedFd::from(new), b"user.tag").unwrap(), b"red");
     }
 
     #[test]

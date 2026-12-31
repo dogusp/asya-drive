@@ -605,6 +605,47 @@ fn of_an_older_version_it_is_told_where_it_may_be() {
     assert_eq!(world.fake.cloud().uploads, 0);
 }
 
+/// The user puts an online-only file into the trash unread; it comes again from the drive under another name, the user
+/// edits it there, and takes the first out of the trash before the edit went up.
+#[test]
+fn what_comes_out_of_the_trash_after_its_file_was_edited_is_told_as_an_older_version() {
+    for mut world in [
+        googles(747).on_demand(),
+        both_ways(748).on_demand(),
+        both_ways(749).like_explorer(),
+    ] {
+        world.put(ROOT, "keep");
+        let (id, older) = world.put(ROOT, "a");
+        let mut worker = world.sync();
+        let away = take_away(&world, "a");
+        world.fake.cloud().relocate(&id, ROOT, "b");
+        world.sync_with(&mut worker);
+        assert!(is_online(&world, "b"));
+        assert!(!world.path("a").exists());
+
+        world.plain().unwrap().read(&world.path("b")).unwrap();
+        let newer = world.write("b");
+        fs::rename(&away, world.path("a")).unwrap();
+        world.sync_with(&mut worker);
+
+        // The edit went up as the next version of the file, which keeps the older one.
+        assert_eq!(world.fake.cloud().nodes[&id].content, Some(newer));
+        assert!(world.fake.cloud().has_version(older));
+        assert_eq!(world.fake.cloud().nodes.len(), 2);
+        assert_eq!(world.read("b"), Some(newer));
+        // What stands for that one stays, and says where to look.
+        assert!(world.plain().unwrap().at(&world.path("a")).is_some());
+        let mut issues = worker.view.issues.iter();
+        let issue = issues.find(|issue| issue.path == Path::new("a")).unwrap();
+        assert_eq!(issue.group, Group::OnlineUnknown);
+        let detail = issue.detail.as_deref().unwrap();
+        assert!(
+            detail.contains("\u{201c}b\u{201d}") && detail.contains("version history"),
+            "{detail}"
+        );
+    }
+}
+
 /// The path is that on the drive, where the user has to look, and the name here is told beside it.
 #[test]
 fn of_an_older_version_of_a_numbered_file_both_names_are_told() {

@@ -176,6 +176,7 @@ fn plans_with_very_many_items() {
     let options = Options {
         mode: Mode::TwoWay,
         limits: Limits::default(),
+        doubts_deletions: false,
         device: "laptop".to_owned(),
         date: "2026-12-22".to_owned(),
         resync: None,

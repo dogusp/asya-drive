@@ -238,6 +238,10 @@ pub struct Stop {
     /// being given may still say false. It is false again when the answer was lost with the end of the
     /// program, and in the next stop, which is about what is left or about other files.
     pub answered: bool,
+    /// The files are missing in the library of a site ([`Drive::is_library`](crate::Drive::is_library)): they were
+    /// deleted there, or this account may no longer see them, and nobody can tell which. Much fewer files stop here for
+    /// that: more than twenty, or any in a synced folder that is missing with them.
+    pub may_be_hidden: bool,
 }
 
 /// A file of a [`Stop`].
@@ -299,8 +303,8 @@ pub struct View {
     pub transfers: Vec<Transfer>,
     /// How many more wait for their turn.
     pub queued: usize,
-    /// How many bytes all of these have left.
-    pub bytes_left: u64,
+    /// How many bytes all of these have left; `None` when the size of one of them is not known.
+    pub bytes_left: Option<u64>,
     /// How many of [`queued`](Self::queued) go to the drive.
     pub queued_up: usize,
     /// How many other changes are still to be made: folders, moves and removals on both sides.
@@ -351,7 +355,7 @@ impl View {
         self.queued = 0;
         self.queued_up = 0;
         self.changes = 0;
-        self.bytes_left = 0;
+        self.bytes_left = Some(0);
     }
 
     pub(crate) fn new() -> Self {
@@ -359,7 +363,7 @@ impl View {
             state: State::GettingReady(Phase::Listing),
             transfers: Vec::new(),
             queued: 0,
-            bytes_left: 0,
+            bytes_left: Some(0),
             queued_up: 0,
             changes: 0,
             large_files: 0,

@@ -55,9 +55,9 @@ pub use input::{
 };
 pub use names::{NameRules, conflict_name_of};
 pub use plan::{
-    Action, Adopt, BaseUpdate, Before, Check, Choice, Decision, Limits, LocalPath, Mode, OnDemand,
-    Options, Plan, Question, Reason, RemoteFolder, Report, Resync, Step, StepId, Stop, StopReason,
-    Why,
+    Action, Adopt, BaseUpdate, Before, Check, Choice, DOUBTED_FILES, Decision, Limits, LocalPath,
+    Mode, OnDemand, Options, Plan, Question, Reason, RemoteFolder, Report, Resync, Step, StepId,
+    Stop, StopReason, Why,
 };
 
 use input::{NONE, at};
@@ -148,6 +148,7 @@ pub(crate) fn plan_with(
             for node in stuck {
                 merge.report_node(node, Reason::Blocked);
             }
+            merge.tell_unsaid();
         }
         ordered
     };
@@ -224,7 +225,8 @@ fn came_back(merge: &Merge<'_>) -> Vec<(Side, RemoteId)> {
 /// The safety limits: the stops, and whether nothing may be done now. Deletions not proven yet, those that
 /// wait until the base or a mark is put right, and those of the last hours count too, or a mass deletion in
 /// many parts would pass below the limits. A file the user was asked about is never deleted without an
-/// answer, whatever the limits say by now.
+/// answer, whatever the limits say by now. Where a deletion may be none, fewer need an answer
+/// ([`Options::doubts_deletions`]).
 fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
     let synced = files(merge.base);
     // What there was before those deletions.
@@ -240,6 +242,8 @@ fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
         };
         let mut pending: Vec<&RemoteId> = Vec::new();
         let mut online: Vec<RemoteId> = Vec::new();
+        let doubts = merge.options.doubts_deletions && side == Side::Local;
+        let mut went_with_folder = false;
         for (index, node) in (0..).zip(&merge.nodes) {
             // Deleted before a crash, and not recorded yet.
             done += usize::from(merge.was_deleted(index) == Some(side));
@@ -254,6 +258,7 @@ fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
             if counts && (is_open || !merge.agreed(side, node)) {
                 asked += usize::from(ask);
                 pending.push(id);
+                went_with_folder |= merge.is_folder_gone(node);
                 if merge.is_online(index) {
                     online.push(id.clone());
                 }
@@ -263,6 +268,9 @@ fn safety(merge: &mut Merge<'_>, lately: Lately) -> (Vec<Stop>, bool) {
             StopReason::LooksEmpty
         } else if pending.iter().any(|id| merge.is_asked(side, id))
             || !pending.is_empty() && merge.options.limits.exceeded(done + pending.len(), before)
+            || doubts
+                && !pending.is_empty()
+                && (went_with_folder || done + pending.len() > plan::DOUBTED_FILES)
         {
             StopReason::TooMany
         } else {

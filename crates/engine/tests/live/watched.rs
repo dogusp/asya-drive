@@ -111,7 +111,7 @@ impl Drive for Watched {
         self.drive.reach().await
     }
 
-    async fn is_checked_out(&self, item: &ItemId) -> Result<bool, DriveError> {
+    async fn is_checked_out(&self, item: &ItemId) -> Result<Option<bool>, DriveError> {
         self.drive.is_checked_out(item).await
     }
 

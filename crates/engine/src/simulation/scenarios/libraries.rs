@@ -2,19 +2,31 @@
 //! deletion, a library that takes no changes gets none and loses nobody here a file, and the first upload shows whether it
 //! takes any.
 
-use super::*;
-use crate::{State, Waiting};
+use super::{both_ways::leave_out, online::turn_on, *};
+use crate::{State, Waiting, absence::GONE_AFTER, give_writing_back};
 
 fn is_there(world: &World, id: &str) -> bool {
     world.fake.cloud().nodes.contains_key(id)
 }
 
-/// What the user is told, with where.
+/// What the user is told, with where, by the places.
 fn told(worker: &Worker<Fake>) -> Vec<(Group, String)> {
     let issues = worker.view.issues.iter();
-    issues
+    let mut told: Vec<_> = issues
         .map(|issue| (issue.group, issue.path.display().to_string()))
-        .collect()
+        .collect();
+    told.sort_by(|one, other| one.1.cmp(&other.1));
+    told
+}
+
+/// Which of two files here is the smaller one, or else comes first.
+fn smaller<'n>(world: &World, one: &'n str, other: &'n str) -> [&'n str; 2] {
+    let size = |name: &str| fs::metadata(world.path(name)).unwrap().len();
+    if size(one) <= size(other) {
+        [one, other]
+    } else {
+        [other, one]
+    }
 }
 
 /// A library that takes no changes.
@@ -46,7 +58,25 @@ fn all_here(world: &World) -> BTreeSet<usize> {
     World::numbers_in(&world.user.borrow().root)
 }
 
-/// The program ends at each step after another, begins again and comes to rest: then `holds` looks.
+/// `hours` go by, and the engine rests.
+fn later(world: &mut World, worker: &mut Worker<Fake>, hours: i64) {
+    *world.now.lock().unwrap() += hours * 3600;
+    world.sync_with(worker);
+}
+
+/// So long that what was not found once is asked for again.
+const LONG: i64 = GONE_AFTER / 3600;
+
+/// `count` cycles, an hour apart from each other.
+fn hours(world: &mut World, worker: &mut Worker<Fake>, count: usize) {
+    for _ in 0..count {
+        world.feed();
+        worker.cycle().unwrap();
+        *world.now.lock().unwrap() += 3600;
+    }
+}
+
+/// The program ends at each step after another, begins again and comes to rest: then `holds` looks. Hours go by meanwhile.
 fn crash_everywhere(make: impl Fn() -> World, holds: impl Fn(&World, &Worker<Fake>, usize)) {
     quiet_crashes();
     for after in 1.. {
@@ -59,13 +89,16 @@ fn crash_everywhere(make: impl Fn() -> World, holds: impl Fn(&World, &Worker<Fak
             let end = catch_unwind(AssertUnwindSafe(|| worker.cycle()));
             if end.is_ok() {
                 world.writes = worker.view.writes;
+                world.tries_writing &= world.writes == Writes::Untried;
             }
+            *world.now.lock().unwrap() += 2 * 3600;
             end.is_err()
         });
         unhook();
         drop(worker);
         world.restart();
-        let worker = world.sync();
+        let mut worker = world.sync();
+        later(&mut world, &mut worker, LONG);
         world.check().unwrap();
         holds(&world, &worker, after);
         if !crashed {
@@ -85,6 +118,9 @@ fn what_the_account_may_not_see_any_more_stays_here_and_is_told() {
     world.fake.cloud().deny(&id);
     world.fake.cloud().remove(&gone);
     world.sync_with(&mut worker);
+    assert_eq!(world.names(), ["a", "b", "c"], "nobody can be sure yet");
+    assert_eq!(told(&worker), [(Group::NoAccess, "a".to_owned())]);
+    later(&mut world, &mut worker, LONG);
     // One was deleted, and the other only looks so.
     assert_eq!(world.read("a"), Some(number));
     assert_eq!(world.names(), ["a", "c"]);
@@ -106,6 +142,7 @@ fn what_the_account_may_not_see_any_more_stays_here_and_is_told() {
     // Now it is deleted indeed: an old answer says nothing of that.
     world.fake.cloud().remove(&id);
     world.sync_with(&mut worker);
+    later(&mut world, &mut worker, LONG);
     assert_eq!(world.names(), ["c"]);
     assert!(world.trashed().contains(&number));
     world.check().unwrap();
@@ -125,12 +162,144 @@ fn a_folder_the_account_may_not_see_any_more_stays_with_all_that_is_in_it() {
     assert_eq!(world.read("d/one"), Some(one));
     assert_eq!(world.read("d/inner/two"), Some(two));
     assert!(world.trashed().is_empty());
-    let told = told(&worker);
-    assert!(!told.is_empty());
-    assert!(
-        told.iter().all(|(group, _)| *group == Group::NoAccess),
-        "{told:?}"
-    );
+    // Once, and not each thing that is in it.
+    assert_eq!(told(&worker), [(Group::NoAccess, "d".to_owned())]);
+    let asked = world.fake.cloud().asked;
+    for _ in 0..3 {
+        later(&mut world, &mut worker, 1);
+    }
+    assert_eq!(world.fake.cloud().asked, asked, "not in every cycle");
+    assert_eq!(told(&worker), [(Group::NoAccess, "d".to_owned())]);
+}
+
+/// `SharePoint` may say of what the account may not see that it is not there.
+#[test]
+fn what_a_library_does_not_find_goes_only_when_it_is_missing_for_long() {
+    let mut world = World::library(20);
+    let (id, number) = world.put(ROOT, "a");
+    world.put(ROOT, "b");
+    let mut worker = world.sync();
+    world.fake.cloud().hide(&id, usize::MAX);
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a"), Some(number));
+    assert!(worker.view.issues.is_empty(), "{:?}", told(&worker));
+    // Neither a start nor the user shortens that time, or begins it anew.
+    drop(worker);
+    world.restart();
+    *world.now.lock().unwrap() += (LONG - 1) * 3600;
+    let mut worker = world.sync();
+    worker.note(Message::Retry);
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a"), Some(number));
+    later(&mut world, &mut worker, 1);
+    assert_eq!(world.names(), ["b"]);
+    assert_eq!(world.trashed(), BTreeSet::from([number]));
+    // The account may see it again: it comes back.
+    world.fake.cloud().allow_all();
+    world.sync_with(&mut worker);
+    assert_eq!(world.read("a"), Some(number));
+    world.check().unwrap();
+}
+
+/// It was only out of reach for a moment.
+#[test]
+fn what_a_library_finds_again_in_time_stays_and_has_all_the_time_anew() {
+    let mut world = World::library(21);
+    let (id, number) = world.put(ROOT, "a");
+    world.put(ROOT, "b");
+    let mut worker = world.sync();
+    for _ in 0..3 {
+        world.fake.cloud().hide(&id, usize::MAX);
+        world.sync_with(&mut worker);
+        later(&mut world, &mut worker, LONG - 1);
+        assert_eq!(world.read("a"), Some(number));
+        world.fake.cloud().allow_all();
+        world.sync_with(&mut worker);
+    }
+    later(&mut world, &mut worker, LONG);
+    assert_eq!(world.read("a"), Some(number));
+    assert!(world.trashed().is_empty());
+}
+
+#[test]
+fn a_folder_that_a_library_does_not_find_asks_before_it_goes() {
+    for verdict in [Verdict::Delete, Verdict::Restore] {
+        let mut world = World::library(22);
+        let folder = world.fake.cloud().add(ROOT, "d", None);
+        let (_, number) = world.put(&folder, "a");
+        world.put(ROOT, "keep");
+        let mut worker = world.sync();
+        world.fake.cloud().hide(&folder, usize::MAX);
+        world.sync_with(&mut worker);
+        later(&mut world, &mut worker, LONG);
+        let stop = worker.view.stop.clone().expect("the user is asked");
+        assert!(stop.may_be_hidden);
+        assert_eq!(stop.deletes, Whose::Here);
+        assert_eq!(world.read("d/a"), Some(number));
+        let answered = world.shared.desk().answer(stop.id, verdict);
+        assert_eq!(answered, Answered::Accepted);
+        world.sync_with(&mut worker);
+        if verdict == Verdict::Delete {
+            assert_eq!(world.names(), ["keep"]);
+            assert_eq!(world.trashed(), BTreeSet::from([number]));
+        } else {
+            assert_eq!(world.read("d/a"), Some(number));
+            assert!(world.trashed().is_empty());
+        }
+    }
+}
+
+/// It says twice that the file is not there, and the truth only when it is asked directly before the file goes.
+#[test]
+fn what_turns_out_to_be_hidden_at_the_last_question_stays() {
+    let mut world = World::library(23);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (id, number) = world.put(ROOT, "a");
+    let (in_folder, other) = world.put(&folder, "b");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    world.fake.cloud().hide(&id, 2);
+    world.fake.cloud().hide(&in_folder, 2);
+    world.sync_with(&mut worker);
+    later(&mut world, &mut worker, LONG);
+    assert_eq!(world.read("a"), Some(number));
+    assert_eq!(world.read("d/b"), Some(other));
+    assert!(world.trashed().is_empty());
+    let expected = [
+        (Group::NoAccess, "a".to_owned()),
+        (Group::NoAccess, by_system_path("d/b")),
+    ];
+    assert_eq!(told(&worker), expected);
+}
+
+/// What cannot be looked at here is not gone, and what is gone there waits for its time all the same.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_here_changes_nothing_in_a_library() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let set_mode = |world: &World, mode: u32| {
+        fs::set_permissions(world.path("d"), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut world = read_only(24);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (_, inside) = world.put(&folder, "inside");
+    let (gone, _) = world.put(ROOT, "gone");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    let before = world.fake.cloud().nodes.len();
+    world.fake.cloud().remove(&gone);
+    set_mode(&world, 0o000);
+    if fs::read_dir(world.path("d")).is_err() {
+        hours(&mut world, &mut worker, 8);
+        assert!(world.trashed().len() <= 1, "nothing of the folder went");
+    }
+    set_mode(&world, 0o700);
+    worker.note(Message::Look);
+    world.sync_with(&mut worker);
+    later(&mut world, &mut worker, LONG);
+    assert_eq!(world.read("d/inside"), Some(inside));
+    assert_eq!(world.names(), ["d", "d/inside", "keep"]);
+    assert_eq!(world.fake.cloud().nodes.len(), before - 1);
 }
 
 /// The folder was deleted there, and one file of it was put out of the account's reach before.
@@ -145,6 +314,15 @@ fn a_folder_that_is_deleted_stays_for_what_the_account_may_not_see_in_it() {
     world.fake.cloud().deny(&hidden);
     world.fake.cloud().remove(&folder);
     world.sync_with(&mut worker);
+    later(&mut world, &mut worker, LONG);
+    // The other file goes with a folder, so the user is asked.
+    assert!(
+        worker
+            .view
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.may_be_hidden)
+    );
     assert_eq!(world.read("d/hidden"), Some(number));
     assert!(!world.trashed().contains(&number));
 }
@@ -417,7 +595,13 @@ fn a_file_that_stays_checked_out_is_told_of() {
         let name = if is_new { "b" } else { "a" };
         let mine = world.write(name);
         let mut worker = world.sync();
-        assert_eq!(worker.view.writes, Writes::Never);
+        // The file that was there may have been checked out by hand, so it shows nothing.
+        let expected = if is_new {
+            Writes::Never
+        } else {
+            Writes::Untried
+        };
+        assert_eq!(worker.view.writes, expected);
         assert_eq!(world.read(name), Some(mine));
         assert_eq!(told(&worker), [(Group::CheckedOutThere, name.to_owned())]);
         let check_ins = world.fake.cloud().library().check_ins;
@@ -476,7 +660,7 @@ fn a_library_is_tried_again_when_the_user_wants_it_and_nothing_is_deleted() {
 }
 
 #[test]
-fn a_folder_that_takes_nothing_is_asked_once_and_told_once() {
+fn a_folder_that_takes_nothing_is_asked_twice_and_told_once() {
     let mut world = World::library(16);
     let folder = world.fake.cloud().add(ROOT, "d", None);
     world.put(ROOT, "there");
@@ -487,14 +671,15 @@ fn a_folder_that_takes_nothing_is_asked_once_and_told_once() {
     }
     world.write("elsewhere");
     world.sync_with(&mut worker);
-    assert_eq!(world.fake.cloud().library().refused, 1);
+    assert_eq!(world.fake.cloud().library().refused, 2);
     assert_eq!(told(&worker), [(Group::NoPermission, "d".to_owned())]);
     assert_eq!(world.fake.cloud().uploads, 1, "what is elsewhere goes on");
 
     // In its time one file is tried, and then all of them go.
     *world.now.lock().unwrap() += 2 * 3600;
     world.sync_with(&mut worker);
-    assert_eq!(world.fake.cloud().library().refused, 2);
+    assert_eq!(world.fake.cloud().library().refused, 3);
+    assert_eq!(told(&worker), [(Group::NoPermission, "d".to_owned())]);
     world.fake.cloud().library().refuses.clear();
     *world.now.lock().unwrap() += 25 * 3600;
     world.sync_with(&mut worker);
@@ -502,23 +687,473 @@ fn a_folder_that_takes_nothing_is_asked_once_and_told_once() {
     assert!(worker.view.issues.is_empty(), "{:?}", told(&worker));
 }
 
-/// A new version may be refused for one file alone, so a few are tried.
+/// A name, or a kind of file, may be all that is refused.
 #[test]
-fn new_versions_in_a_folder_that_takes_nothing_are_tried_a_few_times() {
+fn one_file_that_is_refused_does_not_keep_the_others_of_its_folder() {
+    let mut world = World::library(25);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.put(&folder, "there");
+    let mut worker = world.sync();
+    world
+        .fake
+        .cloud()
+        .library()
+        .picky
+        .insert("a bad one".to_owned());
+    world.write("d/a bad one");
+    for at in 0..5 {
+        world.write(&format!("d/new {at}"));
+    }
+    world.sync_with(&mut worker);
+    assert_eq!(world.fake.cloud().uploads, 5);
+    let expected = [(Group::NoPermission, by_system_path("d/a bad one"))];
+    assert_eq!(told(&worker), expected);
+    // It is tried again in its time, and what comes later goes all the same.
+    world.write("d/later");
+    later(&mut world, &mut worker, 2);
+    assert_eq!(world.fake.cloud().uploads, 6);
+    assert_eq!(told(&worker), expected);
+}
+
+/// The two that were refused first are refused for ever; the next try begins with another file, and the folder is as any
+/// other from then on.
+#[test]
+fn a_folder_that_was_wrongly_taken_for_one_that_takes_nothing_goes_on() {
+    let mut world = World::library(26);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.put(&folder, "there");
+    let mut worker = world.sync();
+    for name in ["a", "b"] {
+        world.fake.cloud().library().picky.insert(name.to_owned());
+        world.write(&format!("d/{name}"));
+    }
+    for at in 0..5 {
+        world.write(&format!("d/new {at}"));
+    }
+    world.sync_with(&mut worker);
+    assert_eq!(world.fake.cloud().uploads, 0);
+    assert_eq!(told(&worker), [(Group::NoPermission, "d".to_owned())]);
+    later(&mut world, &mut worker, 2);
+    assert_eq!(world.fake.cloud().uploads, 5);
+    // The two say nothing of the folder any more, however often they are refused.
+    let expected = ["d/a", "d/b"].map(|path| (Group::NoPermission, by_system_path(path)));
+    assert_eq!(told(&worker), expected);
+    world.write("d/later");
+    later(&mut world, &mut worker, 25);
+    assert_eq!(world.fake.cloud().uploads, 6);
+    assert_eq!(told(&worker), expected);
+}
+
+/// Whoever may put nothing into a folder can take nothing out of it either.
+#[test]
+fn a_deletion_waits_while_its_folder_takes_nothing() {
+    let mut world = World::library(27);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    let (old, _) = world.put(&folder, "old");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    world.fake.cloud().library().refuses.insert(folder);
+    world.write("d/one");
+    world.write("d/two");
+    world.sync_with(&mut worker);
+    world.delete("d/old");
+    world.sync_with(&mut worker);
+    assert!(is_there(&world, &old));
+    assert_eq!(told(&worker), [(Group::NoPermission, "d".to_owned())]);
+    world.fake.cloud().library().refuses.clear();
+    later(&mut world, &mut worker, 25);
+    assert!(!is_there(&world, &old));
+    assert_eq!(world.fake.cloud().uploads, 2);
+    assert!(worker.view.issues.is_empty(), "{:?}", told(&worker));
+}
+
+/// What such a folder never took is only here, also when the folder is not synced any more: that does not hold up the rest.
+#[test]
+fn a_folder_that_takes_nothing_can_be_left_out() {
+    let mut world = World::library(28);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.put(&folder, "old");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    world.fake.cloud().library().refuses.insert(folder.clone());
+    let mine: Vec<usize> = (0..4)
+        .map(|at| world.write(&format!("d/new {at}")))
+        .collect();
+    world.sync_with(&mut worker);
+    leave_out(&world, &[&folder]);
+    worker.note(Message::TreeChanged);
+    world.sync_with(&mut worker);
+    assert!(!world.path("d/old").exists());
+    assert!(mine.iter().all(|number| all_here(&world).contains(number)));
+    assert!(
+        told(&worker)
+            .iter()
+            .all(|(group, _)| *group == Group::OnlyHere),
+        "{:?}",
+        told(&worker)
+    );
+    world.check().unwrap();
+}
+
+/// A new version is refused for the file, and says nothing of the folder.
+#[test]
+fn new_versions_that_are_refused_are_told_one_by_one() {
     let mut world = World::library(17);
     let folder = world.fake.cloud().add(ROOT, "d", None);
-    for at in 0..10 {
+    for at in 0..4 {
         world.put(&folder, &format!("file {at}"));
     }
     let mut worker = world.sync();
     world.fake.cloud().library().refuses.insert(folder);
-    let mine: Vec<usize> = (0..10)
+    let mine: Vec<usize> = (0..4)
         .map(|at| world.write(&format!("d/file {at}")))
         .collect();
     world.sync_with(&mut worker);
-    assert_eq!(world.fake.cloud().library().refused, 3);
-    assert!(told(&worker).contains(&(Group::NoPermission, "d".to_owned())));
+    assert_eq!(world.fake.cloud().library().refused, 4);
+    let expected: Vec<_> = (0..4)
+        .map(|at| (Group::NoPermission, by_system_path(&format!("d/file {at}"))))
+        .collect();
+    assert_eq!(told(&worker), expected);
     assert!(mine.iter().all(|number| all_here(&world).contains(number)));
+}
+
+/// The drive answers, and not that others see the file: that is no answer.
+#[test]
+fn nothing_else_goes_up_until_the_library_says_how_the_first_file_stands() {
+    let failed = DriveError::Failed("a fault".to_owned());
+    for says in [Ok(None), Err(failed)] {
+        let mut world = untried(29);
+        world.put(ROOT, "there");
+        world.sync();
+        world.fake.cloud().library().says_instead = Some(says);
+        world.write("one");
+        world.write("two");
+        let [first, _] = smaller(&world, "one", "two");
+        let mut worker = world.worker();
+        hours(&mut world, &mut worker, 2);
+        // What others do there comes meanwhile.
+        let (_, theirs) = world.put(ROOT, "theirs");
+        hours(&mut world, &mut worker, 6);
+        assert_eq!(world.read("theirs"), Some(theirs));
+        assert_eq!(world.fake.cloud().uploads, 1);
+        assert_eq!(worker.view.writes, Writes::Untried);
+        assert_eq!(told(&worker), [(Group::TryLater, first.to_owned())]);
+        assert!(worker.trial_until().is_some(), "it is asked again");
+        // The same after a start.
+        drop(worker);
+        world.restart();
+        let mut worker = world.worker();
+        hours(&mut world, &mut worker, 2);
+        assert_eq!(world.fake.cloud().uploads, 1);
+        world.fake.cloud().library().says_instead = None;
+        world.sync_with(&mut worker);
+        assert_eq!(worker.view.writes, Writes::Allowed);
+        assert_eq!(world.fake.cloud().uploads, 2);
+        assert!(worker.view.issues.is_empty(), "{:?}", told(&worker));
+    }
+}
+
+/// Somebody deletes it before the library has said anything.
+#[test]
+fn a_first_file_that_is_gone_shows_nothing_and_the_next_one_does() {
+    let mut world = untried(30);
+    world.put(ROOT, "there");
+    world.sync();
+    world.fake.cloud().library().says_instead = Some(Ok(None));
+    world.write("one");
+    let mut worker = world.worker();
+    hours(&mut world, &mut worker, 2);
+    let id = world.fake.cloud().named(ROOT, "one").unwrap();
+    world.fake.cloud().remove(&id);
+    world.write("two");
+    hours(&mut world, &mut worker, 3);
+    // The next one is asked about now.
+    assert_eq!(world.fake.cloud().uploads, 2);
+    world.fake.cloud().library().says_instead = None;
+    world.sync_with(&mut worker);
+    assert_eq!(worker.view.writes, Writes::Allowed);
+}
+
+#[test]
+fn a_file_that_changes_while_it_is_sent_does_not_hold_up_the_others() {
+    let mut world = untried(31);
+    world.put(ROOT, "there");
+    world.sync();
+    world
+        .fake
+        .cloud()
+        .library()
+        .restless
+        .insert("a log".to_owned());
+    world.write("a log");
+    let mut worker = world.worker();
+    hours(&mut world, &mut worker, 4);
+    assert_eq!(worker.view.writes, Writes::Untried);
+    world.write("b");
+    world.write("c");
+    hours(&mut world, &mut worker, 6);
+    assert_eq!(worker.view.writes, Writes::Allowed);
+    assert_eq!(world.fake.cloud().uploads, 2);
+    world.fake.cloud().library().restless.clear();
+    world.sync_with(&mut worker);
+    assert_eq!(world.fake.cloud().uploads, 3);
+}
+
+/// Nor does one that is refused, and new versions wait for the new files.
+#[test]
+fn the_smallest_new_file_that_is_taken_shows_it() {
+    let mut world = untried(32);
+    world.put(ROOT, "there");
+    world.sync();
+    world.write("there");
+    world.write("a");
+    world.write("b");
+    let [refused, taken] = smaller(&world, "a", "b");
+    world
+        .fake
+        .cloud()
+        .library()
+        .picky
+        .insert(refused.to_owned());
+    let mut worker = world.worker();
+    world.feed();
+    worker.cycle().unwrap();
+    assert_eq!(world.fake.cloud().uploads, 0, "the first one is refused");
+    world.feed();
+    worker.cycle().unwrap();
+    assert_eq!(world.fake.cloud().uploads, 1);
+    assert!(world.fake.cloud().named(ROOT, taken).is_some());
+    world.sync_with(&mut worker);
+    assert_eq!(worker.view.writes, Writes::Allowed);
+    assert_eq!(world.fake.cloud().uploads, 2);
+    assert_eq!(told(&worker), [(Group::NoPermission, refused.to_owned())]);
+}
+
+/// The program wrote down what the user wants and ended before the engine had begun with it.
+#[test]
+fn the_wish_to_try_a_library_again_outlives_a_start() {
+    let make = || {
+        let mut world = untried(33);
+        world.put(ROOT, "there");
+        world.sync();
+        world.fake.cloud().library().checks_out = true;
+        world.write("one");
+        world.write("two");
+        let worker = world.sync();
+        assert_eq!(worker.view.writes, Writes::Never);
+        drop(worker);
+        world.fake.cloud().library().checks_out = false;
+        world.restart();
+        (world.writes, world.tries_writing) = (Writes::Untried, true);
+        world
+    };
+    crash_everywhere(make, |world, worker, after| {
+        assert_eq!(worker.view.writes, Writes::Allowed, "{after}");
+        assert_eq!(world.fake.cloud().uploads, 2, "{after}");
+        assert!(worker.view.issues.is_empty(), "{after}: {:?}", told(worker));
+    });
+    // Without the wish the engine still knows better.
+    let mut world = make();
+    world.tries_writing = false;
+    assert_eq!(world.sync().view.writes, Writes::Never);
+    assert_eq!(world.fake.cloud().uploads, 1);
+}
+
+/// The organisation wants it from now on.
+#[test]
+fn a_library_that_begins_to_check_files_out_is_noticed() {
+    for tells_at_once in [true, false] {
+        let mut world = World::library(34);
+        world.write("first");
+        let mut worker = world.sync();
+        assert_eq!(world.fake.cloud().library().looks, 1, "of the first ones");
+        world.write("second");
+        world.sync_with(&mut worker);
+        assert_eq!(world.fake.cloud().library().looks, 1, "once a day");
+        {
+            let mut cloud = world.fake.cloud();
+            cloud.library().checks_out = true;
+            cloud.library().tells_at_once = tells_at_once;
+        }
+        world.write("third");
+        world.write("fourth");
+        world.sync_with(&mut worker);
+        if !tells_at_once {
+            assert_eq!(worker.view.writes, Writes::Allowed);
+            world.write("fifth");
+            later(&mut world, &mut worker, 24);
+        }
+        assert_eq!(worker.view.writes, Writes::Never, "{tells_at_once}");
+        let uploads = world.fake.cloud().uploads;
+        world.write("last");
+        later(&mut world, &mut worker, 1);
+        assert_eq!(world.fake.cloud().uploads, uploads);
+        let told = told(&worker);
+        if tells_at_once {
+            assert!(world.fake.cloud().library().checked_out.is_empty());
+            assert_eq!(told, [(Group::ReadOnlyHere, "last".to_owned())]);
+        } else {
+            // What went up a while ago may be checked out by hand by now: it is told, and stays as it is.
+            let expected = [
+                (Group::CheckedOutThere, "fourth".to_owned()),
+                (Group::ReadOnlyHere, "last".to_owned()),
+                (Group::CheckedOutThere, "third".to_owned()),
+            ];
+            assert_eq!(told, expected);
+        }
+    }
+}
+
+/// Every file that the answers say is checked out is seen to, wherever the program ends.
+#[test]
+fn files_that_are_checked_out_later_are_all_seen_to_after_a_crash() {
+    let make = || {
+        let mut world = World::library(35);
+        world.put(ROOT, "there");
+        world.sync();
+        let mut cloud = world.fake.cloud();
+        cloud.library().checks_out = true;
+        cloud.library().tells_at_once = true;
+        drop(cloud);
+        for at in 0..3 {
+            world.write(&format!("new {at}"));
+        }
+        world
+    };
+    crash_everywhere(make, |world, worker, after| {
+        assert_eq!(worker.view.writes, Writes::Never, "{after}");
+        assert!(
+            world.fake.cloud().library().checked_out.is_empty(),
+            "{after}"
+        );
+        assert_eq!(all_here(world).len(), 4, "{after}");
+    });
+}
+
+/// Somebody has it checked out by hand, perhaps the user, and that says nothing of the library.
+#[test]
+fn a_new_version_that_is_checked_out_is_told_and_changes_nothing_else() {
+    let mut world = World::library(36);
+    world.put(ROOT, "a");
+    let mut worker = world.sync();
+    {
+        let mut cloud = world.fake.cloud();
+        cloud.library().checks_out = true;
+        cloud.library().tells_at_once = true;
+    }
+    world.write("a");
+    world.sync_with(&mut worker);
+    assert_eq!(worker.view.writes, Writes::Allowed);
+    assert_eq!(told(&worker), [(Group::CheckedOutThere, "a".to_owned())]);
+    assert_eq!(world.fake.cloud().library().check_ins, 0);
+}
+
+#[cfg(unix)]
+fn may_write(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(path).unwrap().permissions().mode() & 0o200 != 0
+}
+
+/// A program saves a file in the place of the old one, with the permissions that one had.
+#[cfg(unix)]
+fn save_as_it_was(world: &World, path: &str) -> usize {
+    let permissions = fs::metadata(world.path(path)).unwrap().permissions();
+    let number = save(world, path);
+    fs::set_permissions(world.path(path), permissions).unwrap();
+    number
+}
+
+/// Where the content `number` is here.
+#[cfg(unix)]
+fn place_of_content(world: &World, number: usize) -> PathBuf {
+    let user = world.user.borrow();
+    let is_it = |path: &PathBuf| user.number_here(path) == Some(number);
+    user.all().into_iter().find(is_it).unwrap()
+}
+
+/// Nobody could go on with their own version otherwise.
+#[cfg(unix)]
+#[test]
+fn a_file_that_becomes_the_users_own_can_be_written_to() {
+    let mut world = read_only(37);
+    world.put(ROOT, "edited");
+    let (gone, _) = world.put(ROOT, "gone there");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    let copy = save_as_it_was(&world, "edited");
+    let own = save_as_it_was(&world, "gone there");
+    world.fake.cloud().remove(&gone);
+    assert!(!may_write(&world.path("edited")));
+    world.sync_with(&mut worker);
+    later(&mut world, &mut worker, LONG);
+    for number in [copy, own] {
+        assert!(may_write(&place_of_content(&world, number)));
+    }
+    assert!(!may_write(&world.path("edited")), "the library's own");
+    assert!(!may_write(&world.path("keep")));
+}
+
+/// A file that is marked for that needs it, though the library takes no changes.
+#[cfg(unix)]
+#[test]
+fn files_get_their_write_permission_back_when_they_are_to_be_on_demand() {
+    let mut world = read_only(39);
+    let (_, number) = world.put(ROOT, "a");
+    drop(world.sync());
+    assert!(!may_write(&world.path("a")));
+    world.with_plain();
+    turn_on(&world);
+    let worker = world.sync();
+    assert_eq!(worker.view.writes, Writes::Never);
+    assert_eq!(world.read("a"), Some(number));
+    assert!(may_write(&world.path("a")));
+    let kept = world.database.store().uploads(world.root).unwrap();
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+/// No file is without its write permission while nobody knows that it was taken away.
+#[cfg(unix)]
+#[test]
+fn that_the_write_permission_goes_is_written_down_before_it_does() {
+    let make = || {
+        let mut world = World::library(38);
+        world.put(ROOT, "a");
+        world.sync();
+        world.writes = Writes::Never;
+        // Also of what is downloaded only now.
+        world.put(ROOT, "b");
+        world
+    };
+    quiet_crashes();
+    for after in 1.. {
+        let mut world = make();
+        world.feed();
+        let mut worker = world.worker();
+        world.hook(after, Event::Crash);
+        let end = catch_unwind(AssertUnwindSafe(|| {
+            (0..4).for_each(|_| drop(worker.cycle()));
+        }));
+        unhook();
+        let paths = ["a", "b"].map(|name| world.path(name));
+        let is_any = paths.iter().any(|path| path.exists() && !may_write(path));
+        let kept = world.database.store().uploads(world.root).unwrap();
+        assert!(!is_any || !kept.is_empty(), "{after}");
+        drop(worker);
+        world.restart();
+        assert!(give_writing_back(&world.database, (world.drive, world.root)).unwrap());
+        assert!(
+            paths.iter().all(|path| !path.exists() || may_write(path)),
+            "{after}"
+        );
+        let kept = world.database.store().uploads(world.root).unwrap();
+        assert!(kept.is_empty(), "{after}: {kept:?}");
+        // Once more does nothing.
+        assert!(give_writing_back(&world.database, (world.drive, world.root)).unwrap());
+        if end.is_ok() {
+            assert!(after > 3, "nothing was done");
+            return;
+        }
+    }
 }
 
 /// What a library does is asked of no other drive.

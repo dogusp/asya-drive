@@ -69,9 +69,9 @@ proptest! {
     }
 }
 
-/// A deletion a crash cut short before it was counted, in a folder that is left out right after.
+/// A crash cut a deletion short before it was counted, and its folder is left out right after: it counts all the same.
 #[test]
-fn a_deletion_in_a_folder_left_out_after_a_crash_is_a_known_limit() {
+fn a_deletion_in_a_folder_left_out_after_a_crash_is_counted() {
     let bytes = include_bytes!("courses/left_out_after_a_crash.bin");
     if let Err(error) = run_online_on(bytes, Bug::None, true) {
         panic!("{error}");

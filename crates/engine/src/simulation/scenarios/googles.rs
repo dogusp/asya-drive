@@ -128,6 +128,32 @@ fn a_deleted_page_deletes_no_document_before_the_user_says_so() {
     world.check().unwrap();
 }
 
+/// The word that it may go was about what the document was when the user was asked.
+#[test]
+fn a_document_that_was_edited_after_the_question_is_asked_about_again() {
+    let mut world = with_a_file(44);
+    let id = document(&world, ROOT, "Plan");
+    let mut worker = world.sync();
+    fs::remove_file(world.path("Plan.html")).unwrap();
+    world.sync_with(&mut worker);
+    assert_eq!(told(&worker), [(Group::LinkDeleted, id.clone())]);
+
+    world.edit_there(&id);
+    answer(&world, &id, LinkAnswer::Trash);
+    world.sync_with(&mut worker);
+    assert!(is_there(&world, &id) && !here(&world, "Plan.html"));
+    assert_eq!(told(&worker), [(Group::LinkDeleted, id.clone())]);
+
+    // Whoever is asked once more knows of it. A new name is no edit.
+    world.fake.cloud().relocate(&id, ROOT, "Plan B");
+    answer(&world, &id, LinkAnswer::Trash);
+    world.sync_with(&mut worker);
+    assert!(!is_there(&world, &id));
+    assert!(world.fake.cloud().trash.contains_key(&id));
+    assert_eq!(told(&worker), []);
+    world.check().unwrap();
+}
+
 #[test]
 fn a_deleted_page_comes_back_when_the_user_wants_it() {
     let mut world = with_a_file(4);

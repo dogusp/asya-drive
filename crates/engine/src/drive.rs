@@ -8,6 +8,7 @@ use std::{collections::HashMap, future::Future, io, sync::Arc, time::Duration};
 
 use asya_drive_state::{Answer, DeltaItem, ItemId, ItemKind, RemoteEntry};
 use futures_util::future::try_join_all;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWrite;
 
 /// How many requests about items run at a time.
@@ -219,6 +220,13 @@ pub enum Wrote {
     /// Done, and the content is not what the caller knows. Of an upload: the drive changed the file
     /// itself when it took it in. Of a move: someone may have changed it.
     Altered(Box<RemoteEntry>),
+    /// The upload is done, and the library has the file checked out: others do not see what was sent.
+    CheckedOut {
+        /// The file as it is there now.
+        entry: Box<RemoteEntry>,
+        /// As with [`Altered`](Self::Altered): the drive changed the file itself.
+        is_altered: bool,
+    },
     /// Nothing was done.
     Refused(Refusal),
 }
@@ -275,6 +283,37 @@ pub enum Overtaken {
     NotKnown,
 }
 
+/// What stands between an account and the permission its large files need, and so who can change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum UploadProblem {
+    /// The user has not agreed to it, and can.
+    NotAgreed,
+    /// Only an administrator of the organisation can agree to it.
+    AdminApproval,
+    /// The app registration the account signs in with does not have it.
+    NotRegistered,
+    /// The organisation does not allow it.
+    Blocked,
+    /// The drive did not say which of these it is.
+    NotKnown,
+}
+
+impl UploadProblem {
+    /// The stable code of it, as the provider's errors have it (`upload_consent_missing` …); `None` when it is not known.
+    #[must_use]
+    pub fn code(self) -> Option<&'static str> {
+        Some(match self {
+            Self::NotAgreed => "upload_consent_missing",
+            Self::AdminApproval => "upload_admin_approval_required",
+            Self::NotRegistered => "upload_permission_not_registered",
+            Self::Blocked => "upload_blocked_by_policy",
+            Self::NotKnown => return None,
+        })
+    }
+}
+
 /// Why the drive does not take a change. The texts are plain sentences, or what the provider said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -302,7 +341,12 @@ pub enum Refusal {
     /// The account may not change this.
     NoPermission(String),
     /// Files of this size need a permission of their own, which the account does not have.
-    UploadPermission(String),
+    UploadPermission {
+        /// What is in its way, for whoever offers a way out.
+        problem: UploadProblem,
+        /// The same as a plain sentence.
+        text: String,
+    },
     /// Somebody has it open there, or has checked it out.
     Locked,
     /// It takes the content for malware.
@@ -378,12 +422,12 @@ pub trait Drive: Send + Sync + 'static {
     /// only of a [library](Self::is_library).
     fn reach(&self) -> impl Future<Output = Result<(), DriveError>> + Send;
 
-    /// Whether the file `item` is checked out, so that others do not see what was uploaded. Asked only of a
-    /// [library](Self::is_library).
+    /// Whether the file `item` is checked out, so that others do not see what was uploaded. `None` when the drive answers
+    /// and does not say it: that is no answer, and it is asked again. Asked only of a [library](Self::is_library).
     fn is_checked_out(
         &self,
         item: &ItemId,
-    ) -> impl Future<Output = Result<bool, DriveError>> + Send;
+    ) -> impl Future<Output = Result<Option<bool>, DriveError>> + Send;
 
     /// Checks in the file `item`, which the engine uploaded as a new one. The same call again is safe.
     fn check_in(&self, item: &ItemId) -> impl Future<Output = Result<CheckIn, DriveError>> + Send;

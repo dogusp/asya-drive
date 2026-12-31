@@ -2,7 +2,7 @@
 //! began and is tried again.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     convert,
+    drive::UploadProblem,
     journal::{Journal, JournalError, KeptIdentity, maybe_path_bytes, path_bytes},
 };
 
@@ -262,6 +263,10 @@ pub struct Issue {
     /// Which way it was to go, of [`Group::Malware`].
     #[serde(default)]
     pub way: Option<Way>,
+    /// What is in the way of the permission it needs, of [`Group::UploadPermission`]; `None` when an earlier version of
+    /// the program met it.
+    #[serde(default)]
+    pub uploads: Option<UploadProblem>,
     /// Since when, seconds since 1970.
     pub since: i64,
     /// When it is tried again by itself, seconds since 1970.
@@ -349,6 +354,8 @@ pub(crate) struct Issues {
     kept: BTreeMap<String, Issue>,
     /// Those the cycle under way has met.
     met: BTreeMap<String, Issue>,
+    /// Those that are over before their cycle ends, whatever that cycle comes to.
+    over: BTreeSet<String>,
     /// Those of the groups that are notices ([`Group::is_notice`]). No cycle meets them again, so none
     /// ends them.
     notices: BTreeMap<String, Issue>,
@@ -407,6 +414,7 @@ impl Issues {
             detail: None,
             name: None,
             way: None,
+            uploads: None,
             since: now.max(shown.fold(self.read, i64::max).saturating_add(1)),
             retry_at: None,
             trashed: None,
@@ -570,6 +578,7 @@ impl Issues {
             detail,
             name: None,
             way: None,
+            uploads: None,
             since: before.map_or(now, |kept| kept.since),
             retry_at: match retry {
                 Retry::Seen | Retry::WhenChanged => None,
@@ -583,7 +592,36 @@ impl Issues {
             leaving: None,
             is_read: before.is_some_and(|kept| kept.is_read),
         };
+        self.over.remove(&key);
         self.met.insert(key, issue);
+    }
+
+    /// `key` is a problem no more, though this cycle or the last one told of it.
+    pub(crate) fn is_over(&mut self, key: &str) {
+        self.met.remove(key);
+        if self.kept.remove(key).is_some() {
+            self.over.insert(key.to_owned());
+        }
+    }
+
+    /// The problem `key` of the last cycle is not tried in this one for a reason of its own, and in `pause` seconds at the
+    /// earliest: else its time would have come over and over. False when nobody was told of it.
+    pub(crate) fn is_put_off(&mut self, key: &str, now: i64, pause: i64) -> bool {
+        let Some(kept) = self.kept.get(key).filter(|kept| !kept.group.is_synced()) else {
+            return false;
+        };
+        let issue = Issue {
+            retry_at: Some(now.saturating_add(pause)),
+            ..kept.clone()
+        };
+        self.met.insert(key.to_owned(), issue);
+        true
+    }
+
+    /// Whether `key` waits for its time, or for another version.
+    pub(crate) fn is_waiting(&self, key: &str, now: i64) -> bool {
+        let kept = self.kept.get(key).filter(|_| !self.all_now);
+        kept.is_some_and(|kept| kept.retry_at.is_none_or(|retry_at| !is_due(retry_at, now)))
     }
 
     /// Says of the problem `key`, which was met just now, what is wrong with the name.
@@ -601,6 +639,15 @@ impl Issues {
             && issue.group == Group::Malware
         {
             issue.way = Some(way);
+        }
+    }
+
+    /// Says of the problem `key`, which was met just now, what is in the way of the permission it needs.
+    pub(crate) fn uploads_need(&mut self, key: &str, problem: UploadProblem) {
+        if let Some(issue) = self.met.get_mut(key)
+            && issue.group == Group::UploadPermission
+        {
+            issue.uploads = Some(problem);
         }
     }
 
@@ -717,12 +764,11 @@ impl Issues {
         root: RootId,
     ) -> Result<(), JournalError> {
         let met = std::mem::take(&mut self.met);
-        let gone: Vec<String> = self
+        let not_met = self
             .kept
             .keys()
-            .filter(|key| whole && !met.contains_key(*key))
-            .cloned()
-            .collect();
+            .filter(|key| whole && !met.contains_key(*key));
+        let gone: Vec<String> = not_met.chain(&self.over).cloned().collect();
         let changed: Vec<(String, (String, Issue))> = met
             .into_iter()
             .filter(|(key, issue)| self.kept.get(key) != Some(issue))
@@ -730,6 +776,7 @@ impl Issues {
             .collect();
         journal.change_issues(root, &changed, &gone)?;
         self.all_now &= !whole;
+        self.over.clear();
         for key in gone {
             self.kept.remove(&key);
         }
@@ -961,6 +1008,92 @@ mod tests {
             issues.retry_now();
             assert!(issues.refused().is_empty(), "all is tried again");
         }
+    }
+
+    #[test]
+    fn what_is_over_is_so_though_its_cycle_ends_early() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = RootId::from_bytes([7; 16]);
+        let mut file = journal(&dir);
+        let mut issues = Issues::default();
+        meet(&mut issues, Group::NoPermission, "v1", Retry::Later, 1_000);
+        issues.end(true, &mut file, root).unwrap();
+        issues.begin();
+        issues.is_over("ix");
+        issues.end(false, &mut file, root).unwrap();
+        assert!(issues.list().is_empty());
+        assert!(Issues::load(&file, root).unwrap().list().is_empty());
+        // Met again after that, it is one again.
+        meet(&mut issues, Group::NoPermission, "v1", Retry::Later, 2_000);
+        issues.end(true, &mut file, root).unwrap();
+        issues.begin();
+        issues.is_over("ix");
+        meet(&mut issues, Group::NoPermission, "v1", Retry::Later, 3_000);
+        issues.end(false, &mut file, root).unwrap();
+        assert_eq!(Issues::load(&file, root).unwrap().list().len(), 1);
+    }
+
+    #[test]
+    fn what_is_put_off_stays_told_and_waits_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = RootId::from_bytes([7; 16]);
+        let mut file = journal(&dir);
+        let mut issues = Issues::default();
+        assert!(!issues.is_put_off("ix", 1_000, 60), "nobody was told of it");
+        meet(&mut issues, Group::TryLater, "v1", Retry::Later, 1_000);
+        issues.end(true, &mut file, root).unwrap();
+        let due = 1_000 + 3_600;
+        assert!(issues.is_waiting("ix", due - 1));
+        assert!(!issues.is_waiting("ix", due));
+        issues.begin();
+        assert!(issues.is_put_off("ix", due, 60));
+        issues.end(true, &mut file, root).unwrap();
+        assert!(issues.is_waiting("ix", due + 59));
+        assert!(!issues.is_waiting("ix", due + 60));
+        assert_eq!(issues.list().len(), 1);
+    }
+
+    /// It is there after a restart too, and while it waits for its next try.
+    #[test]
+    fn what_is_in_the_way_of_a_permission_stays_with_the_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = RootId::from_bytes([7; 16]);
+        let mut file = journal(&dir);
+        for problem in [
+            UploadProblem::NotAgreed,
+            UploadProblem::AdminApproval,
+            UploadProblem::NotRegistered,
+            UploadProblem::Blocked,
+            UploadProblem::NotKnown,
+        ] {
+            let mut issues = Issues::default();
+            meet(
+                &mut issues,
+                Group::UploadPermission,
+                "v1",
+                Retry::Hourly,
+                1_000,
+            );
+            issues.uploads_need("ix", problem);
+            issues.end(true, &mut file, root).unwrap();
+            let mut issues = Issues::load(&file, root).unwrap();
+            assert_eq!(issues.list()[0].uploads, Some(problem));
+            issues.begin();
+            assert!(issues.defers("ix", "v1", 1_001));
+            issues.end(true, &mut file, root).unwrap();
+            assert_eq!(issues.list()[0].uploads, Some(problem));
+        }
+        // Of anything else it says nothing.
+        let mut issues = Issues::default();
+        meet(&mut issues, Group::NoPermission, "v1", Retry::Later, 1);
+        issues.uploads_need("ix", UploadProblem::Blocked);
+        assert_eq!(issues.met["ix"].uploads, None);
+        // One that was written down before anybody knew more.
+        let known = serde_json::to_value(&issues.met["ix"]).unwrap();
+        let mut known = known.as_object().unwrap().clone();
+        assert!(known.remove("uploads").is_some());
+        let old: Issue = serde_json::from_value(known.into()).unwrap();
+        assert_eq!(old.uploads, None);
     }
 
     #[test]

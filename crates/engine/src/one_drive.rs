@@ -17,8 +17,8 @@ use tokio::io::AsyncWrite;
 
 use crate::drive::{
     CheckIn, ContentHash, Drive, DriveError, FetchError, Fetched, Known, Overtaken,
-    PartialDownload, Place, Recycled, Refusal, Relocation, Restored, Source, Upload, UploadTo,
-    Wanted, Wrote, holds_only,
+    PartialDownload, Place, Recycled, Refusal, Relocation, Restored, Source, Upload, UploadProblem,
+    UploadTo, Wanted, Wrote, holds_only,
 };
 
 /// How long a request to delete a folder may count on the look into it.
@@ -236,11 +236,10 @@ impl Drive for OneDrive {
         }
     }
 
-    async fn is_checked_out(&self, item: &ItemId) -> Result<bool, DriveError> {
+    async fn is_checked_out(&self, item: &ItemId) -> Result<Option<bool>, DriveError> {
         let id = provider_id(item)?;
         let said = self.graph.publication(&self.drive, &id).await;
-        let said = said.map_err(failure)?;
-        Ok(said.is_some_and(|said| said.level == provider::PublicationLevel::CheckedOut))
+        Ok(said.map_err(failure)?.and_then(|said| is_out(said.level)))
     }
 
     async fn check_in(&self, item: &ItemId) -> Result<CheckIn, DriveError> {
@@ -613,10 +612,10 @@ impl OneDrive {
             provider::Written::Refused(provider::WriteRefusal::NoSession)
         );
         if !has_none || upload.content.size > provider::SMALL_UPLOAD_MAX {
-            return wrote(end);
+            return uploaded(end, self.is_a_sites);
         }
         match self.graph.upload_small(&self.drive, upload, source).await {
-            Ok(end) => wrote(end),
+            Ok(end) => uploaded(end, self.is_a_sites),
             Err(error) => not_sent(error),
         }
     }
@@ -629,27 +628,33 @@ fn not_sent(error: provider::Error) -> Result<Wrote, DriveError> {
     }
     match error {
         provider::Error::UploadPermission { problem, .. } => {
-            Ok(Wrote::Refused(Refusal::UploadPermission(
-                match problem {
-                    provider::UploadProblem::AdminApproval => {
-                        "An administrator of your organisation has to allow Asya Drive to upload \
-                         files larger than 250 MB."
-                    }
-                    provider::UploadProblem::NotRegistered => {
-                        "The app registration that Asya Drive signs in with does not have the \
-                         permission for files larger than 250 MB."
-                    }
-                    provider::UploadProblem::Blocked => {
-                        "Your organisation's rules keep Asya Drive from uploading files larger than \
-                         250 MB."
-                    }
-                    _ => {
-                        "Asya Drive does not have the permission yet that your organisation's \
-                         OneDrive asks for with files larger than 250 MB."
-                    }
-                }
-                .to_owned(),
-            )))
+            let (problem, text) = match problem {
+                provider::UploadProblem::ConsentMissing => (
+                    UploadProblem::NotAgreed,
+                    "You have not allowed Asya Drive yet to upload files larger than 250 MB.",
+                ),
+                provider::UploadProblem::AdminApproval => (
+                    UploadProblem::AdminApproval,
+                    "An administrator of your organisation has to allow Asya Drive to upload \
+                     files larger than 250 MB.",
+                ),
+                provider::UploadProblem::NotRegistered => (
+                    UploadProblem::NotRegistered,
+                    "The app registration that Asya Drive signs in with does not have the \
+                     permission for files larger than 250 MB.",
+                ),
+                provider::UploadProblem::Blocked => (
+                    UploadProblem::Blocked,
+                    "Your organisation's rules keep Asya Drive from uploading files larger than \
+                     250 MB.",
+                ),
+                _ => (
+                    UploadProblem::NotKnown,
+                    "Files larger than 250 MB need a permission that Asya Drive does not have.",
+                ),
+            };
+            let text = text.to_owned();
+            Ok(Wrote::Refused(Refusal::UploadPermission { problem, text }))
         }
         provider::Error::Local { source, .. } => {
             Ok(Wrote::Refused(Refusal::Unreadable(source.to_string())))
@@ -710,6 +715,37 @@ fn wrote(written: provider::Written) -> Result<Wrote, DriveError> {
         provider::Written::Misplaced { name, .. } => Wrote::Refused(misplaced(name)),
         provider::Written::Refused(why) => Wrote::Refused(refusal(why)),
     })
+}
+
+/// The end of an upload, which in a site's library can leave the file checked out. The answer need not say it.
+fn uploaded(written: provider::Written, is_a_sites: bool) -> Result<Wrote, DriveError> {
+    let level = match &written {
+        provider::Written::Done(item)
+        | provider::Written::AlreadyThere(item)
+        | provider::Written::Altered(item) => item.publication.as_ref().map(|said| said.level),
+        _ => None,
+    };
+    let stays_out = is_a_sites && level.and_then(is_out) == Some(true);
+    Ok(match wrote(written)? {
+        Wrote::Done(entry) if stays_out => Wrote::CheckedOut {
+            entry,
+            is_altered: false,
+        },
+        Wrote::Altered(entry) if stays_out => Wrote::CheckedOut {
+            entry,
+            is_altered: true,
+        },
+        wrote => wrote,
+    })
+}
+
+/// Whether a file of this level is checked out; `None` when that is not said.
+fn is_out(level: provider::PublicationLevel) -> Option<bool> {
+    match level {
+        provider::PublicationLevel::Published => Some(false),
+        provider::PublicationLevel::CheckedOut => Some(true),
+        _ => None,
+    }
 }
 
 fn misplaced(name: Option<provider::ItemName>) -> Refusal {
@@ -800,6 +836,41 @@ mod tests {
     #[test]
     fn a_session_that_is_replaced_is_no_fault_of_the_file() {
         assert_eq!(failure(provider::Error::Aborted), DriveError::Offline);
+    }
+
+    /// Only a file that is said to be published is taken for one others see.
+    #[test]
+    fn a_file_counts_as_seen_by_others_only_when_the_drive_says_so() {
+        use provider::PublicationLevel as Level;
+        assert_eq!(is_out(Level::Published), Some(false));
+        assert_eq!(is_out(Level::CheckedOut), Some(true));
+        assert_eq!(is_out(Level::Unknown), None);
+    }
+
+    /// The window offers another way out of each (DESIGN §22.12), so the code goes along with the words.
+    #[test]
+    fn what_is_in_the_way_of_a_permission_for_large_files_keeps_its_code() {
+        use provider::UploadProblem as Is;
+        let mut texts = std::collections::HashSet::new();
+        for (is, known) in [
+            (Is::ConsentMissing, UploadProblem::NotAgreed),
+            (Is::AdminApproval, UploadProblem::AdminApproval),
+            (Is::NotRegistered, UploadProblem::NotRegistered),
+            (Is::Blocked, UploadProblem::Blocked),
+        ] {
+            let error = || provider::Error::UploadPermission {
+                problem: is,
+                details: None,
+            };
+            let Ok(Wrote::Refused(Refusal::UploadPermission { problem, text })) = not_sent(error())
+            else {
+                panic!("{is:?} is no refusal");
+            };
+            assert_eq!(problem, known);
+            assert_eq!(problem.code(), Some(error().code()));
+            assert!(texts.insert(text), "each says something else");
+        }
+        assert_eq!(UploadProblem::NotKnown.code(), None);
     }
 
     #[test]
