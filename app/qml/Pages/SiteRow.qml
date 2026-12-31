@@ -175,7 +175,8 @@ FocusScope {
         Row {
             Layout.row: row.compact ? 1 : 0
             Layout.column: row.compact ? 1 : 2
-            visible: row.added || button.visible
+            // Not by the button's `visible`: that is false in a hidden parent, and neither would show again.
+            visible: row.added || (button.wanted && !row.dimmed)
             spacing: Theme.space2
 
             Icon {

@@ -579,6 +579,30 @@ TestCase {
         compare(stand.asked, [])
     }
 
+    function test_the_buttons_are_back_with_the_rows_and_with_the_page() {
+        const page = openPage(some())
+        const stand = page.accounts
+        verify(findChild(page, "siteAdd1").visible)
+        // Another question was asked, and its answer came.
+        stand.sites = find({ dimmed: true, searching: true })
+        verify(!findChild(page, "siteAdd1").visible)
+        stand.sites = find()
+        verify(findChild(page, "siteAdd1").visible)
+        verify(findChild(page, "siteChoose2").visible)
+        // The page made room for the setup of a library, and shows again.
+        page.visible = false
+        page.visible = true
+        verify(findChild(page, "siteAdd1").visible)
+        waitForRendering(page)
+        mouseClick(findChild(page, "siteAdd1"))
+        compare(stand.asked, ["press m"])
+        // Its work begins and ends.
+        page.rows.setProperty(1, "entry", site("m", "Marketing", "Documents", "", { added: true }))
+        verify(!findChild(page, "siteAdd1").visible)
+        page.rows.setProperty(1, "entry", site("m", "Marketing", "Documents", "Add"))
+        verify(findChild(page, "siteAdd1").visible)
+    }
+
     function test_the_rows_keep_the_place_when_more_come() {
         const page = openPage(some())
         keyClick(Qt.Key_Down)
