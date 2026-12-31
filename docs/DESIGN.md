@@ -2400,7 +2400,7 @@ tab is empty.
 | Row | Control | Description |
 | --- | --- | --- |
 | Start Asya Drive when you log in | Switch (on after the first account) | Keeps your files in step after you close this window. |
-| Show in the system tray | Switch (on) | Where your desktop has a tray. The window and notifications always work. |
+| Show in the system tray (macOS: Show in the menu bar) | Switch (on) | Where your desktop has a tray. The window and notifications always work. (macOS: only the second sentence) |
 | Appearance | ComboBox: Follow system · Light · Dark | |
 | Name of this computer in conflict copies | text field (default: the first label of the host name, such as "laptop") | Shown in the names of conflict copies, such as "Recipes (conflict, laptop, 2026-12-15).md". Other people who share the folder can see it. |
 | Quit Asya Drive | Secondary button **Quit** | Stops syncing and closes this window until you open Asya Drive or log in again. |

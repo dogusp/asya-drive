@@ -10,6 +10,8 @@ ScrollArea {
     readonly property var settings: accounts.settings
     // The window's memory; null for none.
     property QtObject memory: null
+    // macOS has no tray; its icons are in the menu bar.
+    property bool hasMenuBar: Qt.platform.os === "osx"
 
     objectName: "general"
     paddingTop: Theme.space5
@@ -53,8 +55,8 @@ ScrollArea {
 
         SwitchRow {
             accounts: tab.accounts
-            label: "Show in the system tray"
-            description: "Where your desktop has a tray. The window and notifications always work."
+            label: tab.hasMenuBar ? "Show in the menu bar" : "Show in the system tray"
+            description: (tab.hasMenuBar ? "" : "Where your desktop has a tray. ") + "The window and notifications always work."
             setting: tab.settings.tray
             setsSwitch: "tray"
         }

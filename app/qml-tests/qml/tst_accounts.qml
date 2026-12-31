@@ -4029,6 +4029,11 @@ TestCase {
         tryVerify(() => calls("SetShowTray(false)") === 1)
 
         // The words are part of the switch.
+        const trayWords = () => texts(find("trayRow"), []).map(label => label.text)
+        find("general").hasMenuBar = true
+        verify(trayWords().includes("Show in the menu bar"), "macOS has no tray")
+        verify(!trayWords().some(text => text.includes("tray")))
+        find("general").hasMenuBar = false
         click(texts(find("trayRow"), []).find(label => label.text === "Show in the system tray"))
         tryCompare(find("tray"), "on", true)
         tryVerify(() => calls("SetShowTray(true)") === 1)

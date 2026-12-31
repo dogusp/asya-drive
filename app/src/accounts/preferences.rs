@@ -39,7 +39,11 @@ const LOGIN_UNKNOWN: &str = "Asya Drive can't tell whether it starts when you lo
 
 const NO_TRAY: &str = "Your desktop has no tray that shows it at the moment.";
 
-const TRAY_UNKNOWN: &str = "Asya Drive can't tell yet whether your desktop has a tray.";
+const TRAY_UNKNOWN: &str = if cfg!(target_os = "macos") {
+    "Asya Drive can't tell yet whether the menu bar shows it."
+} else {
+    "Asya Drive can't tell yet whether your desktop has a tray."
+};
 
 const METERED: &str = "This network is metered now.";
 
