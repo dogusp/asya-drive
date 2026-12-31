@@ -13,17 +13,19 @@ use std::{
 };
 
 use asya_drive_portable::open_folder;
-use asya_drive_watch::{Depth, RootLost, Scan, StartError, Stopped, Update, Updates, Watcher};
+use asya_drive_watch::{
+    Depth, Report, RootLost, Scan, StartError, Stopped, Update, Updates, Watcher,
+};
 use common::{next_places, quick, soon, start};
 
-#[test]
-fn changes_arrive_and_everything_ends_cleanly() {
+/// What a watcher that is stopped with a report nobody took still tells. `None` when a Mac had not told it of the
+/// change yet.
+fn told_after_the_stop() -> Option<Vec<(PathBuf, Depth)>> {
     let dir = tempfile::tempdir().unwrap();
     let (watcher, mut updates) = start(dir.path());
     fs::write(dir.path().join("a"), "x").unwrap();
     assert_eq!(next_places(&mut updates), [("a".into(), Depth::Entry)]);
 
-    // Stopped with a report nobody took.
     // A Mac with much to do tells of a change much later: another watcher says when it has.
     let witness = cfg!(target_os = "macos").then(|| start(dir.path()));
     fs::write(dir.path().join("b"), "x").unwrap();
@@ -31,21 +33,38 @@ fn changes_arrive_and_everything_ends_cleanly() {
         while !next_places(&mut seen).contains(&("b".into(), Depth::Entry)) {}
         witness.stop();
     }
-    // Until the watcher surely has it.
+    // Until the watcher has it too.
     std::thread::sleep(Duration::from_millis(200));
     watcher.stop();
-    let mut places = next_places(&mut updates);
+    if !cfg!(target_os = "macos") {
+        let places = next_places(&mut updates);
+        assert!(soon(&mut updates).is_none());
+        return Some(places);
+    }
     // A Mac may tell of the same change twice, that the file was made and that it was written to: in the same
     // report or in one of its own.
-    if cfg!(target_os = "macos") {
-        places.retain(|(path, _)| path != Path::new("a"));
-        if places.is_empty() {
-            places = next_places(&mut updates);
-        }
+    let mut places = Vec::new();
+    while let Some(update) = soon(&mut updates) {
+        let Update::Look(Report {
+            scan: Scan::Places(more),
+            ..
+        }) = update
+        else {
+            panic!("{update:?}");
+        };
+        places.extend(more.into_iter().map(|place| (place.path, place.depth)));
     }
-    assert_eq!(places, [("b".into(), Depth::Entry)]);
-    assert!(soon(&mut updates).is_none());
+    places.retain(|(path, _)| path != Path::new("a"));
+    (!places.is_empty()).then_some(places)
+}
 
+#[test]
+fn changes_arrive_and_everything_ends_cleanly() {
+    // It tells each watcher in its own time, so one can be stopped before it was told.
+    let places = (0..10).find_map(|_| told_after_the_stop()).unwrap();
+    assert_eq!(places, [("b".into(), Depth::Entry)]);
+
+    let dir = tempfile::tempdir().unwrap();
     // Either handle ends it.
     let (watcher, updates) = start(dir.path());
     drop(updates);
