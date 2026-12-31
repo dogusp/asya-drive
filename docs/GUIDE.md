@@ -9,6 +9,7 @@ How to use Asya Drive, from the first sign-in to the day something goes wrong. [
 
 - [Installing](#installing)
 - [Adding an account](#adding-an-account): [OneDrive](#onedrive), [Google Drive](#google-drive), [removing one](#removing-an-account)
+- [SharePoint libraries](#sharepoint-libraries)
 - [The folder](#the-folder)
 - [Files that download when you open them](#files-that-download-when-you-open-them)
 - [The window](#the-window)
@@ -17,6 +18,7 @@ How to use Asya Drive, from the first sign-in to the day something goes wrong. [
 - [Files that changed in two places](#files-that-changed-in-two-places)
 - [When syncing stops and asks](#when-syncing-stops-and-asks)
 - [Files that can't sync](#files-that-cant-sync)
+- [Files with the same name on Google Drive](#files-with-the-same-name-on-google-drive)
 - [Google's documents](#googles-documents)
 - [Settings](#settings)
 - [Keyboard shortcuts](#keyboard-shortcuts)
@@ -160,6 +162,45 @@ Google ends every sign-in after 7 days, so publish it as the window describes.
 **Settings** > **Accounts** > the account > **Sign out**. Your files stay on this computer and on the drive; nothing is deleted. The sign-in
 is deleted from your keyring. Changes that were not uploaded yet stay in the folder but don't reach the drive any more; you are told how many there are.
 
+## SharePoint libraries
+
+With a work or school account Asya Drive also syncs the document libraries of the SharePoint sites you can open. Each library is a folder of its own, in a
+folder with the name of your organisation, such as `~/Contoso/Marketing - Documents`, and it has its own page below its account in the sidebar.
+
+> **A library belongs to everyone who uses its site.** What you change or delete in its folder is changed or deleted for all of them. What you delete goes to
+> the site's recycle bin.
+
+### Adding a library
+
+Press **Add a library** below the account in the sidebar. There are two ways to find one:
+
+- **By its name.** The page shows the sites you follow, and finds others when you type. Microsoft asks you once, in your browser, to allow that; some
+  organisations want an administrator to approve it, and the window has the request to send.
+- **By its address.** Open the library in your browser, copy the address of the page and paste it into the same field. This needs no permission. The address of a
+  folder works too: then only that folder is checked at first.
+
+Press **Add**, choose the folder on this computer, then which folders of the library you want. Libraries can be very large, so look at that list before you
+press **Start syncing**.
+
+When your OneDrive has a shortcut to a library, the page shows it first. The shortcut itself stays as it is.
+
+### Libraries that can only be read
+
+Some libraries take no changes from a program like this: they want every file checked out before a change, details filled in, or an approval. Asya Drive
+finds out with the first file you change, and uploads that one alone. From then on the library's page says "Files are only read here"; **Why?** gives the reason.
+
+New versions go on coming. What you change stays on this computer and is never overwritten, and a file you delete comes back.
+
+### When you lose access
+
+When a site no longer lets you in, syncing of its library stops and the files on this computer stay. SharePoint doesn't always say whether something was
+deleted or is only hidden from you, so Asya Drive waits before it believes a deletion there, and asks when many files are gone.
+
+### Stopping
+
+**Settings** > **Accounts** > the library > **Stop syncing…**. The files stay in the folder as ordinary files, except those that are online only: they leave this
+computer and stay in the library. Nothing changes on the site. Signing out of the account stops its libraries too.
+
 ## The folder
 
 Asya Drive proposes a folder in your home folder, such as `~/OneDrive`. Any other one will do, as long as it is on a disk of this computer.
@@ -276,6 +317,7 @@ A file that can't sync stays where it is, and the others go on. The account's pa
 - **Two folders on Google Drive have the same name.** Neither comes until you rename one of them there. Files are no problem, see below.
 - **It is open in another program.** It syncs once it is saved and closed.
 - **The drive is full, or this disk is.** It waits for space.
+- **It is over 250 MB and your organisation wants a permission for that.** The list says whether you can give it yourself or an administrator has to.
 - **It is a link, a socket or another special file.** Asya Drive doesn't follow links.
 - **You may not change it.** Somebody shared it with you for reading only. Your version stays here.
 
@@ -346,6 +388,9 @@ asya-drive-cli always-keep /Travel
 asya-drive-cli free-up --all     # everything else is online only again
 asya-drive-cli pause
 asya-drive-cli resume
+asya-drive-cli sites marketing   # SharePoint sites with that name
+asya-drive-cli add-library https://contoso.sharepoint.com/sites/marketing
+asya-drive-cli stop-library "Marketing - Documents"
 asya-drive-cli new-version       # is there a newer one? Nothing is downloaded
 ```
 

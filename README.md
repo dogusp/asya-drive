@@ -55,6 +55,7 @@ The people and files in these pictures are made up.
 | --- | --- |
 | **Two-way sync** | What you add, change, move or delete on one side is done on the other. It goes on where it stopped, also after a crash. |
 | **Files on demand** | A file comes down when you open it, and takes no space before. Looking at a folder downloads nothing. Keep what you always need, and give the space of the rest back. |
+| **SharePoint libraries** | With a work or school account, the libraries of your sites are folders too, each with its own page. Find a site by name, or paste its address. |
 | **Google's own documents** | Docs, Sheets and Slides have no file to download, so the folder holds a link that opens each one. |
 | **Files that can't sync** | Names a drive doesn't take, files in use, a full drive: listed with the reason and what to do. |
 | **Considerate** | Pause and resume. On a metered network files over 10 MB wait, unless you say otherwise. |

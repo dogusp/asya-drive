@@ -24,21 +24,21 @@ It has everything in the table, on Linux, Windows and macOS. The letters are use
 | F5, F6 | Files on demand in the window and the command line, tried with a real drive on each system |
 | F7 | Optional add-ons for Dolphin and GNOME Files |
 
+## 1.1.0, in the making
+
+- **SharePoint libraries** of work and school accounts, each a folder of its own (ARCHITECTURE §5, DESIGN §22).
+- **Uploads over 250 MB to organisations** after 1 April 2027: a second permission, asked for when a file needs it.
+- **An AppImage and a Flatpak**, on the releases page only.
+- **Files with the same name on Google Drive** all come, with a number.
+
 ## Later
 
-- **Google Drive for everyone** (phase 2): a client of our own at Google, so that nobody has to make one. Google asks for a
-  verification and perhaps a yearly security assessment.
-- **Uploads over 250 MB to some organisations** after 1 April 2027: a second permission at sign-in, for SharePoint
-  (ARCHITECTURE §5).
-- **More drives** (phase 4): OneDrive's shared folders, SharePoint libraries, Dropbox, Box, Nextcloud and WebDAV; a folder of
+- **More drives** (phase 4): OneDrive's shared folders, Dropbox, Box, Nextcloud and WebDAV; a folder of
   the drive as the synced one; links to share.
 - **Less memory** for very large drives.
 
 ## Decisions still to make
 
-- **The scope and the client secret of a client of our own at Google:** the full `drive`, with its assessment, or
-  `drive.file`, which only sees files the app made or the user picked; and how a secret that Google calls not confidential
-  gets into a public repository.
 - **Servers with nobody logged in:** they need a second store for keys beside the Secret Service (ARCHITECTURE §8).
 - **Systems without a systemd user manager:** the check of the daemon refuses there today. A weaker one is taken only once it
   is proven (ARCHITECTURE §4).

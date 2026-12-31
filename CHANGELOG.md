@@ -8,6 +8,12 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ### Added
 
+- SharePoint libraries, for work and school accounts. **Add a library** below the account finds the sites you follow and others by name, or takes the address
+  of a library from your browser. Each library is a folder of its own, such as `~/Contoso/Marketing - Documents`, with a page, a state and folders to choose.
+  A library that takes no changes from Asya Drive is only read, and its page says why. When you lose access to one, your files here stay.
+  `asya-drive-cli` has `sites`, `libraries`, `add-library` and `stop-library`.
+- Uploads over 250 MB to work and school accounts go on after Microsoft asks for a permission of its own for them, from 1 April 2027: you allow it in your
+  browser when the first such file needs it.
 - An AppImage: one file with everything in it, for Linux distributions without a package of ours. Files that download when you open them work in
   it too. It starts at login if you want it, also after you moved the file and opened it once.
 - A Flatpak, to download here; it is not on Flathub. It has everything but files that download when you open them.
@@ -46,6 +52,8 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 - While files are on their way, "… left" is no longer said when the size of one of them isn't known, and what else is still to be done is
   said beside it. While a large drive was being added it read as if a few small files were all that was left.
 - `asya-drive-cli` writes sizes under 1 KB as "11 bytes".
+- In Explorer on Windows each folder has its own name, such as "Asya Drive - OneDrive". All were called "Asya Drive".
+- On Windows a folder that another program keeps in sync, such as a library that OneDrive syncs, is no longer accepted.
 - Files over 250 MB that need a permission of a work account no longer always send you to your administrator: that isn't always who has to
   agree.
 - After **Ctrl+1** to **Ctrl+9**, pressed quickly after another account was chosen, the keyboard is on the account's page and no longer
