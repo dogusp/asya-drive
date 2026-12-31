@@ -6,6 +6,11 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ## [Unreleased]
 
+### Fixed
+
+- **Start at login** stays as you chose it when Asya Drive is removed and installed again, with the .rpm and on Windows. Removing 1.0.0
+  itself still turns it off.
+
 ## [1.0.0] - 2026-12-31
 
 The first release.

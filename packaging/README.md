@@ -94,7 +94,9 @@ vectors); a distribution's copyright file that covers the source package (such a
   equivalent of `systemctl --user enable asya-drived.service`, which links it into
   `default.target`). Packages never enable it for every user: Debian's preset for user units is
   "enable all", so the Debian packaging must install it with `dh_installsystemduser --no-enable`;
-  Fedora's user preset already leaves it disabled.
+  Fedora's user preset already leaves it disabled. A removal leaves each user's choice as it is, so
+  it holds again after the next installation: the .rpm stops the units itself, because
+  `%systemd_user_preun` would also disable them for everybody who is logged in.
 - **Without systemd** (a distribution with another init system and `dbus-daemon`): the bus runs
   the activation file's `Exec=/usr/bin/asya-drived` directly. The daemon then lacks the unit's
   sandbox, but keeps the protections it applies to itself (no core dumps, ARCHITECTURE §12).

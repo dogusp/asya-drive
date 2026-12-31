@@ -153,7 +153,22 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/%{app_id}.metain
 %systemd_user_post asya-drived.service asya-drive-mount.service
 
 %preun daemon
-%systemd_user_preun asya-drived.service asya-drive-mount.service
+# Not systemd's macro for this: on a removal it also disables the unit for every user who is logged in. That is their own
+# "Start at login", a setting like the others, which stays for the next installation. The .deb does the same.
+# What an administrator enabled for everybody goes, as with the macro.
+if [ $1 -eq 0 ]; then
+    systemctl --quiet --global disable --no-warn asya-drived.service asya-drive-mount.service || :
+    if [ -d /run/systemd/system ]; then
+        managers="$(systemctl --no-legend --plain list-units 'user@*.service' \
+            | sed -n 's/^ *user@\([0-9][0-9]*\)\.service.*/\1/p')" || :
+        # The mounting program after the daemon, whose folders it takes away when that is gone.
+        for unit in asya-drived.service asya-drive-mount.service; do
+            for uid in $managers; do
+                SYSTEMD_BUS_TIMEOUT=15s systemctl --quiet --user --machine="$uid@" stop "$unit" || :
+            done
+        done
+    fi
+fi
 
 %postun daemon
 # The mounting program is left alone: it unmounts for the old daemon and ends, and the new daemon starts the new one.

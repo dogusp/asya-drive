@@ -408,6 +408,22 @@ def main() -> int:
     removed = sorted({line.split()[0] for line in before}
                      - {line.split()[0] for line in installed()})
     check("nothing that was there before is gone", not removed, ", ".join(removed))
+
+    # Each user's own choice outlives the packages, on and off.
+    again = [file_of(PACKAGES / "upgrade", name) for name in NAMES]
+    for turned, command in (("enabled", "enable"), ("disabled", "disable")):
+        if command == "disable":
+            changed_it = as_user("systemctl", "--user", command, UNIT)
+            check("the user can turn off start at login", changed_it.returncode == 0,
+                  changed_it.stderr.strip())
+            remove()
+        install(*again)
+        as_user("systemctl", "--user", "daemon-reload")
+        now = as_user("systemctl", "--user", "is-enabled", UNIT).stdout.strip()
+        check(f"start at login is {turned} again after removing and installing", now == turned, now)
+        everybody = run("systemctl", "--global", "is-enabled", UNIT, check_status=False)
+        check("and installing again enables it for nobody else",
+              everybody.stdout.strip() == "disabled", everybody.stdout.strip())
     print(f"{len(FAILED)} failed" if FAILED else "every check passed")
     return 1 if FAILED else 0
 

@@ -85,6 +85,8 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   { Where the Task Manager keeps what the user switched off (crates/desktop/src/windows/autostart.rs). }
   ApprovedKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+  { In the folder with the accounts: the service started at login when Asya Drive was removed. The next installation turns it on again. }
+  LoginFile = 'start-at-login';
   { Where Explorer finds our folders' name and icon (crates/cloud-files/src/windows/explorer.rs). }
   FoldersKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager';
   { What the names of our entries in the Credential Manager begin with (crates/secrets/src/vault/parts.rs). }
@@ -710,6 +712,22 @@ begin
   end;
 end;
 
+{ What the uninstaller kept of starting at login. Only for a first installation: over a version that is there, the user has decided
+  since. It is used up either way. }
+procedure TakeLoginBack;
+var
+  Kept: String;
+begin
+  Kept := ExpandConstant('{localappdata}\{#Name}\') + LoginFile;
+  if not FileExists(Kept) then
+    Exit;
+  { First: one that stays would turn it on again after the user turned it off. }
+  if not DeleteFile(Kept) then
+    Log('Starting at login stays off: ' + Kept + ' could not be deleted.')
+  else if not IsMoved then
+    RegWriteStringValue(HKCU, RunKey, '{#Name}', '"' + InPlace('asya-drived.exe') + '"');
+end;
+
 procedure CurStepChanged(Step: TSetupStep);
 begin
   if Step = ssPostInstall then
@@ -721,6 +739,7 @@ begin
     { It is there when the user wants the service to start at login, and has to name this place. }
     if RegValueExists(HKCU, RunKey, '{#Name}') then
       RegWriteStringValue(HKCU, RunKey, '{#Name}', '"' + InPlace('asya-drived.exe') + '"');
+    TakeLoginBack;
     { Now, and not before: this version may change its databases so that the one before can't read them. }
     if Ran then
       StartService;
@@ -932,6 +951,26 @@ begin
   end;
 end;
 
+{ Whether the service starts at login: it has its entry, and the user did not switch that off in the Task Manager. }
+function StartsAtLogin: Boolean;
+var
+  Approved: AnsiString;
+begin
+  Result := RegValueExists(HKCU, RunKey, '{#Name}');
+  if Result and RegQueryBinaryValue(HKCU, ApprovedKey, '{#Name}', Approved) and (Length(Approved) > 0) then
+    Result := Ord(Approved[1]) mod 2 = 0;
+end;
+
+{ For the next installation (TakeLoginBack). It goes with the accounts when they go. }
+procedure KeepLogin;
+var
+  Folder: String;
+begin
+  Folder := ExpandConstant('{localappdata}\{#Name}');
+  if StartsAtLogin and DirExists(Folder) and not SaveStringToFile(Folder + '\' + LoginFile, '', False) then
+    Log('Starting at login is not kept for the next installation.');
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Code, Number: Integer;
@@ -958,6 +997,7 @@ begin
     Retire(BeforeNumber(Number));
   SweepBefores;
 
+  KeepLogin;
   RegDeleteValue(HKCU, RunKey, '{#Name}');
   RegDeleteValue(HKCU, ApprovedKey, '{#Name}');
   { A folder that is still registered keeps its name. }

@@ -46,7 +46,7 @@ Windows 10 (version 1809) or newer, 64-bit. Open the `.exe`. It installs for you
   `& "$env:LOCALAPPDATA\Programs\Asya Drive\asya-drive-cli.exe" status`
 - **Removing:** Settings › Apps › Installed apps › Asya Drive › Uninstall. Files that are on this computer stay in their folders. Files that are online only
   leave it and stay in your cloud drive; you are told how many before anything happens. To keep them here, cancel, open Asya Drive and choose **Keep everything on
-  this computer**. Your accounts stay for the next time, unless you say that they go too.
+  this computer**. Your accounts, and whether Asya Drive starts at login, stay for the next time, unless you say that they go too.
   If Windows can't find the uninstaller, an update was cut off: open the `.exe` again first, then uninstall.
 
 ### On macOS
@@ -78,7 +78,7 @@ KDE Plasma bring one. Without a keyring no account can be added, and Asya Drive 
 
 Before you remove the packages, run `asya-drive-cli before-removal`: it makes folders with online-only files ordinary ones, and says first how
 many there are. Without the command line, choose **Keep everything on this computer** in the window. Each user of the computer does this for
-their own folders; the packages can't do it for them.
+their own folders; the packages can't do it for them. Your accounts and settings stay for the next time, **Start at login** too.
 
 **If you removed them without that,** nothing is lost. A folder whose files download when you open them now holds only a text,
 "Asya Drive isn't running.txt". What was on this computer is in a hidden folder beside it: for `~/OneDrive` that is

@@ -4400,6 +4400,14 @@ portals and need no permission. Flathub's linter is run on this list before the 
   compares it with `Cargo.lock`, `CHANGELOG.md`, the AppStream releases and a release's tag.
 - **An upgrade restarts a running daemon**, a removal stops it; neither touches the user's files,
   and installing enables the unit for nobody ("Start at login" is each user's choice).
+- **"Start at login" outlives a removal** (2026-12-31), like the other settings, and the packages see to it, not the daemon: afterwards
+  a unit that the package disabled looks the same as one the user disabled, so a daemon that turned it on again could undo the user's own
+  `systemctl --user disable`. The .rpm therefore doesn't use `%systemd_user_preun`, which disables the unit for every user who is logged in
+  (`remove-user-units` in systemd's `systemd-update-helper`); it only stops it, as the .deb does. The link in the user's
+  `default.target.wants` stays and does nothing until the unit is there again. On Windows the entry in the `Run` key has to go with the
+  program: the uninstaller leaves the empty file `start-at-login` beside the accounts if the service did start at login, and the next first
+  installation turns it on again and deletes the file; an update only deletes it. On a Mac the agent's file stays unless the user turns it
+  off. A removal of 1.0.0's .rpm or on Windows still loses it: the scripts of the version that is removed are the ones that run.
 - **Before the programs are removed, folders with files on demand become ordinary ones** (2026-12-30), or their files would stay in
   a folder nobody finds (Linux), or be placeholders that nothing fills any more (Windows, macOS). That is
   `asya-drive-cli before-removal`, as the user whose folders they are and with that user's session (Linux: `XDG_RUNTIME_DIR`), while the

@@ -274,6 +274,7 @@ if has_key "$folders\\AsyaDrive!$user!left-over"; then fail "a folder is left in
 has_key "$folders\\$other" || fail "another user's folder is gone from Explorer's list"
 reg.exe delete "$folders\\$other" /f
 [[ $(cat "$data/asya-drive-test.txt") == mine ]] || fail "the user's data is gone"
+[[ -e $data/start-at-login ]] || fail "it is not kept that the service started at login"
 untouched
 
 say "is removed with the accounts, when that is asked for"
@@ -287,6 +288,32 @@ refused "$setup" first-half-foreign
 rm "$place/theirs.txt"
 install "$setup" again
 same_programs
+reg.exe query "HKCU\\$login" /v 'Asya Drive' | grep -F "\"$(cygpath -w "$place/asya-drived.exe")\"" ||
+  fail "starting at login did not come back"
+[[ ! -e $data/start-at-login ]] || fail "what was kept of starting at login is not used up"
+
+say "starting at login stays off when the user turned it off"
+reg.exe delete "HKCU\\$login" /v 'Asya Drive' /f
+# As an older version leaves it, which does not know the file: the user has decided since.
+touch "$data/start-at-login"
+install "$setup" login-off
+if has_value "HKCU\\$login" 'Asya Drive'; then fail "an update turned on starting at login"; fi
+[[ ! -e $data/start-at-login ]] || fail "what was kept of starting at login is still there"
+remove login-off-removed
+within 60 "the program's folder is gone" is_gone
+[[ ! -e $data/start-at-login ]] || fail "it is kept as on, and it was off"
+install "$setup" login-off-again
+if has_value "HKCU\\$login" 'Asya Drive'; then fail "installing again turned on starting at login"; fi
+# Switched off in the Task Manager: the entry stays, and another one says so.
+approved='Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+reg.exe add "HKCU\\$login" /v 'Asya Drive' /t REG_SZ /d "\"$(cygpath -w "$place/asya-drived.exe")\"" /f
+reg.exe add "HKCU\\$approved" /v 'Asya Drive' /t REG_BINARY /d 030000000102030405060708 /f
+remove task-manager
+within 60 "the program's folder is gone" is_gone
+[[ ! -e $data/start-at-login ]] || fail "it is kept as on, and the Task Manager had it off"
+if has_value "HKCU\\$approved" 'Asya Drive'; then fail "the Task Manager's entry is left"; fi
+install "$setup" task-manager-again
+if has_value "HKCU\\$login" 'Asya Drive'; then fail "installing again turned on starting at login"; fi
 cli accounts
 # The uninstaller's own first question starts the service then.
 cli quit

@@ -266,6 +266,53 @@ class Removal(unittest.TestCase):
                                      capture_output=True, text=True, check=False)
                 self.assertEqual(ran.returncode, 0, ran.stderr)
 
+    def stopped_by(self, kind, argument):
+        """What the script that runs before the files go asks of systemd, one call a line."""
+        if kind == "deb":
+            script = (ROOT / "packaging/debian/asya-drive-daemon.prerm").read_text()
+        else:
+            spec = (ROOT / "packaging/rpm/asya-drive.spec").read_text()
+            script = spec.split("\n%preun daemon\n", 1)[1].split("\n%postun daemon\n", 1)[0]
+            self.assertNotRegex(script, "(?m)^%", "a macro of systemd's disables the users' units")
+        with tempfile.TemporaryDirectory() as scratch:
+            for name in ("systemctl", "deb-systemd-invoke"):
+                tool = Path(scratch) / name
+                # Two users are logged in. Every call fails, which must not stop the removal.
+                tool.write_text(f"""#!/bin/sh
+case "$*" in *list-units*)
+    echo "user@1000.service loaded active running User Manager for UID 1000"
+    echo "user@1001.service loaded active running User Manager for UID 1001"
+    exit 0;;
+esac
+echo "$*" >> "{scratch}/calls"
+exit 1
+""")
+                tool.chmod(0o755)
+            # As on a computer that systemd started, wherever this runs.
+            script = script.replace("/run/systemd/system", scratch)
+            ran = subprocess.run(["sh", "-c", script, "script", argument],
+                                 env={"PATH": f"{scratch}:{os.environ['PATH']}"},
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual((ran.returncode, ran.stderr), (0, ""))
+            calls = Path(scratch) / "calls"
+            return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_a_removal_stops_the_service_and_leaves_start_at_login(self):
+        for kind, removal, users in (("deb", "remove", 1), ("rpm", "0", 2)):
+            with self.subTest(kind=kind):
+                calls = self.stopped_by(kind, removal)
+                stops = [call for call in calls if " stop " in call]
+                self.assertEqual(["asya-drived" in call for call in stops],
+                                 [True] * users + [False] * users, "the daemon first")
+                for call in calls:
+                    if "disable" in call:
+                        self.assertIn("--global", call, "a user's own choice was changed")
+
+    def test_an_upgrade_stops_nothing_before_the_files_change(self):
+        for kind, upgrade in (("deb", "upgrade"), ("rpm", "1")):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.stopped_by(kind, upgrade), [])
+
     def test_no_script_goes_into_a_home_folder(self):
         spec = (ROOT / "packaging/rpm/asya-drive.spec").read_text()
         scripts = [spec.split("\n%post daemon\n", 1)[1].split("\n%files\n", 1)[0]]
