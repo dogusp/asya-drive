@@ -474,9 +474,11 @@ impl Plain {
         marks.get(&number(path)?).cloned()
     }
 
-    /// Whether there is a marked file with the inode `file`.
-    pub(super) fn has(&self, file: u64) -> bool {
-        lock(&self.files.marks).contains_key(&file)
+    /// Whether the file with the inode `file` is marked as the item `id`. Once a file is deleted the disk gives its
+    /// number to a new one, which is another item's.
+    pub(super) fn is_marked_as(&self, file: u64, id: &str) -> bool {
+        (lock(&self.files.marks).get(&file))
+            .is_some_and(|marked| marked.shows.mark.id.as_str() == id)
     }
 
     /// The mark of the file `path` is lost, as when it was brought back by a program that knows nothing of marks.

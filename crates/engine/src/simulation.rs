@@ -2747,7 +2747,9 @@ impl World {
             // Where the user has something else in its place, or nothing, there is nothing to fill.
             let is_online = item.is_some_and(|item| {
                 let number = item.local.identity.inode;
-                item.online.is_some() && here.contains(&number) && plain.has(number)
+                item.online.is_some()
+                    && here.contains(&number)
+                    && plain.is_marked_as(number, id.as_str())
             });
             if is_online {
                 return Err(format!(
