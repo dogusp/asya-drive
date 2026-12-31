@@ -13,6 +13,9 @@ use std::io;
 /// does, and a program it starts with `execve` gets a fresh one, which is right: that program holds
 /// none of the daemon's memory.
 ///
+/// The price: outside Flatpak the desktop portal refuses such a process, as it can't look at it either, so the daemon goes
+/// other ways to open a page or a folder (ARCHITECTURE §8).
+///
 /// On a Mac no core file is written; its crash reports hold no memory, and it lets no other program into one that
 /// was signed for users. On Windows no report of a crash is written. There, other programs of the same user can
 /// read this one's memory, as they can every program's: no program can keep them out.

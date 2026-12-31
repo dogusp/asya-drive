@@ -3,11 +3,17 @@
 
 use std::ffi::OsString;
 
+/// Asks for the daemon proper, which is the child of the one that starts it again after an error ([`crate::watch`]). How the
+/// one before ended may follow. It is for Asya Drive itself, on Windows and a Mac, so the help doesn't name it.
+pub const WATCHED: &str = "--watched";
+
 /// What the command line asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Run the daemon (no arguments).
+    /// Run the daemon (no arguments), where the system starts it again after an error; elsewhere run what does that.
     Run,
+    /// Run the daemon proper ([`WATCHED`]); how the one before it ended, if it did.
+    Watched(Option<String>),
     /// Print [`help`] and exit.
     Help,
     /// Print the version and exit.
@@ -39,6 +45,10 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Command, U
         return Ok(Command::Run);
     };
     let command = match first.to_str() {
+        Some(WATCHED) if cfg!(not(target_os = "linux")) => {
+            let ended = arguments.next();
+            Command::Watched(ended.map(|ended| ended.to_string_lossy().into_owned()))
+        }
         Some("-h" | "--help") => Command::Help,
         Some("-V" | "--version") => Command::Version,
         _ => {
@@ -124,6 +134,22 @@ mod tests {
         assert_eq!(parse_strs(&["--help"]), Ok(Command::Help));
         assert_eq!(parse_strs(&["-V"]), Ok(Command::Version));
         assert_eq!(parse_strs(&["--version"]), Ok(Command::Version));
+    }
+
+    /// systemd starts the daemon again on Linux, so there it is no option.
+    #[test]
+    fn the_watched_daemon_is_only_where_nothing_else_starts_it_again() {
+        let (plain, told) = (parse_strs(&[WATCHED]), parse_strs(&[WATCHED, "signal: 9"]));
+        if cfg!(target_os = "linux") {
+            assert_eq!(plain, Err(UsageError::Unknown(WATCHED.to_owned())));
+            assert_eq!(told, Err(UsageError::Unknown(WATCHED.to_owned())));
+        } else {
+            assert_eq!(plain, Ok(Command::Watched(None)));
+            assert_eq!(told, Ok(Command::Watched(Some("signal: 9".to_owned()))));
+            let more = parse_strs(&[WATCHED, "signal: 9", "extra"]);
+            assert_eq!(more, Err(UsageError::TooMany));
+        }
+        assert!(!help().contains(WATCHED));
     }
 
     #[test]

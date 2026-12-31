@@ -28,7 +28,7 @@ asya-drive-log.workspace = true
 asya-drive-onedrive.workspace = true
 asya-drive-secrets.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "macros", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "macros", "fs", "process"] }
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]

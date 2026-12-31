@@ -321,7 +321,8 @@ A keyring is needed here too, and it has to be unlocked.
 
 ## When something fails
 
-- **"Asya Drive stopped"**: the background service has ended. Press **Start again**.
+- **"Asya Drive stopped"**: the background service has ended. After an error it starts again by itself, in a few seconds the first time; if it fails
+  again and again, it stays ended. Press **Start again** to start it at once.
 - **"Asya Drive can't trust its background service"**: the program that answers is not the one that was installed. Install the package again. A version you built
   and started by hand is refused as well.
 - **"Sign-in didn't work"**: **Show details** has the code of the error and what the service said.

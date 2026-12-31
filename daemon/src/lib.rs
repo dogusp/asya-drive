@@ -10,6 +10,7 @@
 //! - [`hardening`]: process protections taken at start (ARCHITECTURE §12).
 //! - [`machine`]: this computer, for the sync folders: the folders that are never synced, its name.
 //! - [`service`]: serving the interface until a signal or the end of the session.
+//! - [`watch`]: starting the daemon again after an error, where the system has nothing for it.
 //!
 //! Logging is `asya-drive-log`'s, shared with the window and the command-line tool.
 
@@ -18,6 +19,7 @@ pub mod exit;
 pub mod hardening;
 pub mod machine;
 pub mod service;
+pub mod watch;
 
 /// The daemon's version, as in its `Cargo.toml`; the `Version` property reports it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -18,6 +18,7 @@ use asya_drived::{
     exit::Status,
     hardening,
     service::{self, Stop},
+    watch,
 };
 use tokio::sync::Notify;
 use tracing::{error, info};
@@ -30,8 +31,9 @@ fn main() -> ExitCode {
     // First, before any thread or secret exists (ARCHITECTURE §12).
     let hardened = hardening::keep_memory_private();
 
-    match cli::parse(std::env::args_os().skip(1)) {
-        Ok(Command::Run) => {}
+    let (watches, ended) = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(Command::Run) => (cfg!(not(target_os = "linux")), None),
+        Ok(Command::Watched(ended)) => (false, ended),
         Ok(Command::Help) => return print(&cli::help()),
         Ok(Command::Version) => return print(&format!("asya-drived {VERSION}\n")),
         Err(problem) => {
@@ -43,10 +45,10 @@ fn main() -> ExitCode {
             );
             return Status::Usage.into();
         }
-    }
+    };
 
     let logging = asya_drive_log::Options {
-        keep: true,
+        keep: !watches,
         ..asya_drive_log::Options::default()
     };
     if let Err(problem) = asya_drive_log::init(logging) {
@@ -67,11 +69,32 @@ fn main() -> ExitCode {
         );
         return Status::Failure.into();
     }
+    if watches {
+        return keep_running().into();
+    }
+    if let Some(ended) = ended {
+        // Here too: this is the log that "Save diagnostics" has.
+        tracing::warn!(%ended, "started again: the one before ended by an error");
+    }
 
     // On Windows and a Mac the first thread is the one that hears of the end of the session.
     let session_ends = Arc::new(Notify::new());
     let ends = Arc::clone(&session_ends);
     main_thread::on_a_thread_beside(move || serve(&ends), move || session_ends.notify_one()).into()
+}
+
+/// Runs the daemon as a child of this process, and again after an error.
+fn keep_running() -> Status {
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(watch::run()),
+        Err(problem) => {
+            error!(error = %problem, "cannot start the async runtime");
+            Status::Failure
+        }
+    }
 }
 
 /// Runs the service until it stops.

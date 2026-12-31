@@ -34,6 +34,9 @@ within() {
 }
 runs() { pgrep -x "$1" > /dev/null; }
 ended() { ! pgrep -x "$1" > /dev/null; }
+# The number of the service itself, not of the process that starts it again after an error.
+service() { pgrep -f "^$programs/asya-drived --watched" || true; }
+is_another() { local now; now=$(service); [[ -n $now && $now != "$1" ]]; }
 # Not through a pipe, which would stay open if the service it starts got a hold of it.
 cli() { "$programs/asya-drive-cli" "$@" > "$kept/answer.txt"; cat "$kept/answer.txt"; }
 version_there() { plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist"; }
@@ -86,10 +89,24 @@ spctl --assess --type execute --verbose "$app" 2>&1 | tee "$kept/gatekeeper.txt"
 
 # Nothing of the machine that built it.
 unset QT QMAKE
-say "the service, the command line and the window work"
+say "the service and the command line work"
 cli --version
 cli accounts
 runs asya-drived || fail "the service was not started"
+
+say "the service comes back after a crash, and not after Quit"
+crashed=$(service)
+[[ -n $crashed ]] || fail "nothing watches over the service"
+kill -9 "$crashed"
+within 30 "the service is there again" is_another "$crashed"
+cli accounts
+quit
+# Longer than the first wait.
+sleep 10
+ended asya-drived || fail "it came back after Quit"
+cli accounts
+
+say "the window works"
 start_window
 vmmap "$(pgrep -x asya-drive)" > "$kept/libraries.txt" 2> /dev/null || true
 if grep 'QtCore' "$kept/libraries.txt" | grep -v -F "$app"; then fail "it uses another Qt"; fi

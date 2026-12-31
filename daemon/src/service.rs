@@ -22,7 +22,7 @@ use crate::{VERSION, exit::Status, machine::Here};
 mod direct;
 #[cfg(target_os = "linux")]
 mod linux;
-mod signals;
+pub(crate) mod signals;
 
 #[cfg(not(target_os = "linux"))]
 use direct as sys;

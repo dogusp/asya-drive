@@ -48,6 +48,12 @@ within() {
   done
   fail "after $seconds seconds not yet: $what"
 }
+# The number of the service itself, not of the process that starts it again after an error.
+service() {
+  powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='asya-drived.exe'\" |
+    Where-Object CommandLine -like '*--watched*' | ForEach-Object ProcessId" | tr -d '\r'
+}
+is_another() { local now; now=$(service); [[ -n $now && $now != "$1" ]]; }
 runs() { [[ -n $(running "$1") ]]; }
 ended() { [[ -z $(running "$1") ]]; }
 # After a Setup named by its log. One that ran as administrator, with rights the user's other programs don't have, must not
@@ -134,10 +140,25 @@ unset QT QMAKE
 system=$(cygpath -u "$SYSTEMROOT")
 export PATH=/usr/bin:$system/System32:$system:$system/System32/WindowsPowerShell/v1.0
 
-say "the service, the command line and the window work"
+say "the service and the command line work"
 cli --version
 cli accounts
 runs asya-drived || fail "the service was not started"
+
+say "the service comes back after a crash, and not after Quit"
+crashed=$(service)
+[[ -n $crashed ]] || fail "nothing watches over the service"
+taskkill.exe /f /pid "$crashed"
+within 30 "the service is there again" is_another "$crashed"
+cli accounts
+cli quit
+within 60 "the service has ended" ended asya-drived
+# Longer than the first wait.
+sleep 10
+ended asya-drived || fail "it came back after Quit"
+cli accounts
+
+say "the window works"
 start_window() {
   "$place/asya-drive.exe" &
   within 60 "the window" has_window
@@ -176,9 +197,9 @@ untouched
 
 say "refuses an older version over it, and the service goes on"
 now=$(version_there)
-service=$(running asya-drived)
+before=$(running asya-drived)
 refused "$older" downgrade
-[[ $(version_there) == "$now" && $(running asya-drived) == "$service" ]] || fail "something changed"
+[[ $(version_there) == "$now" && $(running asya-drived) == "$before" ]] || fail "something changed"
 
 say "an update that fails half way changes nothing, and the service goes on"
 programs_there > "$kept/programs.txt"
