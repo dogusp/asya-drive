@@ -1282,6 +1282,11 @@ impl World<'_> {
         }
         self.done.forgotten += missing.len();
         for id in &missing {
+            // Deleted by the engine and in the base still: a crash came before that was counted, and it goes with its
+            // folder now. A known limit (ARCHITECTURE §6): the safety limit counts these few less.
+            for (.., ids) in &mut self.deleted {
+                ids.remove(id);
+            }
             self.engine.base.remove(id);
         }
         let known = |id: &String, when: &u64| seen.get(id) == Some(when);

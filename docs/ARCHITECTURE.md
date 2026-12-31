@@ -2080,6 +2080,9 @@ read that day: driveItem
   change both, within 1–90 % and 1–10,000 files, never turn them off. A remote folder that
   suddenly looks empty is treated as a fault, not a mass deletion; so is a local sync folder that
   vanished (an unmounted disk). These two rules cannot be changed.
+  - **A known limit** (2026-12-31): what a crash cut short right after the drive deleted it is counted when the next cycle
+    finds it. When the user leaves its folder out before that cycle, it is not. Nothing is lost by it: the drive has it in
+    its recycle bin, and the limit counts these few less.
 - **Rebinding a sync root** (a missing folder located again, or downloaded again): a folder is the
   same root only when its (file system id, inode, birth time) matches the stored one. Any other
   folder starts a fresh local base and is merged: nothing is deleted on either side, and files that

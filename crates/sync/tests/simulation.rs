@@ -55,6 +55,15 @@ proptest! {
     }
 }
 
+/// A deletion a crash cut short before it was counted, in a folder that is left out right after.
+#[test]
+fn a_deletion_in_a_folder_left_out_after_a_crash_is_a_known_limit() {
+    let bytes = include_bytes!("courses/left_out_after_a_crash.bin");
+    if let Err(error) = run_online_on(bytes, Bug::None, true) {
+        panic!("{error}");
+    }
+}
+
 /// The same bytes on every machine: a planted fault has to be found, not found by luck.
 fn course(seed: u64) -> Vec<u8> {
     course_of(seed, 600)

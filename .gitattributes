@@ -8,3 +8,4 @@
 *.ttf binary
 *.otf binary
 *.deb binary
+crates/sync/tests/courses/*.bin binary
