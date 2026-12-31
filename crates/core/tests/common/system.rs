@@ -221,12 +221,24 @@ pub struct Unwritable(#[allow(dead_code, reason = "it is open")] File);
 #[cfg(windows)]
 impl Unwritable {
     pub fn new(world: &World) -> Self {
-        // `FILE_SHARE_READ` alone.
-        let file = std::os::windows::fs::OpenOptionsExt::share_mode(
-            std::fs::OpenOptions::new().read(true),
-            1,
-        )
-        .open(world.account_file());
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// `ERROR_SHARING_VIOLATION`.
+        const IN_USE: i32 = 32;
+        let until = std::time::Instant::now() + super::WAIT;
+        // The core may have just written it, and a scanner for viruses may look at it: neither for long.
+        let file = loop {
+            // `FILE_SHARE_READ` alone.
+            let mut alone = std::fs::OpenOptions::new();
+            match alone.read(true).share_mode(1).open(world.account_file()) {
+                Err(error)
+                    if error.raw_os_error() == Some(IN_USE)
+                        && std::time::Instant::now() < until =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                file => break file,
+            }
+        };
         Self(file.unwrap())
     }
 }
