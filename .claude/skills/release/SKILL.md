@@ -144,8 +144,9 @@ light and dark. The files the user had must still be there after the removal.
 - Every package installs `LICENSE` and `THIRD-PARTY-LICENSES` together (`packaging/README.md`).
 
 ## Packages
-- Flatpak (`packaging/flatpak/`, KDE runtime): built and checked in CI, in no release and not at Flathub until the handshake
-  of ARCHITECTURE §4 is built (2026-12-31).
+- Flatpak (`packaging/flatpak/`, KDE runtime): built and checked in CI, in no release until the handshake of
+  ARCHITECTURE §4 is built. Then it is offered on GitHub, as Asya Mail's, and **not submitted to Flathub** (the owner, 2026-12-31),
+  which accepts no manifest written with AI help.
 - `.rpm` (`packaging/rpm/`: Fedora, openSUSE) and `.deb` (`packaging/debian/`: Debian 13, Ubuntu
   26.04), each built against its system's own Qt: `asya-drive-daemon` (with the systemd user unit
   and the D-Bus activation file), `asya-drive` and `asya-drive-cli`; the only packages with files on

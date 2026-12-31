@@ -358,10 +358,8 @@ Only the owner releases (CLAUDE.md). Nothing below happens by itself.
 4. Install the drafts' packages on real machines. Then publish the draft on GitHub, or delete it.
 5. `python3 -I packaging/package.py bump X.Y+1.0-dev`, commit, push.
 
-**Flathub:** the first time, a pull request to `flathub/flathub` with the files `package.py sources`
-writes to `flatpak/flathub/` (the same manifest, reading the source archive from the GitHub
-release) and `flatpak/cargo-sources.json`; it needs the screenshots, and Flathub's exception for
-`--filesystem=home`.
+**The Flatpak** is offered on GitHub beside the other packages once it is usable ("Flatpak" above), and is not submitted to
+Flathub (the owner, 2026-12-31): its rules accept no manifest written with AI help.
 
 **Not signed:** the .rpm and .deb files are downloads with checksums, not a repository: they do not
 update themselves. A repository (COPR, the openSUSE Build Service, a PPA) needs an account in the
