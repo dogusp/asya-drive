@@ -430,6 +430,67 @@ fn an_online_only_file_of_no_item_is_neither_sent_nor_taken_away() {
     );
 }
 
+/// Somebody deletes a file on the drive and gives its name to another, of which the base knows nothing yet, as after a crash.
+#[test]
+fn what_takes_the_place_of_a_deleted_item_and_has_a_file_of_its_own_is_another_one() {
+    check(
+        &on_demand(),
+        &[
+            (
+                "the file that has the name here is the user's by now",
+                "3 E=x !online",
+                "3 E=x !deleted | 2 E=y",
+                "53 E=z | 2 b=y !online",
+                &[
+                    "move here E to E (conflict, laptop, 2026-12-22)",
+                    "move here b to E",
+                    "upload E (conflict, laptop, 2026-12-22) to E (conflict, laptop, 2026-12-22), was 3",
+                    "record b = 2",
+                ],
+            ),
+            (
+                "what was deleted there is untouched here",
+                "3 E=x !online",
+                "3 E=x !deleted | 2 E=y",
+                "3 E=x !online | 2 b=y !online",
+                &["unshow E Deleted", "move here b to E", "record b = 2"],
+            ),
+            (
+                "the next version, of which only the record was lost",
+                "3 E=x !online",
+                "3 E=x !deleted | 2 E=y",
+                "3 E=y !online !of:2",
+                &["record E = 2, was 3"],
+            ),
+        ],
+    );
+}
+
+/// It was moved out of a folder that is synced again, and a link has the folder's name here. Its version is no more, so nothing opens
+/// it, and it can be renewed only once the base knows its folder.
+#[test]
+fn an_online_only_file_that_cannot_get_into_its_folder_is_told() {
+    check(
+        &on_demand(),
+        &[
+            (
+                "its folder cannot be made here",
+                "",
+                "1 d/ | 2 d/a=y",
+                "2 a=x !online | 52 d=l !link",
+                &["tell TakenHere  (1)", "tell Blocked a (2)", "tell Link d"],
+            ),
+            (
+                "one with a content is a new file, and goes up from where it is",
+                "",
+                "1 d/ | 2 d/a=y",
+                "2 a=x | 52 d=l !link",
+                &["upload a to a", "tell TakenHere  (1)", "tell Link d"],
+            ),
+        ],
+    );
+}
+
 /// The drive lists everything anew and lost the item, and a new file has its name there. What stands for the old one has no content that
 /// could go up beside the new one, whether it has its mark or not, and wherever it is.
 #[test]

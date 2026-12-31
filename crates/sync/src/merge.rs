@@ -94,7 +94,7 @@ pub(crate) enum Shown {
 
 impl Shown {
     /// Whether there is no content here, or none that is to be trusted.
-    fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         !self.has_content()
     }
 
@@ -481,13 +481,20 @@ impl Links {
             let is_in_undone = folder != NONE && at(folder) < undone.len() && undone[at(folder)];
             if self.l[item] == Seen::Gone || is_in_undone {
                 undone[item] = true;
-                self.remote[item] = NONE;
-                self.r[item] = match existence {
-                    Some(Existence::Deleted | Existence::NotFound) => Seen::Gone,
-                    _ => Seen::Ask,
-                };
+                self.stands_alone(base, remote, item);
             }
         }
+    }
+
+    /// The one that has the place of `item` on the drive is not its next version.
+    fn stands_alone(&mut self, base: &[BaseItem], remote: &RemoteTree, item: usize) {
+        let found = remote.find(&base[item].id);
+        let existence = (found != NONE).then(|| remote.item(found).existence);
+        self.remote[item] = NONE;
+        self.r[item] = match existence {
+            Some(Existence::Deleted | Existence::NotFound) => Seen::Gone,
+            _ => Seen::Ask,
+        };
     }
 
     /// The entry at the place the base has for `item`, in the folder that is its folder now: whatever the disk
@@ -870,7 +877,24 @@ impl Links {
             if base[item].kind != Kind::File {
                 continue;
             }
-            let there = self.remote[item];
+            let identity = &base[item].local.identity;
+            let place = self.at_place(base, local, item, names);
+            let mut there = self.remote[item];
+            if there != NONE && remote.item(there).id != base[item].id {
+                // It has the item's place on the drive, and a file of its own somewhere else here: then it is no next
+                // version of the item, but another one that was moved there.
+                let its = marked.get(&remote.item(there).id);
+                let is_another = its.is_some_and(|its| {
+                    let is_here = |entry: &u32| {
+                        *entry == place || local.item(*entry).facts.identity == *identity
+                    };
+                    !its.iter().any(is_here)
+                });
+                if is_another {
+                    self.stands_alone(base, remote, item);
+                    there = NONE;
+                }
+            }
             let new_id = (there != NONE).then(|| &remote.item(there).id);
             let found: Vec<u32> = std::iter::once(&base[item].id)
                 .chain(new_id)
@@ -882,8 +906,6 @@ impl Links {
             if found.is_empty() || self.local[item] != NONE {
                 continue;
             }
-            let identity = &base[item].local.identity;
-            let place = self.at_place(base, local, item, names);
             let is_own_here = unmarked.of(identity).any(|entry| {
                 !claimed[at(entry)]
                     && !found.contains(&entry)
