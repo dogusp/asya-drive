@@ -549,7 +549,7 @@ async fn with(
         Ok(check) => check,
         Err(error) => return Ended::failed(error),
     };
-    let shown = escape(check.path.as_deref().unwrap_or(folder));
+    let shown = words::here(check.path.as_deref().unwrap_or(folder));
     if check.result == FolderCheckResult::Same {
         return Ended {
             check: Some(check),
@@ -624,7 +624,7 @@ async fn download_again(
     asked: &Locate,
     (path, arrive): (&str, words::Arrive),
 ) -> Ended {
-    let shown = escape(path);
+    let shown = words::here(path);
     let answer = async {
         tell_who(asked.yes, asked.json, account)?;
         if !asked.json {
@@ -674,7 +674,7 @@ async fn same_folder(
     asked: &Locate,
     path: &str,
 ) -> Ended {
-    let shown = escape(path);
+    let shown = words::here(path);
     // Without its marker it is looked at as any folder, and nothing is changed.
     let check = match daemon.locate_sync_root(&account.id, path).await {
         Ok(check) => check,

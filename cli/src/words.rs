@@ -22,6 +22,17 @@ pub(crate) const BOTH_WAYS: &str = "Changes go both ways: what you add, change o
      folder is changed on <your drive> too, and the other way round. Deleted files go to the trash \
      here and to <bin>.";
 
+/// `path` on this computer, safe for a terminal ([`escape`]). On Windows its `\` are what stands between names, which
+/// no name can have in it, so they are shown as they are: a path that was copied has to work.
+pub(crate) fn here(path: &str) -> String {
+    let shown = escape(path);
+    if cfg!(windows) {
+        shown.replace(r"\\", r"\")
+    } else {
+        shown
+    }
+}
+
 /// Said of an account whose user has not agreed to that yet.
 pub(crate) const ONLY_DOWNLOADS: &str = "Asya Drive only downloads for this account: what you change in the \
      folder stays on this computer.";
@@ -465,7 +476,7 @@ pub(crate) fn status_text(shown: &Shown<'_>, now: i64) -> String {
         state(status.state, status.reason, shown.service)
     )];
     if let Some(path) = shown.path {
-        lines.push(format!("folder {}", escape(path)));
+        lines.push(format!("folder {}", here(path)));
     }
     if let Some(at) = status.last_sync {
         lines.push(format!("last in step {}", ago(at, now)));
@@ -1083,6 +1094,16 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn a_path_on_this_computer_can_be_copied() {
+        let (path, shown) = if cfg!(windows) {
+            ("C:\\Users\\ada\\a\u{202e}b", r"C:\Users\ada\a\u{202e}b")
+        } else {
+            ("/home/ada/a\\b\u{202e}c", r"/home/ada/a\\b\u{202e}c")
+        };
+        assert_eq!(here(path), shown);
+    }
 
     const ONEDRIVE: Service = Service::ONEDRIVE;
 

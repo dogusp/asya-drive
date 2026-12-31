@@ -124,7 +124,7 @@ fn told(found: &Removal) -> String {
             text,
             "  {}  {}: {} online only{size}",
             escape(&folder.name),
-            escape(&folder.path),
+            crate::words::here(&folder.path),
             are(folder.online_only_files)
         );
         if folder.unreadable_folders > 0 {

@@ -455,7 +455,7 @@ async fn change(
         lines.extend(
             place
                 .as_ref()
-                .map(|place| format!("The files go to {}.", escape(place))),
+                .map(|place| format!("The files go to {}.", words::here(place))),
         );
         if !asked.json {
             for line in lines {

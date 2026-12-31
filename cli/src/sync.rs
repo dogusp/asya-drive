@@ -199,7 +199,7 @@ async fn both_ways(
     asked: &Setup,
     folder: &str,
 ) -> Result<(), Failure> {
-    let shown = escape(folder);
+    let shown = words::here(folder);
     tell_who(asked.yes, asked.json, account)?;
     if !asked.json {
         tell(asked.yes, &shown)?;
@@ -376,7 +376,7 @@ pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Fa
     };
     let check = daemon.check_sync_root(&account.id, &folder).await?;
     let keeping = files::keeping(asked, &check)?;
-    let shown = escape(check.path.as_deref().unwrap_or(&folder));
+    let shown = words::here(check.path.as_deref().unwrap_or(&folder));
     tell_who(asked.yes, asked.json, account)?;
     if !asked.json {
         if keeping.by_system {
@@ -801,7 +801,7 @@ fn group_text(counted: &IssueCount, items: &[IssueItem], service: Service, now: 
         }
         if let Some(path) = &item.trashed {
             text.push_str("      in the trash: ");
-            text.push_str(&escape(path));
+            text.push_str(&words::here(path));
             text.push('\n');
         }
     }

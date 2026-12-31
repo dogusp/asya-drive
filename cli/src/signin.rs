@@ -306,7 +306,10 @@ impl Attempt<'_> {
             Ok(file) => file,
             Err(error) => {
                 let why = escape(&error.to_string());
-                return Ok(Err(format!("{} can't be opened: {why}", escape(path))));
+                return Ok(Err(format!(
+                    "{} can't be opened: {why}",
+                    crate::words::here(path)
+                )));
             }
         };
         let said = self.daemon.read_client_file(lend(&file)).await?;
