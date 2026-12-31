@@ -340,6 +340,56 @@ fn a_folder_that_cannot_be_read_here_changes_nothing_in_a_library() {
     assert_eq!(world.fake.cloud().nodes.len(), before - 1);
 }
 
+/// A file was moved out of a folder that the account may not see any more, and the folder is no longer synced. The file is the
+/// user's: it goes up, or they are told why not.
+#[test]
+fn what_was_moved_out_of_a_folder_that_may_not_be_seen_is_not_forgotten() {
+    for case in 0..12 {
+        // Whether the folder was left out, whether changes came only from the drive for a while, and when access went.
+        let (is_left_out, is_one_way, denied) = (case % 2 == 1, case / 2 % 2 == 1, case / 4);
+        let mut world = World::library(43);
+        let folder = world.fake.cloud().add(ROOT, "d", None);
+        let (id, number) = world.put(&folder, "a");
+        world.put(ROOT, "keep");
+        let mut worker = world.sync();
+        if is_one_way {
+            world.shared.desk().both_ways = false;
+            world.sync_with(&mut worker);
+        }
+        fs::rename(world.path("d/a"), world.path("moved")).unwrap();
+        worker.note(Message::Look);
+        if is_left_out {
+            leave_out(&world, &[&folder]);
+        }
+        match denied {
+            0 => world.fake.cloud().deny(&folder),
+            1 => {
+                world.feed();
+                let _ = worker.cycle();
+                world.fake.cloud().deny(&folder);
+            }
+            _ => world.fake.cloud().deny(&id),
+        }
+        world.sync_with(&mut worker);
+        if is_one_way {
+            world.shared.desk().both_ways = true;
+            worker.note(Message::Look);
+        }
+        world.sync_with(&mut worker);
+        later(&mut world, &mut worker, LONG);
+        later(&mut world, &mut worker, 25);
+        assert_eq!(world.read("moved"), Some(number));
+        let is_told = told(&worker).iter().any(|(_, path)| path == "moved");
+        let is_up = world
+            .fake
+            .cloud()
+            .nodes
+            .values()
+            .any(|node| node.name == "moved");
+        assert!(is_told || is_up, "{case}: {:?}", told(&worker));
+    }
+}
+
 /// The folder has a file that never came here, and that a full listing leaves out because the account may not see it any more.
 /// Nobody can say more of it: the engine rests, and does not delete the folder with it there.
 #[test]

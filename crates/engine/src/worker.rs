@@ -2438,21 +2438,33 @@ impl<D: Drive> Worker<D> {
         let refused = self.refused_here(there, here);
         // What a library does not show at the moment, for all that is in it too.
         let unseen: HashSet<RemoteId> = self.absences.unseen().map(RemoteId::new).collect();
-        // What of a library the account may not see. A folder tells for all that is in it.
+        // What of a library the account may not see. A folder tells for all that is in it here too.
         let is_denied = |report: &asya_drive_sync::Report| {
             self.drive.is_library() && report.reason == Reason::Lost
         };
-        let denied = reports.iter().filter(|report| is_denied(report));
-        let denied: HashSet<RemoteId> = denied
+        let denied = || reports.iter().filter(|report| is_denied(report));
+        let denied_places: HashSet<PathBuf> = denied()
+            .filter_map(|report| Some(here.path(report.local?)))
+            .collect();
+        let denied: HashSet<RemoteId> = denied()
             .filter_map(|report| Some(there.tree.get(report.remote?).id.clone()))
             .collect();
+        // What was moved out of such a folder is found by nobody who looks there.
+        let is_in_one = |report: &asya_drive_sync::Report| {
+            report.local.is_none_or(|local| {
+                let path = here.path(local);
+                path.ancestors()
+                    .skip(1)
+                    .any(|above| denied_places.contains(above))
+            })
+        };
         for report in reports {
             let Some(mut group) = Group::of(report.reason, bound.two_way) else {
                 continue;
             };
             if is_denied(report) {
                 let id = report.remote.map(|remote| &there.tree.get(remote).id);
-                if id.is_some_and(|id| is_below(there, id, &denied)) {
+                if id.is_some_and(|id| is_below(there, id, &denied)) && is_in_one(report) {
                     continue;
                 }
                 group = Group::NoAccess;
