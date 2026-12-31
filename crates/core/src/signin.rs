@@ -139,7 +139,7 @@ impl Kind {
             Self::Again { identity, .. } => error.with_known_account(identity),
             Self::New => error,
         };
-        errors::from_provider(&error, client, known)
+        errors::of_sign_in(&error, self.permission(), client, known)
     }
 }
 
@@ -211,8 +211,26 @@ pub(crate) async fn run(shared: Arc<Shared>, attempt: Attempt, kind: Kind, clien
         }
         Err(error) => {
             info!(code = %error.code, "a sign-in ended without signing in");
+            remember_approval(&shared, &kind, &error);
             attempt.progress(&shared, SignInStep::Failed(*error));
         }
+    }
+}
+
+/// Remembers that an administrator has to approve the permission this sign-in was for, before its caller hears of it.
+fn remember_approval(shared: &Shared, kind: &Kind, error: &SignInError) {
+    let Kind::Again {
+        account,
+        permission: Some(permission),
+        ..
+    } = kind
+    else {
+        return;
+    };
+    if error.code == codes::ADMIN_CONSENT_REQUIRED {
+        shared.update_account(account, |live| {
+            live.approvals.keep(*permission, error.details.clone());
+        });
     }
 }
 
@@ -290,7 +308,7 @@ async fn sign_in(
             if !identity.same_account(&new.identity) {
                 info!(account = %account, "signed in again to another drive of the same person; an account without a folder takes the new one");
             }
-            again(shared, attempt, account, new).await?
+            again(shared, attempt, account, new, kind.permission()).await?
         }
     };
     Ok(Done::SignedIn(account))
@@ -902,6 +920,7 @@ async fn again(
     attempt: &Attempt,
     id: &str,
     new: New,
+    permission: Option<Permission>,
 ) -> Result<String, Failure> {
     let New {
         identity,
@@ -984,6 +1003,7 @@ async fn again(
                     live.own.other_client_ids = still_possible(&live.own.prompts, &others);
                     live.own.project = project;
                     live.own.signed_in = signed_in_at;
+                    live.approvals.signed_in(permission);
                     live.store_answered();
                     live.last_error = None;
                     live.retry_at = None;

@@ -287,6 +287,8 @@ pub struct Script {
     pub identity_delay: Duration,
     /// Whether the permission to look for `SharePoint` sites is given, or the number of Microsoft's refusal.
     pub sites: Result<(), u32>,
+    /// The number of Microsoft's refusal of a sign-in whose browser came back with a code, if it is refused.
+    pub sign_in_refused: Option<u32>,
     /// What Graph answers at other paths, without `/v1.0/`, with the status.
     pub answers: HashMap<String, (u16, Value)>,
     /// How the quota is answered.
@@ -363,6 +365,7 @@ impl Default for Script {
             identity_delay: Duration::ZERO,
             // The user was not asked for it yet.
             sites: Err(65001),
+            sign_in_refused: None,
             answers: HashMap::new(),
             quota: QuotaAnswer::Figures {
                 used: 110_514_176,
@@ -418,6 +421,18 @@ fn id_token(client_id: &str, account: Account) -> String {
         "{}.{}.ZmFrZS1zaWduYXR1cmU",
         URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"RS256","kid":"fake-key"}"#),
         URL_SAFE_NO_PAD.encode(claims.to_string())
+    )
+}
+
+/// Microsoft's refusal of a token with this number alone.
+fn invalid_grant(number: u32) -> ResponseTemplate {
+    answer(
+        400,
+        &json!({
+            "error": "invalid_grant",
+            "error_description": format!("AADSTS{number}: the test says so."),
+            "error_codes": [number],
+        }),
     )
 }
 
@@ -571,6 +586,13 @@ impl Script {
         ))
     }
 
+    /// Ends every access token there is; the access and the refresh token that the next refresh gives.
+    pub fn end_access(&mut self) -> [String; 2] {
+        self.access.clear();
+        let next = self.issued + 1;
+        ["access", "refresh"].map(|what| format!("fake-{what}-token-{next}"))
+    }
+
     /// The token endpoint.
     #[allow(clippy::too_many_lines, reason = "one branch for each kind of grant")]
     fn token(&mut self, request: &Request) -> ResponseTemplate {
@@ -581,6 +603,12 @@ impl Script {
         self.token_requests.push((grant.clone(), client.clone()));
         if self.echo_secrets {
             return refusal_with_secrets(&form);
+        }
+        if let Some(number) = self
+            .sign_in_refused
+            .filter(|_| grant == "authorization_code")
+        {
+            return invalid_grant(number);
         }
         let mut delay = Duration::ZERO;
         let account = match grant.as_str() {
@@ -688,14 +716,7 @@ impl Script {
     /// The answer to a request for the access token for looking for sites.
     fn sites_token(&mut self, client: &str, account: Account) -> ResponseTemplate {
         if let Err(number) = self.sites {
-            return answer(
-                400,
-                &json!({
-                    "error": "invalid_grant",
-                    "error_description": format!("AADSTS{number}: the test says so."),
-                    "error_codes": [number],
-                }),
-            );
+            return invalid_grant(number);
         }
         self.issued += 1;
         let access = format!("fake-sites-token-{}", self.issued);

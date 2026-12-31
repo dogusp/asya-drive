@@ -32,6 +32,7 @@ use crate::{
     Running,
     provider::Service,
     shared::{Entry, Live},
+    sites::Permission,
     tree::TreeError,
     unknown_account,
 };
@@ -318,6 +319,10 @@ impl Running {
                 return Err(not_syncing());
             }
             live.last_retry = last;
+            // What an administrator had to agree to may be agreed to by now, or be left to the users.
+            if let Some(account) = state.account_mut(account) {
+                account.approvals.forget(Permission::Uploads);
+            }
             Ok(())
         })
     }

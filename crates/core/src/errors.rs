@@ -17,6 +17,7 @@ use asya_drive_secrets::Error as StoreError;
 use crate::{
     details::{self, Known},
     provider::{ClientId, Error as ProviderError, Trouble},
+    sites::Permission,
     status::StoreBlock,
 };
 
@@ -206,6 +207,17 @@ pub(crate) fn from_store(error: &StoreError, creating: bool) -> Failure {
 /// An error of the provider's side or of the sign-in itself. `client_id` builds the administrator
 /// consent address; `known` are the secrets of this sign-in so far.
 pub(crate) fn from_provider(error: &ProviderError, client_id: &ClientId, known: &Known) -> Failure {
+    of_sign_in(error, None, client_id, known)
+}
+
+/// As [`from_provider`], of a sign-in that asked for `permission` besides the usual ones: what an administrator approves
+/// is that one then.
+pub(crate) fn of_sign_in(
+    error: &ProviderError,
+    permission: Option<Permission>,
+    client_id: &ClientId,
+    known: &Known,
+) -> Failure {
     let code = error.code();
     let mut result = Box::new(SignInError {
         details: details(code, said(error, client_id), known),
@@ -231,9 +243,13 @@ pub(crate) fn from_provider(error: &ProviderError, client_id: &ClientId, known: 
             ..
         } => {
             result.organisation.clone_from(organisation);
-            result.admin_consent_address = tenant_id
-                .zip(client_id.microsoft())
-                .and_then(|(tenant, client_id)| tenant.admin_consent_address(&client_id));
+            result.admin_consent_address = tenant_id.zip(client_id.microsoft()).and_then(
+                |(tenant, client_id)| match permission {
+                    None => tenant.admin_consent_address(&client_id),
+                    Some(Permission::Sites) => tenant.sites_consent_address(&client_id),
+                    Some(Permission::Uploads) => tenant.uploads_consent_address(&client_id),
+                },
+            );
         }
         OneDriveError::PermissionsNotGranted { missing } => {
             result.missing = Some(missing.iter().map(|scope| (*scope).to_owned()).collect());
@@ -321,6 +337,33 @@ mod tests {
         assert_eq!(missing.reason, Some(StatusReason::NotAnswering));
         let missing = from_store(&StoreError::Protocol("x"), false);
         assert_eq!(missing.reason, Some(StatusReason::NotAnswering));
+    }
+
+    #[test]
+    fn an_administrator_is_asked_for_the_permission_the_sign_in_was_for() {
+        let tenant = TenantId::parse("11111111-2222-3333-4444-555555555555").unwrap();
+        let client = asya_drive_onedrive::ClientId::builtin();
+        let error = OneDriveError::AdminConsentRequired {
+            tenant_id: Some(tenant),
+            organisation: None,
+            details: Box::default(),
+        };
+        let error = ProviderError::from(error);
+        for (permission, address) in [
+            (None, tenant.admin_consent_address(&client)),
+            (
+                Some(Permission::Sites),
+                tenant.sites_consent_address(&client),
+            ),
+            (
+                Some(Permission::Uploads),
+                tenant.uploads_consent_address(&client),
+            ),
+        ] {
+            let failure = of_sign_in(&error, permission, &builtin(), &Known::default());
+            assert!(address.is_some());
+            assert_eq!(failure.admin_consent_address, address, "{permission:?}");
+        }
     }
 
     #[test]

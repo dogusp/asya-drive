@@ -2126,13 +2126,15 @@ read that day: driveItem
     restart answers `401` to two tokens. A new session that opens no better then gives the error, so a file
     never fails again and again without a reason.
   - **Asking for the permission** (2026-12-31) is a sign-in of its own as the same account
-    (`start_browser_sign_in_for_uploads`, and with a device code); the ordinary one does not ask. One request to
+    (`start_browser_sign_in_for_uploads`), in the browser alone; the ordinary one does not ask. One request to
     `/authorize` may ask for [several resources](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow#request-an-authorization-code),
     while one for tokens is for a single one: the code is exchanged for Graph's tokens as always, and SharePoint's
     comes from the refresh token. As no host is known then, SharePoint is named by its application id,
     `00000003-0000-0ff1-ce00-000000000000/MyFiles.Write`, also in the administrator's address
-    (`TenantId::uploads_consent_address`). **To be seen live:** that Microsoft takes this name, and two resources with a
-    device code, of which its page says nothing. The app registration has to list the permission.
+    (`TenantId::uploads_consent_address`). **To be seen live:** that Microsoft takes this name. The app registration has to list the permission.
+  - **No device code for a permission** (2026-12-31), neither this one nor the one for sites. `BeginPermission` has no way to
+    name it, on a machine without a browser the address is opened elsewhere and the one it ended at pasted back, and Microsoft's page does not say
+    that a device code takes two resources.
 - **Names** (`check_name`, `path_fits`): what OneDrive refuses and Linux allows, from Microsoft's
   [restrictions page](https://support.microsoft.com/office/restrictions-and-limitations-in-onedrive-and-sharepoint-64883a5d-228e-48f5-b3d2-eb39e07630fa),
   each with a reason to show; refused before anything is sent. The 400 characters
@@ -2185,7 +2187,7 @@ more:
 - **The ordinary sign-in stays word for word as it is.** The permission is asked for in a sign-in of its own (Microsoft's
   [incremental consent](https://learn.microsoft.com/entra/identity-platform/consent-types-developer)), as the same
   account, whose earlier sign-in is kept until the new one succeeded. It gives a second access token, in memory only, which is
-  sent for these three questions and the one for a library's required columns alone. Were the permission taken back, the libraries that are synced go on.
+  sent for these three questions and the one for a library's required columns alone. Microsoft may put the permission into the ordinary token as well; it is not relied on there. Were the permission taken back, the libraries that are synced go on.
 - **An administrator.** By Microsoft's reference none of these needs one. But the consent setting Microsoft recommends, the
   [default of new organisations](https://learn.microsoft.com/entra/identity/enterprise-apps/manage-app-consent-policies),
   lets no user agree to `Files.ReadWrite.All` or `Sites.Read.All`. There the administrator approved Asya Drive for the
@@ -2248,7 +2250,10 @@ more:
   the library's drive id. It gets it when the account's check passed, and also while the account's own OneDrive is
   replaced by another, which is no matter of the library's.
 - **Before each round of its change feed the library itself is asked for.** `403` or `404` is "no access" or "not found": the round
-  ends there, nothing is read as a deletion, and it is tried again by itself.
+  ends there, nothing is read as a deletion, and it is tried again by itself. Every `403` is "no access" whatever its code, but for
+  Graph's limits (`activityLimitReached`, `throttledRequest`, `tooManyRequests`) and a permission the app itself lacks (`Authorization_RequestDenied`), which are errors. A
+  `200` says something only when it has the id that was asked for and a `driveType`: `documentLibrary` is the library, `personal` and
+  `business` are "not found", and everything else is an error that ends the round and says nothing of the library.
 - **What the record keeps besides** (2026-12-31): `writing`, whether an upload can reach it (not known until the first one; or
   why not), and `starts_with`, the folder that a pasted address or a shortcut led to, until the setup is finished. **Try again** for a read-only library sets
   `writing` back to "not known", so its next upload goes alone again. `read_only_since`, when it was found out that no change can reach
@@ -2259,6 +2264,10 @@ more:
   no link of Graph's passes the interface; and the titles of the sites. A word is worth nothing to another caller, for another account or for
   another site. 64 lists and 2,000 titles are kept for each. A new question about sites ends the one before.
 - **A refused permission is remembered for an hour;** looking again on the user's word renews the account's token, which forgets it.
+- **What the sign-in for a permission was told counts for more** (2026-12-31). When it ends with "an administrator has to approve it"
+  (AADSTS90094), the address to copy is that permission's own, and the account remembers it (`Approvals` in `live.rs`, in this run only): Microsoft
+  may answer the next question without a browser with 65001, "nobody agreed to it", and the window would offer the same sign-in again and again. For
+  sites, looking again on the user's word forgets it, as does a look that worked; for both, a sign-in for that permission that succeeded, and any ordinary one.
 - **Requests** go through the account's one `Session`, so its four requests at a time and its throttle hold for
   all of its libraries together. Its own drive comes first.
 - **The account's end:** signing out in the window removes the account, and its libraries with it, each as the account's own drive:
@@ -2374,7 +2383,8 @@ that folder alone chosen. That needs no further permission. Removing the shortcu
   they can be recognised beforehand is to be seen live.
 
 **To be seen live,** with a work account that has a test site: whether `followedSites`, `sites` and `drives` honour `$select`;
-what `shares` says to a library's plain address; which refusal comes for a permission that was never agreed to; what a
+what `shares` says to a library's plain address; which refusal comes for a permission that was never agreed to; whether the ordinary token has `Sites.Read.All` too once it was
+agreed to; whether `list/columns` says `required` of every column that is not read-only, as one without it is an error; what a
 loss of access looks like in delta and by id; `publication` in the answer to an upload; whether `checkin` takes an empty comment, and what it
 says where a required column is empty; and SharePoint's upload addresses, whose
 host for a library is `{organisation}.sharepoint.com` and not `…-my…`.

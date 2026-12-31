@@ -34,6 +34,7 @@ use crate::{
     },
     libraries::{LibraryRecord, StartsWith, Writing},
     provider::{ClientId, Drive, DriveWords, Identity, Service, Session},
+    sites::Permission,
     status::{self, Facts, StoreBlock},
     syncing::{AccountSync, Synced, issues, record::FolderRecord},
     tree::AccountTree,
@@ -260,6 +261,63 @@ pub(crate) struct Account {
     pub(crate) last_session: Option<Session>,
     /// The refresh tokens of the session its task has, which no error may show.
     pub(crate) secrets: Option<Secrets>,
+    /// The permissions that only an administrator can give it, as the sign-in for them said.
+    pub(crate) approvals: Approvals,
+}
+
+/// The permissions whose own sign-in ended with "an administrator has to approve it", each with the text behind
+/// **Show details**. In this run only.
+///
+/// Asked without a browser afterwards, Microsoft may say no more than that nobody agreed to it. Whoever took that for
+/// the whole answer would send the user back to the browser, where it ends in the same way.
+#[derive(Default)]
+pub(crate) struct Approvals {
+    sites: Option<String>,
+    uploads: Option<String>,
+}
+
+/// Without the texts, which are Microsoft's.
+impl fmt::Debug for Approvals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Approvals")
+            .field("sites", &self.sites.is_some())
+            .field("uploads", &self.uploads.is_some())
+            .finish()
+    }
+}
+
+impl Approvals {
+    fn of(&mut self, permission: Permission) -> &mut Option<String> {
+        match permission {
+            Permission::Sites => &mut self.sites,
+            Permission::Uploads => &mut self.uploads,
+        }
+    }
+
+    pub(crate) fn keep(&mut self, permission: Permission, details: String) {
+        *self.of(permission) = Some(details);
+    }
+
+    pub(crate) fn forget(&mut self, permission: Permission) {
+        *self.of(permission) = None;
+    }
+
+    /// The account was signed in again, for `permission` or as always: that one is agreed to then, and after the usual
+    /// sign-in, which may be with another client, nothing is known of either.
+    pub(crate) fn signed_in(&mut self, permission: Option<Permission>) {
+        match permission {
+            Some(permission) => self.forget(permission),
+            None => *self = Self::default(),
+        }
+    }
+
+    /// The details of the sign-in that said it, when only an administrator can give `permission`.
+    pub(crate) fn needed(&self, permission: Permission) -> Option<&str> {
+        match permission {
+            Permission::Sites => self.sites.as_deref(),
+            Permission::Uploads => self.uploads.as_deref(),
+        }
+    }
 }
 
 /// An account is all that a library is, and has a sign-in besides.
@@ -335,6 +393,7 @@ impl Account {
             api_off: false,
             last_session: None,
             secrets: None,
+            approvals: Approvals::default(),
         }
     }
 
@@ -841,6 +900,12 @@ impl<'a> Entry<'a> {
             Some(said) => format!("Asya Drive error: {code}\n{said}"),
             None => format!("Asya Drive error: {code}"),
         });
+        // The sign-in for it said more than the upload was told.
+        let refused = self.account.approvals.needed(Permission::Uploads);
+        let (access, details) = match refused.filter(|_| access == Access::ConsentMissing) {
+            Some(said) => (Access::AdminApproval, Some(said.to_owned())),
+            None => (access, details),
+        };
         Some(PermissionAccess {
             access,
             own_client: !own.client_id.is_builtin(),
@@ -949,6 +1014,38 @@ mod tests {
         }
         assert_eq!(waits(Some(UploadProblem::NotKnown)), None);
         assert_eq!(waits(None), None);
+    }
+
+    /// The upload hears "nobody agreed to it" also after the sign-in heard that only an administrator can.
+    #[test]
+    fn what_the_sign_in_for_large_files_was_told_is_not_forgotten() {
+        let mut live = Account::new(record(1));
+        let mut issue = issues::tests::issue("upload_permission", "Films/a.mkv", 5, None);
+        issue.uploads = Some(UploadProblem::NotAgreed);
+        live.synced.filed = Arc::new(issues::file(&[issue.clone()], &[], 0));
+        let access = |live: &Account| live.entry().problem().uploads.unwrap().access;
+
+        live.approvals.keep(Permission::Sites, "other".to_owned());
+        assert_eq!(access(&live), Access::ConsentMissing);
+        live.approvals.keep(Permission::Uploads, "said".to_owned());
+        let told = live.entry().problem().uploads.unwrap();
+        assert_eq!(told.access, Access::AdminApproval);
+        assert!(told.consent_address.unwrap().contains("MyFiles.Write"));
+        assert_eq!(told.details.as_deref(), Some("said"));
+        assert!(!format!("{:?}", live.approvals).contains("said"));
+
+        // Of another reason the upload knows more.
+        issue.uploads = Some(UploadProblem::Blocked);
+        live.synced.filed = Arc::new(issues::file(&[issue.clone()], &[], 0));
+        assert_eq!(access(&live), Access::Blocked);
+        issue.uploads = Some(UploadProblem::NotAgreed);
+        live.synced.filed = Arc::new(issues::file(&[issue], &[], 0));
+
+        live.approvals.signed_in(Some(Permission::Sites));
+        assert_eq!(live.approvals.needed(Permission::Sites), None);
+        assert_eq!(access(&live), Access::AdminApproval);
+        live.approvals.signed_in(None);
+        assert_eq!(access(&live), Access::ConsentMissing);
     }
 
     /// A library is synced with its own drive and has the sign-in of its account.

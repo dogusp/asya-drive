@@ -6,7 +6,8 @@
 //!   [`PERMISSION`], which the ordinary sign-in does not ask for: these two go out with a token of
 //!   their own, and are refused with [`Error::SitesPermission`] without it. So does the question for a
 //!   library's required columns ([`Graph::required_columns`]). Everything else here goes
-//!   out with the account's own token, which has no such token's powers.
+//!   out with the account's own token. Microsoft may put every permission that was agreed to into that one
+//!   too, this one included (ARCHITECTURE §5, to be seen live): the ordinary token is not relied on for it.
 //! - **Addresses the user pasted** are only read for what they name. Nothing is ever sent to them: Graph
 //!   is asked about them. A link made with "Share" is looked at, never accepted.
 //! - **Answers** are lists to choose from. An entry that cannot be used is left out, which can
@@ -23,7 +24,7 @@ use serde::de::IgnoredAny;
 use url::Url;
 
 use crate::endpoints::Endpoints;
-use crate::error::{Error, ProviderDetails};
+use crate::error::{Error, GraphErrorBody, ProviderDetails};
 use crate::graph::{Answer, Graph};
 use crate::item::ItemAnswer;
 use crate::items::{DriveId, Facet, InvalidValue, ItemId, ItemKind, ItemName, Lenient, MAX_ID_LEN};
@@ -177,8 +178,8 @@ impl fmt::Debug for SiteId {
     }
 }
 
-/// A `SharePoint` site, to choose from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A `SharePoint` site, to choose from. `Debug` leaves out its name and address.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Site {
     /// Its id, for [`LibrariesFrom::Site`].
@@ -191,8 +192,16 @@ pub struct Site {
     pub address: Option<String>,
 }
 
-/// A document library, to choose from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl fmt::Debug for Site {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Site")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A document library, to choose from. `Debug` leaves out its name and address.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Library {
     /// The library as a drive, for every other call of this crate.
@@ -201,6 +210,14 @@ pub struct Library {
     pub name: String,
     /// Its address in the browser, when it is one of an organisation's `SharePoint`.
     pub address: Option<String>,
+}
+
+impl fmt::Debug for Library {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Library")
+            .field("drive", &self.drive)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Library {
@@ -215,8 +232,8 @@ impl Library {
     }
 }
 
-/// Where an address leads.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where an address leads. `Debug` has the two ids alone.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LibraryPlace {
     /// The library.
@@ -226,8 +243,17 @@ pub struct LibraryPlace {
     pub folder: Option<LibraryFolder>,
 }
 
-/// A folder of a library that an address leads to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl fmt::Debug for LibraryPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LibraryPlace")
+            .field("library", &self.library)
+            .field("folder", &self.folder)
+            .finish()
+    }
+}
+
+/// A folder of a library that an address leads to. `Debug` leaves out its name and path.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LibraryFolder {
     /// The folder. This is what it is known by: names and places change.
@@ -237,6 +263,14 @@ pub struct LibraryFolder {
     /// The folders from the library's top down to it, itself the last, when Graph says. Only to show:
     /// a local path is never built from it.
     pub path: Option<Vec<ItemName>>,
+}
+
+impl fmt::Debug for LibraryFolder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LibraryFolder")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LibraryFolder {
@@ -600,19 +634,26 @@ pub(crate) fn parse_site(body: &[u8]) -> Result<Found<Site>, Error> {
     raw.site().map(Found::There).ok_or(INVALID)
 }
 
+/// The library `asked`. Whoever is told [`Found::SomethingElse`] or [`Found::Nothing`] stops syncing it, so
+/// only an answer that is understood says so; every other one is an error.
 pub(crate) fn parse_library(body: &[u8], asked: &DriveId) -> Result<Found<Library>, Error> {
     let invalid = |reason| Error::InvalidResponse { reason };
     let raw: RawLibrary =
         serde_json::from_slice(body).map_err(|_| invalid("Graph's drive is not valid"))?;
-    if !raw.is_library() {
-        return Ok(Found::SomethingElse);
-    }
-    let library = raw.library();
-    let library = library.ok_or_else(|| invalid("a library has no id that can be used"))?;
-    if !library.drive.same_drive(asked) {
+    // What is said of another drive, or of none, says nothing about this one.
+    let id = raw.id.0.as_deref().and_then(|id| DriveId::new(id).ok());
+    let id = id.ok_or_else(|| invalid("a library has no id that can be used"))?;
+    if !id.same_drive(asked) {
         return Err(invalid("Graph gave another library than the one asked for"));
     }
-    Ok(Found::There(library))
+    match raw.drive_type.0.as_deref() {
+        Some("documentLibrary") => raw
+            .library()
+            .map(Found::There)
+            .ok_or_else(|| invalid("a library has no id that can be used")),
+        Some("personal" | "business") => Ok(Found::SomethingElse),
+        _ => Err(invalid("Graph does not say what kind of drive this is")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -709,11 +750,43 @@ fn folders_in(path: &str) -> Option<Vec<ItemName>> {
         .collect()
 }
 
-/// What a refusal says of the one thing that was asked for.
-fn missing<T>(details: ProviderDetails) -> Result<Found<T>, Error> {
+/// The codes of a `403` that is not about what was asked for: Graph's limits, and a permission the app
+/// itself does not have.
+const NOT_ABOUT_IT: [&str; 4] = [
+    "activityLimitReached",
+    "throttledRequest",
+    "tooManyRequests",
+    "Authorization_RequestDenied",
+];
+
+impl ProviderDetails {
+    /// Whether Graph refused because the user can't open what was asked for, or because it is not there: a `404`, and
+    /// every `403` but for Graph's limits and a permission the app itself does not have.
+    #[must_use]
+    pub fn is_closed_or_gone(&self) -> bool {
+        match self.http_status {
+            Some(404) => true,
+            Some(403) => !NOT_ABOUT_IT
+                .iter()
+                .any(|other| self.code.eq_ignore_ascii_case(other)),
+            _ => false,
+        }
+    }
+}
+
+/// What a refusal says of the one thing that was asked for. Every `403` is "no access", whatever its code,
+/// but for [`NOT_ABOUT_IT`].
+fn missing<T>(details: ProviderDetails, error: &GraphErrorBody) -> Result<Found<T>, Error> {
+    let is_about_it = || {
+        !error.codes().any(|code| {
+            NOT_ABOUT_IT
+                .iter()
+                .any(|other| code.eq_ignore_ascii_case(other))
+        })
+    };
     match details.http_status {
         Some(404) => Ok(Found::Nothing),
-        Some(403) if details.code.eq_ignore_ascii_case("accessDenied") => Ok(Found::NoAccess),
+        Some(403) if is_about_it() => Ok(Found::NoAccess),
         _ => Err(provider(details)),
     }
 }
@@ -789,7 +862,7 @@ impl Graph {
         let url = plain_address(endpoints, &path, Some(SITE_FIELDS))?;
         match self.get_url_for_sites(url, ANSWER_CAP).await? {
             Answer::Ok(body) => parse_site(&body),
-            Answer::Failed { details, .. } => missing(details),
+            Answer::Failed { details, error } => missing(details, &error),
         }
     }
 
@@ -828,7 +901,8 @@ impl Graph {
     ///
     /// # Errors
     ///
-    /// The errors of every Graph call.
+    /// [`Error::InvalidResponse`] when the answer is about another drive or does not say of what kind this one
+    /// is, and the errors of every Graph call.
     pub async fn library(&self, drive: &DriveId) -> Result<Found<Library>, Error> {
         let url = graph_address(
             self.endpoints(),
@@ -838,7 +912,7 @@ impl Graph {
         )?;
         match self.get_url(url, ANSWER_CAP, None).await? {
             Answer::Ok(body) => parse_library(&body, drive),
-            Answer::Failed { details, .. } => missing(details),
+            Answer::Failed { details, error } => missing(details, &error),
         }
     }
 
@@ -880,7 +954,7 @@ impl Graph {
             Answer::Failed { details, .. } if details.http_status == Some(400) => {
                 Ok(Found::Nothing)
             }
-            Answer::Failed { details, .. } => missing(details),
+            Answer::Failed { details, error } => missing(details, &error),
         }
     }
 
@@ -1126,6 +1200,119 @@ mod tests {
         ] {
             assert!(place(item).unwrap_err().contains("which drive"), "{item}");
         }
+    }
+
+    #[test]
+    fn only_an_answer_that_is_understood_says_what_a_drive_is() {
+        let asked = DriveId::new("b!x").unwrap();
+        let library = |body: &str| parse_library(body.as_bytes(), &asked);
+        let found =
+            library(r#"{"id":"b!x","name":"Plans","driveType":"documentLibrary"}"#).unwrap();
+        assert!(matches!(found, Found::There(library) if library.name == "Plans"));
+        for kind in ["personal", "business"] {
+            let body = format!(r#"{{"id":"b!x","driveType":"{kind}"}}"#);
+            assert_eq!(library(&body).unwrap(), Found::SomethingElse, "{body}");
+        }
+        for body in [
+            "",
+            "[]",
+            "{}",
+            r#"{"id":"b!x"}"#,
+            r#"{"id":"b!x","driveType":7}"#,
+            r#"{"id":"b!x","driveType":null}"#,
+            r#"{"id":"b!x","driveType":"somethingNew"}"#,
+            r#"{"driveType":"documentLibrary"}"#,
+            r#"{"driveType":"business"}"#,
+            r#"{"id":"not an id","driveType":"business"}"#,
+            r#"{"id":"b!y","driveType":"business"}"#,
+            r#"{"id":"b!y","driveType":"documentLibrary"}"#,
+        ] {
+            assert!(
+                matches!(library(body), Err(Error::InvalidResponse { .. })),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_403_is_no_access_unless_it_is_about_something_else() {
+        let said = |status, body: &str| {
+            let error = GraphErrorBody::parse(body.as_bytes());
+            missing::<()>(error.details(status), &error)
+        };
+        for body in [
+            r#"{"error":{"code":"accessDenied"}}"#,
+            r#"{"error":{"code":"notAllowed"}}"#,
+            r#"{"error":{"code":"accessDenied","innerError":{"code":"siteLocked"}}}"#,
+            "",
+        ] {
+            assert_eq!(said(403, body).unwrap(), Found::NoAccess, "{body}");
+        }
+        for body in [
+            r#"{"error":{"code":"activityLimitReached"}}"#,
+            r#"{"error":{"code":"accessDenied","innerError":{"code":"throttledRequest"}}}"#,
+            r#"{"error":{"code":"TooManyRequests"}}"#,
+            r#"{"error":{"code":"Authorization_RequestDenied"}}"#,
+        ] {
+            assert!(
+                matches!(said(403, body), Err(Error::Provider { .. })),
+                "{body}"
+            );
+        }
+        assert_eq!(said(404, "").unwrap(), Found::Nothing);
+        assert!(said(400, r#"{"error":{"code":"accessDenied"}}"#).is_err());
+    }
+
+    #[test]
+    fn a_limit_of_graph_closes_nothing() {
+        let says = |http_status, code: &str| {
+            let details = ProviderDetails {
+                code: code.to_owned(),
+                http_status,
+                ..ProviderDetails::default()
+            };
+            details.is_closed_or_gone()
+        };
+        assert!(says(Some(404), "itemNotFound") && says(Some(403), "accessDenied"));
+        assert!(says(Some(403), "") && says(Some(403), "aLaterCode"));
+        for code in NOT_ABOUT_IT {
+            assert!(!says(Some(403), code), "{code}");
+        }
+        assert!(!says(Some(500), "accessDenied") && !says(None, "accessDenied"));
+    }
+
+    #[test]
+    fn debug_shows_no_name_and_no_address() {
+        let secret = |text: &str| format!("Secret {text}");
+        let address = Some("https://contoso.sharepoint.com/sites/Secret".to_owned());
+        let library = Library {
+            drive: DriveId::new("b!x").unwrap(),
+            name: secret("library"),
+            address: address.clone(),
+        };
+        let site = Site {
+            id: SiteId::new("contoso.sharepoint.com,1,2").unwrap(),
+            name: secret("site"),
+            address,
+        };
+        let name = ItemName::new("Secret folder").unwrap();
+        let folder = LibraryFolder::below(ItemId::new("F").unwrap(), Some(Vec::new()), Some(name));
+        let place = LibraryPlace {
+            library: library.clone(),
+            folder: Some(folder),
+        };
+        let sites = SitesPage {
+            sites: vec![site],
+            next: None,
+        };
+        let libraries = LibrariesPage {
+            libraries: vec![library],
+            next: None,
+        };
+        let text = format!("{sites:?} {libraries:?} {:?}", Found::There(place));
+        assert!(!text.contains("Secret"), "{text}");
+        assert!(!text.contains("contoso"), "{text}");
+        assert!(text.contains("b!x"), "{text}");
     }
 
     #[test]

@@ -296,6 +296,59 @@ async fn a_new_file_that_a_library_checks_out_is_checked_in_and_nothing_follows_
     }
 }
 
+/// The user's own drive is never asked who sees a file, nor is anything checked in there, even where its answers
+/// say that a file is checked out: whoever keeps one so in their OneDrive means it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_sites_library_is_asked_who_sees_its_files() {
+    for library in [None, Some(Writes::Allowed)] {
+        let fake = FakeDrive::start().await;
+        {
+            let mut state = fake.state();
+            state.add("A!1", ROOT, "keep", Some(b"keep"));
+            state.checks_out_new = true;
+            state.tells_publication = true;
+        }
+        let mut machine = Machine::new();
+        machine.feed(&fake);
+        let engine = machine.start_as(&fake, library);
+        until(&engine, |view| view.state == State::UpToDate).await;
+        fs::write(machine.folder.join("a"), b"first").unwrap();
+        let keep: (&str, &[u8]) = ("keep", b"keep");
+        if library.is_some() {
+            until(&engine, |view| view.writes == Writes::Never).await;
+        } else {
+            until_there(&engine, &fake, &[keep, ("a", b"first")]).await;
+            fs::write(machine.folder.join("a"), b"the second").unwrap();
+            until_there(&engine, &fake, &[keep, ("a", b"the second")]).await;
+            fs::rename(machine.folder.join("a"), machine.folder.join("b")).unwrap();
+            until_there(&engine, &fake, &[keep, ("b", b"the second")]).await;
+            fs::remove_file(machine.folder.join("b")).unwrap();
+            until_there(&engine, &fake, &[keep]).await;
+            assert_eq!(engine.view().borrow().writes, Writes::Allowed);
+        }
+        let is_checked_in = || {
+            let state = fake.state();
+            let mut said = state.publications.values();
+            said.any(|said| said["level"] == "published")
+        };
+        for _ in 0..600 {
+            if library.is_none() || is_checked_in() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        stop(engine).await;
+        assert_eq!(is_checked_in(), library.is_some());
+        let state = fake.state();
+        assert_eq!(state.publications.len(), 1);
+        let asks = state
+            .seen
+            .iter()
+            .filter(|seen| seen.query.contains("publication") || seen.path.ends_with("/checkin"));
+        assert_eq!(asks.count() > 0, library.is_some(), "{library:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upload_goes_on_in_its_session_after_a_restart() {
     let fake = FakeDrive::start().await;

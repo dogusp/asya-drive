@@ -310,11 +310,14 @@ impl Session {
         self.other_token(Wanted::Sites).await
     }
 
-    /// The account's access tokens beside the main one that it has now, and the last that was refused: what no message may
-    /// show. Nothing is asked for them.
+    /// Every access token the account has now, the main one first, and the last other one that was refused: what
+    /// no message may show. Nothing is asked for them.
     #[must_use]
-    pub fn other_access_tokens(&self) -> Vec<AccessToken> {
-        self.inner.tokens.others(|others| others.held())
+    pub fn held_access_tokens(&self) -> Vec<AccessToken> {
+        let tokens = &self.inner.tokens;
+        let mut held: Vec<AccessToken> = tokens.held().into_iter().collect();
+        held.extend(tokens.others(|others| others.held()));
+        held
     }
 
     /// Graph refused the token of `generation` for looking for sites: the next request gets another one.

@@ -89,6 +89,11 @@ pub enum Elsewhere {
 pub struct Seen {
     pub method: String,
     pub path: String,
+    #[allow(
+        dead_code,
+        reason = "not every test program that shares this module needs it"
+    )]
+    pub query: String,
     pub if_match: Option<String>,
     pub body: Vec<u8>,
 }
@@ -879,6 +884,7 @@ async fn serve(
         state.seen.push(Seen {
             method: request.method.clone(),
             path: request.path.clone(),
+            query: request.query.clone(),
             if_match: request.header("if-match"),
             body: request.body.clone(),
         });

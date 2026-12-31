@@ -229,6 +229,31 @@ async fn sign_in_again_stops_whoever_says_it_and_a_final_error_without_a_copy_be
     assert_eq!(current(&second).await, Err(Fault::SignInAgain));
 }
 
+/// What a message must not show: the token there is, also an old one, and nothing asked for it.
+#[tokio::test]
+async fn the_token_in_use_is_told_without_asking_for_one() {
+    let mut first = tokens("a1", None, None);
+    if let Ok(answer) = &mut first {
+        answer.refresh_at = Instant::now();
+    }
+    let ends = failure(Fault::SignInAgain, true);
+    let (session, log) = session([first, tokens("a2", None, None), ends]);
+    let held = || {
+        let token = session.held();
+        token.map(|token| token.expose_secret().to_owned())
+    };
+    assert_eq!(held(), None);
+    assert!(log.lock().unwrap().is_empty());
+    refresh(&session).await.unwrap();
+    assert_eq!(held().as_deref(), Some("a1"));
+    refresh(&session).await.unwrap();
+    assert_eq!(held().as_deref(), Some("a2"));
+    assert_eq!(log.lock().unwrap().len(), 2);
+    // A session that stopped has none.
+    refresh(&session).await.unwrap_err();
+    assert_eq!(held(), None);
+}
+
 #[tokio::test]
 async fn tokens_of_another_account_are_never_used() {
     let (session, log) = session([tokens("a1", Some("r2"), Some("somebody"))]);

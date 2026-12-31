@@ -321,10 +321,11 @@ struct Hidden {
 }
 
 impl Hidden {
-    /// All of them, once the question was asked: the token for looking for sites is got with it, beside the account's own.
+    /// All of them, once the question was asked: the token for looking for sites is got with it, and the account's own may
+    /// have been renewed.
     fn now(&self) -> Known {
         let mut known = self.known.clone();
-        for token in self.graph.session().other_access_tokens() {
+        for token in self.graph.session().held_access_tokens() {
             known.add(token.expose_secret());
         }
         known
@@ -569,7 +570,16 @@ impl Running {
 
     /// What `error` means for a question about sites of `account`, asked with the secrets `hidden`.
     fn sites_error(&self, account: &str, hidden: &Hidden, error: onedrive::Error) -> SitesError {
-        let known = &hidden.now();
+        let mut known = hidden.now();
+        // The refresh token may be another one too by now.
+        let newest = self.shared.with(|state| {
+            let secrets = state.account(account)?.secrets.as_ref()?;
+            Some(secrets.known())
+        });
+        if let Some(newest) = newest {
+            known.extend(newest);
+        }
+        let known = &known;
         if let onedrive::Error::SitesPermission { problem, .. } = &error {
             let access = match problem {
                 SitesProblem::ConsentMissing => Access::ConsentMissing,
@@ -582,6 +592,12 @@ impl Running {
             let details = errors::of_a_question(&error.into(), known);
             let answer = self.of_account(account, |live| {
                 let own = &live.own;
+                // The sign-in for it was told more than a question without a browser is.
+                let refused = live.approvals.needed(Permission::Sites);
+                let (access, details) = match refused.filter(|_| access == Access::ConsentMissing) {
+                    Some(said) => (Access::AdminApproval, said.to_owned()),
+                    None => (access, details),
+                };
                 let needs_address = access == Access::AdminApproval;
                 SitesAccess {
                     access,
@@ -618,11 +634,21 @@ impl Running {
         }
     }
 
+    /// That the sign-in for looking for sites was refused for want of an administrator counts no more.
+    fn forget_sites_approval(&self, account: &str) {
+        self.shared.with(|state| {
+            if let Some(live) = state.account_mut(account) {
+                live.approvals.forget(Permission::Sites);
+            }
+        });
+    }
+
     async fn sites_access(&self, account: &str, again: bool) -> Result<SitesAccess, SitesError> {
         let asked = async {
             let Asked { graph, known } = self.graph(account).await?;
             let failed = |error| self.sites_error(account, &known, error);
             if again {
+                self.forget_sites_approval(account);
                 // A refusal is remembered for a while; a new token of the account's asks anew.
                 graph.session().refresh_now().await.map_err(failed)?;
             }
@@ -630,12 +656,16 @@ impl Running {
             looked.map(drop).map_err(failed)
         };
         match asked.await {
-            Ok(()) => Ok(SitesAccess {
-                access: Access::Granted,
-                own_client: self.of_account(account, |live| !live.own.client_id.is_builtin())?,
-                consent_address: None,
-                details: None,
-            }),
+            Ok(()) => {
+                self.forget_sites_approval(account);
+                Ok(SitesAccess {
+                    access: Access::Granted,
+                    own_client: self
+                        .of_account(account, |live| !live.own.client_id.is_builtin())?,
+                    consent_address: None,
+                    details: None,
+                })
+            }
             Err(SitesError::Permission(answer)) => Ok(*answer),
             Err(error) => Err(error),
         }
@@ -722,9 +752,7 @@ impl Running {
         let page = match graph.libraries_page(from).await {
             Ok(page) => page,
             // A site that is closed to the user, or gone.
-            Err(onedrive::Error::Provider { details })
-                if matches!(details.http_status, Some(403 | 404)) =>
-            {
+            Err(onedrive::Error::Provider { details }) if details.is_closed_or_gone() => {
                 return Ok(Libraries::default());
             }
             Err(error) => return Err(self.sites_error(account, &known, error)),

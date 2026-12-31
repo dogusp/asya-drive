@@ -248,6 +248,62 @@ async fn the_permission_is_asked_for_in_a_sign_in_of_its_own() {
     daemon.stop().await;
 }
 
+/// Asked without a browser afterwards, Microsoft says only that nobody agreed to it: who took that for the whole answer
+/// would send the user back to the browser again and again.
+#[tokio::test]
+async fn a_permission_only_an_administrator_can_give_is_remembered_from_its_sign_in() {
+    let world = world().await;
+    let mut daemon = world.core().await;
+    let account = sign_in(&world, &mut daemon, Account::Work).await;
+    let refused = async |daemon: &mut Daemon, permission: Permission| {
+        world
+            .microsoft
+            .script(|script| script.sign_in_refused = Some(90094));
+        let begun = daemon
+            .core
+            .begin_permission(caller(1), &account, permission);
+        let id = begun.await.unwrap();
+        let error = daemon.events.sign_in(&id).await.1.unwrap_err();
+        world
+            .microsoft
+            .script(|script| script.sign_in_refused = None);
+        assert_eq!(error.code, "admin_consent_required");
+        error.admin_consent_address.unwrap()
+    };
+    let address = refused(&mut daemon, Permission::Uploads).await;
+    assert!(address.contains("MyFiles.Write"), "{address}");
+    assert!(!address.contains("Sites.Read.All"), "{address}");
+    // It says nothing of the other permission.
+    let access = daemon.core.sites_access(&account, false).await.unwrap();
+    assert_eq!(access.access, Access::ConsentMissing);
+
+    let address = refused(&mut daemon, Permission::Sites).await;
+    assert!(address.contains("Sites.Read.All"), "{address}");
+    assert!(!address.contains("MyFiles"), "{address}");
+    let access = daemon.core.sites_access(&account, false).await.unwrap();
+    assert_eq!(access.access, Access::AdminApproval);
+    assert_eq!(access.consent_address, Some(address));
+    assert!(access.details.unwrap().contains("90094"));
+    let found = daemon.core.find_sites(&caller(1), &account, "", None).await;
+    assert!(
+        matches!(&found, Err(SitesError::Permission(answer)) if answer.access == Access::AdminApproval),
+        "{found:?}"
+    );
+    // The account keeps its sign-in.
+    let status = daemon.core.account_status(account.clone()).await.unwrap();
+    assert_eq!(status.state, AccountState::SetupNotFinished);
+
+    // "Check again" asks Microsoft, and what it says counts.
+    let access = daemon.core.sites_access(&account, true).await.unwrap();
+    assert_eq!(access.access, Access::ConsentMissing);
+
+    refused(&mut daemon, Permission::Sites).await;
+    world.microsoft.script(|script| script.sites = Ok(()));
+    let access = daemon.core.sites_access(&account, true).await.unwrap();
+    assert_eq!(access.access, Access::Granted);
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn an_administrators_approval_is_enough() {
     let world = world().await;
@@ -909,6 +965,20 @@ async fn an_answer_about_sites_shows_no_secret() {
         panic!("an answer");
     };
     let shown = "not with [removed] or [removed] here";
+    assert!(details.contains(shown), "{details}");
+
+    // Both tokens are renewed while the question is asked, and are hidden too.
+    world.microsoft.script(|script| {
+        let [access, refresh] = script.end_access();
+        let message = format!("not with {access} or {refresh} here");
+        let said = json!({ "error": { "code": "invalidRequest", "message": message } });
+        let path = format!("sites/{SITE}/drives");
+        script.answers.insert(path, (400, said));
+    });
+    let answer = daemon.core.site_libraries(&caller(1), &account, SITE, None);
+    let Err(SitesError::NoAnswer(details)) = answer.await else {
+        panic!("an answer");
+    };
     assert!(details.contains(shown), "{details}");
 
     // The token for looking for sites, which a question gets by itself, is none of the sign-in's.

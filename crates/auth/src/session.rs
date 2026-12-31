@@ -363,6 +363,14 @@ impl<P: Provider> Session<P> {
         }
     }
 
+    /// The main access token as it is now, due to be renewed or not; `None` when there is none. Nothing is asked
+    /// for it, and it is not for a request ([`current`](Self::current) is): a message must not show it.
+    #[must_use]
+    pub fn held(&self) -> Option<AccessToken> {
+        let access = self.shared.access();
+        access.main.as_ref().map(|(token, _)| token.clone())
+    }
+
     /// The account's other access tokens. `with` must not call the session: they are locked while
     /// it runs.
     pub fn others<T>(&self, with: impl FnOnce(&mut P::Others) -> T) -> T {

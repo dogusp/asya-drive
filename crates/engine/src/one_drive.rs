@@ -230,9 +230,12 @@ impl Drive for OneDrive {
 
     async fn reach(&self) -> Result<(), DriveError> {
         match self.graph.library(&self.drive).await.map_err(failure)? {
-            provider::Found::There(_) | provider::Found::SomethingElse => Ok(()),
+            provider::Found::There(_) => Ok(()),
             provider::Found::NoAccess => Err(DriveError::LibraryClosed),
-            provider::Found::Nothing => Err(DriveError::LibraryNotFound),
+            // What Graph says is no library any more is as good as gone. An answer that was not understood is an error.
+            provider::Found::Nothing | provider::Found::SomethingElse => {
+                Err(DriveError::LibraryNotFound)
+            }
         }
     }
 

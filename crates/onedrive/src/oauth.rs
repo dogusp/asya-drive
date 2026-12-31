@@ -232,34 +232,9 @@ impl OAuthClient {
     /// The errors of [`Error`] for Microsoft's answer; [`Error::InvalidResponse`] when the
     /// verification address is not on a Microsoft host.
     pub async fn start_device_sign_in(&self) -> Result<DeviceSignIn, Error> {
-        self.start_device(SCOPES).await
-    }
-
-    /// As [`start_browser_sign_in_for_sites`](Self::start_browser_sign_in_for_sites), with a device
-    /// code.
-    ///
-    /// # Errors
-    ///
-    /// As [`start_device_sign_in`](Self::start_device_sign_in).
-    pub async fn start_device_sign_in_for_sites(&self) -> Result<DeviceSignIn, Error> {
-        self.start_device(&sites::sign_in_scopes()).await
-    }
-
-    /// As [`start_browser_sign_in_for_uploads`](Self::start_browser_sign_in_for_uploads), with a device
-    /// code. Microsoft documents a request for the permissions of two resources for the browser's
-    /// sign-in, and says nothing of it for this one (ARCHITECTURE §5, to be seen live).
-    ///
-    /// # Errors
-    ///
-    /// As [`start_device_sign_in`](Self::start_device_sign_in).
-    pub async fn start_device_sign_in_for_uploads(&self) -> Result<DeviceSignIn, Error> {
-        self.start_device(&sharepoint::sign_in_scopes()).await
-    }
-
-    async fn start_device(&self, scope: &str) -> Result<DeviceSignIn, Error> {
         let client_id = self.inner.client_id.to_string();
         let endpoint = self.endpoint(&self.inner.endpoints.device_code);
-        let form = [("client_id", client_id.as_str()), ("scope", scope)];
+        let form = [("client_id", client_id.as_str()), ("scope", SCOPES)];
         match DeviceAttempt::start(&endpoint, &form, &VERIFICATION).await? {
             Ok(attempt) => Ok(DeviceSignIn {
                 oauth: self.clone(),

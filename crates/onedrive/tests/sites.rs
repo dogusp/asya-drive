@@ -1,5 +1,6 @@
 //! Looking for `SharePoint` sites and their libraries, against a fake Graph that takes the token with the
-//! permission for sites where it is needed, and the account's own everywhere else.
+//! permission for sites where it is needed, and the account's own everywhere else. What a file's publication is and
+//! checking one in are here too, as far as Graph's answers word for word matter; `writing.rs` has the rest.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,16 +11,18 @@
 
 mod common;
 
+use std::time::Duration;
+
 use asya_drive_onedrive::{
-    BrowserSignInOptions, DriveId, Error, Found, Graph, ItemName, LibrariesFrom, LibraryFolder,
-    LibraryPlace, RequiredColumns, SCOPES, SharePointAddress, SiteId, SitesFrom, SitesProblem,
+    BrowserSignInOptions, CheckedIn, DriveId, Error, Found, Graph, ItemId, ItemName, LibrariesFrom,
+    LibraryFolder, LibraryPlace, PublicationLevel, RequiredColumns, SCOPES, SharePointAddress,
+    SiteId, SitesFrom, SitesProblem, WriteRefusal,
 };
 use common::{
-    Account, AuthorizeRequest, DEVICE_CODE_PATH, FakeMicrosoft, Rotations, TOKEN_PATH, fixture,
-    json, token_fixture,
+    Account, AuthorizeRequest, FakeMicrosoft, Rotations, TOKEN_PATH, fixture, json, token_fixture,
 };
 use wiremock::matchers::{body_string_contains, header, method, path, path_regex, query_param};
-use wiremock::{Mock, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 /// The account's own access token, and the one for looking for sites.
 const OWN: &str = "fake-access-token-1";
@@ -284,10 +287,10 @@ async fn a_token_graph_refuses_is_replaced_once_and_the_sign_in_stays() {
     assert!(!graph.session().is_stopped().await);
     let own = graph.session().access_token().await.unwrap();
     assert_eq!(own.expose_secret(), OWN);
-    // Graph took neither, and no message about that may show the last one.
-    let others = graph.session().other_access_tokens();
-    let others: Vec<&str> = others.iter().map(|token| token.expose_secret()).collect();
-    assert_eq!(others, ["fake-sites-token"]);
+    // Graph took neither, and no message about that may show the last one, nor the account's own.
+    let held = graph.session().held_access_tokens();
+    let held: Vec<&str> = held.iter().map(|token| token.expose_secret()).collect();
+    assert_eq!(held, [OWN, FOR_SITES]);
 }
 
 #[tokio::test]
@@ -647,19 +650,6 @@ async fn an_administrators_approval_is_told_by_the_sign_in_for_sites() {
     );
 }
 
-#[tokio::test]
-async fn a_device_code_can_ask_for_the_permission_too() {
-    let fake = FakeMicrosoft::start().await;
-    Mock::given(method("POST"))
-        .and(path(DEVICE_CODE_PATH))
-        .and(body_string_contains("Sites.Read.All"))
-        .respond_with(json(200, &fixture("devicecode.json")))
-        .expect(1)
-        .mount(&fake.server)
-        .await;
-    fake.oauth.start_device_sign_in_for_sites().await.unwrap();
-}
-
 /// `SharePoint`'s permission for uploads, as a sign-in names it.
 const FOR_UPLOADS: &str = "00000003-0000-0ff1-ce00-000000000000/MyFiles.Write";
 
@@ -719,25 +709,6 @@ async fn an_administrators_approval_is_told_by_the_sign_in_for_uploads() {
         matches!(result, Err(Error::AdminConsentRequired { .. })),
         "{result:?}"
     );
-}
-
-#[tokio::test]
-async fn a_device_code_can_ask_for_the_permission_for_uploads_too() {
-    let fake = FakeMicrosoft::start().await;
-    Mock::given(method("POST"))
-        .and(path(DEVICE_CODE_PATH))
-        .respond_with(json(200, &fixture("devicecode.json")))
-        .expect(1)
-        .mount(&fake.server)
-        .await;
-    fake.oauth.start_device_sign_in_for_uploads().await.unwrap();
-    let received = fake.server.received_requests().await.unwrap();
-    let asked = form_urlencoded::parse(&received[0].body)
-        .into_owned()
-        .find(|(name, _)| name == "scope")
-        .unwrap();
-    // Graph's first: were a token given for one of the two alone, it has to be Graph's.
-    assert_eq!(asked.1, format!("{SCOPES} {FOR_UPLOADS}"));
 }
 
 #[tokio::test]
@@ -842,4 +813,435 @@ async fn columns_that_cannot_be_read_are_never_none_required() {
         "{result:?}"
     );
     assert_eq!(graph_requests(&fake).await, 2);
+}
+
+#[tokio::test]
+async fn a_sites_token_of_another_account_ends_the_session_unused() {
+    let (fake, graph, rotations) = signed_in(Account::Work).await;
+    let id = fake.client_id();
+    let theirs = token_fixture("token-sites.json", &id, Account::OtherWorkUser);
+    on_sites_token(&fake, json(200, &theirs), 1).await;
+    for _ in 0..2 {
+        let result = graph.sites_page(SitesFrom::Followed).await;
+        assert!(matches!(result, Err(Error::AccountMismatch)), "{result:?}");
+    }
+    assert_eq!(graph_requests(&fake).await, 0);
+    assert!(rotations.seen().is_empty());
+    assert!(graph.session().is_stopped().await);
+    assert!(graph.session().held_access_tokens().is_empty());
+}
+
+/// Words that may mean the whole sign-in: `invalid_grant` with a number nobody knows, and
+/// `interaction_required`.
+const PERHAPS_ALL: [&str; 2] = ["invalid_grant", "interaction_required"];
+
+#[tokio::test]
+async fn a_refusal_that_may_mean_the_sign_in_is_about_sites_when_the_account_still_refreshes() {
+    for code in PERHAPS_ALL {
+        let (fake, graph, rotations) = signed_in(Account::Work).await;
+        on_sites_token(&fake, refusal(code, 999_999), 1).await;
+        let renewed = token_fixture("token-refreshed.json", &fake.client_id(), Account::Work);
+        fake.on_refresh(json(200, &renewed), 1).await;
+        // The second time from what is kept.
+        for _ in 0..2 {
+            let result = graph.sites_page(SitesFrom::Followed).await;
+            assert!(
+                matches!(
+                    &result,
+                    Err(Error::SitesPermission {
+                        problem: SitesProblem::ConsentMissing,
+                        details: Some(_),
+                    })
+                ),
+                "{code}: {result:?}"
+            );
+        }
+        assert!(!graph.session().is_stopped().await, "{code}");
+        assert_eq!(rotations.seen(), ["fake-refresh-token-2"], "{code}");
+        let own = graph.session().access_token().await.unwrap();
+        assert_eq!(own.expose_secret(), "fake-access-token-2", "{code}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_that_means_the_sign_in_ends_it() {
+    for code in PERHAPS_ALL {
+        let (fake, graph, _) = signed_in(Account::Work).await;
+        on_sites_token(&fake, refusal(code, 999_999), 1).await;
+        let expired = fixture("error-refresh-expired.json");
+        fake.on_refresh(json(400, &expired), 1).await;
+        for _ in 0..2 {
+            let result = graph.sites_page(SitesFrom::Followed).await;
+            assert!(
+                matches!(result, Err(Error::SignInAgain { .. })),
+                "{code}: {result:?}"
+            );
+        }
+        assert!(graph.session().is_stopped().await, "{code}");
+        assert_eq!(graph_requests(&fake).await, 0, "{code}");
+    }
+}
+
+const FILE: &str = "01FAKEITEM0000000000000000000001";
+
+/// The questions about sites and libraries that Graph can slow down.
+#[derive(Clone, Copy, Debug)]
+enum Call {
+    Followed,
+    Shares,
+    Columns,
+    CheckIn,
+}
+
+impl Call {
+    /// The request that is slowed down, and the answer it gets in the end.
+    fn request(self) -> (&'static str, &'static str, String) {
+        match self {
+            Self::Followed => ("GET", "/followedSites$", r#"{"value":[]}"#.to_owned()),
+            Self::Shares => ("GET", "/driveItem$", fixture("share-item.json")),
+            Self::Columns => ("GET", "/list/columns$", r#"{"value":[]}"#.to_owned()),
+            Self::CheckIn => ("POST", "/checkin$", "{}".to_owned()),
+        }
+    }
+
+    async fn make(self, graph: &Graph) -> Result<(), Error> {
+        let library = DriveId::new(LIBRARY).unwrap();
+        match self {
+            Self::Followed => graph.sites_page(SitesFrom::Followed).await.map(drop),
+            Self::Shares => {
+                let text = "https://contoso.sharepoint.com/sites/plans/Shared%20Documents";
+                graph.library_at(&address(text)).await.map(drop)
+            }
+            Self::Columns => graph.required_columns(&library).await.map(drop),
+            Self::CheckIn => {
+                let done = graph.check_in(&library, &ItemId::new(FILE).unwrap()).await;
+                done.map(|done| assert_eq!(done, CheckedIn::Done))
+            }
+        }
+    }
+}
+
+/// Graph, where `call` is answered with `slowed` first and then as it should be.
+async fn slowed_down(call: Call, slowed: ResponseTemplate) -> (FakeMicrosoft, Graph) {
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    let sites = json(
+        200,
+        &token_fixture("token-sites.json", &fake.client_id(), Account::Work),
+    );
+    if matches!(call, Call::Followed | Call::Columns) {
+        on_sites_token(&fake, sites, 1).await;
+    }
+    let (verb, ending, answer) = call.request();
+    let asked = || Mock::given(method(verb)).and(path_regex(ending));
+    asked()
+        .respond_with(slowed)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&fake.server)
+        .await;
+    asked()
+        .respond_with(json(200, &answer))
+        .mount(&fake.server)
+        .await;
+    let library = json(200, &fixture("drive-library.json"));
+    fake.on_graph(&format!("drives/{LIBRARY}"), OWN, library)
+        .await;
+    let out = format!(r#"{{"id":"{FILE}","publication":{{"level":"checkout"}}}}"#);
+    let file = format!("drives/{LIBRARY}/items/{FILE}");
+    fake.on_graph(&file, OWN, json(200, &out)).await;
+    (fake, graph)
+}
+
+/// How often the request of `call` was sent.
+async fn sent(fake: &FakeMicrosoft, call: Call) -> usize {
+    let (verb, ending, _) = call.request();
+    let ending = ending.trim_end_matches('$');
+    let received = fake.server.received_requests().await.unwrap();
+    received
+        .iter()
+        .filter(|request| request.method.as_str() == verb && request.url.path().ends_with(ending))
+        .count()
+}
+
+#[tokio::test]
+async fn a_limit_is_waited_out_or_told_with_how_long() {
+    for call in [Call::Followed, Call::Shares, Call::Columns, Call::CheckIn] {
+        for status in [429, 503] {
+            let answer = || json(status, &fixture(&format!("graph-error-{status}.json")));
+            let long = answer().insert_header("Retry-After", "120");
+            let (fake, graph) = slowed_down(call, long).await;
+            let result = call.make(&graph).await;
+            assert!(
+                matches!(result, Err(Error::Throttled { retry_after: Some(wait) })
+                    if wait == Duration::from_secs(120)),
+                "{call:?} {status}: {result:?}"
+            );
+            assert_eq!(sent(&fake, call).await, 1, "{call:?} {status}");
+
+            let short = answer().insert_header("Retry-After", "0");
+            let (fake, graph) = slowed_down(call, short).await;
+            let result = call.make(&graph).await;
+            assert!(result.is_ok(), "{call:?} {status}: {result:?}");
+            assert_eq!(sent(&fake, call).await, 2, "{call:?} {status}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sites_libraries_are_followed_page_by_page_on_graph_alone() {
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    let site = SiteId::new(SITE).unwrap();
+    let drives = format!("/v1.0/sites/{}/drives", SITE.replace(',', "%2C"));
+    let own = format!("Bearer {OWN}");
+    let link = |token: &str| format!("{}{drives}?$skiptoken={token}", fake.server.uri());
+    let page = |name: &str, next: Option<&str>| {
+        let mut page = serde_json::json!({
+            "value": [{ "id": format!("b!{name}"), "name": name, "driveType": "documentLibrary" }],
+        });
+        if let Some(next) = next {
+            page["@odata.nextLink"] = next.into();
+        }
+        json(200, &page.to_string())
+    };
+    for (token, answer) in [
+        ("last", page("Two", None)),
+        ("again", page("Same", Some(&link("again")))),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(drives.as_str()))
+            .and(query_param("$skiptoken", token))
+            .and(header("authorization", own.as_str()))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&fake.server)
+            .await;
+    }
+    let first = async |next: &str| {
+        Mock::given(method("GET"))
+            .and(path(drives.as_str()))
+            .and(query_param("$select", "id,name,driveType,webUrl"))
+            .and(header("authorization", own.as_str()))
+            .respond_with(page("One", Some(next)))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&fake.server)
+            .await;
+        graph.libraries_page(LibrariesFrom::Site(&site)).await
+    };
+
+    let one = first(&link("last")).await.unwrap();
+    assert_eq!(one.libraries[0].name, "One");
+    let next = one.next.unwrap();
+    let two = graph.libraries_page(LibrariesFrom::Link(&next)).await;
+    let two = two.unwrap();
+    assert_eq!(two.libraries[0].name, "Two");
+    assert_eq!(two.next, None);
+
+    let next = first(&link("again")).await.unwrap().next.unwrap();
+    let endless = graph.libraries_page(LibrariesFrom::Link(&next)).await;
+    let elsewhere = first("https://evil.example/v1.0/sites/x/drives").await;
+    for result in [endless, elsewhere] {
+        assert!(
+            matches!(result, Err(Error::InvalidResponse { .. })),
+            "{result:?}"
+        );
+    }
+}
+
+/// Whether `result` is Graph's own refusal with this status.
+fn is_refused<T>(result: &Result<T, Error>, status: u16) -> bool {
+    matches!(result, Err(Error::Provider { details }) if details.http_status == Some(status))
+}
+
+#[tokio::test]
+async fn a_site_that_is_closed_or_gone_is_no_empty_list() {
+    let site = SiteId::new(SITE).unwrap();
+    let drives = format!("sites/{}/drives", SITE.replace(',', "%2C"));
+    for (status, code) in [(403, "accessDenied"), (404, "itemNotFound")] {
+        let (fake, graph, _) = signed_in(Account::Work).await;
+        fake.on_graph(&drives, OWN, graph_error(status, code)).await;
+        let result = graph.libraries_page(LibrariesFrom::Site(&site)).await;
+        assert!(is_refused(&result, status), "{result:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_library_that_cannot_be_opened_is_told_from_one_that_is_gone() {
+    let library = DriveId::new(LIBRARY).unwrap();
+    let ask = async |answer: ResponseTemplate| {
+        let (fake, graph, _) = signed_in(Account::Work).await;
+        let drive = format!("drives/{LIBRARY}");
+        fake.on_graph(&drive, OWN, answer).await;
+        graph.library(&library).await
+    };
+    for (answer, expected) in [
+        (graph_error(404, "itemNotFound"), Found::Nothing),
+        (graph_error(403, "accessDenied"), Found::NoAccess),
+        // Any other `403` too, with a code of its own or none.
+        (graph_error(403, "notAllowed"), Found::NoAccess),
+        (json(403, "<html>"), Found::NoAccess),
+    ] {
+        assert_eq!(ask(answer).await.unwrap(), expected);
+    }
+    // But not Graph's limits, nor what the app itself may not do.
+    for code in ["activityLimitReached", "Authorization_RequestDenied"] {
+        let result = ask(graph_error(403, code)).await;
+        assert!(is_refused(&result, 403), "{code}: {result:?}");
+    }
+    for answer in ["{}", r#"{"id":"b!Another","driveType":"business"}"#] {
+        let result = ask(json(200, answer)).await;
+        assert!(
+            matches!(result, Err(Error::InvalidResponse { .. })),
+            "{answer}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_files_publication_is_what_graph_says_or_an_error() {
+    let (library, file) = (DriveId::new(LIBRARY).unwrap(), ItemId::new(FILE).unwrap());
+    let ask = async |answer: ResponseTemplate| {
+        let (fake, graph, _) = signed_in(Account::Work).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1.0/drives/{LIBRARY}/items/{FILE}")))
+            .and(query_param("$select", "id,publication"))
+            .and(header("authorization", format!("Bearer {OWN}").as_str()))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&fake.server)
+            .await;
+        graph.publication(&library, &file).await
+    };
+    for (status, code) in [(404, "itemNotFound"), (403, "accessDenied")] {
+        let result = ask(graph_error(status, code)).await;
+        assert!(is_refused(&result, status), "{result:?}");
+    }
+    // A level of later is neither of the two.
+    let later = format!(r#"{{"id":"{FILE}","publication":{{"level":"awaitingApproval"}}}}"#);
+    let said = ask(json(200, &later)).await.unwrap();
+    assert_eq!(said.unwrap().level, PublicationLevel::Unknown);
+    let silent = format!(r#"{{"id":"{FILE}"}}"#);
+    assert_eq!(ask(json(200, &silent)).await.unwrap(), None);
+}
+
+/// Only "published", and somebody else's id, keep a file from being checked in: the library itself refuses what may not be.
+#[tokio::test]
+async fn a_file_of_which_little_is_known_is_checked_in() {
+    let (library, file) = (DriveId::new(LIBRARY).unwrap(), ItemId::new(FILE).unwrap());
+    for publication in [
+        r#","publication":{"level":"awaitingApproval"}"#,
+        "",
+        r#","publication":{"level":"checkout","checkedOutBy":{"user":{"displayName":"Alex Doe"}}}"#,
+    ] {
+        let (fake, graph, _) = signed_in(Account::Work).await;
+        let item = format!("drives/{LIBRARY}/items/{FILE}");
+        let said = format!(r#"{{"id":"{FILE}"{publication}}}"#);
+        fake.on_graph(&item, OWN, json(200, &said)).await;
+        let check_in = async |answer: ResponseTemplate| {
+            Mock::given(method("POST"))
+                .and(path(format!("/v1.0/{item}/checkin")))
+                .and(header("authorization", format!("Bearer {OWN}").as_str()))
+                .respond_with(answer)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&fake.server)
+                .await;
+            graph.check_in(&library, &file).await.unwrap()
+        };
+        let locked = check_in(graph_error(423, "resourceLocked")).await;
+        assert_eq!(
+            locked,
+            CheckedIn::Refused(WriteRefusal::Locked),
+            "{publication}"
+        );
+        let done = check_in(ResponseTemplate::new(204)).await;
+        assert_eq!(done, CheckedIn::Done, "{publication}");
+    }
+}
+
+#[tokio::test]
+async fn columns_are_not_known_when_graph_takes_no_token_for_them() {
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    on_sites_token(&fake, sites_token(&fake), 2).await;
+    let columns = format!("drives/{LIBRARY}/list/columns");
+    let refused = graph_error(401, "InvalidAuthenticationToken");
+    fake.on_graph(&columns, FOR_SITES, refused).await;
+    let library = DriveId::new(LIBRARY).unwrap();
+    assert_eq!(
+        graph.required_columns(&library).await.unwrap(),
+        RequiredColumns::NotKnown(SitesProblem::Blocked)
+    );
+    assert_eq!(graph_requests(&fake).await, 2);
+    assert!(!graph.session().is_stopped().await);
+}
+
+#[tokio::test]
+async fn columns_are_read_on_graph_alone_and_not_for_ever() {
+    let library = DriveId::new(LIBRARY).unwrap();
+    let columns = format!("drives/{LIBRARY}/list/columns");
+    let with_next = |next: &str| {
+        let page = serde_json::json!({
+            "value": [{ "name": "A", "required": false }],
+            "@odata.nextLink": next,
+        });
+        json(200, &page.to_string())
+    };
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    on_sites_token(&fake, sites_token(&fake), 1).await;
+    let elsewhere = with_next("https://evil.example/v1.0/drives/x/list/columns");
+    fake.on_graph(&columns, FOR_SITES, elsewhere).await;
+    let result = graph.required_columns(&library).await;
+    assert!(
+        matches!(result, Err(Error::InvalidResponse { .. })),
+        "{result:?}"
+    );
+    assert_eq!(graph_requests(&fake).await, 1);
+
+    // Every page names another one after it.
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    on_sites_token(&fake, sites_token(&fake), 1).await;
+    let base = format!("{}/v1.0/{columns}?$skiptoken=", fake.server.uri());
+    Mock::given(method("GET"))
+        .and(path(format!("/v1.0/{columns}")))
+        .respond_with(move |request: &Request| {
+            let mut pairs = request.url.query_pairs();
+            let number: Option<u32> = pairs
+                .find(|(name, _)| name == "$skiptoken")
+                .and_then(|(_, value)| value.parse().ok());
+            with_next(&format!("{base}{}", number.unwrap_or(0) + 1))
+        })
+        .mount(&fake.server)
+        .await;
+    let result = graph.required_columns(&library).await;
+    assert!(
+        matches!(result, Err(Error::InvalidResponse { .. })),
+        "{result:?}"
+    );
+    assert_eq!(graph_requests(&fake).await, 20);
+}
+
+#[tokio::test]
+async fn a_redirect_from_graph_takes_no_token_along() {
+    let elsewhere = MockServer::start().await;
+    let (fake, graph, _) = signed_in(Account::Work).await;
+    on_sites_token(&fake, sites_token(&fake), 1).await;
+    let target = format!("{}/v1.0/me/followedSites", elsewhere.uri());
+    Mock::given(path_regex("^/v1.0/"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", target.as_str()))
+        .mount(&fake.server)
+        .await;
+    let library = DriveId::new(LIBRARY).unwrap();
+    let text = "https://contoso.sharepoint.com/sites/plans";
+    let sites = graph.sites_page(SitesFrom::Followed).await;
+    assert!(is_refused(&sites, 302), "{sites:?}");
+    let site = graph.site_at(&address(text)).await;
+    assert!(is_refused(&site, 302), "{site:?}");
+    let drive = graph.library(&library).await;
+    assert!(is_refused(&drive, 302), "{drive:?}");
+    let place = graph.library_at(&address(text)).await;
+    assert!(is_refused(&place, 302), "{place:?}");
+    let columns = graph.required_columns(&library).await;
+    assert!(is_refused(&columns, 302), "{columns:?}");
+    assert_eq!(graph_requests(&fake).await, 5);
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }

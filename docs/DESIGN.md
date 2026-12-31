@@ -5697,6 +5697,6 @@ calls above. With a background service that doesn't know them nothing of librari
 
 - **To be seen live**, with ARCHITECTURE's list: the words of Microsoft's page for `Sites.Read.All`, which §22.4's card has to match; whether an address from the browser's bar is always understood; how often the followed sites are empty though
   they shouldn't be; whether reading the libraries of the sites in sight is slowed down by Microsoft. If it is, they are read when **Add** is pressed.
-- **The provider's part for uploads** is written (2026-12-31): a sign-in that asks for `MyFiles.Write` and an address for its approval (ARCHITECTURE §5). To be seen live: whether Microsoft takes SharePoint's permission in the same sign-in as Graph's, in the browser and with a device code.
+- **The provider's part for uploads** is written (2026-12-31): a sign-in that asks for `MyFiles.Write` and an address for its approval (ARCHITECTURE §5). To be seen live: whether Microsoft takes SharePoint's permission in the same sign-in as Graph's. It is asked for in the browser alone.
 - **A guest in another organisation** needs a sign-in there. Such an address ends in "found nothing" or "can't open this"; whether more can be said is to be seen.
 - **How `approval` and `protected` are recognised.** Until they are, those two reasons never show.

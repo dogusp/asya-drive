@@ -165,13 +165,18 @@ pub enum Error {
         /// Microsoft's answer, or `SharePoint`'s, when it was a refusal.
         details: Option<Box<ProviderDetails>>,
     },
-    /// Looking for `SharePoint` sites needs a permission this account does not have. Only
+    /// Looking for `SharePoint` sites needs a permission this account does not have.
     /// [`Graph::sites_page`](crate::Graph::sites_page) and [`Graph::site_at`](crate::Graph::site_at)
-    /// give this. It never ends the sign-in, and says nothing of the libraries that are synced: they do
-    /// not need it (ARCHITECTURE §5, "SharePoint libraries"). The answer is kept for an hour, or
-    /// until [`Session::refresh_now`](crate::Session::refresh_now); a sign-in that asks for the
-    /// permission ([`OAuthClient::start_browser_sign_in_for_sites`](crate::OAuthClient::start_browser_sign_in_for_sites))
-    /// makes a new session, which knows nothing of it.
+    /// give this; [`Graph::required_columns`](crate::Graph::required_columns) makes
+    /// [`RequiredColumns::NotKnown`](crate::RequiredColumns::NotKnown) of it. It never ends the sign-in, and says
+    /// nothing of the libraries that are synced: they do not need it (ARCHITECTURE §5, "SharePoint
+    /// libraries").
+    ///
+    /// What the token endpoint said, a refusal or a token without the permission, is kept for an hour, or
+    /// until [`Session::refresh_now`](crate::Session::refresh_now); a sign-in that asks for the permission
+    /// ([`OAuthClient::start_browser_sign_in_for_sites`](crate::OAuthClient::start_browser_sign_in_for_sites))
+    /// makes a new session, which knows nothing of it. Not kept is that Graph itself refused two tokens one
+    /// after the other: the next call gets a new one. For a personal account nobody is asked.
     #[error("looking for SharePoint sites needs a permission: {problem}")]
     SitesPermission {
         /// What is in the way, and so who can change it.

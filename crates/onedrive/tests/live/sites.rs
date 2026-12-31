@@ -63,16 +63,31 @@ async fn live_browser_sign_in_for_uploads() -> Live {
     Ok(())
 }
 
-/// The same with a device code, of which Microsoft's page does not say that it takes two resources.
-/// Nobody has to sign in: the code alone shows that the request is taken, and it runs out by itself.
+/// Whether Microsoft puts the permission for sites into the ordinary token once it was agreed to. Nothing relies
+/// on the answer: it is printed for ARCHITECTURE's list, and either one is good.
 #[tokio::test]
-#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and the work test account"]
-async fn live_a_device_code_is_given_for_the_permission_for_uploads() -> Live {
-    let Some(AccountKind::WorkOrSchool) = live_account()? else {
+#[ignore = "live: needs ASYA_DRIVE_LIVE=1 and the work test account's stored sign-in"]
+async fn live_whether_the_ordinary_token_has_the_permission_for_sites() -> Live {
+    use base64::Engine as _;
+    let Some(graph) = at_work()? else {
         return Ok(());
     };
-    let attempt = client().start_device_sign_in_for_uploads().await;
-    attempt.map(drop).map_err(|error| told(&error))
+    let token = graph.session().access_token().await;
+    let token = token.map_err(|error| told(&error))?;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let claims = token.expose_secret().split('.').nth(1);
+    let claims = claims.and_then(|claims| engine.decode(claims).ok());
+    let claims =
+        claims.and_then(|claims| serde_json::from_slice::<serde_json::Value>(&claims).ok());
+    let scopes = claims.as_ref().and_then(|claims| claims["scp"].as_str());
+    match scopes {
+        Some(scopes) => {
+            let has = scopes.split(' ').any(|scope| scope == "Sites.Read.All");
+            eprintln!("the ordinary token has the permission for sites: {has}");
+        }
+        None => eprintln!("the ordinary token cannot be read"),
+    }
+    Ok(())
 }
 
 fn hint(stored: &AccountIdentity) -> BrowserSignInOptions {

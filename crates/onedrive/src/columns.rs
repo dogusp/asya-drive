@@ -1,6 +1,8 @@
 //! Whether a library asks for something with every file: its required columns (ARCHITECTURE §5,
 //! "SharePoint libraries").
 
+use std::fmt;
+
 use serde::Deserialize;
 
 use crate::endpoints::Endpoints;
@@ -20,8 +22,9 @@ const MAX_PAGES: usize = 20;
 /// without one.
 const FILE_NAME: &str = "FileLeafRef";
 
-/// What a library asks to be filled in for every file ([`Graph::required_columns`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a library asks to be filled in for every file ([`Graph::required_columns`]). `Debug`
+/// counts the columns and leaves out their names.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RequiredColumns {
     /// No column of the library has to be filled in.
@@ -32,6 +35,16 @@ pub enum RequiredColumns {
     /// Asya Drive may not ask: the permission to look for sites is missing, for this reason. It says
     /// nothing about the library.
     NotKnown(SitesProblem),
+}
+
+impl fmt::Debug for RequiredColumns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoneRequired => f.write_str("NoneRequired"),
+            Self::Required(names) => write!(f, "Required({} names)", names.len()),
+            Self::NotKnown(problem) => f.debug_tuple("NotKnown").field(problem).finish(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -67,7 +80,13 @@ pub(crate) fn parse_columns(body: &[u8], endpoints: &Endpoints) -> Result<Column
     let raw: RawColumns = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse {
         reason: "a page of a library's columns is not valid",
     })?;
-    if !raw.value.is_empty() && raw.value.iter().all(|column| column.required.is_none()) {
+    // One column that says nothing may be the one that matters.
+    let is_unclear = |column: &RawColumn| {
+        column.required.is_none()
+            && column.read_only != Some(true)
+            && column.name.0.as_deref() != Some(FILE_NAME)
+    };
+    if raw.value.iter().any(is_unclear) {
         return Err(Error::InvalidResponse {
             reason: "Graph does not say which columns are required",
         });
@@ -164,17 +183,30 @@ mod tests {
                 r#"{"name":"FileLeafRef","displayName":"Name","required":true,"readOnly":false}"#,
                 vec![],
             ),
-            // One that says nothing among others that do.
-            (r#"{"name":"A"},{"name":"B","required":false}"#, vec![]),
+            // These two need not say it: neither is ever asked of anybody.
+            (
+                r#"{"name":"FileLeafRef"},{"name":"A","readOnly":true},{"name":"B","required":false}"#,
+                vec![],
+            ),
         ] {
             assert_eq!(required(columns).unwrap(), expected, "{columns}");
         }
     }
 
     #[test]
+    fn debug_shows_no_columns_name() {
+        let columns = RequiredColumns::Required(vec!["Secret project".to_owned()]);
+        assert_eq!(format!("{columns:?}"), "Required(1 names)");
+    }
+
+    #[test]
     fn what_is_not_understood_is_never_nothing_required() {
         for columns in [
             r#"{"name":"A"}"#,
+            // Among others that do say it: this one may be the required one.
+            r#"{"name":"A"},{"name":"B","required":false}"#,
+            r#"{"name":"A","readOnly":false},{"name":"B","required":true}"#,
+            r#"{"required":false},{}"#,
             r#"{"name":"A","required":"true"}"#,
             r#"{"name":"A","required":false},{"name":"B","required":1}"#,
             r#"{"name":"A","required":false},7"#,
