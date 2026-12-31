@@ -8,6 +8,8 @@ Dialog {
     id: dialog
 
     required property QtObject accounts
+    // The window buttons are the system's (a Mac).
+    property bool systemButtons: false
 
     readonly property var wanted: accounts.dialog
     // What is drawn: the last open dialog's words while it fades out.
@@ -460,7 +462,9 @@ Dialog {
         Layout.fillWidth: true
         active: dialog.kind === "shortcuts"
         visible: active
-        sourceComponent: ShortcutList {}
+        sourceComponent: ShortcutList {
+            systemButtons: dialog.systemButtons
+        }
     }
 
     DetailsSection {

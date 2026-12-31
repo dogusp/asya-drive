@@ -13,6 +13,10 @@ T.AbstractButton {
     property int after: 0
     property int above: 0
     property int below: 0
+    // Windows 11 has the pointer over the button, or holds it down, and Qt hears nothing of either:
+    // `cpp/window_frame_windows.cpp` alone writes them.
+    property bool systemOver: false
+    property bool systemDown: false
 
     implicitWidth: before + Theme.titleCircle + after
     implicitHeight: above + Theme.titleCircle + below
@@ -46,8 +50,8 @@ T.AbstractButton {
 
         objectName: "circle"
         radius: height / 2
-        color: control.down ? Theme.titleButtonPressed
-            : (control.hovered ? Theme.titleButtonHover : Theme.titleButton)
+        color: control.down || control.systemDown ? Theme.titleButtonPressed
+            : (control.hovered || control.systemOver ? Theme.titleButtonHover : Theme.titleButton)
         border.width: Theme.highContrast ? Theme.lineWidth : 0
         border.color: Theme.control
 

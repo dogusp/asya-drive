@@ -34,22 +34,31 @@ Window {
 
     // The window draws its title bar and frame itself, unless the user wants the desktop's.
     readonly property bool ownBar: !(memory?.desktopBar ?? false)
+    // On a Mac the system draws the frame, with its own three buttons over our title bar: the flags the
+    // window has for that, 0 elsewhere.
+    readonly property int systemFrame: memory?.systemFrame ?? 0
+    // How far those buttons reach in from the left, and the height the title bar has them in the middle
+    // with (0 for our own height): measured by `cpp/window_frame_macos.mm`, which alone writes them.
+    property int systemButtons: 0
+    property int systemBar: 0
+    readonly property int barHeight: systemBar > 0 ? systemBar : Theme.titleArea
     // A maximised or full-screen window touches the screen's edges and has no frame.
-    readonly property bool floating: ownBar && visibility !== Window.Maximized
+    readonly property bool floating: ownBar && !systemFrame && visibility !== Window.Maximized
                                      && visibility !== Window.FullScreen
     readonly property int frameWidth: floating ? Theme.lineWidth : 0
     // Without a compositor see-through corners would show black.
     readonly property int corner: floating && (memory?.composited ?? true) ? Theme.radiusWindow : 0
     // Where the pages begin.
-    readonly property int pageTop: frameWidth + Theme.titleArea
+    readonly property int pageTop: frameWidth + barHeight
     // The page that shows, and the accounts' one while it does.
     readonly property alias page: page.item
     readonly property Item workspace: page.sourceComponent === workspaceComponent ? page.item : null
     readonly property alias titleBar: titleBar
 
-    flags: ownBar ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
-    // See-through from the start, which a window cannot become later: the frame fills it.
-    color: Theme.none
+    flags: systemFrame || (ownBar ? Qt.Window | Qt.FramelessWindowHint : Qt.Window)
+    // See-through from the start, which a window cannot become later: the frame fills it. Not where the
+    // system rounds the corners.
+    color: systemFrame ? Theme.surface : Theme.none
     visibility: (memory?.maximized ?? false) ? Window.Maximized : Window.Windowed
 
     function reportSize() {
@@ -145,6 +154,26 @@ Window {
         onActivated: window.close()
     }
 
+    // The system's own buttons are no stops for Tab, so a Mac has its usual keys for them; Qt writes
+    // Command as Ctrl and Control as Meta there.
+    Shortcut {
+        sequence: "Ctrl+M"
+        enabled: window.systemFrame !== 0
+        context: Qt.ApplicationShortcut
+        onActivated: window.showMinimized()
+    }
+    Shortcut {
+        sequence: "Meta+Ctrl+F"
+        enabled: window.systemFrame !== 0
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (window.visibility === Window.FullScreen)
+                window.showNormal()
+            else
+                window.showFullScreen()
+        }
+    }
+
     Rectangle {
         objectName: "frame"
         anchors.fill: parent
@@ -159,7 +188,7 @@ Window {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: window.frameWidth
-            height: Theme.titleArea
+            height: window.barHeight
             color: Theme.ground
             topLeftRadius: Theme.windowCorner
             topRightRadius: Theme.windowCorner
@@ -245,6 +274,10 @@ Window {
         anchors.margins: window.frameWidth
         hostWindow: window
         own: window.ownBar
+        implicitHeight: window.barHeight
+        systemButtons: window.systemFrame !== 0
+        before: window.systemButtons
+        systemDoubleClick: () => window.memory?.titleDoubleClicked?.() ?? false
         band: Theme.windowBand
         workspace: window.workspace
         sidebarHidden: window.memory?.sidebarHidden ?? false

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Windows' and macOS' part of `window_platform.h`. Neither has launch ids; what either does is in Qt's public API.
+// Windows' and macOS' part of `window_platform.h`. Neither has launch ids; what both do is in Qt's public API, and what
+// each does to the window's frame in `window_frame_windows.cpp` and `window_frame_macos.mm`.
+#include "asya-drive/cpp/window_frame.h"
 #include "asya-drive/cpp/window_platform.h"
 #include "asya-drive/cpp/window_system.h"
 
@@ -34,8 +36,10 @@ Platform kind()
     return Platform::Other;
 }
 
-void attached(QWindow*)
+void attached(QWindow* window)
 {
+    if (window != nullptr)
+        dress(window);
     // The user logs out or shuts the computer down: the program may be ended before the event loop returns.
     QObject::connect(qGuiApp, &QGuiApplication::commitDataRequest, qGuiApp,
                      [](QSessionManager&) { session_ends(); }, Qt::DirectConnection);

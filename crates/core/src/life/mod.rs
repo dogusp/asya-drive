@@ -377,6 +377,16 @@ impl Running {
         info!("asked to quit");
         self.shared.emit(Event::Quitting);
     }
+
+    /// Returns once no window is there: every connection that said what its window shows has left.
+    pub(crate) async fn windows_closed(&self) {
+        let mut changes = self.shared.life.changes.subscribe();
+        while self.shared.with(|state| !state.views.is_empty()) {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

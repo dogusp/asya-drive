@@ -18,6 +18,7 @@
 //! - [`launch`]: the activation token and startup id a start was launched with.
 //! - [`single_instance`]: one window per session; a second start hands over to it.
 //! - `signals`: `SIGTERM` and `SIGINT` close the window the normal way (not on Windows, which has none).
+//! - [`window_frame`]: the system's part of the window's frame, on Windows and a Mac.
 //! - [`window_state`]: the size and state the window remembers between runs.
 //! - [`private_folder`]: the window's own folders, which only the user can enter.
 //!
@@ -45,6 +46,7 @@ pub mod runtime;
 pub mod signals;
 pub mod single_instance;
 pub mod text;
+pub mod window_frame;
 pub mod window_state;
 
 mod bridge;

@@ -10,6 +10,11 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 - Files with the same name in one folder of Google Drive all come to this computer: one under its own name, the others with a number, such as
   `Report (2).pdf`. Their names on Google Drive stay as they are. Folders with the same name are still listed for you to rename.
+- On macOS the window has the system's own three buttons at the left of its title bar, with full screen and tiling, and is resized by its
+  edges. **⌘M** minimises it and **⌃⌘F** goes to full screen and back. A double click on the title bar does what you chose in System
+  Settings.
+- On Windows 11 the snap layouts open over the maximise button, and the window can be snapped with **Win+Z** and with **Win** and the arrow
+  keys.
 
 ### Fixed
 
@@ -24,6 +29,10 @@ What changed in each version of Asya Drive, for the people who use it. The form 
   login. If it fails again and again it stops trying. **Quit** is still the end.
 - **Start at login** stays as you chose it when Asya Drive is removed and installed again, with the .rpm and on Windows. Removing 1.0.0
   itself still turns it off.
+- The name of an account that is still being typed is saved when you quit Asya Drive from the tray or with `asya-drive-cli quit`. The background
+  service could be gone before it had the name.
+- With more than 500 files that changed in two places, the line about those that can't be listed now counts all of them, not only those of
+  the part you look at.
 - After **Ctrl+1** to **Ctrl+9**, pressed quickly after another account was chosen, the keyboard is on the account's page and no longer
   stays in the sidebar.
 

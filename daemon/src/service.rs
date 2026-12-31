@@ -14,7 +14,7 @@ use tokio::{
     sync::{Notify, mpsc},
     task::JoinHandle,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{VERSION, exit::Status, machine::Here};
 
@@ -37,6 +37,10 @@ const WINDOW: &str = if cfg!(windows) {
 } else {
     "asya-drive"
 };
+
+/// How long a daemon that was asked to quit waits for the window to close. The window itself waits two
+/// seconds at most for what it saves.
+const LAST_WINDOW: Duration = Duration::from_secs(3);
 
 /// Time limits on the daemon's own work on the bus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,8 +246,18 @@ async fn run_with(
     let running = async {
         core.start().await.map_err(RunError::Core)?;
         tokio::select! {
+            reason = &mut stop => return Ok(reason),
+            () = quit.notified() => {}
+        }
+        // The window closes now, and saves what was typed last.
+        tokio::select! {
             reason = &mut stop => Ok(reason),
-            () = quit.notified() => Ok(Stop::Quit),
+            closed = tokio::time::timeout(LAST_WINDOW, core.windows_closed()) => {
+                if closed.is_err() {
+                    warn!("quitting, though the window did not close");
+                }
+                Ok(Stop::Quit)
+            }
         }
     };
     let reason: Result<Stop, RunError> = tokio::select! {

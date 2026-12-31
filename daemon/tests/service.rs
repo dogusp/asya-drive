@@ -128,6 +128,58 @@ async fn it_stops_when_it_is_asked_to_quit() {
         .unwrap();
 }
 
+/// A window that hears that Asya Drive quits still has a name to save (DESIGN §15.11): it is answered for as
+/// long as it is there, and one that does not close holds the end up for a few seconds only.
+#[tokio::test]
+async fn it_answers_the_window_that_closes_as_it_quits() {
+    use futures_util::StreamExt as _;
+
+    for closes in [true, false] {
+        let bus = TestBus::builder().start_or_fail();
+        let (config, _state) = setup(Limits::default());
+        let mut service = tokio::spawn(run_on(
+            Builder::address(bus.address()),
+            std::future::pending(),
+            config,
+        ));
+        let window = bus.connect().await.unwrap();
+        wait_for_owner(&window, BUS_NAME, TIMEOUT).await.unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "tests the daemon's own interface, on a private bus"
+        )]
+        let daemon = DaemonProxy::new(&window, BUS_NAME).await.unwrap();
+        daemon.report_view("", "settings", true).await.unwrap();
+        let mut quitting = daemon.receive_quitting().await.unwrap();
+        daemon.quit().await.unwrap();
+        tokio::time::timeout(TIMEOUT, quitting.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let ended = tokio::time::timeout(Duration::from_millis(500), &mut service).await;
+        assert!(ended.is_err(), "it did not wait for the window");
+        // The account is not there, and it is the daemon that says so.
+        let renamed = daemon.rename_account(&"0".repeat(32), "Home").await;
+        assert!(
+            matches!(&renamed, Err(zbus::Error::MethodError(name, ..)) if name.ends_with(".UnknownAccount")),
+            "{renamed:?}"
+        );
+        if closes {
+            drop((quitting, daemon));
+            window.close().await.unwrap();
+        }
+        let begun = Instant::now();
+        let reason = tokio::time::timeout(TIMEOUT, service)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reason.unwrap(), Stop::Quit);
+        if closes {
+            assert!(begun.elapsed() < Duration::from_secs(2), "it waited on");
+        }
+    }
+}
+
 #[tokio::test]
 async fn it_stops_with_bus_closed_when_the_bus_goes_away() {
     let bus = TestBus::builder().start_or_fail();

@@ -8,6 +8,7 @@
 //! - [`network_guard`]: the C++ guard that refuses every network request of the QML engine.
 //! - `RowList` (`row_list`): the rows of the pages with a long list.
 //! - [`qt_messages`]: Qt's own messages, sent to the window's log.
+//! - `window_frame`: what the C++ of the window's frame asks on Windows and a Mac.
 //! - `WindowMemory` (`window_memory`): the size and state the window opens with, for `Main.qml`.
 //! - [`window_system`]: the launch ids handed to the compositor or the X server, the window
 //!   raised for another start, the screens' sizes, the quit a signal asks for.
@@ -46,5 +47,7 @@ pub mod qt_messages;
 pub(crate) mod row_list;
 #[cfg(test)]
 mod test_objects;
+#[cfg(not(target_os = "linux"))]
+mod window_frame;
 pub(crate) mod window_memory;
 pub mod window_system;

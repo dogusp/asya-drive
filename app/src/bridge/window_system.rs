@@ -123,6 +123,12 @@ mod ffi {
         fn desktop_draws_title_bars() -> bool;
         /// See `window_system.h`.
         fn composited() -> bool;
+        /// See `window_system.h`.
+        fn system_frame() -> i32;
+        /// See `window_system.h`.
+        fn system_frame_growth() -> i32;
+        /// See `window_system.h`.
+        fn title_double_clicked() -> bool;
     }
 }
 
@@ -308,6 +314,26 @@ pub fn composited() -> bool {
     ffi::composited()
 }
 
+/// The window's flags (`Qt::WindowFlags`) where the system draws the frame and its buttons over our
+/// title bar, on a Mac; 0 where the window draws them itself.
+#[must_use]
+pub fn system_frame() -> i32 {
+    ffi::system_frame()
+}
+
+/// By how much Qt opens a window with those flags higher than it is asked to; 0 where the window
+/// draws its frame itself.
+#[must_use]
+pub fn system_frame_growth() -> i32 {
+    ffi::system_frame_growth()
+}
+
+/// On the Qt thread: does what the system has for a double click on a title bar. False where it
+/// leaves that to the window.
+pub(super) fn title_double_clicked() -> bool {
+    ffi::title_double_clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +346,13 @@ mod tests {
         assert!(matches!(deliver(LaunchIds::default()), Err(Closing)));
         // Nothing runs that a signal could ask to quit.
         assert!(!post_quit());
+    }
+
+    /// Only a Mac's own frame takes our window buttons away.
+    #[test]
+    fn the_system_has_a_frame_of_its_own_on_a_mac_alone() {
+        assert_eq!(system_frame() != 0, cfg!(target_os = "macos"));
+        assert_eq!(system_frame_growth() > 0, cfg!(target_os = "macos"));
     }
 
     #[test]

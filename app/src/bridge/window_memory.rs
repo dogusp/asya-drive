@@ -28,6 +28,7 @@ pub(crate) mod qobject {
         )]
         #[qproperty(bool, sidebar_hidden, cxx_name = "sidebarHidden", READ, NOTIFY)]
         #[qproperty(bool, composited, READ, NOTIFY)]
+        #[qproperty(i32, system_frame, cxx_name = "systemFrame", READ, CONSTANT)]
         type WindowMemory = super::WindowMemoryRust;
 
         /// The window's size (logical pixels) or visibility (`Window.visibility`) changed.
@@ -61,6 +62,12 @@ pub(crate) mod qobject {
         #[qinvokable]
         #[cxx_name = "lookForCompositor"]
         fn look_for_compositor(self: Pin<&mut WindowMemory>);
+
+        /// The title bar's empty space was clicked twice: does what the system has for that, and
+        /// says whether it has anything.
+        #[qinvokable]
+        #[cxx_name = "titleDoubleClicked"]
+        fn title_double_clicked(self: &WindowMemory) -> bool;
     }
 
     impl cxx_qt::Initialize for WindowMemory {}
@@ -82,6 +89,8 @@ pub struct WindowMemoryRust {
     sidebar_hidden: bool,
     /// See-through parts of the window show what is behind it.
     composited: bool,
+    /// The window's flags where the system draws its frame, 0 where the window does.
+    system_frame: i32,
 }
 
 impl Default for WindowMemoryRust {
@@ -100,6 +109,7 @@ impl From<&WindowState> for WindowMemoryRust {
             desktop_bar_offered: false,
             sidebar_hidden: state.sidebar_hidden,
             composited: true,
+            system_frame: 0,
         }
     }
 }
@@ -139,12 +149,14 @@ impl cxx_qt::Initialize for qobject::WindowMemory {
         let offered = super::window_system::desktop_draws_title_bars();
         *self.as_mut().rust_mut() = WindowMemoryRust {
             width: side(opened.width),
-            height: side(opened.height),
+            // Qt adds this again as it creates the window, which would grow at every start.
+            height: side(opened.height) - super::window_system::system_frame_growth(),
             maximized: remembered.maximized,
             desktop_bar: remembered.desktop_bar && offered,
             desktop_bar_offered: offered,
             sidebar_hidden: remembered.sidebar_hidden,
             composited: super::window_system::composited(),
+            system_frame: super::window_system::system_frame(),
         };
         window_state::begin(remembered, opened);
     }
@@ -200,6 +212,14 @@ impl qobject::WindowMemory {
         tracing::debug!(composited, "a compositor started or ended");
         self.as_mut().rust_mut().composited = composited;
         self.as_mut().composited_changed();
+    }
+
+    #[allow(
+        clippy::unused_self,
+        reason = "an invokable is called on its object; the window is the one that is attached"
+    )]
+    fn title_double_clicked(&self) -> bool {
+        super::window_system::title_double_clicked()
     }
 
     fn screen_changed(mut self: Pin<&mut Self>) {

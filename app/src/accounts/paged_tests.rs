@@ -259,14 +259,57 @@ fn a_page_without_a_conflict_leads_to_the_next() {
     list.take(&Cursor::Before(40), rows, more);
     assert!(!list.more());
     assert_eq!(ids(&list), [39, 12]);
-    let missing: u64 = list
-        .rows()
-        .map(|row| match row {
-            Listed::Conflict(_) => 0,
-            Listed::End { missing, .. } => *missing,
-        })
-        .sum();
-    assert_eq!(missing, 4);
+    assert_eq!(list.unlisted(), 4);
+}
+
+/// Those that can't be listed are counted in the pages that were let go, too, and in none of them twice.
+#[test]
+fn what_cannot_be_listed_is_counted_over_the_whole_list() {
+    let pages = PAGES as u64 + 3;
+    // Every page has a hundred conflicts, and three that were not found.
+    let answer = |asked: &Cursor| {
+        let after = match asked {
+            Cursor::Before(id) => id / 1_000 - 1,
+            _ => pages - 1,
+        };
+        let numbers: Vec<u64> = (1..=u64::from(PAGE)).rev().collect();
+        let ids: Vec<u64> = numbers.iter().map(|n| after * 1_000 + n).collect();
+        listed(&ids, (after > 0).then_some(after * 1_000), 3)
+    };
+    let mut list: Paged<Listed> = Paged::default();
+    let read = |list: &mut Paged<Listed>| {
+        let mut next = list.due();
+        while let Some(cursor) = next {
+            let (rows, more) = answer(&cursor);
+            next = list.take(&cursor, rows, more).or_else(|| list.due());
+        }
+    };
+    let look = |list: &mut Paged<Listed>, last: bool| {
+        let row = if last {
+            list.rows().last()
+        } else {
+            list.rows().next()
+        };
+        let key = row.map(Paging::key);
+        list.see(key.as_deref(), key.as_deref());
+    };
+    read(&mut list);
+    while list.more() {
+        look(&mut list, true);
+        read(&mut list);
+    }
+    assert!(list.earlier());
+    assert_eq!(list.unlisted(), 3 * pages);
+    // Read once more, and back at the top.
+    list.renew();
+    read(&mut list);
+    assert_eq!(list.unlisted(), 3 * pages);
+    while list.earlier() {
+        look(&mut list, false);
+        read(&mut list);
+    }
+    assert!(list.more());
+    assert_eq!(list.unlisted(), 3 * PAGES as u64);
 }
 
 #[test]

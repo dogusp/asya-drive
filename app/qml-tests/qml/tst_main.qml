@@ -49,6 +49,14 @@ TestCase {
             property int shownCalls: 0
             // The desktop draws the title bar.
             property bool desktopBar: false
+            // The flags of a window whose frame the system draws, as on a Mac; 0 for none.
+            property int systemFrame: 0
+            property int titleDoubleClicks: 0
+
+            function titleDoubleClicked() {
+                titleDoubleClicks += 1
+                return systemFrame !== 0
+            }
 
             function report(width, height, visibility) {
                 reports = reports.concat([[width, height, visibility]])
@@ -166,7 +174,12 @@ TestCase {
     function test_the_real_memory_reads_the_state_file() {
         const memory = createTemporaryObject(realMemoryComponent, testCase)
         compare(memory.width, 700)
-        compare(memory.height, 500)
+        // On a Mac Qt adds the height of a title bar as it creates the window: 500 is what it has then.
+        if (memory.systemFrame)
+            verify(memory.height < 500)
+        else
+            compare(memory.height, 500)
+        const height = memory.height
         compare(memory.maximized, false)
         const fake = createTemporaryObject(fakeComponent, testCase)
         const window = shown(createTemporaryObject(mainComponent, testCase,
@@ -177,7 +190,7 @@ TestCase {
         // The remembered size fits this screen: on it, nothing is refitted.
         memory.screenChanged()
         compare(memory.width, 700)
-        compare(memory.height, 500)
+        compare(memory.height, height)
     }
 
     function test_each_state_shows_its_page() {
@@ -312,6 +325,138 @@ TestCase {
         verify(!pageText(window, "menuButton").visible)
         keyClick(Qt.Key_F10)
         verify(!window.titleBar.menu.visible)
+    }
+
+    // ---- The system's part of the frame (DESIGN §4.6, "Windows and macOS") ---------------------
+
+    // Double clicks on the title bar's empty space. Qt Test sets the time stamps of two clicks too far
+    // apart for one, so a single click gives the point the handler then reports it with.
+    function doubleClickTheBar(window) {
+        const taps = window.titleBar.taps
+        let point = null
+        const tapped = at => point = at
+        taps.tapped.connect(tapped)
+        const area = pageText(window, "dragArea")
+        mouseClick(area, area.width / 2, area.height / 2)
+        taps.tapped.disconnect(tapped)
+        verify(point !== null)
+        taps.doubleTapped(point, Qt.LeftButton)
+    }
+
+    // On a Mac: a plain window, so that this runs on every system.
+    function test_the_systems_own_buttons_take_the_place_of_ours() {
+        const fake = createTemporaryObject(fakeComponent, testCase,
+                                           { phase: DaemonStatus.Stopped })
+        const memory = createTemporaryObject(fakeMemoryComponent, testCase,
+                                             { systemFrame: Qt.Window })
+        const window = shown(createTemporaryObject(mainComponent, testCase,
+                                                   { status: fake, memory: memory }))
+        verify(window.ownBar)
+        verify(!(window.flags & Qt.FramelessWindowHint))
+        for (const name of ["minimise", "maximise", "close"])
+            verify(!pageText(window, name).visible, name)
+        // No frame, corners or edges of ours, and nothing see-through.
+        verify(!window.floating)
+        compare(window.frameWidth, 0)
+        compare(window.corner, 0)
+        compare(Theme.windowBand, 0)
+        compare(window.color.a, 1)
+
+        // Until the buttons are measured the bar is as anywhere else.
+        const title = pageText(window, "windowTitle")
+        verify(title.visible)
+        compare(window.pageTop, Theme.titleArea)
+        compare(title.mapToItem(window.contentItem, 0, 0).x, Theme.space4)
+        // Then it starts after them and has them in its middle.
+        window.systemButtons = 69
+        window.systemBar = 38
+        tryCompare(window, "pageTop", 38)
+        compare(window.titleBar.height, 38)
+        tryVerify(() => title.mapToItem(window.contentItem, 0, 0).x === 69 + Theme.space2)
+        // Full screen: they are gone.
+        window.systemButtons = 0
+        tryVerify(() => title.mapToItem(window.contentItem, 0, 0).x === Theme.space4)
+
+        // The one button of the page is the only stop.
+        tryVerify(() => pageText(window, "startAgain")?.activeFocus)
+        keyClick(Qt.Key_Tab)
+        verify(pageText(window, "startAgain").activeFocus)
+
+        // What a double click does is the system's.
+        doubleClickTheBar(window)
+        compare(memory.titleDoubleClicks, 1)
+        wait(50)
+        compare(window.visibility, Window.Windowed)
+    }
+
+    function test_a_double_click_is_ours_where_the_system_has_nothing_for_it() {
+        const fake = createTemporaryObject(fakeComponent, testCase)
+        const memory = createTemporaryObject(fakeMemoryComponent, testCase)
+        const window = shown(createTemporaryObject(mainComponent, testCase,
+                                                   { status: fake, memory: memory }))
+        doubleClickTheBar(window)
+        compare(memory.titleDoubleClicks, 1)
+        tryCompare(window, "visibility", Window.Maximized)
+    }
+
+    function test_the_keys_for_the_systems_buttons_data() {
+        return [
+            { tag: "a Mac's frame", frame: Qt.Window },
+            { tag: "our own", frame: 0 },
+        ]
+    }
+
+    function test_the_keys_for_the_systems_buttons(data) {
+        const fake = createTemporaryObject(fakeComponent, testCase)
+        const memory = createTemporaryObject(fakeMemoryComponent, testCase,
+                                             { systemFrame: data.frame })
+        const window = shown(createTemporaryObject(mainComponent, testCase,
+                                                   { status: fake, memory: memory }))
+        window.requestActivate()
+        tryVerify(() => window.active)
+        const asked = visibility => memory.reports.some(r => r[2] === visibility)
+        keyClick(Qt.Key_F, Qt.ControlModifier | Qt.MetaModifier)
+        if (data.frame) {
+            tryVerify(() => asked(Window.FullScreen))
+            tryCompare(window, "visibility", Window.FullScreen)
+            keyClick(Qt.Key_F, Qt.ControlModifier | Qt.MetaModifier)
+            tryCompare(window, "visibility", Window.Windowed)
+        }
+        keyClick(Qt.Key_M, Qt.ControlModifier)
+        if (data.frame) {
+            tryVerify(() => asked(Window.Minimized))
+            return
+        }
+        // Elsewhere those keys are nobody's.
+        wait(50)
+        verify(!asked(Window.FullScreen) && !asked(Window.Minimized))
+        compare(window.visibility, Window.Windowed)
+    }
+
+    // Windows 11 has the pointer over Maximise, and Qt hears nothing of it.
+    function test_the_maximise_button_shows_what_windows_does_with_it_data() {
+        return [{ tag: "light", choice: Theme.Light }, { tag: "dark", choice: Theme.Dark }]
+    }
+
+    function test_the_maximise_button_shows_what_windows_does_with_it(data) {
+        const fake = createTemporaryObject(fakeComponent, testCase)
+        const window = shown(createTemporaryObject(mainComponent, testCase, { status: fake }))
+        Theme.choice = data.choice
+        const button = pageText(window, "maximise")
+        const circle = findChild(button, "circle")
+        const is = colour => tryVerify(() => Qt.colorEqual(circle.color, colour))
+        is(Theme.titleButton)
+        button.systemOver = true
+        is(Theme.titleButtonHover)
+        button.systemDown = true
+        is(Theme.titleButtonPressed)
+        button.systemOver = false
+        button.systemDown = false
+        is(Theme.titleButton)
+        // How `cpp/window_frame_windows.cpp` clicks it.
+        button.click()
+        tryCompare(window, "visibility", Window.Maximized)
+        Theme.choice = Theme.FollowSystem
     }
 
     // Ctrl+Tab and Alt+Tab are not focus keys (Qt's own rule): the page's focus stays as it

@@ -160,7 +160,7 @@ const BRIDGES: &[&str] = &[
 ];
 
 /// The bridges that only Windows and macOS have.
-const BRIDGES_SYSTEM: &[&str] = &["src/bridge/file_chooser.rs"];
+const BRIDGES_SYSTEM: &[&str] = &["src/bridge/file_chooser.rs", "src/bridge/window_frame.rs"];
 
 /// Hand-written C++: the network guard (ARCHITECTURE §10), Qt's messages in the log
 /// (ARCHITECTURE §12), Qt's disk caches turned off, no foreign places for Qt's libraries, the clipboard and the clock, the window
@@ -188,6 +188,10 @@ const CPP_SYSTEM: &[&str] = &[
     "cpp/network_guard_system.cpp",
     "cpp/window_platform_system.cpp",
 ];
+
+/// The system's part of the window's frame (DESIGN §4.6).
+const CPP_WINDOWS: &[&str] = &["cpp/window_frame_windows.cpp"];
+const CPP_MACOS: &[&str] = &["cpp/window_frame_macos.mm"];
 
 /// The Wayland protocols the window binds itself, in `cpp/protocols/`, each with the SHA-256 of
 /// its file as recorded in `cpp/protocols/README.md`.
@@ -317,19 +321,28 @@ fn main() {
     println!("cargo::rerun-if-changed=cpp/own_qt.h");
     println!("cargo::rerun-if-changed=cpp/qt_messages.h");
     println!("cargo::rerun-if-changed=cpp/test_objects.h");
+    println!("cargo::rerun-if-changed=cpp/window_frame.h");
     println!("cargo::rerun-if-changed=cpp/window_platform.h");
     println!("cargo::rerun-if-changed=cpp/window_system.h");
     let out = PathBuf::from(
         std::env::var_os("OUT_DIR")
             .unwrap_or_else(|| panic!("cargo sets OUT_DIR for build scripts")),
     );
-    let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
-    let (cpp, bridges) = if linux {
-        wayland_protocols(&out);
-        println!("cargo::rustc-link-lib=xcb");
-        (CPP_LINUX, &[][..])
-    } else {
-        (CPP_SYSTEM, BRIDGES_SYSTEM)
+    let (cpp, frame, bridges) = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("linux") => {
+            wayland_protocols(&out);
+            println!("cargo::rustc-link-lib=xcb");
+            (CPP_LINUX, &[][..], &[][..])
+        }
+        Ok("macos") => {
+            println!("cargo::rustc-link-lib=framework=AppKit");
+            (CPP_SYSTEM, CPP_MACOS, BRIDGES_SYSTEM)
+        }
+        _ => {
+            println!("cargo::rustc-link-lib=dwmapi");
+            println!("cargo::rustc-link-lib=user32");
+            (CPP_SYSTEM, CPP_WINDOWS, BRIDGES_SYSTEM)
+        }
     };
     let private = private_headers();
     let module = QmlModule::new(URI)
@@ -345,7 +358,7 @@ fn main() {
         .qt_module("Gui")
         .qt_module("Quick")
         .qt_module("Network")
-        .cpp_files(CPP.iter().chain(cpp).copied())
+        .cpp_files(CPP.iter().chain(cpp).chain(frame).copied())
         .qrc_resources(RESOURCES.iter().copied())
         .files(BRIDGES.iter().chain(bridges).copied());
     #[allow(

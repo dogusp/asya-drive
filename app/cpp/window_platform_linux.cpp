@@ -289,6 +289,22 @@ bool desktop_draws_title_bars()
     return is_x11() || (is_wayland() && wayland_draws_title_bars());
 }
 
+// The window draws its frame here.
+std::int32_t system_frame()
+{
+    return 0;
+}
+
+std::int32_t system_frame_growth()
+{
+    return 0;
+}
+
+bool title_double_clicked()
+{
+    return false;
+}
+
 bool composited()
 {
     if (!is_x11())

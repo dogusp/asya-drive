@@ -16,7 +16,7 @@ QtObject {
     function keys(shortcut) {
         if (!macKeys)
             return shortcut;
-        return shortcut.replace(/Ctrl\+/g, "\u2318").replace(/Shift\+/g, "\u21e7").replace(/\u2318Enter/g, "\u2318\u21a9");
+        return shortcut.replace(/Meta\+/g, "\u2303").replace(/Ctrl\+/g, "\u2318").replace(/Shift\+/g, "\u21e7").replace(/\u2318Enter/g, "\u2318\u21a9");
     }
 
     // ---- Inputs ---------------------------------------------------------------------------

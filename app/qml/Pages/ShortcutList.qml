@@ -6,6 +6,9 @@ import io.github.dogusp.AsyaDrive
 ColumnLayout {
     id: list
 
+    // Where the window buttons are the system's, which Tab does not reach (a Mac).
+    property bool systemButtons: false
+
     readonly property var groups: [
         { name: "General", shortcuts: [
             ["Settings", "Ctrl+,"],
@@ -16,7 +19,10 @@ ColumnLayout {
             ["Back", "Esc"],
             ["Undo, while a message offers it", "Ctrl+Z"],
             ["Close the window", "Ctrl+W"],
-        ] },
+        ].concat(systemButtons ? [
+            ["Minimise the window", "Ctrl+M"],
+            ["Full screen, and back", "Meta+Ctrl+F"],
+        ] : []) },
         { name: "Accounts", shortcuts: [
             ["Add account", "Ctrl+N"],
             ["Show account 1 to 9", "Ctrl+1 … Ctrl+9"],

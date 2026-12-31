@@ -86,6 +86,18 @@ bool window_screen_available_size(std::int32_t& width, std::int32_t& height);
 // compositor that can has zxdg_decoration_manager_v1. False elsewhere.
 bool desktop_draws_title_bars();
 
+// The window's flags (Qt::WindowFlags) where the system draws the frame and its buttons over our title bar: on a Mac.
+// 0 elsewhere: the window draws them itself.
+std::int32_t system_frame();
+
+// By how much Qt makes a window of these flags higher than it was asked to be as it creates it: by the title bar it would
+// have had, were that not over the content. 0 elsewhere.
+std::int32_t system_frame_growth();
+
+// The user clicked twice on the title bar's empty space: does what the system has for that. False where it leaves that
+// to the window.
+bool title_double_clicked();
+
 // Whether see-through parts of a window show what lies behind it. On X11 only while a compositor
 // owns the screen's _NET_WM_CM_S<n> selection (EWMH); true elsewhere.
 bool composited();

@@ -49,6 +49,10 @@ pub trait Paging: Clone {
     fn next(&self, start: &Cursor, count: usize) -> Cursor;
     /// Whether this row stands where `other` does, or after it.
     fn reaches(&self, other: &Self) -> bool;
+    /// How many entries this row stands for that the daemon can't list.
+    fn unlisted(&self) -> u64 {
+        0
+    }
 }
 
 impl Paging for IssueItem {
@@ -168,6 +172,13 @@ impl Paging for Listed {
     fn reaches(&self, other: &Self) -> bool {
         self.rank() <= other.rank()
     }
+
+    fn unlisted(&self) -> u64 {
+        match self {
+            Self::Conflict(_) => 0,
+            Self::End { missing, .. } => *missing,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,18 +187,37 @@ struct Page<T> {
     rows: Vec<T>,
 }
 
+impl<T: Paging> Page<T> {
+    fn unlisted(&self) -> u64 {
+        unlisted(self.rows.iter().map(Paging::unlisted))
+    }
+}
+
+/// The sum of `counts`.
+fn unlisted(counts: impl Iterator<Item = u64>) -> u64 {
+    counts.fold(0, u64::saturating_add)
+}
+
+/// What is kept of a page that was let go.
+#[derive(Debug, Clone, PartialEq)]
+struct LetGo {
+    start: Cursor,
+    /// [`Paging::unlisted`] of its rows, as it was when they were read last.
+    unlisted: u64,
+}
+
 /// The rows held, and where those before them start.
 #[derive(Debug, Clone, PartialEq)]
 struct Window<T> {
-    /// The starts of the pages let go before the first held one, the nearest last.
-    before: Vec<Cursor>,
+    /// The pages let go before the first held one, the nearest last.
+    before: Vec<LetGo>,
     pages: VecDeque<Page<T>>,
     /// Where the page after the last held one starts; `None` at the end of the list.
     after: Option<Cursor>,
 }
 
 impl<T: Paging> Window<T> {
-    fn at(start: Cursor, before: Vec<Cursor>) -> Self {
+    fn at(start: Cursor, before: Vec<LetGo>) -> Self {
         Self {
             before,
             pages: VecDeque::new(),
@@ -223,7 +253,10 @@ impl<T: Paging> Window<T> {
         if self.pages.len() > PAGES
             && let Some(first) = self.pages.pop_front()
         {
-            self.before.push(first.start);
+            self.before.push(LetGo {
+                unlisted: first.unlisted(),
+                start: first.start,
+            });
         }
     }
 }
@@ -295,6 +328,14 @@ impl<T: Paging> Paged<T> {
     #[must_use]
     pub fn more(&self) -> bool {
         self.held.after.is_some()
+    }
+
+    /// How many entries the daemon can't list, from the start of the list to the end of the held rows: also those of
+    /// the pages that were let go.
+    #[must_use]
+    pub fn unlisted(&self) -> u64 {
+        let gone = self.held.before.iter().map(|page| page.unlisted);
+        unlisted(gone.chain(self.held.pages.iter().map(Page::unlisted)))
     }
 
     /// Whether rows come before the held ones.
@@ -379,9 +420,9 @@ impl<T: Paging> Paged<T> {
         }
         let (first, last) = self.seen?;
         if first < NEAR
-            && let Some(start) = self.held.before.last()
+            && let Some(page) = self.held.before.last()
         {
-            let start = start.clone();
+            let start = page.start.clone();
             self.reading = Some(Reading::Previous(start.clone()));
             return Some(start);
         }

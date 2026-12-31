@@ -25,6 +25,7 @@ TestCase {
         compare(Theme.keys("Ctrl+1 \u2026 Ctrl+9"), "\u23181 \u2026 \u23189")
         compare(Theme.keys("Ctrl+Shift+N"), "\u2318\u21e7N")
         compare(Theme.keys("Ctrl+Enter"), "\u2318\u21a9")
+        compare(Theme.keys("Meta+Ctrl+F"), "\u2303\u2318F")
         compare(Theme.keys("F10"), "F10")
         compare(Theme.keys(""), "")
     }

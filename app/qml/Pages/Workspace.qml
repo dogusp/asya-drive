@@ -385,6 +385,7 @@ FocusScope {
         id: dialog
 
         accounts: workspace.accounts
+        systemButtons: (workspace.memory?.systemFrame ?? 0) !== 0
         keysHeld: workspace.keysHeld
         // Its button may have left with the state the dialog changed.
         onClosed: Qt.callLater(workspace.recover)

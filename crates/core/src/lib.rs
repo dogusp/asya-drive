@@ -367,8 +367,8 @@ impl Core {
     /// problem reports forgotten. Its sign-outs go on, as the user asked for them.
     pub fn connection_closed(&self, name: &OwnedUniqueName) {
         if let Some(running) = self.running() {
-            running.shared.with(|state| {
-                state.views.remove(name);
+            let had_a_window = running.shared.with(|state| {
+                let view = state.views.remove(name);
                 state.checks.forget(name);
                 state.clients.forget(name);
                 state.changes.forget(name);
@@ -376,8 +376,20 @@ impl Core {
                 for op in state.sign_ins.values().filter(|op| op.caller == *name) {
                     op.cancel();
                 }
+                view.is_some()
             });
             running.shared.life.forget_previews(name);
+            if had_a_window {
+                running.shared.life.changed();
+            }
+        }
+    }
+
+    /// Returns once no window is there any more, at once when there is none. After [`Event::Quitting`] the
+    /// window saves what was typed last as it closes: whoever stops the core then gives it the time.
+    pub async fn windows_closed(&self) {
+        if let Some(running) = self.running() {
+            running.windows_closed().await;
         }
     }
 

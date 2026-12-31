@@ -935,7 +935,7 @@ announced. Focus is always visible (`focusRing`), including on list rows.
 | Preferences | separate dialog, applies at once | separate window, often Apply/OK | page in the window, applies at once |
 | Preferences shortcut | Ctrl+, | Ctrl+Shift+, | both |
 | Menus | primary menu in the header bar | menu bar | none needed |
-| Window frame | client-side header bar | server-side title bar | our own title bar (§4.6) |
+| Window frame | client-side header bar | server-side title bar | our own title bar (§4.6); on a Mac with the system's buttons |
 | Tray | none | system tray | a shortcut only (§11.2) |
 | Sizes | decimal (GB = 10⁹) | binary (GiB) | the provider's, 1024-based labelled GB (§14) |
 
@@ -1124,6 +1124,36 @@ look and the behaviour are the same; the code is our own.
 - **The keyboard**: `Tab` goes from the page through the title bar to the sidebar. With the sidebar hidden,
   its button takes the focus the sidebar would have had.
 - No shadow and no window menu on a right click: Qt has no public way to either on Wayland.
+
+**Windows and macOS** (2026-12-31). The bar and what is in it stay the same. The window buttons follow each system where
+its users would miss something; what a system does itself is asked of it, never drawn after it. All of the above
+is unchanged on Linux.
+
+- **Windows 11: our circles stay, and the snap layouts open over Maximise.** Windows finds that button by asking the
+  window what lies under the pointer, and wants `HTMAXBUTTON` as the answer
+  ([Microsoft](https://learn.microsoft.com/windows/apps/desktop/modernize/ui/apply-snap-layout-menu)). From then on it
+  tells Qt nothing about the pointer there, so the button is lit, pressed and clicked from Windows' own messages, as
+  Windows Terminal does it. Our tip does not open there; Windows shows its layouts. The window gets the styles that
+  snapping needs, so `Win+Z` and `Win` with the arrow keys work on it, too. Windows 10 has no snap layouts and stays as it was.
+  - Not taken: Qt's `ExpandedClientAreaHint`, which draws Windows' own buttons. In 6.12 it decides about clicks while Windows only
+    asks what lies under the pointer, and it would replace our look.
+  - A snapped window keeps its round corners, as Qt does not say that it is snapped. The window is at least 640 wide:
+    layouts with narrower places do not fit it, and Windows lets it overlap there.
+- **macOS: the system's own three buttons, at the left, in place of our circles.** People look for them there, and they bring
+  what cannot be copied: full screen and tiling from the green one, their greying in windows behind, VoiceOver's names.
+  The system draws the frame as well, with its shadow, corners and edges to resize by; Qt cannot start a resize on a
+  Mac, so our own edges did nothing there. Our bar begins right after the buttons and is as high as the system's compact
+  one, which has the buttons in its middle; both are measured, not assumed.
+  - Made with Qt's `ExpandedClientAreaHint` and `NoTitleBarBackgroundHint` (6.9, our package has 6.12) and an empty toolbar in the
+    [compact style](https://developer.apple.com/documentation/appkit/nswindow/toolbarstyle-swift.enum/unifiedcompact). Not
+    taken: moving the buttons by hand, which AppKit undoes when it lays the title bar out (Electron puts them back
+    again and again).
+  - **A double click** on the empty space does what the user chose in System Settings: zoom, minimise or nothing.
+  - **Full screen**: the buttons leave, and the bar begins at the edge.
+  - **The keyboard**: `Tab` does not reach the system's buttons, so `⌘M` minimises and `⌃⌘F` goes to full screen and back;
+    the list of shortcuts has both, on a Mac alone. `⌘W` closes as before.
+  - The buttons are light or dark as macOS is, also when Asya Drive is set to the other: their three colours are the same in
+    both, and telling AppKit each change is not worth a second place that knows the appearance.
 
 ## 5. The account page
 
@@ -3395,6 +3425,7 @@ shortcuts**; groups with a `heading` each; one `rowHeightCompact` row per shortc
 | | Move between the sidebar and the page | F6 |
 | | Back | Esc |
 | | Close the window | Ctrl+W |
+| | Minimise the window; full screen, and back (a Mac alone, 2026-12-31, §4.6) | ⌘M; ⌃⌘F |
 | Accounts | Add account | Ctrl+N |
 | | Show account 1 to 9 | Ctrl+1 … Ctrl+9 |
 | | Check again | F5 |

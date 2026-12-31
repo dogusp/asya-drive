@@ -239,6 +239,11 @@ TestCase {
         tryVerify(() => !work().dialog.visible, 5000)
     }
 
+    // The title bar's last stops. A Mac has buttons of its own in place of ours.
+    function barsEnd() {
+        return app.systemFrame ? ["menuButton"] : ["menuButton", "minimise", "maximise", "close"]
+    }
+
     // The name of each control Tab stops at, from the one with the focus back to it.
     function stops() {
         const names = []
@@ -255,7 +260,7 @@ TestCase {
         }
         // The title bar's are the same on every page, one after the other.
         const bar = (find("sidebarToggle") ? ["sidebarToggle"] : [])
-            .concat(["menuButton", "minimise", "maximise", "close"])
+            .concat(barsEnd())
         const at = names.indexOf(bar[0])
         compare(names.splice(at, bar.length), bar)
         return names
@@ -3517,7 +3522,7 @@ TestCase {
         // Shift+Tab leaves the list backwards.
         focused("account2")
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-        focused("close")
+        focused(barsEnd().pop())
         find("primary").forceActiveFocus(Qt.TabFocusReason)
         keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
         focused("sidebarSettings")
@@ -3582,6 +3587,7 @@ TestCase {
                              "Ctrl+Page Down, Ctrl+Page Up", "Ctrl+O", "Ctrl+Z", "Choose folders",
                              "Ctrl+Enter"])
             verify(all.includes(words), words)
+        compare(all.includes("Minimise the window"), app.systemFrame !== 0)
         // In a small window the list is longer than the dialog: the keyboard scrolls it.
         app.width = 640
         app.height = 480
@@ -5217,6 +5223,8 @@ TestCase {
     function test_the_window_draws_its_title_bar() {
         open("Personal")
         verify(app.ownBar)
+        if (app.systemFrame)
+            skip("a Mac draws the frame (tst_main.qml has its part)")
         verify(app.flags & Qt.FramelessWindowHint)
         compare(app.pageTop, Theme.titleArea + Theme.lineWidth)
         compare(find("windowTitle").text, "Asya Drive")
@@ -5277,7 +5285,10 @@ TestCase {
         verify(!find("sidebarToggle").enabled)
         // The dialog and what dims the window begin under the title bar.
         verify(work().dialog.y >= app.pageTop)
-        mouseClick(find("close"))
+        if (app.systemFrame)
+            keyClick("w", Qt.ControlModifier)
+        else
+            mouseClick(find("close"))
         tryVerify(() => !app.visible)
     }
 

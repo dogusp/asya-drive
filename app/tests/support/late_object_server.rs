@@ -1,6 +1,8 @@
 //! A zbus runtime on Tokio that begins to serve calls late, as on a busy machine: zbus takes calls
 //! in a task of its own and drops what comes before that task has begun. The same as the one in
-//! `crates/ipc/tests/start_race.rs`, for the window's own connection.
+//! `crates/ipc/tests/start_race.rs`, for the window's own connection. Written twice on purpose: it changes
+//! only with zbus's own traits, where the compiler finds both, and sharing it would put a second runtime into
+//! the test bus that everything else uses.
 
 use std::{
     io,

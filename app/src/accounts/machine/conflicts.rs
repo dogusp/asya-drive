@@ -119,17 +119,6 @@ impl ConflictList {
             .find(|conflict| conflict.id == id)
     }
 
-    /// How many conflicts of the held pages can't be listed.
-    fn missing(&self) -> u64 {
-        self.rows
-            .rows()
-            .map(|row| match row {
-                Listed::Conflict(_) => 0,
-                Listed::End { missing, .. } => *missing,
-            })
-            .fold(0, u64::saturating_add)
-    }
-
     /// The rows with these keys are the first and the last on screen.
     pub(super) fn see(&mut self, first: &str, last: &str) {
         let mut keys: Vec<String> = vec![READING_BEFORE.to_owned()];
@@ -668,7 +657,7 @@ impl Machine {
             })
             .collect();
         let newest = rows.first().map(|row| row.key.clone());
-        let missing = list.missing();
+        let missing = list.rows.unlisted();
         let mut empty =
             "When a file changes in two places, Asya Drive keeps both copies and lists them \
                          here."
@@ -678,7 +667,7 @@ impl Machine {
                 rows.push(not_read());
             } else if list.rows.more() && (hidden.is_empty() || !rows.is_empty()) {
                 rows.push(reading(READING));
-            } else if missing > 0 && rows.is_empty() {
+            } else if missing > 0 && rows.is_empty() && !list.rows.earlier() {
                 empty = conflicts::missing(missing, false, list.waits_for);
             } else if missing > 0 {
                 rows.push(conflicts::note(
