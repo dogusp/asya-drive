@@ -1634,6 +1634,7 @@ pub(super) mod tests {
         let mut library = subject(AccountState::FolderProblem);
         library.is_library = true;
         library.name = "Plans - Documents".to_owned();
+        library.path = "~/Contoso/Plans - Documents".to_owned();
         for (problem, title) in [
             (
                 FolderProblem::Missing,

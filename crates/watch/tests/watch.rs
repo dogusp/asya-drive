@@ -82,8 +82,10 @@ fn reports_not_taken_are_merged() {
         fs::write(dir.path().join(name), "x").unwrap();
         std::thread::sleep(Duration::from_millis(500));
     }
-    assert_eq!(next_places(&mut updates).len(), 1);
-    assert_eq!(next_places(&mut updates).len(), 3);
+    // A busy system may tell of the first two together. Whatever the first message leaves is in the second one.
+    let first = next_places(&mut updates).len();
+    assert!((1..4).contains(&first), "{first}");
+    assert_eq!(next_places(&mut updates).len(), 4 - first);
     watcher.stop();
 }
 

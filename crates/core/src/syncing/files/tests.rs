@@ -304,7 +304,7 @@ mod on_linux {
     #[tokio::test]
     async fn what_is_always_kept_is_listed_and_covers_what_is_in_it() {
         let world = World::stored(FILES).await;
-        world.set_online("Work/b.txt", true).await;
+        world.take_content("Work/b.txt").await;
         let place = world.place();
         let answer = keep(
             &world,
@@ -586,7 +586,7 @@ mod on_linux {
             (told.result, reasons(&told)),
             (FilesResult::Refused, vec![(0, PathRefusal::Outside)])
         );
-        world.set_online("a.txt", true).await;
+        world.take_content("a.txt").await;
         let files = here(&[world.place().join("a.txt")]);
         let told = running
             .download_now(me(), files, TellBy::Notification)

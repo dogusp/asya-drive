@@ -179,7 +179,7 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(rows.len(), 12);
+        assert_eq!(rows.len(), 13);
         for (name, strict) in rows {
             assert_eq!(strict, 1, "{name} is not STRICT");
         }

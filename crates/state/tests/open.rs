@@ -280,7 +280,7 @@ fn files_that_are_not_ours_to_change_are_left_alone() {
         Store::open(dir.path(), &account(), None),
         Err(Error::Newer {
             found: 99,
-            supported: 3,
+            supported: 4,
             ..
         })
     ));

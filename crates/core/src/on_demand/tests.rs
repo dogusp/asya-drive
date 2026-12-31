@@ -1461,6 +1461,12 @@ impl World {
             .await;
     }
 
+    /// As [`set_online`](Self::set_online), and the content is not here: the file is empty where Asya Drive keeps it.
+    pub(crate) async fn take_content(&self, path: &'static str) {
+        fs::write(self.hidden().join(path), b"").unwrap();
+        self.set_online(path, true).await;
+    }
+
     /// Where the state database says that the files are, and whether new ones are only shown.
     async fn known(&self) -> (PathBuf, bool) {
         let found = self

@@ -31,6 +31,7 @@ use futures_util::StreamExt;
 
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 const LIBRARY: &str = "000000000000000000000000000000a1";
+const ANOTHER_LIBRARY: &str = "000000000000000000000000000000a2";
 const STOP: &str = "000000000000000000000000000000d1";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -112,12 +113,10 @@ async fn daemon() -> (TestBus, zbus::Connection, Arc<FakeBackend>) {
             ..FakeSyncing::default()
         },
         libraries: FakeLibraries {
-            list: vec![FakeLibrary::new(
-                LIBRARY,
-                &account(),
-                "Marketing",
-                "Documents",
-            )],
+            list: vec![
+                FakeLibrary::new(LIBRARY, &account(), "Marketing", "Documents"),
+                FakeLibrary::new(ANOTHER_LIBRARY, &account(), "Marketing", "Plans"),
+            ],
             ..FakeLibraries::default()
         },
         ..FakeState::default()
@@ -555,7 +554,7 @@ async fn call_library_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
         (
             "CancelLibrary",
             true,
-            outcome(proxy.cancel_library(LIBRARY).await),
+            outcome(proxy.cancel_library(ANOTHER_LIBRARY).await),
         ),
         (
             "StopLibrary",
@@ -809,7 +808,7 @@ async fn call_from_another_program(bus: &TestBus, test: &str, mode: &str) -> Vec
         .filter_map(|line| line.split_once(" = "))
         .map(|(method, outcome)| (method.to_owned(), outcome.to_owned()))
         .collect();
-    assert_eq!(outcomes.len(), 104, "{stdout}");
+    assert_eq!(outcomes.len(), 106, "{stdout}");
     outcomes
 }
 

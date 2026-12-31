@@ -32,7 +32,7 @@ pub(crate) use trash::{
 };
 
 pub(crate) use crate::unix::{
-    aside, can_change, create_folder, device_at, may_read, open_folder, open_regular,
+    aside, can_change, create_folder, device_at, let_write, may_read, open_folder, open_regular,
     open_through_links, open_to_write, read_at, remove, resolved, room, room_at, without_aside,
     write_all_at,
 };

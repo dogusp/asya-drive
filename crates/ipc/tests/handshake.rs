@@ -39,7 +39,11 @@ impl Flatpak {
     fn new() -> Self {
         Self {
             bus: TestBus::builder().start_or_fail(),
-            folder: tempfile::tempdir().unwrap(),
+            // For this user alone, whatever the umask is.
+            folder: tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap(),
         }
     }
 

@@ -883,6 +883,14 @@ mod tests {
         OwnedUniqueName::try_from(text).unwrap()
     }
 
+    /// A folder for this user alone, whatever the umask is.
+    fn private_folder() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    }
+
     fn place() -> (tempfile::TempDir, KeyPlace) {
         let folder = tempfile::tempdir().unwrap();
         let place = KeyPlace::at(folder.path());
@@ -1209,7 +1217,9 @@ mod tests {
         // Again, as after a new start of the daemon: it has it.
         take_name(&ours, &key(9), &id).await.unwrap();
 
-        ours.release_name(named(1)).await.unwrap();
+        // Not `Connection::release_name`: it knows only the names it took itself.
+        let second = WellKnownName::try_from(named(1)).unwrap();
+        bus_itself.release_name(second).await.unwrap();
         stranger.request_name(named(1)).await.unwrap();
         assert!(matches!(
             take_name(&ours, &key(9), &id).await,
@@ -1243,7 +1253,7 @@ mod tests {
     /// In the AppImage the key counts only in a folder that nobody else can have filled.
     #[test]
     fn a_folder_others_can_use_gives_the_appimage_no_key() {
-        let runtime = tempfile::tempdir().unwrap();
+        let runtime = private_folder();
         let own = runtime.path().join("asya-drive");
         make_private(&own).unwrap();
         let place = KeyPlace::at(&own).without_proxy();

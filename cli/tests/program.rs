@@ -2750,6 +2750,8 @@ async fn a_google_account_is_added_with_the_file_of_a_client() {
     let pasted = format!("SubmitSignInAddress({id}, http://127.0.0.1:1/?state=a&code=b)");
     world.called(&pasted).await;
     let account = format!("{:032x}", 3);
+    // The command that comes next names the account by its id, to be copied as it is.
+    let setup = format!("`asya-drive-cli setup {account}`");
     running.step(SignInStep::Succeeded { account }).await;
     let address = world.fake.state().address.clone();
     let ran = running.ends().await;
@@ -2758,7 +2760,7 @@ async fn a_google_account_is_added_with_the_file_of_a_client() {
         ran.out
             .starts_with("Added \"Work\", signed in as ada@example.org.\n")
     );
-    assert!(ran.out.contains("`asya-drive-cli setup`"), "{}", ran.out);
+    assert!(ran.out.contains(&setup), "{}", ran.out);
     assert!(ran.err.contains(&address), "{}", ran.err);
 }
 
@@ -2803,11 +2805,12 @@ async fn a_failed_sign_in_says_why_and_where_it_is_mended() {
         .await;
     let ran = running.ends().await;
     assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+    let command = format!("sign-in {account} --client FILE");
     for said in [
         "isn't on the project's list",
         "This client was deleted.",
         "Asya Drive error: client_deleted",
-        "sign-in --client FILE",
+        &command,
     ] {
         assert!(ran.err.contains(said), "{said}: {}", ran.err);
     }
@@ -4403,7 +4406,8 @@ async fn sites_are_found_page_by_page_and_their_libraries_listed() {
     }
     let ran = world.run(&["sites", "--json"]).await;
     assert_eq!(ran.code, 1);
-    assert!(ran.err.contains("sign-in --allow sites"), "{}", ran.err);
+    let command = format!("sign-in {:032x} --allow sites", 2);
+    assert!(ran.err.contains(&command), "{}", ran.err);
     let shown: Value = serde_json::from_str(&ran.out).unwrap();
     assert_eq!(shown["trouble"]["access"], "consent_missing");
 }

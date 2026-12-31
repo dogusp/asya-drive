@@ -9,9 +9,8 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-[dependencies]
-# What a file without its content is, and who brings that. No system's part is in it.
-asya-drive-engine = { path = "../engine" }
+# The crate is empty on Windows (`src/lib.rs`).
+[target.'cfg(unix)'.dependencies]
 asya-drive-local = { path = "../local" }
 # Which item the system knows by which number (`src/index.rs`): the same bundled SQLite as `asya-drive-state`.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
@@ -22,8 +21,8 @@ serde_json.workspace = true
 sha2 = "0.11.3"
 thiserror.workspace = true
 tracing.workspace = true
-
-[target.'cfg(unix)'.dependencies]
+# What a file without its content is, and who brings that. No system's part is in it.
+asya-drive-engine = { path = "../engine" }
 # Marks, renames that replace nothing, and exchanges.
 rustix = { workspace = true, features = ["fs"] }
 

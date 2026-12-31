@@ -179,7 +179,7 @@ impl FileManager {
                 Err(PortalOutcome::TimedOut) => return Err(NotShown::TimedOut),
                 Err(PortalOutcome::Failed(failure)) => failure,
             };
-            tracing::info!(reason = %failure, "the portal could not open the file manager");
+            tracing::info!(error = %failure, "the portal could not open the file manager");
             failure
         };
         let Some(direct) = &self.direct else {

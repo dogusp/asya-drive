@@ -173,10 +173,12 @@ impl Builder {
         leading_arguments: &[&OsStr],
         timeout: Duration,
     ) -> Result<TestBus, Error> {
-        let dir = tempfile::Builder::new()
-            .prefix("asya-drive-test-bus-")
-            .tempdir()
-            .map_err(Error::Files)?;
+        let mut dir = tempfile::Builder::new();
+        dir.prefix("asya-drive-test-bus-");
+        // As the folder of a real session: for this user alone, whatever the umask is.
+        #[cfg(unix)]
+        dir.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let dir = dir.tempdir().map_err(Error::Files)?;
         let services = dir.path().join("services");
         fs::create_dir(&services).map_err(Error::Files)?;
         let state_home = dir.path().join("state");

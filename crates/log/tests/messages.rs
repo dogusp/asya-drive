@@ -248,7 +248,6 @@ const SHOWN: &[(&str, &str, &str)] = &[
     ("crates/core/src/tree.rs", "what", "?what"),
     ("crates/desktop/src/linux/browser.rs", "reason", "%failure"),
     ("crates/desktop/src/linux/browser.rs", "reason", "%portal"),
-    ("crates/desktop/src/linux/files.rs", "reason", "%portal"),
     ("crates/desktop/src/board.rs", "reason", "%reason"),
     (
         "crates/desktop/src/linux/notifications.rs",
@@ -285,6 +284,7 @@ const SHOWN: &[(&str, &str, &str)] = &[
     ("crates/state/src/store.rs", "event", "?event"),
     ("crates/state/src/store.rs", "mode", "%mode"),
     ("crates/state/src/store.rs", "reason", "%reason"),
+    ("crates/engine/src/one_drive.rs", "code", "?error.code()"),
     ("crates/engine/src/worker.rs", "halt", "?halt"),
     ("crates/watch/src/watcher.rs", "reason", "%stopped"),
     (

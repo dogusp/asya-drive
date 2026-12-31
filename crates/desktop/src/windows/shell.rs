@@ -18,6 +18,7 @@ use asya_drive_portable::windows::{system_folder, wide};
 use tokio::sync::oneshot;
 use windows::{
     Win32::{
+        Foundation::VARIANT_BOOL,
         System::{
             Com::{CLSCTX_ALL, CoCreateInstance},
             Ole::READYSTATE_COMPLETE,
@@ -246,7 +247,7 @@ impl Windows {
         };
         // SAFETY: calls without parameters on a window that is held.
         let (is_busy, state) = unsafe { (window.Busy(), window.ReadyState()) };
-        let is_busy = is_busy.is_ok_and(|is_busy| is_busy.as_bool());
+        let is_busy = is_busy.is_ok_and(VARIANT_BOOL::as_bool);
         if is_busy || state.is_ok_and(|state| state != READYSTATE_COMPLETE) {
             Window::Opening
         } else {
