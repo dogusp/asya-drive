@@ -82,10 +82,17 @@ fn reports_not_taken_are_merged() {
         fs::write(dir.path().join(name), "x").unwrap();
         std::thread::sleep(Duration::from_millis(500));
     }
-    // A busy system may tell of the first two together. Whatever the first message leaves is in the second one.
-    let first = next_places(&mut updates).len();
-    assert!((1..4).contains(&first), "{first}");
-    assert_eq!(next_places(&mut updates).len(), 4 - first);
+    // A busy system may tell of the first two together, and a Mac of the same change twice. Whatever the first message
+    // leaves is in the second one.
+    let names = |places: Vec<(PathBuf, Depth)>| places.into_iter().map(|(path, _)| path);
+    let first: BTreeSet<PathBuf> = names(next_places(&mut updates)).collect();
+    assert!((1..4).contains(&first.len()), "{first:?}");
+    let second: BTreeSet<PathBuf> = names(next_places(&mut updates)).collect();
+    let all: BTreeSet<PathBuf> = first.union(&second).cloned().collect();
+    assert_eq!(all, ["a", "b", "c", "d"].map(PathBuf::from).into());
+    if !cfg!(target_os = "macos") {
+        assert!(first.is_disjoint(&second), "{first:?} {second:?}");
+    }
     watcher.stop();
 }
 

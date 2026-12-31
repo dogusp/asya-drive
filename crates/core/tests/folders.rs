@@ -957,8 +957,8 @@ async fn another_accounts_sign_in_reads_no_drive() {
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(tokens(&world).len(), before);
-    // What is known is still shown.
-    assert!(status(core, &id).await.complete);
+    // What is known is still shown, once it was read from the disk.
+    until(core, &id, |status| status.complete).await;
     assert_eq!(
         names(&list(core, &id, None).await),
         ["Documents", "Pictures"]
