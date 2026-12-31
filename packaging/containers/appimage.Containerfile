@@ -15,7 +15,7 @@ RUN dnf install --assumeyes --setopt=install_weak_deps=False 'dnf-command(config
         libglvnd-devel mesa-libGL-devel mesa-libEGL-devel fontconfig freetype dbus-libs glib2 krb5-libs libbrotli \
         libwayland-cursor libwayland-egl \
         xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm \
-        desktop-file-utils \
+        desktop-file-utils file \
     && dnf clean all
 COPY build.txt fetch.sh /opt/fetch/
 RUN /opt/fetch/fetch.sh /opt/fetch/build.txt /opt/fetched \
@@ -36,6 +36,7 @@ RUN mkdir /tmp/rust \
                && rm -rf "/opt/fetched/$part.tar.xz" /tmp/rust/* || exit 1; \
        done \
     && rmdir /tmp/rust
-ENV PATH=/opt/rust/bin:/usr/bin:/bin
+# ldconfig and useradd are in sbin.
+ENV PATH=/opt/rust/bin:/usr/bin:/bin:/usr/sbin:/sbin
 RUN rustc --version && cargo --version
-RUN /usr/sbin/useradd --create-home builder
+RUN useradd --create-home builder
