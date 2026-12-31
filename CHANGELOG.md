@@ -11,6 +11,7 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 - SharePoint libraries, for work and school accounts. **Add a library** below the account finds the sites you follow and others by name, or takes the address
   of a library from your browser. Each library is a folder of its own, such as `~/Contoso/Marketing - Documents`, with a page, a state and folders to choose.
   A library that takes no changes from Asya Drive is only read, and its page says why. When you lose access to one, your files here stay.
+  What somebody deletes in a library leaves this computer six hours later at the earliest, as SharePoint may say the same of what is only hidden from you.
   `asya-drive-cli` has `sites`, `libraries`, `add-library` and `stop-library`.
 - Uploads over 250 MB to work and school accounts go on after Microsoft asks for a permission of its own for them, from 1 April 2027: you allow it in your
   browser when the first such file needs it.
