@@ -106,11 +106,45 @@ const WRITTEN_OF_GOOGLE: &str = r#"{
   "pending_key_deletions": []
 }"#;
 
+/// A work account with a library.
+const WRITTEN_WITH_A_LIBRARY: &str = r#"{
+  "version": 7,
+  "accounts": [
+    {
+      "id": "0123456789abcdef0123456789abcdef",
+      "provider": "onedrive",
+      "name": "Example",
+      "identity": {
+        "kind": "work_or_school",
+        "user_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "tenant_id": "11111111-2222-3333-4444-555555555555",
+        "drive_id": "b!own",
+        "drive_type": "business",
+        "email": "user@example.com"
+      },
+      "client_id": "ad35f57e-d23f-4a68-a1fb-42d6b1c559c8"
+    }
+  ],
+  "libraries": [
+    {
+      "id": "00112233445566778899aabbccddeeff",
+      "account": "0123456789abcdef0123456789abcdef",
+      "drive_id": "b!library",
+      "address": "https://example.sharepoint.com/sites/Team/Plans",
+      "site": "Team",
+      "name": "Plans",
+      "paused": true
+    }
+  ],
+  "pending_key_deletions": []
+}"#;
+
 #[test]
 fn a_written_file_and_broken_ones_are_read_without_panicking() {
     assert_eq!(account_file(WRITTEN.as_bytes()), 1);
     assert_eq!(account_file(WRITTEN_BY_FORMAT_1.as_bytes()), 1);
     assert_eq!(account_file(WRITTEN_OF_GOOGLE.as_bytes()), 1);
+    assert_eq!(account_file(WRITTEN_WITH_A_LIBRARY.as_bytes()), 1);
     assert_eq!(account_file(b""), 0);
     assert_eq!(account_file(b"{"), 0);
     assert_eq!(account_file(br#"{"version": 99}"#), 0);
@@ -154,7 +188,7 @@ proptest! {
 
     #[test]
     fn a_written_file_cut_or_changed_anywhere_reads_back(at in 0..WRITTEN.len(), byte in any::<u8>()) {
-        for written in [WRITTEN, WRITTEN_BY_FORMAT_1, WRITTEN_OF_GOOGLE] {
+        for written in [WRITTEN, WRITTEN_BY_FORMAT_1, WRITTEN_OF_GOOGLE, WRITTEN_WITH_A_LIBRARY] {
             let mut bytes = written.as_bytes().to_vec();
             let at = at % bytes.len();
             let _ = account_file(&bytes[..at]);

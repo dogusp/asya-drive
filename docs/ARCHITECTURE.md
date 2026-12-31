@@ -1067,8 +1067,8 @@ and quota. The engine knows nothing provider-specific.
     refused and the old sign-in kept: a folder bound to one drive must never be compared with
     another drive, whose items would all look deleted.
   Scopes: `offline_access`, `User.Read`, `Files.ReadWrite.All` (own files and files shared with
-  you). SharePoint document libraries need `Sites.ReadWrite.All`, which many organisations reserve
-  for administrator approval, so they come later and only when asked for.
+  you). Looking for SharePoint sites needs `Sites.Read.All` as well, which many organisations reserve
+  for administrator approval, so it is asked for only when the user looks for one ("SharePoint libraries" below).
 - Changes: `GET /drives/{drive-id}/root/delta`, keeping the delta link per account. Personal and
   work drives differ in details (deleted items, what a delta page carries); both are tested.
   "Reading the drive" below has the decisions.
@@ -2048,12 +2048,12 @@ read that day: driveItem
 
 **Later:** Dropbox, Box, Nextcloud/WebDAV, others, each as one more `Remote`.
 
-### SharePoint libraries (designed 2026-12-31, **not built** but for the provider's part)
+### SharePoint libraries (designed 2026-12-31, **not built** but for the provider's part and the records)
 
 A document library of a SharePoint site as a folder on the computer, with the safety, the files on demand and the
 choice of folders the user's own drive has. What is said of Microsoft here was read in its documentation on
-2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs` is written with its tests against made-up answers;
-no other layer knows of libraries yet.
+2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs` is written with its tests against made-up answers, and the core
+keeps the records of libraries (`crates/core/src/libraries.rs`). Nothing makes such a record yet, and nothing is started for one.
 
 **Permissions.** Syncing a library needs none that an account does not have. `Files.ReadWrite.All` opens "all files the
 signed-in user can access" ([reference](https://learn.microsoft.com/graph/permissions-reference#filesreadwriteall)),
@@ -2114,6 +2114,26 @@ more:
 - **The record** names its account, the drive's id, the library's address and the two names shown; for a pasted address the
   site's name is the one in it, as its title would need the permission. The drive's id is what it *is*: a
   library with another id is another library, and a folder bound to one is never compared with another.
+- **In the account file** (2026-12-31, format 7) libraries are a list of their own beside `accounts`, not accounts with a
+  mark. So whatever goes through the accounts (signing in, the password store, the window's list, the limit of accounts) cannot take one
+  for an account. Their ids are of the accounts' kind and never equal to one, so what goes by such an id works as
+  it is: the state database, the journals, the queue of databases to delete, the folders to be moved back.
+  - **Format 7 is written only while there is a library.** Without one the file stays of format 6, which version 1.0.0
+    reads. With one, 1.0.0 stops at its start and leaves the file alone, as with every newer format. That is meant: it
+    would drop the libraries, whose folders it doesn't know.
+  - **Checked at every start:** the account is there and an organisation's; no library is there twice under it, and none is the
+    account's own drive, as two engines would sync one drive; the address is one of a `sharepoint.com` host, as it is opened in the
+    browser; titles have no character that hides itself or turns the text. A record that breaks a rule is dropped and the
+    original file set aside; its folder is not touched and its database not queued. At most 1,000 are kept.
+  - **With the account:** its removal takes its libraries out in the same write, and one that could not be written brings them back.
+    A removal cut short is finished for them at the next start.
+- **In memory a library is one more entry like an account's** (decided 2026-12-31, not built), as nearly all of the core takes
+  the id of an account and asks for its folder, tree, engine, issues and stop. The part both have is split off from `Live`, the state of an
+  account in this run: id, name, folder, `paused`, `database_id`, `tree_notice`, `tree`, `sync`, `synced`, and the drive's id. A search by id
+  finds both; a walk over the accounts finds accounts alone, and a walk over all folders (roots that must not overlap, files on
+  demand, notices, the removal of the programs) is one of its own, so that each place says which it means. What only an account has stays
+  with it: identity, client, sign-in, password store, storage, a replaced drive. The session of a library is its account's, with
+  the library's drive id.
 - **Requests** go through the account's one `Session`, so its four requests at a time and its throttle hold for
   all of its libraries together. Its own drive comes first.
 - **The account's end:** signing out stops its libraries and keeps their folders and databases, as with its own drive.
@@ -4500,7 +4520,7 @@ milestone W2 is done when a crash at every single step loses nothing on NTFS and
 
 | Package | Mode | Notes |
 | --- | --- | --- |
-| **Flatpak** `io.github.dogusp.AsyaDrive` on Flathub | sync folders | Qt from the current KDE runtime branch (a library, not the desktop) |
+| **Flatpak** `io.github.dogusp.AsyaDrive`, on GitHub (not on Flathub: the owner, 2026-12-31) | sync folders | Qt from the current KDE runtime branch (a library, not the desktop) |
 | **.rpm** (Fedora, openSUSE) and **.deb** (Debian, Ubuntu) | sync folders and files on demand | the systemd user unit, the D-Bus activation file; FUSE |
 | **.exe** (Windows 10 1809 and newer, x86-64) | sync folders and files on demand | Inno Setup, for one user, with its own Qt |
 | **.dmg** (macOS 14.4 and newer, both processors) | sync folders | an app with its own Qt; the File Provider extension is built but left out (below) |

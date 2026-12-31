@@ -1172,6 +1172,7 @@ mod tests {
             crate::file::AccountFile::new(folder.path().to_owned()),
             crate::file::Stored {
                 accounts: vec![record],
+                libraries: Vec::new(),
                 pending_key_deletions: Vec::new(),
                 pending_database_deletions: Vec::new(),
                 leaving_folders: Vec::new(),

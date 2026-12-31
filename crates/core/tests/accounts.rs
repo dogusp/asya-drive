@@ -796,6 +796,61 @@ async fn nothing_is_touched_before_the_start_and_calls_wait_for_it() {
     core.shutdown().await;
 }
 
+/// A library in the account file is kept through starts and writes, and goes with its account. Until libraries can
+/// be synced safely nothing is started for one: no database is made, and nobody sees it as an account.
+#[tokio::test]
+async fn a_library_is_kept_below_its_account_and_nothing_runs_for_it() {
+    let world = World::new(Some(KeyringState::Unlocked)).await;
+    let mut daemon = world.core().await;
+    let account = add(&world, &mut daemon, Account::Work).await;
+    daemon.stop().await;
+    let mut file = world.account_file_json();
+    assert_eq!(file["version"], 6);
+    let id = format!("{:032x}", 7);
+    let library = serde_json::json!({
+        "id": id,
+        "account": account,
+        "drive_id": "b!library",
+        "address": "https://contoso.sharepoint.com/sites/Team/Plans",
+        "site": "Team",
+        "name": "Plans",
+    });
+    file["version"] = 7.into();
+    file["libraries"] = serde_json::json!([library]);
+    std::fs::write(world.account_file(), file.to_string()).unwrap();
+
+    let mut daemon = world.core().await;
+    wait_checked(&daemon, &account).await;
+    let renamed = daemon
+        .core
+        .rename_account(account.clone(), "Office".to_owned());
+    assert_eq!(renamed.await.unwrap(), RenameResult::Ok);
+    let written = world.account_file_json();
+    assert_eq!(written["version"], 7);
+    assert_eq!(written["libraries"], serde_json::json!([library]));
+    assert_eq!(daemon.core.list_accounts().await.unwrap().len(), 1);
+    assert!(matches!(
+        daemon.core.check_now(id.clone()).await,
+        Err(DaemonError::UnknownAccount(_))
+    ));
+    let databases = world.state_folder().join("state");
+    assert!(!databases.join(format!("{id}.sqlite3")).exists());
+
+    let (result, _, _) = sign_out(&mut daemon, &account, WhenStoreUnreachable::Refuse).await;
+    assert_eq!(result, SignOutResult::Ok);
+    let written = world.account_file_json();
+    assert_eq!(written["accounts"], serde_json::json!([]));
+    assert_eq!(written.get("libraries"), None);
+    assert_eq!(written["version"], 6);
+    // What is queued for the two is done, also when there never was a database.
+    eventually(|| {
+        let queued = world.account_file_json()["pending_database_deletions"].clone();
+        async move { queued == serde_json::json!([]) }
+    })
+    .await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn a_newer_account_file_stops_the_start_and_is_left_alone() {
     let world = World::new(Some(KeyringState::Unlocked)).await;

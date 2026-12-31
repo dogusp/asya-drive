@@ -264,10 +264,11 @@ async fn look(shared: &Shared, now: i64) {
     }
 }
 
-/// Whether `id` is an account's, or in one of the queues.
+/// Whether `id` is an account's or a library's, or in one of the queues.
 fn is_known(shared: &Shared, id: &str) -> bool {
     shared.with(|state| {
         state.live(id).is_some()
+            || state.libraries.iter().any(|library| library.id == id)
             || state.leaving.iter().any(|leaving| leaving.account == id)
             || state.pending_databases.iter().any(|queued| queued == id)
     })
@@ -574,6 +575,23 @@ pub(crate) mod tests {
         assert!(!left.has(young) && !left.has(busy));
         assert!(left.has(known) && left.has(queued) && left.has(foreign));
         assert!(notes.exists());
+    }
+
+    /// A library's files have its own id, which no account has.
+    #[tokio::test]
+    async fn what_belongs_to_a_library_stays_as_long_as_the_library() {
+        let account = crate::file::tests::record(1);
+        let library = crate::libraries::tests::library(1, &account);
+        let id = library.id.clone();
+        let left = Left::of(&[&id]).await;
+        left.shared.with(|state| state.libraries.push(library));
+        left.look_on(0..40).await;
+        assert!(left.has(&id));
+        left.shared.with(|state| state.libraries.clear());
+        left.look_on(40..70).await;
+        assert!(left.has(&id));
+        left.look_on([70]).await;
+        assert!(!left.has(&id));
     }
 
     /// An account file set aside may still be put back, and what it names is given a whole month after it.

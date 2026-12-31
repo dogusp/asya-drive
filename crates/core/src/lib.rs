@@ -37,6 +37,7 @@ mod feed;
 mod file;
 mod folders;
 mod ids;
+mod libraries;
 mod life;
 #[cfg(target_os = "linux")]
 mod mounted;
@@ -302,6 +303,7 @@ impl Core {
         let ids: Vec<String> = stored.accounts.iter().map(|a| a.id.clone()).collect();
         info!(
             accounts = ids.len(),
+            libraries = stored.libraries.len(),
             queued_deletions = stored.pending_key_deletions.len(),
             "the account file was read"
         );

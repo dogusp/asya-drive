@@ -62,9 +62,9 @@ impl Names {
     }
 }
 
-/// The organisation's name without the characters a name may not hold, white space collapsed,
+/// A name from outside without the characters a name may not hold, white space collapsed,
 /// trimmed.
-fn clean(name: &str) -> String {
+pub(crate) fn clean(name: &str) -> String {
     let kept: String = name
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
@@ -77,7 +77,7 @@ fn clean(name: &str) -> String {
 }
 
 /// At most `limit` characters of `text`.
-fn truncate(text: &str, limit: usize) -> String {
+pub(crate) fn truncate(text: &str, limit: usize) -> String {
     text.chars()
         .take(limit)
         .collect::<String>()

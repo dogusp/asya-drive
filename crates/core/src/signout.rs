@@ -32,6 +32,9 @@
 //! (`crate::deletions`). With the queue full (10,000 sign-ins a store never let go of) it is
 //! refused and the account stays: giving up an older entry would leave that sign-in behind with
 //! nothing that remembers it.
+//!
+//! The account's `SharePoint` libraries go in the same step and the same write, and come back with it when that
+//! write fails. They have no sign-in; their databases are deleted, and the user's files stay.
 
 use std::sync::Arc;
 
@@ -49,6 +52,7 @@ use crate::{
     cancel::{Cancel, either},
     errors::{self, missing_reason},
     file::{MAX_QUEUED, Pending},
+    libraries::LibraryRecord,
     saving,
     shared::{Live, Shared},
     syncing::shelf,
@@ -106,10 +110,21 @@ pub(crate) async fn run(
     });
 }
 
-/// The record's position and the record, removed from the state; its state database is queued for
+/// An account taken out of the state, with what is needed to bring it back.
+struct Removed {
+    /// Its position among the accounts.
+    index: usize,
+    live: Live,
+    /// The number under which its sync folder stays taken.
+    reserved: Option<u64>,
+    /// Its `SharePoint` libraries, each with the number of its folder when that has files to be moved back.
+    libraries: Vec<(LibraryRecord, Option<u64>)>,
+}
+
+/// Takes the account and its libraries out of the state; their state databases are queued for
 /// deletion and, with `queue`, so are its sign-in and the prompts left open for it. Its sync folder
-/// stays taken until [`delete_database`] has seen its engine end: with the number of that reservation.
-fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, Live, Option<u64>)> {
+/// stays taken until [`delete_database`] has seen its engine end.
+fn remove(shared: &Shared, account: &str, queue: bool) -> Option<Removed> {
     shared.with(|state| {
         let index = state
             .accounts
@@ -127,13 +142,38 @@ fn remove(shared: &Shared, account: &str, queue: bool) -> Option<(usize, Live, O
         if queue {
             Shared::queue_deletion(state, account, live.record.prompts.clone());
         }
-        Some((index, live, reserved))
+        let below = |library: &mut LibraryRecord| library.account == account;
+        let libraries: Vec<LibraryRecord> = state.libraries.extract_if(.., below).collect();
+        let libraries = libraries
+            .into_iter()
+            .map(|library| {
+                crate::file::queue_database(&mut state.pending_databases, &library.id);
+                // Nothing runs for a library yet, so only a storage folder has anything left to do.
+                let folder = library.folder.clone();
+                let reserved = folder
+                    .filter(|folder| folder.storage.is_some())
+                    .map(|folder| state.reserve(library.id.clone(), library.shown_name(), folder));
+                (library, reserved)
+            })
+            .collect();
+        Some(Removed {
+            index,
+            live,
+            reserved,
+            libraries,
+        })
     })
 }
 
-/// Brings the removed account `live` back to its place `index`: its removal could not be written. Of the folders that are
-/// left only the one that was `reserved` for it is taken back: a setup can have reserved the same one, and goes on.
-fn put_back(shared: &Shared, index: usize, mut live: Live, reserved: Option<u64>) {
+/// Brings a removed account back to its place, with its libraries: its removal could not be written. Of the folders that
+/// are left only those that were reserved for it are taken back: a setup can have reserved the same one, and goes on.
+fn put_back(shared: &Shared, removed: Removed) {
+    let Removed {
+        index,
+        mut live,
+        reserved,
+        libraries,
+    } = removed;
     // Its engine was told to stop, and may have ended while there was no account to note that for.
     live.synced.running = false;
     let account = live.record.id.clone();
@@ -146,7 +186,29 @@ fn put_back(shared: &Shared, index: usize, mut live: Live, reserved: Option<u64>
             .leaving
             .retain(|left| Some(left.reservation) != reserved);
         state.accounts.insert(index.min(state.accounts.len()), live);
+        for (library, reserved) in libraries {
+            state
+                .pending_databases
+                .retain(|queued| *queued != library.id);
+            state
+                .leaving
+                .retain(|left| Some(left.reservation) != reserved);
+            state.libraries.push(library);
+        }
     });
+}
+
+/// [`delete_database`] for the account and for each of its libraries.
+fn delete_databases(shared: &Arc<Shared>, removed: Removed) {
+    delete_database(shared, &removed.live);
+    for (library, reserved) in removed.libraries {
+        if let Some(folder) = library.folder.filter(|_| reserved.is_some()) {
+            shelf::leave_behind(shared, folder.marker, None, None);
+        }
+        // Nothing opens a library's database yet, so there is none to close.
+        shared.with(|state| state.deletable_databases.push(library.id));
+        shared.databases.notify_one();
+    }
 }
 
 /// Closes the state database of the removed account `live` once its engine ended, then lets the
@@ -209,16 +271,16 @@ async fn sign_out(
                  sign-ins",
             );
         }
-        let Some((index, live, reserved)) = remove(shared, account, true) else {
+        let Some(removed) = remove(shared, account, true) else {
             return Outcome::of(SignOutResult::Ok);
         };
         if let Err(error) = shared.persist().await {
-            put_back(shared, index, live, reserved);
+            put_back(shared, removed);
             // Whatever the file holds after the failure, it gets the account back.
             shared.persist_until_written();
             return not_written(&error);
         }
-        delete_database(shared, &live);
+        delete_databases(shared, removed);
         shared.deletions.notify_one();
         shared.accounts_changed();
         debug!(account = %account, "an account was removed; its sign-in is queued for deletion");
@@ -302,8 +364,8 @@ async fn delete<F: Future<Output = ()>>(
                 // the next start finishes it.
                 shared.persist_or_log().await;
                 shared.release_secret_lock(account);
-                if let Some((_, live, _)) = removed {
-                    delete_database(shared, &live);
+                if let Some(removed) = removed {
+                    delete_databases(shared, removed);
                 }
                 if queue {
                     shared.deletions.notify_one();
@@ -383,7 +445,14 @@ mod tests {
     use crate::{
         databases::tests::shared,
         file::tests::record,
-        syncing::{record::tests::folder, setup::others},
+        libraries::tests::library,
+        syncing::{
+            record::{
+                Step,
+                tests::{folder, stored},
+            },
+            setup::others,
+        },
     };
 
     /// Accounts 1, which has a sync folder, and 2.
@@ -413,9 +482,9 @@ mod tests {
         assert_eq!(taken(), 1);
         let sync = shared.with(|state| Arc::clone(&state.live(&one).unwrap().sync));
         let step = sync.take_seat().await;
-        let (_, live, _) = remove(&shared, &one, false).unwrap();
+        let removed = remove(&shared, &one, false).unwrap();
         assert_eq!(taken(), 1);
-        delete_database(&shared, &live);
+        delete_databases(&shared, removed);
         // The runtime of this test has one thread: whatever the other task can do, it has done.
         for _ in 0..10 {
             tokio::task::yield_now().await;
@@ -497,25 +566,25 @@ mod tests {
 
         // The account goes before the setup has given it another folder: the setup fails, the sign-out goes on.
         let setup = running.reserve_left(&one, Some(&marker));
-        let (index, live, own) = remove(&shared, &one, false).unwrap();
+        let removed = remove(&shared, &one, false).unwrap();
         assert_eq!(left().len(), 2);
         running.unreserve(&one, setup, of_setup());
-        assert_eq!(left(), [own.unwrap()]);
+        assert_eq!(left(), [removed.reserved.unwrap()]);
         // It could not be written: the account has its folder again, and nobody else needs it.
-        put_back(&shared, index, live, own);
+        put_back(&shared, removed);
         assert_eq!(left(), Vec::<u64>::new());
 
         // The account is back before the setup goes on, which leaves the folder after that.
         let setup = running.reserve_left(&one, Some(&marker));
-        let (index, live, own) = remove(&shared, &one, false).unwrap();
-        put_back(&shared, index, live, own);
+        let removed = remove(&shared, &one, false).unwrap();
+        put_back(&shared, removed);
         assert_eq!(left(), [setup.unwrap()]);
         running.unreserve(&one, setup, of_setup());
         assert_eq!(left(), Vec::<u64>::new());
 
         // Nobody else has it: it is not let go with the account gone, and the setup has its files moved back.
         let setup = running.reserve_left(&one, Some(&marker));
-        let (_, _, own) = remove(&shared, &one, false).unwrap();
+        let own = remove(&shared, &one, false).unwrap().reserved;
         shared.with(|state| state.leaving.retain(|left| Some(left.reservation) != own));
         running.unreserve(&one, setup, of_setup());
         assert_eq!(left(), [setup.unwrap()]);
@@ -527,6 +596,46 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(20), moved)
             .await
             .unwrap();
+        shared.stop.cancel();
+    }
+
+    /// The libraries go with their account and come back with it; another account's stay.
+    #[tokio::test]
+    async fn libraries_go_and_come_back_with_their_account() {
+        let session = Session::start();
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared(&session, dir.path()).await;
+        let (one, _) = add_accounts(&shared);
+        let mut away = library(1, &record(1));
+        away.folder = Some(stored(folder("/home/ada/Plans"), Step::There));
+        let (plain, other) = (library(2, &record(1)), library(3, &record(2)));
+        let all = [other.clone(), away.clone(), plain.clone()];
+        shared.with(|state| state.libraries = all.to_vec());
+
+        let removed = remove(&shared, &one, false).unwrap();
+        shared.with(|state| {
+            assert_eq!(state.libraries, std::slice::from_ref(&other));
+            let queued = [one.clone(), away.id.clone(), plain.id.clone()];
+            assert_eq!(state.pending_databases, queued);
+            assert!(state.deletable_databases.is_empty());
+            // The account's own, and the one whose files are in a storage folder.
+            let left: Vec<&str> = state.leaving.iter().map(|l| l.account.as_str()).collect();
+            assert_eq!(left, [one.as_str(), away.id.as_str()]);
+        });
+        put_back(&shared, removed);
+        shared.with(|state| {
+            assert_eq!(state.libraries, all);
+            assert!(state.pending_databases.is_empty() && state.leaving.is_empty());
+            // No file is moved back in this test: its folder is not there.
+            state.libraries[1].folder = None;
+        });
+
+        delete_databases(&shared, remove(&shared, &one, false).unwrap());
+        shared.with(|state| {
+            for id in [&away.id, &plain.id] {
+                assert!(state.deletable_databases.contains(id));
+            }
+        });
         shared.stop.cancel();
     }
 

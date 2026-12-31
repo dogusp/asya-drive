@@ -37,6 +37,7 @@ use crate::{
         self, AccountFile, AccountRecord, FileError, LeavingFolder, LeftPrompts, LostFolder,
         LostKind, MAX_LOST, Pending, QueuedDeletion, Stored, TreeNoticeRecord,
     },
+    libraries::LibraryRecord,
     life::Life,
     pending::Changes,
     provider::{Identity, Service, Session},
@@ -419,6 +420,8 @@ impl State {
 #[derive(Debug, Default)]
 pub(crate) struct State {
     pub(crate) accounts: Vec<Live>,
+    /// The `SharePoint` libraries below them. Nothing runs for them yet (`crate::libraries`).
+    pub(crate) libraries: Vec<LibraryRecord>,
     /// The folders no account may take yet: a removed account's engine can be in the middle of a
     /// step in one, and nothing else keeps two engines out of one folder.
     pub(crate) leaving: Vec<Leaving>,
@@ -587,6 +590,7 @@ impl Shared {
             file,
             state: Mutex::new(State {
                 accounts: stored.accounts.into_iter().map(Live::new).collect(),
+                libraries: stored.libraries,
                 pending_deletions: stored.pending_key_deletions,
                 deletable_databases: stored.pending_database_deletions.clone(),
                 pending_databases: stored.pending_database_deletions,
@@ -868,6 +872,7 @@ impl Shared {
                 .iter()
                 .map(|live| live.record.clone())
                 .collect(),
+            libraries: state.libraries.clone(),
             pending_key_deletions: state.pending_deletions.clone(),
             pending_database_deletions: state.pending_databases.clone(),
             lost_folders: state.lost.clone(),

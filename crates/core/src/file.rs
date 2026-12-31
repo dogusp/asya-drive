@@ -22,8 +22,9 @@
 //! # Reading
 //!
 //! A file of a newer format (`version` above [`VERSION`]) stops the daemon rather than being
-//! overwritten. A file of an older format is converted to [`VERSION`] as it is read and written back so
-//! (see "Formats"). Every new field or value this file may hold raises [`VERSION`], so a file
+//! overwritten. A file of an older format is converted as it is read and written back as the format its
+//! content needs: [`VERSION`] with libraries, [`WITHOUT_LIBRARIES`] without (see "Formats"). Every new
+//! field or value this file may hold raises [`VERSION`], so a file
 //! with a field or value this build does not know was not written by Asya Drive: unknown fields are
 //! refused, not carried along. A file that cannot be read (not JSON, an unknown field at the
 //! top, more than [`MAX_ACCOUNTS`] accounts) is set aside and the daemon starts without accounts.
@@ -100,6 +101,10 @@
 //!   `lost_folders`: storage folders that somebody took away before their files were moved back. Nothing but this list
 //!   says where they had been, so an entry stays until the user has pressed its notification, 30 days at most. The same
 //!   for files the system kept (`kept`), perhaps (`unsure`), and for a folder whose files cannot be moved back yet (`waits`).
+//! - 7 (2026-12-31): `libraries`, the `SharePoint` libraries below their accounts, with the rules of
+//!   [`crate::libraries`]. Written only while there is one: without, the file stays of format 6, so that version 1.0.0 can still
+//!   read it. With one, that version stops at its start and leaves the file alone, as it does with every newer format; it
+//!   can lose no library so. Reading formats 1 to 6: there are none.
 
 use std::{
     collections::HashSet,
@@ -117,6 +122,7 @@ use tracing::{debug, warn};
 
 use crate::{
     details::{self, Known},
+    libraries::{self, LibraryRecord, MAX_LIBRARIES},
     names::Names,
     own_folder::{NotOpened, OwnFolder},
     provider::{ClientId, Identity, Service, is_project},
@@ -126,8 +132,11 @@ use crate::{
 /// The file's name in the state folder.
 pub(crate) const FILE: &str = "accounts.json";
 
-/// The format this version writes and the newest it reads.
-pub(crate) const VERSION: u32 = 6;
+/// The newest format this version reads, and the one it writes when there are libraries.
+pub(crate) const VERSION: u32 = 7;
+
+/// The format it writes when there are none: the one of version 1.0.0.
+const WITHOUT_LIBRARIES: u32 = 6;
 
 /// The largest file read, in bytes: far beyond any real number of accounts, so a file grown by
 /// mistake cannot exhaust memory.
@@ -142,8 +151,8 @@ pub(crate) const MAX_ACCOUNTS: usize = 1000;
 pub(crate) const MAX_QUEUED: usize = 10_000;
 
 /// The most entries of the queue read: what [`MAX_QUEUED`] lets in, and the entries that are
-/// queued without asking (one for each account at most, and for the sign-ins running at once).
-const QUEUE_LIMIT: usize = MAX_QUEUED + MAX_ACCOUNTS + 100;
+/// queued without asking (one for each account or library at most, and for the sign-ins running at once).
+const QUEUE_LIMIT: usize = MAX_QUEUED + MAX_ACCOUNTS + MAX_LIBRARIES + 100;
 
 /// How many files set aside are kept, the newest.
 const KEPT_ASIDE: usize = 5;
@@ -164,11 +173,13 @@ pub(crate) const MAX_OTHER_CLIENT_IDS: usize = 16;
 pub(crate) struct Stored {
     /// The accounts, in the order they were added.
     pub(crate) accounts: Vec<AccountRecord>,
+    /// The `SharePoint` libraries of those accounts, in the order they were added.
+    pub(crate) libraries: Vec<LibraryRecord>,
     /// The sign-ins still to be deleted from the password store, the oldest first.
     pub(crate) pending_key_deletions: Vec<QueuedDeletion>,
-    /// The removed accounts whose state databases are still to delete, the oldest first.
+    /// The removed accounts and libraries whose state databases are still to delete, the oldest first.
     pub(crate) pending_database_deletions: Vec<String>,
-    /// The folders of removed accounts whose files are still to be moved back.
+    /// The folders of removed accounts and libraries whose files are still to be moved back.
     pub(crate) leaving_folders: Vec<LeavingFolder>,
     /// The folders whose files were not where they were kept, or of which the system kept some, until the user knows.
     pub(crate) lost_folders: Vec<LostFolder>,
@@ -658,6 +669,8 @@ struct OnDisk {
     #[serde(default)]
     accounts: Vec<serde_json::Value>,
     #[serde(default)]
+    libraries: Vec<serde_json::Value>,
+    #[serde(default)]
     pending_key_deletions: Vec<serde_json::Value>,
     #[serde(default)]
     pending_database_deletions: Vec<serde_json::Value>,
@@ -1079,6 +1092,8 @@ fn remove_temporaries(folder: &OwnFolder) {
 struct Rendered<'a> {
     version: u32,
     accounts: &'a [AccountRecord],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    libraries: &'a [LibraryRecord],
     pending_key_deletions: &'a [QueuedDeletion],
     pending_database_deletions: &'a [String],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -1087,11 +1102,21 @@ struct Rendered<'a> {
     lost_folders: &'a [LostFolder],
 }
 
+/// The format `stored` is written in: the oldest that can hold it, so that an older version reads it as long as it can.
+fn format_of(stored: &Stored) -> u32 {
+    if stored.libraries.is_empty() {
+        WITHOUT_LIBRARIES
+    } else {
+        VERSION
+    }
+}
+
 /// The file's text for `stored`.
 fn render(stored: &Stored) -> io::Result<String> {
     let mut text = serde_json::to_string_pretty(&Rendered {
-        version: VERSION,
+        version: format_of(stored),
         accounts: &stored.accounts,
+        libraries: &stored.libraries,
         pending_key_deletions: &stored.pending_key_deletions,
         pending_database_deletions: &stored.pending_database_deletions,
         leaving_folders: &stored.leaving_folders,
@@ -1171,12 +1196,12 @@ pub(crate) fn parse(bytes: &[u8]) -> Parsed {
             Parsed::Unreadable(Unreadable::TooManyAccounts(parsed.accounts.len()))
         }
         Ok(mut parsed) => {
-            let converted = version < VERSION;
-            if converted {
+            if version < VERSION {
                 convert(&mut parsed);
             }
             let (stored, mut cleaned) = clean(parsed);
-            cleaned.changed |= converted;
+            // An older format, or that of libraries when none is left.
+            cleaned.changed |= version != format_of(&stored);
             Parsed::Read(stored, cleaned)
         }
     }
@@ -1343,15 +1368,50 @@ fn lost_queue(values: Vec<serde_json::Value>, now: i64, cleaned: &mut Cleaned) -
     folders
 }
 
-/// An account that took another folder may still have an old one to be moved back, but never the one it has.
-fn only_left(leaving: &mut Vec<LeavingFolder>, accounts: &[AccountRecord], cleaned: &mut Cleaned) {
+/// An account or a library that took another folder may still have an old one to be moved back, but never the one it has.
+fn only_left(
+    leaving: &mut Vec<LeavingFolder>,
+    accounts: &[AccountRecord],
+    libraries: &[LibraryRecord],
+    cleaned: &mut Cleaned,
+) {
+    let of_accounts = accounts.iter().filter_map(|record| record.folder.as_ref());
+    let of_libraries = libraries.iter().filter_map(|record| record.folder.as_ref());
+    let had: HashSet<&str> = of_accounts
+        .chain(of_libraries)
+        .map(|folder| folder.marker.as_str())
+        .collect();
     let before = leaving.len();
-    leaving.retain(|left| {
-        let mut folders = accounts.iter().filter_map(|record| record.folder.as_ref());
-        folders.all(|folder| folder.marker != left.folder.marker)
-    });
+    leaving.retain(|left| !had.contains(left.folder.marker.as_str()));
     if leaving.len() != before {
-        warn!("dropped folders to be moved back that accounts still have");
+        warn!("dropped folders to be moved back that accounts or libraries still have");
+        dropped(cleaned);
+    }
+}
+
+/// Has the folder of the account or library `id`, which is given up, moved back when its files are in a storage
+/// folder.
+fn leave(leaving: &mut Vec<LeavingFolder>, id: &str, name: &str, folder: Option<&FolderRecord>) {
+    if let Some(folder) = folder
+        && leaving
+            .iter()
+            .all(|left| left.folder.marker != folder.marker)
+    {
+        leaving.extend(LeavingFolder::of(id, name, folder));
+    }
+}
+
+/// Names that break the rules get the default name, one no other account has.
+fn set_names_right(accounts: &mut [AccountRecord], cleaned: &mut Cleaned) {
+    let valid = |name: &str| check_name(name).as_deref() == Ok(name);
+    let mut names: Names = accounts
+        .iter()
+        .map(|record| record.name.as_str())
+        .filter(|name| valid(name))
+        .collect();
+    for record in accounts.iter_mut().filter(|record| !valid(&record.name)) {
+        warn!(account = %record.id, "an account's name broke the rules; it gets its default name again");
+        record.name = names.take_default(&record.identity);
         dropped(cleaned);
     }
 }
@@ -1365,6 +1425,7 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
     let lost = lost_queue(parsed.lost_folders, crate::unix_now(), &mut cleaned);
     let mut accounts: Vec<AccountRecord> = Vec::new();
     let mut seen = HashSet::new();
+    let mut ended = HashSet::new();
     for value in parsed.accounts {
         let mut record = match AccountRecord::deserialize(&value) {
             Ok(record) if is_id(&record.id) => record,
@@ -1399,13 +1460,13 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
         if let Some(pending) = record.pending {
             debug!(account = %record.id, ?pending, "finishing a change cut short: the account is removed and its sign-in queued for deletion");
             queue_database(&mut databases, &record.id);
-            if let Some(folder) = &record.folder
-                && leaving
-                    .iter()
-                    .all(|left| left.folder.marker != folder.marker)
-            {
-                leaving.extend(LeavingFolder::of(&record.id, &record.name, folder));
-            }
+            leave(
+                &mut leaving,
+                &record.id,
+                &record.name,
+                record.folder.as_ref(),
+            );
+            ended.insert(record.id.clone());
             queue.push(QueuedDeletion {
                 prompts: pending.left_prompts(record.prompts),
                 account: record.id,
@@ -1415,21 +1476,22 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
         }
         accounts.push(record);
     }
-    // Names that break the rules get the default name, one no other account has.
-    let valid = |name: &str| check_name(name).as_deref() == Ok(name);
-    let mut names: Names = accounts
-        .iter()
-        .map(|record| record.name.as_str())
-        .filter(|name| valid(name))
-        .collect();
-    for record in accounts.iter_mut().filter(|record| !valid(&record.name)) {
-        warn!(account = %record.id, "an account's name broke the rules; it gets its default name again");
-        record.name = names.take_default(&record.identity);
+    set_names_right(&mut accounts, &mut cleaned);
+    let libraries = libraries::read(parsed.libraries, &accounts, &ended, &mut seen);
+    if libraries.broke_a_rule {
         dropped(&mut cleaned);
     }
+    for library in &libraries.ended {
+        queue_database(&mut databases, &library.id);
+        let name = library.shown_name();
+        leave(&mut leaving, &library.id, &name, library.folder.as_ref());
+    }
+    let libraries = libraries.kept;
     // An account that still exists never has its own sign-in queued for deletion: the ids are
     // never reused, so such an entry can only come from a file edited by hand.
-    let live: HashSet<&str> = accounts.iter().map(|a| a.id.as_str()).collect();
+    let of_accounts = accounts.iter().map(|account| account.id.as_str());
+    let of_libraries = libraries.iter().map(|library| library.id.as_str());
+    let live: HashSet<&str> = of_accounts.chain(of_libraries).collect();
     let before = queue.entries.len();
     queue
         .entries
@@ -1438,7 +1500,7 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
         warn!("dropped deletions queued for accounts that still exist");
         dropped(&mut cleaned);
     }
-    only_left(&mut leaving, &accounts, &mut cleaned);
+    only_left(&mut leaving, &accounts, &libraries, &mut cleaned);
     let before = databases.len();
     databases.retain(|id| !live.contains(id.as_str()));
     if databases.len() != before {
@@ -1455,6 +1517,7 @@ fn clean(parsed: OnDisk) -> (Stored, Cleaned) {
     (
         Stored {
             accounts,
+            libraries,
             pending_key_deletions: queue.entries,
             pending_database_deletions: databases,
             leaving_folders: leaving,
@@ -1493,19 +1556,8 @@ fn tidy(record: &mut AccountRecord) -> bool {
         record.project = None;
         changed = true;
     }
-    if record.database_id.as_deref().is_some_and(|id| !is_id(id)) {
-        record.database_id = None;
-        changed = true;
-    }
-    if let Some(folder) = &mut record.folder {
-        if folder.is_valid() {
-            changed |= folder.tidy();
-        } else {
-            // Nothing syncs then, and the user chooses the folder again: it is merged.
-            record.folder = None;
-            changed = true;
-        }
-    }
+    changed |= tidy_database_id(&mut record.database_id);
+    changed |= tidy_folder(&mut record.folder);
     // Another drive in the place of one it does not use, or the very same one, is no question.
     if let Some(other) = &record.replaced_by
         && (record.folder.is_none()
@@ -1520,6 +1572,18 @@ fn tidy(record: &mut AccountRecord) -> bool {
     record.other_client_ids.retain(|id| seen.insert(id.clone()));
     record.other_client_ids.truncate(MAX_OTHER_CLIENT_IDS);
     changed | (record.other_client_ids.len() != count)
+}
+
+/// Drops what is no id of a state database; whether it did.
+pub(crate) fn tidy_database_id(id: &mut Option<String>) -> bool {
+    id.take_if(|id| !is_id(id)).is_some()
+}
+
+/// Sets a folder right, or drops one that breaks a rule: nothing syncs then, and the user chooses the folder
+/// again, which is merged. Returns whether there was anything.
+pub(crate) fn tidy_folder(folder: &mut Option<FolderRecord>) -> bool {
+    let is_dropped = folder.take_if(|folder| !folder.is_valid()).is_some();
+    is_dropped || folder.as_mut().is_some_and(FolderRecord::tidy)
 }
 
 /// Whether `text` has the form of one of the interface's codes.
@@ -1559,6 +1623,7 @@ pub(crate) fn queue_deletion(queue: &mut Vec<QueuedDeletion>, id: &str, prompts:
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::libraries::tests::library;
     use crate::provider::{google_client, google_identity};
     use crate::testing::{assert_private, link};
     use asya_drive_onedrive::{
@@ -1746,6 +1811,7 @@ pub(crate) mod tests {
                     ..queued(9)
                 },
             ],
+            libraries: Vec::new(),
             pending_database_deletions: vec![format!("{:032x}", 9)],
             leaving_folders: Vec::new(),
             lost_folders: Vec::new(),
@@ -1754,7 +1820,9 @@ pub(crate) mod tests {
         assert_eq!(file.load().unwrap(), clean_load(stored));
         assert_private(&file.path());
         let text = std::fs::read_to_string(file.path()).unwrap();
-        assert!(text.contains(&format!("\"version\": {VERSION}")), "{text}");
+        // Version 1.0.0 can read it.
+        assert!(text.contains("\"version\": 6,"), "{text}");
+        assert!(!text.contains("libraries"), "{text}");
     }
 
     #[test]
@@ -1767,6 +1835,7 @@ pub(crate) mod tests {
         file.save(&Stored {
             accounts: vec![adding, leaving, record(3)],
             pending_key_deletions: vec![],
+            libraries: Vec::new(),
             pending_database_deletions: vec![],
             leaving_folders: Vec::new(),
             lost_folders: Vec::new(),
@@ -1953,8 +2022,8 @@ pub(crate) mod tests {
 
     /// Formats 2 and 3 only lack what the later ones added.
     #[test]
-    fn a_file_of_format_2_to_5_is_read_as_it_is() {
-        for version in [2, 3, 4, 5] {
+    fn a_file_of_format_2_to_6_is_read_as_it_is() {
+        for version in [2, 3, 4, 5, 6] {
             let (_dir, file) = folder();
             file.save(&Stored::default()).unwrap();
             let text = serde_json::json!({
@@ -1963,13 +2032,131 @@ pub(crate) mod tests {
                 "pending_key_deletions": [queued(9)],
             });
             std::fs::write(file.path(), text.to_string()).unwrap();
-            let (stored, _) = file.load().unwrap();
+            let (stored, cleaned) = file.load().unwrap();
+            assert_eq!(cleaned.changed, version != 6);
             assert_eq!(stored.accounts, [record(1)]);
             assert_eq!(stored.accounts[0].folder, None);
+            assert_eq!(stored.libraries, []);
             assert_eq!(stored.pending_key_deletions, [queued(9)]);
             assert_eq!(stored.pending_database_deletions, Vec::<String>::new());
             assert_eq!(set_aside(&file), Vec::<String>::new());
         }
+    }
+
+    /// With a library the file is of a format that version 1.0.0 leaves alone, and without one of its own again.
+    #[test]
+    fn libraries_are_kept_and_give_the_file_its_newer_format() {
+        let (_dir, file) = folder();
+        let mut one = library(1, &record(1));
+        one.folder = Some(crate::syncing::record::tests::folder("/home/ada/Plans"));
+        let stored = Stored {
+            accounts: vec![record(1), record(2)],
+            libraries: vec![one, library(2, &record(2)), library(3, &record(1))],
+            ..Stored::default()
+        };
+        file.save(&stored).unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains("\"version\": 7,"), "{text}");
+        assert_eq!(file.load().unwrap(), clean_load(stored.clone()));
+
+        // One written by hand under the older number is kept too, and the number is set right.
+        std::fs::write(
+            file.path(),
+            text.replace("\"version\": 7,", "\"version\": 6,"),
+        )
+        .unwrap();
+        let (read, cleaned) = file.load().unwrap();
+        assert_eq!(read, stored);
+        assert!(cleaned.changed && !cleaned.set_aside);
+
+        // Without its account a library cannot stay; the file with it is kept.
+        file.save(&Stored {
+            accounts: Vec::new(),
+            ..stored
+        })
+        .unwrap();
+        let (read, cleaned) = file.load().unwrap();
+        assert_eq!(read, Stored::default());
+        assert!(cleaned.changed && cleaned.set_aside);
+        assert_eq!(set_aside(&file).len(), 1);
+        file.save(&read).unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains("\"version\": 6,"), "{text}");
+    }
+
+    /// The libraries of an account whose sign-out was cut short go with it, and the user's files are moved back.
+    #[test]
+    fn libraries_go_with_an_account_whose_sign_out_was_cut_short() {
+        use crate::syncing::record::{Step, tests as folders};
+
+        let (_dir, file) = folder();
+        let leaving = AccountRecord {
+            pending: Some(Pending::SigningOut),
+            ..record(1)
+        };
+        let mut stored_away = library(1, &leaving);
+        stored_away.folder = Some(folders::stored(
+            folders::folder("/home/ada/OneDrive"),
+            Step::There,
+        ));
+        let mut plain = library(2, &leaving);
+        plain.folder = Some(FolderRecord {
+            marker: "4".repeat(32),
+            ..folders::folder("/home/ada/Plans")
+        });
+        let stays = library(3, &record(2));
+        file.save(&Stored {
+            accounts: vec![leaving.clone(), record(2)],
+            libraries: vec![stored_away.clone(), plain.clone(), stays.clone()],
+            ..Stored::default()
+        })
+        .unwrap();
+        let (stored, cleaned) = file.load().unwrap();
+        assert!(cleaned.changed && !cleaned.set_aside);
+        assert_eq!(stored.accounts, [record(2)]);
+        assert_eq!(stored.libraries, [stays]);
+        assert_eq!(
+            stored.pending_database_deletions,
+            [leaving.id.clone(), stored_away.id.clone(), plain.id]
+        );
+        // A library has no sign-in of its own.
+        assert_eq!(queued_ids(&stored), [leaving.id]);
+        assert_eq!(
+            stored.leaving_folders,
+            [LeavingFolder {
+                account: stored_away.id,
+                name: "Team - Plans 1".to_owned(),
+                folder: stored_away.folder.unwrap(),
+            }]
+        );
+    }
+
+    /// What a library has is never deleted or moved away while it is there.
+    #[test]
+    fn nothing_of_a_library_that_is_there_is_queued() {
+        use crate::syncing::record::{Step, tests as folders};
+
+        let (_dir, file) = folder();
+        let there = folders::stored(folders::folder("/home/ada/OneDrive"), Step::There);
+        let mut one = library(1, &record(1));
+        one.folder = Some(there.clone());
+        file.save(&Stored {
+            accounts: vec![record(1)],
+            libraries: vec![one.clone()],
+            pending_database_deletions: vec![one.id.clone()],
+            leaving_folders: vec![LeavingFolder {
+                account: record(9).id,
+                name: "x".to_owned(),
+                folder: there,
+            }],
+            ..Stored::default()
+        })
+        .unwrap();
+        let (stored, cleaned) = file.load().unwrap();
+        assert!(cleaned.set_aside);
+        assert_eq!(stored.libraries, [one]);
+        assert_eq!(stored.pending_database_deletions, Vec::<String>::new());
+        assert_eq!(stored.leaving_folders, []);
     }
 
     /// The identity of account `n` with a new drive in the place of the old one.
@@ -2397,6 +2584,7 @@ pub(crate) mod tests {
         let text = render(&Stored {
             accounts: vec![one],
             pending_key_deletions: vec![entry],
+            libraries: Vec::new(),
             pending_database_deletions: vec![],
             leaving_folders: Vec::new(),
             lost_folders: Vec::new(),
@@ -2423,6 +2611,7 @@ pub(crate) mod tests {
         let text = render(&Stored {
             accounts: vec![leaving, adding],
             pending_key_deletions: Vec::new(),
+            libraries: Vec::new(),
             pending_database_deletions: Vec::new(),
             leaving_folders: Vec::new(),
             lost_folders: Vec::new(),
@@ -2731,6 +2920,7 @@ pub(crate) mod tests {
                         account: format!("f{round:031x}"),
                         prompts: Vec::new(),
                     }],
+                    libraries: Vec::new(),
                     pending_database_deletions: Vec::new(),
                     leaving_folders: Vec::new(),
                     lost_folders: Vec::new(),
@@ -2840,12 +3030,25 @@ pub(crate) mod tests {
             records in proptest::collection::vec(any_record(), 0..6),
             queued in proptest::collection::vec((any::<u128>(), 0_u32..3), 0..4),
             databases in proptest::collection::vec(any::<u128>(), 0..4),
+            below in proptest::collection::vec((any::<usize>(), any::<bool>()), 0..4),
         ) {
             let mut seen = HashSet::new();
             let accounts: Vec<AccountRecord> = records
                 .into_iter()
                 .filter(|record| seen.insert(record.id.clone()))
                 .collect();
+            let mut libraries = Vec::new();
+            for (n, (of, paused)) in (0_u8..).zip(below) {
+                if accounts.is_empty() {
+                    break;
+                }
+                let library = LibraryRecord {
+                    paused,
+                    ..library(n, &accounts[of % accounts.len()])
+                };
+                seen.insert(library.id.clone());
+                libraries.push(library);
+            }
             let mut pending_key_deletions: Vec<QueuedDeletion> = Vec::new();
             for (n, open) in queued {
                 let id = format!("{n:032x}");
@@ -2863,6 +3066,7 @@ pub(crate) mod tests {
                 .collect();
             let stored = Stored {
                 accounts,
+                libraries,
                 pending_key_deletions,
                 pending_database_deletions,
                 leaving_folders: Vec::new(),
