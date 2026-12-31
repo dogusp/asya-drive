@@ -276,6 +276,11 @@ async fn run_with(
     }
     info!(?reason, "stopping");
     if let Some(service) = Arc::into_inner(service) {
+        #[cfg(target_os = "linux")]
+        if reason == Stop::Quit {
+            // Before the name is free: who waits for that, to remove Asya Drive, finds nothing of it then.
+            service.withdraw_services().await;
+        }
         service.release().await;
     }
     Ok(reason)

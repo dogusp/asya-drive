@@ -3484,7 +3484,7 @@ pass. The rules of §4.5 apply (callers, broadcasts, bounds).
 
 | Kind | Name | Caller | Carries | Defined in |
 | --- | --- | --- | --- | --- |
-| method | `Hello(random)`, `Prove(proof)`, in the Flatpak and the AppImage only and on an interface of their own, `Handshake1` | any | the handshake that marks a Flatpak connection as ours | ARCHITECTURE §4 |
+| method | `Hello(random)`, `Prove(random, answered, proof)`, in the Flatpak and the AppImage only and on an interface of their own, `Handshake1` | any | the handshake that marks a Flatpak connection as ours | ARCHITECTURE §4 |
 | property | `Version` | any | the daemon's version (M0) | §9.5 |
 | property | `Providers` | any | one entry, OneDrive | §7.8 |
 | property | `Accounts` | any | `[{id, name, provider, kind, email, state, setup_finished}]`, order added; M1's states: `setup_not_finished`, `signed_out`, `keyring_locked`, `secret_store_missing`, `no_default_keyring` (2026-12-15); invalidation only | §7.8 |

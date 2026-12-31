@@ -21,7 +21,8 @@
 //!    same user, unsandboxed, outside any container, under the same security label. A launch
 //!    token lets its holder take the focus, so it goes only to our own window. In the Flatpak,
 //!    where neither can see the other's process, the owner proves with the Flatpak's handshake
-//!    that it belongs to it ([`Handshake`]), which every window there serves. Then `Activate`
+//!    that it belongs to it ([`Handshake`]), which every window there serves; one that says nothing for
+//!    [`PROOF_TIMEOUT`] is not ours. Then `Activate`
 //!    on the owner's unique name (so a new owner cannot slip in between), with this start's
 //!    launch ids, not allowing the bus to start anything. An answer is [`Claim::HandedOver`]:
 //!    the caller exits with status 0 and shows nothing.
@@ -82,6 +83,10 @@ pub const INTERFACE: &str = "org.freedesktop.Application";
 /// How much of the claim's time is kept back from an owner that does not answer, for asking for
 /// the name again.
 pub const SECOND_REQUEST: Duration = Duration::from_millis(500);
+
+/// How long an owner may take to prove that it is ours, in the Flatpak and the AppImage. The window answers on the bus's
+/// thread, whatever it is doing: it takes milliseconds.
+pub const PROOF_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How many owners that are not this window a start looks at before it opens its own: the one
 /// that held the name, and one that took its place meanwhile.
@@ -585,20 +590,24 @@ pub async fn check_owner(
     Ok(())
 }
 
-/// Has `owner` prove with the key in `place` that it is a window of this Asya Drive.
+/// Has `owner` prove with the key in `place` that it is a window of this Asya Drive. One that has not within [`PROOF_TIMEOUT`] is
+/// none.
 async fn check_by_key(
     connection: &Connection,
     owner: &OwnedUniqueName,
     place: &KeyPlace,
 ) -> Result<(), String> {
-    Recognise {
+    let owner = Recognise {
         owner,
         service: APP_ID,
         path: OBJECT_PATH,
+    };
+    match tokio::time::timeout(PROOF_TIMEOUT, owner.check(connection, place)).await {
+        Ok(checked) => checked.map_err(|error| asya_drive_log::chain(&error)),
+        Err(_) => Err(format!(
+            "it did not prove within {PROOF_TIMEOUT:?} that it belongs to this Asya Drive"
+        )),
     }
-    .check(connection, place)
-    .await
-    .map_err(|error| asya_drive_log::chain(&error))
 }
 
 /// The pidfd the bus gives for `owner`.
@@ -832,6 +841,41 @@ mod tests {
         serve_handshake(&without, other.clone()).await.unwrap();
         assert!(check_by_key(&start, &name(&without), &place).await.is_err());
         check_by_key(&start, &name(&without), &other).await.unwrap();
+    }
+
+    /// A program that takes the name and never answers is not ours after a second, long before the start's own limit.
+    #[tokio::test]
+    async fn an_owner_that_never_proves_itself_is_not_ours() {
+        struct Silent;
+
+        #[interface(name = "io.github.dogusp.AsyaDrive.Handshake1")]
+        impl Silent {
+            async fn hello(&self, _random: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+                std::future::pending().await
+            }
+        }
+
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+        let folder = tempfile::tempdir().unwrap();
+        let silent = bus.connect().await.unwrap();
+        silent
+            .object_server()
+            .at(OBJECT_PATH, Silent)
+            .await
+            .unwrap();
+        takes_calls(&silent).await.unwrap();
+        let start = bus.connect().await.unwrap();
+        let owner = silent.unique_name().unwrap().clone();
+        let begun = Instant::now();
+        let refused = check_by_key(&start, &owner, &KeyPlace::at(folder.path())).await;
+        assert!(refused.unwrap_err().contains("did not prove"));
+        assert!(begun.elapsed() >= PROOF_TIMEOUT);
+        assert!(begun.elapsed() < super::super::ANSWER_TIMEOUT - SECOND_REQUEST);
+        // As every owner that is not ours: nothing waits for it.
+        assert_eq!(
+            after_failure(&Alone::NotOurs(String::new()), true, 1),
+            AfterFailure::GiveUp
+        );
     }
 
     #[test]

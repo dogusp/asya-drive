@@ -10,7 +10,7 @@
     reason = "integration tests and their helpers: a panic is how a test fails"
 )]
 
-use std::{sync::Arc, time::Duration};
+use std::{os::unix::fs::PermissionsExt as _, sync::Arc, time::Duration};
 
 use asya_drive_ipc::{
     About, Activation, BUS_NAME, CallerPolicy, DaemonClient, DaemonError, DaemonInterface, Error,
@@ -140,12 +140,99 @@ async fn a_caller_takes_a_name_of_the_application_before_it_proves_itself() {
         .as_str()
         .trim_start_matches(':')
         .replace('.', "_");
-    let name =
-        WellKnownName::try_from(format!("io.github.dogusp.AsyaDrive.Client.c{own}")).unwrap();
+    let names = callers_names(&bus).await;
+    let [name] = names.as_slice() else {
+        panic!("{names:?}");
+    };
+    // What comes after its unique name nobody can know before.
+    let end = name
+        .strip_prefix(&format!("io.github.dogusp.AsyaDrive.Client.c{own}_"))
+        .unwrap();
+    assert_eq!(end.len(), 16, "{name}");
+    let name = WellKnownName::try_from(name.as_str()).unwrap();
     assert_eq!(
         bus.get_name_owner(name.into()).await.unwrap(),
         unique(&client)
     );
+}
+
+/// The names below the application's that callers took.
+async fn callers_names(bus: &zbus::fdo::DBusProxy<'_>) -> Vec<String> {
+    let names = bus.list_names().await.unwrap();
+    names
+        .iter()
+        .map(ToString::to_string)
+        .filter(|name| name.starts_with("io.github.dogusp.AsyaDrive.Client."))
+        .collect()
+}
+
+/// The `AppImage` has no proxy that would ask for one.
+#[tokio::test]
+async fn without_a_proxy_a_caller_takes_no_name() {
+    let flatpak = Flatpak::new();
+    let own = flatpak.folder.path().join("asya-drive");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let place = KeyPlace::at(own).without_proxy();
+    let (daemon, _registration) = flatpak.daemon_with("1.1.0", place.clone()).await;
+    let client = flatpak.connect().await;
+    let owner = OwnerCheck::handshake(place)
+        .check(&client, None)
+        .await
+        .unwrap();
+    assert_eq!(owner.unique_name(), &unique(&daemon));
+    let bus = zbus::fdo::DBusProxy::new(&client).await.unwrap();
+    assert!(callers_names(&bus).await.is_empty());
+    // It is one of ours all the same.
+    let connected = DaemonClient::new(&client, owner).await.unwrap();
+    connected.take_requested_page().await.unwrap();
+}
+
+/// Far more strangers than anything could have been made for say `Hello`, over and over: one of ours gets in between, at the
+/// daemon and at the program that mounts.
+#[tokio::test]
+async fn strangers_that_flood_the_handshake_keep_nobody_out() {
+    const MOUNT: &str = "io.github.dogusp.AsyaDrive.Mount";
+
+    let flatpak = Flatpak::new();
+    let (daemon, _registration) = flatpak.daemon("1.1.0").await;
+    let mount = flatpak.connect().await;
+    Handshake::new(flatpak.place(), MOUNT)
+        .serve(&mount, OBJECT_PATH)
+        .await
+        .unwrap();
+    mount.request_name(MOUNT).await.unwrap();
+    let hello = async |stranger: &Connection, to: &Connection| {
+        let calls = by_hand(stranger, &unique(to)).await;
+        let _: (Vec<u8>, Vec<u8>) = calls.call("Hello", &(vec![7_u8; 32],)).await.unwrap();
+    };
+    let mut strangers = Vec::new();
+    for _ in 0..200 {
+        let stranger = flatpak.connect().await;
+        hello(&stranger, &daemon).await;
+        hello(&stranger, &mount).await;
+        strangers.push(stranger);
+    }
+
+    let client = flatpak.connect().await;
+    let mounter = flatpak
+        .check()
+        .of(MOUNT, OBJECT_PATH, "asya-drive-mount.service");
+    let flood = async {
+        for stranger in strangers.iter().cycle() {
+            hello(stranger, &daemon).await;
+            hello(stranger, &mount).await;
+        }
+    };
+    let ours = async {
+        flatpak.check().check(&client, None).await.unwrap();
+        mounter.check(&daemon, None).await.unwrap()
+    };
+    let owner = tokio::select! {
+        () = flood => unreachable!("it goes on for ever"),
+        owner = tokio::time::timeout(TIMEOUT, ours) => owner.unwrap(),
+    };
+    assert_eq!(owner.unique_name(), &unique(&mount));
 }
 
 #[tokio::test]
@@ -243,7 +330,7 @@ impl Squatter {
         }
     }
 
-    async fn prove(&self, _proof: Vec<u8>) {
+    async fn prove(&self, _random: Vec<u8>, _answered: Vec<u8>, _proof: Vec<u8>) {
         self.asked.lock().await.push("Prove");
     }
 }
@@ -357,7 +444,7 @@ async fn made_up_proofs_and_bad_arguments_are_refused() {
     let refused = |error: zbus::Error| daemon_error(&error).unwrap();
 
     let without_hello = calls
-        .call::<_, _, ()>("Prove", &(vec![0_u8; 32],))
+        .call::<_, _, ()>("Prove", &(vec![0_u8; 32], vec![0_u8; 32], vec![0_u8; 32]))
         .await
         .unwrap_err();
     assert!(matches!(refused(without_hello), DaemonError::NotAllowed(_)));
@@ -369,9 +456,10 @@ async fn made_up_proofs_and_bad_arguments_are_refused() {
         assert!(matches!(refused(error), DaemonError::InvalidArgument(_)));
     }
     // The daemon's own proof, sent back to it.
-    let (_, theirs): (Vec<u8>, Vec<u8>) = calls.call("Hello", &(vec![0_u8; 32],)).await.unwrap();
+    let (value, theirs): (Vec<u8>, Vec<u8>) =
+        calls.call("Hello", &(vec![0_u8; 32],)).await.unwrap();
     let reflected = calls
-        .call::<_, _, ()>("Prove", &(theirs,))
+        .call::<_, _, ()>("Prove", &(vec![0_u8; 32], value, theirs))
         .await
         .unwrap_err();
     assert!(matches!(refused(reflected), DaemonError::NotAllowed(_)));
@@ -501,7 +589,6 @@ async fn the_handshake_of_one_service_is_none_of_another() {
     ));
 }
 
-/// The key is in no message: neither in what the daemon and its caller send each other nor in what comes after.
 /// In the `AppImage` the daemon asks the program that mounts for a proof too, which serves its object elsewhere.
 #[tokio::test]
 async fn the_program_that_mounts_is_recognised_at_its_own_place() {
@@ -540,6 +627,7 @@ async fn the_program_that_mounts_is_recognised_at_its_own_place() {
     );
 }
 
+/// The key is in no message: neither in what the daemon and its caller send each other nor in what comes after.
 #[tokio::test]
 async fn the_key_does_not_cross_the_bus() {
     let flatpak = Flatpak::new();

@@ -254,7 +254,7 @@ pub use error::{DaemonError, Error};
 pub use files::{BorrowedFile, OwnedFile, lend};
 pub use server::{About, Backend, BoxFuture, DaemonInterface, Event, NamedFiles, emit};
 #[cfg(target_os = "linux")]
-pub use sys::appimage::{NotOffered, offer_services};
+pub use sys::appimage::{NotOffered, offer_services, withdraw_services};
 #[cfg(target_os = "linux")]
 pub use sys::handshake::{HANDSHAKE_INTERFACE, Handshake, HandshakeError, KeyPlace, Recognise};
 #[cfg(target_os = "linux")]

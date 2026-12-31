@@ -15,7 +15,7 @@ use asya_drive_core::{
 use asya_drive_desktop::{Browser, Surroundings, tray::TrayBus};
 use asya_drive_ipc::{
     BUS_NAME, CallerPolicy, Error as IpcError, Event, OwnerCheck, Registration, emit,
-    offer_services, serve,
+    offer_services, serve, withdraw_services,
 };
 use asya_drive_log::chain;
 use asya_drive_portable::appimage;
@@ -236,6 +236,17 @@ impl Service {
     /// Returns once the bus is gone.
     pub(super) async fn closed(&self) {
         self.connection.closed().await;
+    }
+
+    /// In the AppImage: the bus can't start it any more, until one of its programs is opened again. Waits at most [`RELEASE_TIMEOUT`].
+    pub(super) async fn withdraw_services(&self) {
+        match tokio::time::timeout(RELEASE_TIMEOUT, withdraw_services(&self.connection)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(problem)) => {
+                warn!(error = %chain(&problem), "cannot take this AppImage's services away");
+            }
+            Err(_) => warn!("the session bus did not take this AppImage's services away in time"),
+        }
     }
 
     /// Gives the daemon's name up, waiting at most [`RELEASE_TIMEOUT`].

@@ -268,6 +268,16 @@ class PartsAgree(unittest.TestCase):
         self.assertIn("deb | appimage)", read("packaging/build-programs.sh"))
         self.assertIn(lay_out.OWN_PLACE, build)
 
+    def test_rust_is_fetched_whole_and_checked(self):
+        image = read("packaging/containers/appimage.Containerfile")
+        files = {file: address for _, address, file in entries("packaging/appimage/build.txt")}
+        parts = re.search(r"for part in (.*); do", image)[1].split()
+        self.assertEqual(set(parts), {"rustc", "cargo", "rust-std"})
+        versions = {re.search(rf"/{part}-(\d+\.\d+\.\d+)-x86_64-", files[f"{part}.tar.xz"])[1] for part in parts}
+        self.assertEqual(len(versions), 1, "its parts are of one version")
+        commands = "\n".join(line for line in image.splitlines() if not line.startswith("#"))
+        self.assertNotRegex(commands, "curl|wget|https:|rustup")
+
     def test_qt_is_the_one_of_the_other_packages(self):
         files = {file: (checksum, address) for checksum, address, file in entries("packaging/appimage/build.txt")}
         version = re.search(r"/(\d+\.\d+\.\d+)-0-\d+qtbase", read(".github/ports/qt.txt"))[1]

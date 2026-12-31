@@ -87,6 +87,8 @@ def quit_daemon(image: Path) -> None:
     answer = run(image, "cli", "quit")
     check("the command line can quit the daemon", answer.returncode == 0, said(answer))
     check("the daemon ends, and what watched it", wait_for(lambda: not daemons()), str(daemons()))
+    left = [*(RUNTIME / "dbus-1/services").iterdir(), *(RUNTIME / "asya-drive").glob("program*")]
+    check("the bus knows nothing of it any more", not left and "ServiceUnknown" in ask(f"{BUS}1.ListAccounts").stderr, str(left))
 
 
 def check_window(image: Path, on: str | None) -> None:

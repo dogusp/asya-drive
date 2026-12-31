@@ -36,6 +36,8 @@ tracing.workspace = true
 rustix = { workspace = true, features = ["process", "system"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# No new rights in the AppImage (src/hardening.rs).
+rustix = { workspace = true, features = ["process", "system", "thread"] }
 # The stream of callers leaving the bus.
 futures-util.workspace = true
 # zbus's own log lines, capped at `info` by our filter (ARCHITECTURE §12).

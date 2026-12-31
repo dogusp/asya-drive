@@ -8,6 +8,9 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     // Only possible if something set a logger before; it works without one too.
     let _ = asya_drive_log::init(asya_drive_log::Options::default());
+    if let Err(problem) = no_core_files() {
+        tracing::warn!(error = %problem, "a crash could leave a core file");
+    }
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
@@ -18,6 +21,19 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// What `LimitCORE=0` does in the unit: no unit starts the AppImage's, which has the key of the handshake in memory. It keeps
+/// the right to start a setuid program, as mounting needs `fusermount3`.
+#[cfg(target_os = "linux")]
+fn no_core_files() -> std::io::Result<()> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    Ok(setrlimit(Resource::Core, none)?)
 }
 
 #[cfg(target_os = "linux")]

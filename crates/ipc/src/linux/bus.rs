@@ -22,18 +22,13 @@ use crate::{
 /// The way to the daemon: the session bus.
 pub type Route = Connection;
 
-/// The way to this user's daemon. In the AppImage the bus can start the daemon from then on ([`offer_services`]).
+/// The way to this user's daemon.
 ///
 /// # Errors
 ///
 /// [`Error::SessionBus`] when the session bus cannot be reached.
 pub async fn open_route() -> Result<Route, Error> {
-    let connection = Connection::session().await.map_err(Error::SessionBus)?;
-    if let Err(problem) = offer_services(&connection).await {
-        // A daemon that runs already is reached all the same, and one that doesn't is said to be missing.
-        tracing::warn!(error = ?problem, "the session bus can't start this AppImage's services");
-    }
-    Ok(connection)
+    Connection::session().await.map_err(Error::SessionBus)
 }
 
 /// dbus-daemon's errors for a program it could not start.
@@ -44,7 +39,8 @@ const SYSTEMD_ERRORS: &str = "org.freedesktop.systemd1.";
 
 /// Asks the bus to start the daemon through D-Bus activation (`StartServiceByName`), and waits
 /// until its name has an owner. The question goes to the bus alone: nothing is sent to whoever
-/// owns the name, which has not been checked yet.
+/// owns the name, which has not been checked yet. In the AppImage the bus is first given what it starts
+/// ([`offer_services`]); only here, so that who just looks whether the daemon runs puts nothing back after it was told to quit.
 ///
 /// # Errors
 ///
@@ -60,6 +56,10 @@ const SYSTEMD_ERRORS: &str = "org.freedesktop.systemd1.";
 /// - [`Error::Refused`] for the bus's other errors, [`Error::Call`] when the call failed on our
 ///   side.
 pub async fn start_daemon(connection: &Connection) -> Result<Started, Error> {
+    if let Err(problem) = offer_services(connection).await {
+        // A daemon that runs already is reached all the same, and one that doesn't is said to be missing.
+        tracing::warn!(error = ?problem, "the session bus can't start this AppImage's services");
+    }
     let bus = DBusProxy::builder(connection)
         .cache_properties(CacheProperties::No)
         .build()

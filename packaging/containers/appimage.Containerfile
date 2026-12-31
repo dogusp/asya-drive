@@ -25,10 +25,17 @@ RUN /opt/fetch/fetch.sh /opt/fetch/build.txt /opt/fetched \
        done \
     && mv /opt/qt/libicu* /opt/qt/lib/ \
     && /opt/qt/bin/qmake -query \
-    && chmod 755 /opt/fetched/rustup-init /opt/fetched/appimagetool \
+    && chmod 755 /opt/fetched/appimagetool \
     && (cd /opt && fetched/appimagetool --appimage-extract >/dev/null && mv squashfs-root appimagetool) \
     && chmod -R a+rX /opt/appimagetool /opt/qt /opt/fetched
-ENV RUSTUP_HOME=/opt/rust CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:/usr/bin:/bin
-RUN /opt/fetched/rustup-init -y --profile minimal --default-toolchain 1.100.1 --no-modify-path \
-    && cargo --version
+# Rust's own archives, not rustup, which would fetch the toolchain itself without a checksum of ours.
+RUN mkdir /tmp/rust \
+    && for part in rustc cargo rust-std; do \
+           bsdtar -xf "/opt/fetched/$part.tar.xz" -C /tmp/rust --strip-components=1 \
+               && bash /tmp/rust/install.sh --prefix=/opt/rust --disable-ldconfig \
+               && rm -rf "/opt/fetched/$part.tar.xz" /tmp/rust/* || exit 1; \
+       done \
+    && rmdir /tmp/rust
+ENV PATH=/opt/rust/bin:/usr/bin:/bin
+RUN rustc --version && cargo --version
 RUN useradd --create-home builder

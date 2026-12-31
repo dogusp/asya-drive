@@ -99,6 +99,11 @@ fn keep_running() -> Status {
 
 /// Runs the service until it stops.
 fn serve(session_ends: &Notify) -> Status {
+    // The unit of the packages does it for them.
+    #[cfg(target_os = "linux")]
+    if asya_drive_portable::appimage::is_one() {
+        hardening::gain_no_rights(zbus::connection::Builder::session());
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("asya-drived")

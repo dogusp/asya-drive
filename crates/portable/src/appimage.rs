@@ -53,12 +53,11 @@ fn icons_beside(program: &Path) -> Option<PathBuf> {
 
 /// [`file()`] for `program`, with the variables `APPDIR`, where the AppImage is mounted, and `APPIMAGE`, its file.
 fn started_from(program: &Path, folder: Option<&Path>, image: Option<&Path>) -> Option<PathBuf> {
-    // They may be another AppImage's, from which this one was started.
+    // `usr/bin/<program>`.
+    let own = program.ancestors().nth(3)?;
+    // They may be another AppImage's, from which this one was started, and whose folder may be anywhere above ours.
     let ours = |folder: &Path| {
-        folder.is_absolute()
-            && folder
-                .canonicalize()
-                .is_ok_and(|folder| program.starts_with(folder))
+        folder.is_absolute() && folder.canonicalize().is_ok_and(|folder| folder == own)
     };
     if let (Some(folder), Some(image)) = (folder, image)
         && image.is_absolute()
@@ -66,8 +65,7 @@ fn started_from(program: &Path, folder: Option<&Path>, image: Option<&Path>) -> 
     {
         return Some(image.to_owned());
     }
-    // `usr/bin/<program>`, with `AppRun` at the top.
-    let run = program.ancestors().nth(3)?.join("AppRun");
+    let run = own.join("AppRun");
     run.is_file().then_some(run)
 }
 
@@ -111,7 +109,16 @@ mod tests {
         let run = program.ancestors().nth(3).unwrap().join("AppRun");
         let other = tempfile::tempdir().unwrap();
         let image = Path::new("/opt/Terminal.AppImage");
-        for folder in [other.path(), Path::new(""), Path::new("/not/there")] {
+        let above = run.parent().unwrap().parent().unwrap();
+        let below = program.parent().unwrap();
+        for folder in [
+            other.path(),
+            above,
+            below,
+            Path::new("/"),
+            Path::new(""),
+            Path::new("/not/there"),
+        ] {
             assert_eq!(
                 started_from(&program, Some(folder), Some(image)).as_ref(),
                 Some(&run),

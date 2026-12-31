@@ -107,9 +107,10 @@ One file for most other distributions of 2022 and later, 64-bit. Nothing is inst
 - **The command line** is in the same file: `./Asya-Drive-*.AppImage cli status`.
 - **Updating:** quit Asya Drive (Settings › General), put the new file in the place of the old one and open it. Tools such as AppImageUpdate can do it
   with a small download; Asya Drive never updates itself.
-- **Removing:** run `./Asya-Drive-*.AppImage cli before-removal` if files download when you open them. Turn **Start at login** off, quit, and delete
-  the file.
+- **Removing:** turn **Start at login** off and quit (both in Settings › General), then delete the file. If files download when you open them, run
+  `./Asya-Drive-*.AppImage cli before-removal` in place of quitting: it makes your folders ordinary ones and quits.
 - **One Asya Drive at a time:** where a package or the Flatpak is installed, that one's background service is used, and the AppImage doesn't accept it.
+  Remove the AppImage in this way before you install one of them. Quitting matters: until then your session still knows the file.
 
 #### The Flatpak
 

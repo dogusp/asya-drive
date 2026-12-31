@@ -9,7 +9,7 @@ set -euo pipefail
 if [ "$(id -u)" = 0 ]; then
     install -d -o builder -g builder /home/builder/work /home/builder/out
     setpriv --reuid=builder --regid=builder --init-groups env -i \
-        PATH="$PATH" HOME=/home/builder USER=builder LC_ALL=C.UTF-8 RUSTUP_HOME="$RUSTUP_HOME" JOBS="${JOBS:-4}" \
+        PATH="$PATH" HOME=/home/builder USER=builder LC_ALL=C.UTF-8 JOBS="${JOBS:-4}" \
         SOURCE_DATE_EPOCH="$(cat /sources/SOURCE_DATE_EPOCH)" VERSION="$(cat /sources/VERSION)" \
         bash "$0"
     cp /home/builder/out/* /out/

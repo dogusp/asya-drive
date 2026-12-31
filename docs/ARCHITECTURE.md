@@ -311,25 +311,33 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
     the daemon write a new one at each start; that was wrong: a second daemon, which finds the name taken only after its start, would
     have replaced the key under the first. A file that is a link, of another length or user, or readable by others is no key.
   - **The interface** is one of its own, `io.github.dogusp.AsyaDrive.Handshake1`, on the daemon's object:
-    `Hello(ay random) → (ay random, ay proof)`, then `Prove(ay proof)`. Both random values have 32 bytes. A proof is HMAC-SHA256 with the key
-    over seven parts, each after its length as 8 bytes, big-endian: `Asya Drive handshake 1`, `owner` or `caller` (who made it), the
-    well-known name it is about, the caller's unique name, the owner's, the caller's random value, the owner's. So a proof is worth nothing for
+    `Hello(ay random) → (ay random, ay proof)`, then `Prove(ay random, ay answered, ay proof)` with both random values again. Each has 32 bytes. A proof is
+    HMAC-SHA256 with the key over eight parts, each after its length as 8 bytes, big-endian: `Asya Drive handshake 1`, `owner` or `caller` (who made it), the
+    id of the bus, the well-known name it is about, the caller's unique name, the owner's, the caller's random value, the owner's. So a proof is worth nothing for
     another connection, a second time, for the other direction, or for the window's name in place of the daemon's; and a program between
-    the two gets nowhere, as the two count in the names they see. `Hello` is good for one `Prove`, within 30 seconds; at most 64 may
-    be between the two. A wrong proof gets `NotAllowed`, a value of another length `InvalidArgument`.
+    the two gets nowhere, as the two count in the names they see. `Hello` is good for one `Prove`, within 30 seconds. A wrong proof gets `NotAllowed`, a value of another length `InvalidArgument`.
+  - **The owner keeps nothing of a `Hello`**, so strangers that say it without end keep nobody out (until 2026-12-31 at most 64 could be between the
+    two, and they could fill that). Its random value holds what it has to know again: 8 bytes of time, 8 random ones, and 16 of an HMAC over these, the caller's
+    value and both ends, under a secret that only this owner has and that ends with it. It remembers the last 1,024 values that were answered; only those it made
+    itself, for that very caller, get in there. Dropping one gives nothing away: a right proof has made its caller one of ours already.
+  - **Two buses at once:** the id is the bus's own answer to `GetId`, which `xdg-dbus-proxy` passes on, so all on one bus have the same, whichever way they
+    came. Between two real buses nothing can be passed on. A program that plays a bus itself can say any id; whoever can put that before our programs
+    has set the environment they start in, and is past what a handshake can do.
   - **What a stranger learns** that owns the name: that a window is there, and 32 random bytes. The rule that nothing reaches an
     unchecked owner has this one exception. The caller's proof goes only to an owner that proved itself first.
   - **A name for the caller.** `xdg-dbus-proxy` lets a program in a sandbox send a signal to one connection only when that connection has, or
     had, a name the app may talk to; that it called us gives no more than the right to be seen. The daemon's signals for one
     connection (the steps of a sign-in and of a sign-out, the end of a change that waited) would be dropped silently. So the caller takes
-    `io.github.dogusp.AsyaDrive.Client.c<its unique name>` before `Prove`; the app may have every name below its id. The bus tells the daemon's
+    `io.github.dogusp.AsyaDrive.Client.c<its unique name>_<16 hexadecimal digits>` before `Prove`. The digits come from the key, so nobody can take the name
+    first; were it taken all the same, there is one more. In the AppImage there is no proxy, and no name is taken. The app may have every name below its id. The bus tells the daemon's
     proxy of it before `Prove` arrives.
   - **What else follows from the proxy:** the credentials of a connection are the proxy's, with its pid, so they are asked for nothing here, not even
     the user: only this user's programs can read the key.
   - **The daemon starts again:** the window sees a new owner of the name and does it once more. A key deleted meanwhile is made again
     by the next `Hello`. When none can be made (no folder), the daemon warns and goes on syncing, and its window says that it was refused.
   - **An owner that does not know it** (a native daemon installed beside the Flatpak, or a stray program) is `HandshakeError::Unknown`, one that
-    answers wrongly `NotProven`, one that does not answer costs the owner check's five seconds. The other way round, a native window refuses the
+    answers wrongly `NotProven`, one that does not answer costs the owner check's five seconds. A second start of the window gives the window that is open one second and then
+    takes it for a stranger (`PROOF_TIMEOUT`), so no program can hold a start up by its silence. The other way round, a native window refuses the
     Flatpak's daemon as before: it is in no unit of ours.
   - **Crates:** `hmac`, `sha2`, `getrandom` and `zeroize` (the key is wiped from memory after each use), which the other crates use already.
   - **Sources**, read on 2026-12-31 on the `main` of flatpak and of xdg-dbus-proxy: `flatpak-run.c` (`/run/user/%d`, "We always use
@@ -4822,18 +4830,30 @@ for distributions without a package of ours. It is one file, and its programs ru
 program. So nothing keeps a path inside it, and whatever has to start Asya Drive later starts the file (`crates/portable/src/appimage.rs`).
 
 - **The build says that it is one** (`ASYA_DRIVE_INSTALL_KIND=appimage`), not `$APPIMAGE`: every program started from another AppImage, a
-  terminal's shell too, inherits that variable. `$APPIMAGE` is believed only for the file's place, and only when our own program lies in `$APPDIR`.
+  terminal's shell too, inherits that variable. `$APPIMAGE` is believed only for the file's place, and only when `$APPDIR` is the very folder our own
+  program lies in (`usr/bin` below it), not one above it.
 - **The window recognises the daemon by the handshake of the Flatpak** (§4). The check through systemd needs a unit file that only root can write; the
-  check of our own programs needs one common file, and each start has another mount. The key is in `$XDG_RUNTIME_DIR/asya-drive` (0700), which no sandbox is given.
+  check of our own programs needs one common file, and each start has another mount. The key is in `$XDG_RUNTIME_DIR/asya-drive` (0700), which no sandbox is given. Both folders have to be real ones, this user's,
+  and closed to all others; else there is no key, and nothing is written there.
   It keeps other sandboxed programs out, not the user's own unsandboxed ones: those can read the key, as they could run `asya-drive-cli`.
   The daemon asks the mounting program for the same proof, with that service's own name.
 - **The bus starts the daemon and the mounting program** though nothing is installed: D-Bus reads services of one session from
-  `$XDG_RUNTIME_DIR/dbus-1/services` (dbus-daemon(1), "transient services"; dbus-broker's launcher reads the same folder). Each start writes the two there and has the bus
+  `$XDG_RUNTIME_DIR/dbus-1/services` (dbus-daemon(1), "transient services"; dbus-broker's launcher reads the same folder). Whoever is about to start one of them, and each start of the window and the daemon, writes the two there and has the bus
   read them (`ReloadConfig`), as the folder isn't watched. They start the link `$XDG_RUNTIME_DIR/asya-drive/program`, which leads to the file and is replaced in one step.
-  All of it is gone at logout. When the bus already starts another Asya Drive, a package or the Flatpak, ours is not written: that folder comes before all others.
+  That folder comes before all others, and it goes only at the user's last logout, with lingering (`loginctl enable-linger`) not even then. So the daemon takes both
+  services and the link away when it was told to quit, by the user or by `before-removal`, before it gives its name up; only what says what ours say, or leads to our
+  file. The next start puts them back. Who only looks whether the daemon runs (`cli quit`) writes nothing. A daemon that ends in another way (a signal, the logout) leaves them, as it is
+  to be started again. When a package or the Flatpak is installed, ours are not written, and those still there are taken away: the bus says so, and where ours hide the other one from it, the
+  service files in the data folders do. An AppImage that was deleted without quitting first can leave them until the last logout; the guide says to quit.
 - **Start at login** is an entry in `~/.config/autostart` (freedesktop's Autostart specification), as there is no unit to enable. It names the
   file, with `TryExec`, so a file that is gone starts nothing and gives no error. The next start of a moved or renamed file writes the new place into it;
   an entry that the desktop's settings turned off stays off. Without a desktop nothing reads the entry; a server uses the .rpm or the .deb.
+- **What the unit of the packages gives the daemon and this one lacks:** the system call filter, the limits on kinds of sockets, namespaces, writable and executable memory, realtime scheduling and
+  setuid files, `LockPersonality`, and its place among the background services. They are seccomp filters or come from systemd; a filter of our own would reach the window too, where the
+  daemon starts it itself. The programs set what they can: no core files (`RLIMIT_CORE` 0) in the daemon and in the mounting program, the daemon's memory closed to others
+  (§12), and **no new privileges** (`PR_SET_NO_NEW_PRIVS`) for the daemon, where the user's systemd is on the bus (`hardening::gain_no_rights`). There systemd starts the window and the
+  browser. Without systemd the window is the daemon's child, and what mounts that AppImage (type2-runtime) needs the setuid `fusermount3`, which this would stop: it is left out there. The mounting
+  program never has it, in the packages neither, as mounting is what it is for.
 - **After a crash** the daemon's own parent starts it again, as on Windows and macOS (§8), since no systemd unit does.
 - **Files on demand** need the system's `fusermount3`, as in the native packages. The daemon says so when it is missing (`no_fuse`, DESIGN §20.7), and
   everything else works. The AppImage itself needs `fusermount3` or `fusermount` to open. Where there is none, it can be unpacked once with
@@ -4841,9 +4861,9 @@ program. So nothing keeps a path inside it, and whatever has to start Asya Drive
   folder under the daemon.
 - **An update** replaces the file after Asya Drive was quit. A running one keeps the file it was started from open, and a file replaced meanwhile counts from the next
   start on. The `.zsync` file beside it lets tools such as AppImageUpdate fetch only what changed, when the user starts them; Asya Drive never does.
-- **Removing it** is deleting the file, after `cli before-removal`, turning off "Start at login" and quitting. An entry left behind does nothing.
+- **Removing it** is turning off "Start at login", quitting (or `cli before-removal`, which quits too) and deleting the file. An entry left behind does nothing.
 - **Built** on Rocky Linux 9, for glibc 2.34 is the oldest that Qt's own build for Linux (6.12.1) runs with, from the same sources and by the same script as the other packages, without a
-  network. `lay_out.py` takes the parts of Qt that the window uses and follows what each needs. It stops at a library that is on none of its two lists: what every desktop has and
+  network. What the build image has besides Rocky's packages, the Rust toolchain too, is fetched by address and SHA-256 (`packaging/appimage/build.txt`). `lay_out.py` takes the parts of Qt that the window uses and follows what each needs. It stops at a library that is on none of its two lists: what every desktop has and
   its graphics driver shares stays the system's, the rest is carried. The programs find them by their own path (`DT_RPATH`, which counts for libraries without one too); `AppRun`
   sets no variable, as it would reach every program that Asya Drive starts. The window clears Qt's variables, as in the `.exe`.
 - **Licences:** the program at the start of an AppImage has libfuse linked into it (LGPL 2.1). Its source and that of everything in it is offered with the release, as Qt's is.
@@ -5031,7 +5051,8 @@ A notification when something needs the user; silence otherwise.
   families and W^X memory; namespace-based options are left out because user units cannot rely on
   unprivileged user namespaces (`packaging/systemd/asya-drived.service` gives each reason). A crash
   leaves no core dump holding a token for systemd-coredump or
-  ABRT to keep or upload. On a Mac no core file is written (`RLIMIT_CORE` is 0). On Windows no report of a crash is
+  ABRT to keep or upload. The daemon sets the limit of core files to 0 itself too, and in the AppImage, which has no unit, what else it can (§9, "The AppImage", says what is
+  missing there). On a Mac no core file is written (`RLIMIT_CORE` is 0). On Windows no report of a crash is
   made, and should Windows make one all the same, it is told to leave out the heap; another program of the same user
   can read the daemon's memory there as it can every program's. Where this fails the daemon does not run.
 - Tokens are held in zeroising, redacting types (`secrecy`), so `{:?}` cannot print them. The

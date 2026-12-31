@@ -1,6 +1,6 @@
 //! The way to the daemon on Linux: the session bus, and what a failed check of the daemon's owner says there.
 
-use asya_drive_ipc::{Error, HandshakeError, OwnerError, Route, open_route};
+use asya_drive_ipc::{Error, HandshakeError, OwnerError, Route, offer_services, open_route};
 use zbus::Connection;
 
 use super::{Distrust, detail};
@@ -27,10 +27,17 @@ impl Bus {
         }
     }
 
-    /// The way to the daemon.
+    /// The way to the daemon. The window of a moved AppImage tells the bus its new place here, though the daemon may run
+    /// already.
     pub(super) async fn open(&self) -> Result<Route, Error> {
         match self {
-            Self::Session => open_route().await,
+            Self::Session => {
+                let route = open_route().await?;
+                if let Err(problem) = offer_services(&route).await {
+                    tracing::warn!(error = ?problem, "the session bus can't start this AppImage's services");
+                }
+                Ok(route)
+            }
             Self::Address(_) => self.connect().await.map_err(Error::SessionBus),
         }
     }

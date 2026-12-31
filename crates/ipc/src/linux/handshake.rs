@@ -11,9 +11,13 @@
 //!
 //! The key never crosses the bus. The caller sends 32 random bytes (`Hello`); the owner answers with 32 of its own and
 //! with an HMAC-SHA256 under the key, and the caller answers that with one of its own (`Prove`). Each covers both
-//! random values, both unique names, the well-known name it is about and which side made it, every part with its
-//! length before it. So nothing one connection saw is worth anything on another one, or at another time, and a program
-//! between the two cannot pass their messages on: the names it has are not those they counted in.
+//! random values, both unique names, the well-known name it is about, the id of the bus and which side made it, every part
+//! with its length before it. So nothing one connection saw is worth anything on another one, on another bus or at another
+//! time, and a program between the two cannot pass their messages on: the names it has are not those they counted in.
+//!
+//! The owner keeps nothing of a `Hello`, so nobody can fill anything up by saying it again and again, and one of ours gets
+//! in meanwhile. What it needs to know again is in its random value, sealed with a secret of its own: when it was made, and
+//! for whom. `Prove` brings both values back.
 //!
 //! What a caller proves holds for its connection, whose unique name the bus never gives out twice. An owner checked
 //! this way was sent random bytes before it was checked, and nothing else.
@@ -21,10 +25,12 @@
 //! The proxy has one more consequence. The daemon's lets a signal for one connection through only when that connection
 //! owns, or owned, a name the application may talk to. A caller therefore takes a name below
 //! `io.github.dogusp.AsyaDrive.Client` before it proves itself; without it the daemon's answers to a sign-in or a
-//! sign-out would be dropped without a word.
+//! sign-out would be dropped without a word. The end of that name comes from the key, so nobody can take it before. The
+//! AppImage has no proxy, and its callers take no name.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashSet, VecDeque},
+    fmt::Write as _,
     fs::File,
     io::{self, Read as _, Write as _},
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
@@ -47,7 +53,7 @@ use zbus::{
 use zeroize::Zeroizing;
 
 use super::{
-    appimage::{make_private, own_folder, runtime_folder},
+    appimage::{look_at_private, make_private, own_folder, runtime_folder},
     serve::is_there,
 };
 use crate::{DaemonError, error::error_name};
@@ -74,11 +80,22 @@ const LENGTH: usize = 32;
 /// How long a caller has between `Hello` and `Prove`.
 const PROVE_WITHIN: Duration = Duration::from_secs(30);
 
-/// How many callers may be between the two at once.
-const WAITING_MOST: usize = 64;
+/// How many answered values the owner remembers, so that each is good for one `Prove`. Dropping the oldest gives nothing
+/// away: a right proof has made its caller one of ours already, and a wrong one says nothing of the right one.
+const SPENT_MOST: usize = 1024;
 
-/// What the first part of every HMAC says: the protocol and its version.
+/// What the first part of every proof says: the protocol and its version.
 const PROTOCOL: &[u8] = b"Asya Drive handshake 1";
+
+/// The same for the seal in the owner's random value.
+const SEAL: &[u8] = b"Asya Drive handshake 1, the owner's value";
+
+/// The same for the end of a caller's name.
+const NAMING: &[u8] = b"Asya Drive handshake 1, the caller's name";
+
+/// What the owner's random value begins with: the milliseconds since its start, big-endian, and then as many random
+/// bytes. The seal is the rest.
+const STAMP: usize = 8;
 
 type Key = Zeroizing<[u8; LENGTH]>;
 
@@ -86,6 +103,8 @@ type Key = Zeroizing<[u8; LENGTH]>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyPlace {
     folder: PathBuf,
+    /// Whether an `xdg-dbus-proxy` stands between each program and the bus.
+    proxied: bool,
 }
 
 impl KeyPlace {
@@ -97,6 +116,7 @@ impl KeyPlace {
     pub fn in_flatpak() -> Option<Self> {
         Path::new(SANDBOX_FILE).exists().then(|| Self {
             folder: usual_runtime_folder().join("app").join(APPLICATION_ID),
+            proxied: true,
         })
     }
 
@@ -109,10 +129,14 @@ impl KeyPlace {
         }
         let runtime = runtime_folder().unwrap_or_else(usual_runtime_folder);
         let folder = own_folder(&runtime);
-        if let Err(error) = make_private(&folder) {
-            tracing::warn!(%error, "cannot make the folder for the key");
+        if let Err(error) = look_at_private(&runtime).and_then(|()| make_private(&folder)) {
+            // `read` looks at the folder too, so no key is taken from it then.
+            tracing::warn!(%error, "the folder for the key cannot be used");
         }
-        Some(Self { folder })
+        Some(Self {
+            folder,
+            proxied: false,
+        })
     }
 
     /// The place of this program's package: the Flatpak's or the AppImage's; `None` in every other one, where systemd and `/proc`
@@ -122,13 +146,22 @@ impl KeyPlace {
         Self::in_flatpak().or_else(Self::in_appimage)
     }
 
-    /// `folder` as the place of the key. For tests.
+    /// `folder` as the place of a Flatpak's key. For tests.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn at(folder: impl Into<PathBuf>) -> Self {
         Self {
             folder: folder.into(),
+            proxied: true,
         }
+    }
+
+    /// The same place as an AppImage's, where no proxy is. For tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn without_proxy(mut self) -> Self {
+        self.proxied = false;
+        self
     }
 
     fn file(&self) -> PathBuf {
@@ -137,6 +170,13 @@ impl KeyPlace {
 
     /// The key. A file that anybody else could have written or read is none. Blocking.
     fn read(&self) -> io::Result<Key> {
+        // Flatpak makes its folder and gives it to nobody else; this one could have been made by anybody.
+        if !self.proxied {
+            if let Some(runtime) = self.folder.parent() {
+                look_at_private(runtime)?;
+            }
+            look_at_private(&self.folder)?;
+        }
         // `NONBLOCK`: a pipe in the file's place does not hold this up. It changes nothing for a file.
         let file = rustix::fs::open(
             self.file(),
@@ -216,14 +256,22 @@ enum Side {
     Caller,
 }
 
-/// What an HMAC covers, besides who made it.
+/// Who meets, where and about what.
 #[derive(Debug, Clone, Copy)]
-struct Exchange<'a> {
+struct Ends<'a> {
+    /// The id of the bus both are on. The proxy passes the question for it on (`GetId`), so both get the same.
+    bus: &'a str,
     /// The well-known name it is about.
     service: &'a str,
     /// The two unique names.
-    caller: &'a str,
-    owner: &'a str,
+    caller: &'a OwnedUniqueName,
+    owner: &'a OwnedUniqueName,
+}
+
+/// What a proof covers, besides who made it.
+#[derive(Debug, Clone, Copy)]
+struct Exchange<'a> {
+    ends: Ends<'a>,
     /// The two random values.
     from_caller: &'a [u8],
     from_owner: &'a [u8],
@@ -231,29 +279,65 @@ struct Exchange<'a> {
 
 impl Exchange<'_> {
     fn mac(&self, key: &Key, side: Side) -> Hmac<Sha256> {
-        // HMAC takes a key of any length (RFC 2104), so this never fails.
-        #[expect(clippy::expect_used, reason = "the comment above")]
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(key.as_slice()).expect("HMAC takes a key of any length");
         let side: &[u8] = match side {
             Side::Owner => b"owner",
             Side::Caller => b"caller",
         };
-        for part in [
-            PROTOCOL,
-            side,
-            self.service.as_bytes(),
-            self.caller.as_bytes(),
-            self.owner.as_bytes(),
-            self.from_caller,
-            self.from_owner,
-        ] {
-            // A `usize` has at most 64 bits on every system there is.
-            mac.update(&(part.len() as u64).to_be_bytes());
-            mac.update(part);
-        }
-        mac
+        mac_of(
+            key,
+            &[
+                PROTOCOL,
+                side,
+                self.ends.bus.as_bytes(),
+                self.ends.service.as_bytes(),
+                self.ends.caller.as_str().as_bytes(),
+                self.ends.owner.as_str().as_bytes(),
+                self.from_caller,
+                self.from_owner,
+            ],
+        )
     }
+}
+
+/// The HMAC over `parts`, each after its length.
+fn mac_of(key: &Key, parts: &[&[u8]]) -> Hmac<Sha256> {
+    // HMAC takes a key of any length (RFC 2104), so this never fails.
+    #[expect(clippy::expect_used, reason = "the comment above")]
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key.as_slice()).expect("HMAC takes a key of any length");
+    for part in parts {
+        // A `usize` has at most 64 bits on every system there is.
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part);
+    }
+    mac
+}
+
+/// The seal of the owner's random value that begins with `begin`, for one caller's `Hello`.
+fn seal(secret: &Key, ends: Ends<'_>, from_caller: &[u8], begin: &[u8]) -> Hmac<Sha256> {
+    mac_of(
+        secret,
+        &[
+            SEAL,
+            ends.bus.as_bytes(),
+            ends.service.as_bytes(),
+            ends.caller.as_str().as_bytes(),
+            ends.owner.as_str().as_bytes(),
+            from_caller,
+            begin,
+        ],
+    )
+}
+
+/// The id of the bus `connection` is on: the same for all who are on it, whichever of its sockets they came by.
+async fn bus_id(connection: &Connection) -> zbus::Result<String> {
+    let id = DBusProxy::builder(connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await?
+        .get_id()
+        .await?;
+    Ok(id.to_string())
 }
 
 /// The owner's half: who proved that it belongs to this Asya Drive.
@@ -264,21 +348,19 @@ impl Exchange<'_> {
 pub struct Handshake {
     place: KeyPlace,
     service: &'static str,
+    /// What the times in our random values count from.
+    started: Instant,
     callers: Arc<Mutex<Callers>>,
 }
 
 #[derive(Default)]
 struct Callers {
-    /// Those that said `Hello`, with what they have to answer.
-    waiting: HashMap<OwnedUniqueName, Waiting>,
+    /// What seals our random values; made with the first one, and gone with this program.
+    secret: Option<Key>,
+    /// The latest of our values that were answered. Only those we made come in here.
+    spent: VecDeque<Vec<u8>>,
     /// Those that proved it.
     proven: HashSet<OwnedUniqueName>,
-}
-
-struct Waiting {
-    /// The HMAC that only a holder of the key can send.
-    expected: Hmac<Sha256>,
-    since: Instant,
 }
 
 impl std::fmt::Debug for Handshake {
@@ -287,9 +369,8 @@ impl std::fmt::Debug for Handshake {
         f.debug_struct("Handshake")
             .field("place", &self.place)
             .field("service", &self.service)
-            .field("waiting", &callers.waiting.len())
             .field("proven", &callers.proven)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -300,6 +381,7 @@ impl Handshake {
         Self {
             place,
             service,
+            started: Instant::now(),
             callers: Arc::default(),
         }
     }
@@ -324,7 +406,7 @@ impl Handshake {
     ///
     /// # Errors
     ///
-    /// When the interface cannot be registered, or is there already.
+    /// When the bus does not say its id, or the interface cannot be registered or is there already.
     pub async fn serve(&self, connection: &Connection, path: &'static str) -> zbus::Result<()> {
         if let Err(error) = key_of(&self.place, KeyPlace::read_or_make).await {
             tracing::warn!(
@@ -332,10 +414,11 @@ impl Handshake {
                 "cannot make the key by which this Asya Drive's programs recognise each other"
             );
         }
-        let refused = connection
-            .object_server()
-            .at(path, Service(self.clone()))
-            .await?;
+        let service = Service {
+            handshake: self.clone(),
+            bus: bus_id(connection).await?,
+        };
+        let refused = connection.object_server().at(path, service).await?;
         if refused.is_some() {
             return Err(zbus::Error::InterfaceExists(
                 <Service as zbus::object_server::Interface>::name(),
@@ -351,66 +434,108 @@ impl Handshake {
         let _ = connection.object_server().remove::<Service, _>(path).await;
     }
 
-    /// The answer to `Hello`: our random value and our HMAC.
+    /// The secret that seals our values.
+    fn secret(&self) -> io::Result<Key> {
+        let mut callers = self.callers();
+        if let Some(secret) = &callers.secret {
+            return Ok(secret.clone());
+        }
+        let mut secret = Key::default();
+        fill(secret.as_mut_slice())?;
+        callers.secret = Some(secret.clone());
+        Ok(secret)
+    }
+
+    /// How many milliseconds after our start `now` is.
+    fn stamp(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.started).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The answer to `Hello`: our random value and our HMAC. Nothing is kept of it.
     fn hello(
         &self,
         key: &Key,
-        caller: &OwnedUniqueName,
-        owner: &str,
+        ends: Ends<'_>,
         from_caller: &[u8],
         now: Instant,
-    ) -> Result<(Vec<u8>, Vec<u8>), DaemonError> {
-        let mut from_owner = [0_u8; LENGTH];
-        fill(&mut from_owner).map_err(|error| DaemonError::Failed(error.to_string()))?;
+    ) -> io::Result<(Vec<u8>, Vec<u8>)> {
+        let mut chance = [0_u8; STAMP];
+        fill(&mut chance)?;
+        let mut from_owner = self.stamp(now).to_be_bytes().to_vec();
+        from_owner.extend_from_slice(&chance);
+        let sealed = seal(&self.secret()?, ends, from_caller, &from_owner)
+            .finalize()
+            .into_bytes();
+        from_owner.extend(sealed.iter().take(LENGTH - from_owner.len()));
         let exchange = Exchange {
-            service: self.service,
-            caller: caller.as_str(),
-            owner,
+            ends,
             from_caller,
             from_owner: &from_owner,
         };
         let proof = exchange.mac(key, Side::Owner).finalize().into_bytes();
-        let mut callers = self.callers();
-        callers
-            .waiting
-            .retain(|_, waiting| now.saturating_duration_since(waiting.since) < PROVE_WITHIN);
-        // A caller that begins again starts from there.
-        callers.waiting.remove(caller);
-        if callers.waiting.len() >= WAITING_MOST {
-            return Err(DaemonError::Busy(
-                "too many programs introduce themselves at once".to_owned(),
-            ));
-        }
-        callers.waiting.insert(
-            caller.clone(),
-            Waiting {
-                expected: exchange.mac(key, Side::Caller),
-                since: now,
-            },
-        );
-        Ok((from_owner.to_vec(), proof.to_vec()))
+        Ok((from_owner, proof.to_vec()))
     }
 
     /// Takes the answer to our half. Each `Hello` is good for one try.
     fn prove(
         &self,
-        caller: &OwnedUniqueName,
+        key: &Key,
+        exchange: Exchange<'_>,
         proof: &[u8],
         now: Instant,
     ) -> Result<(), DaemonError> {
-        let mut callers = self.callers();
-        let right = callers.waiting.remove(caller).is_some_and(|waiting| {
-            now.saturating_duration_since(waiting.since) < PROVE_WITHIN
-                // In the same time wherever the first difference is.
-                && waiting.expected.verify_slice(proof).is_ok()
-        });
-        if !right {
+        if !self.spend(exchange, now)
+            // In the same time wherever the first difference is.
+            || exchange.mac(key, Side::Caller).verify_slice(proof).is_err()
+        {
             return Err(DaemonError::NotAllowed(
                 "this program did not prove that it belongs to this Asya Drive".to_owned(),
             ));
         }
-        callers.proven.insert(caller.clone());
+        self.callers().proven.insert(exchange.ends.caller.clone());
         Ok(())
+    }
+
+    /// Whether our value in `exchange` is one that we made for this caller's `Hello`, not too long ago, and that was not
+    /// answered yet. It is from then on.
+    fn spend(&self, exchange: Exchange<'_>, now: Instant) -> bool {
+        if exchange.from_owner.len() != LENGTH {
+            return false;
+        }
+        let (begin, sealed) = exchange.from_owner.split_at(2 * STAMP);
+        let Some(made) = begin
+            .first_chunk::<STAMP>()
+            .copied()
+            .map(u64::from_be_bytes)
+        else {
+            return false;
+        };
+        let mut callers = self.callers();
+        // None: we made no value yet.
+        let Some(secret) = &callers.secret else {
+            return false;
+        };
+        let ours = seal(secret, exchange.ends, exchange.from_caller, begin)
+            .verify_truncated_left(sealed)
+            .is_ok();
+        let in_time = self
+            .stamp(now)
+            .checked_sub(made)
+            .is_some_and(|age| Duration::from_millis(age) < PROVE_WITHIN);
+        if !ours
+            || !in_time
+            || callers
+                .spent
+                .iter()
+                .any(|spent| spent == exchange.from_owner)
+        {
+            return false;
+        }
+        if callers.spent.len() >= SPENT_MOST {
+            callers.spent.pop_front();
+        }
+        callers.spent.push_back(exchange.from_owner.to_vec());
+        true
     }
 
     /// Forgets the callers that left the bus, `new` aside. Their names never come back; this only frees the memory.
@@ -431,7 +556,11 @@ impl Handshake {
 }
 
 /// The object callers talk to.
-struct Service(Handshake);
+struct Service {
+    handshake: Handshake,
+    /// The id of the bus it is on.
+    bus: String,
+}
 
 impl Service {
     /// The connection a message came from, which the bus fills in.
@@ -441,6 +570,31 @@ impl Service {
             .map(|sender| sender.to_owned().into())
             .ok_or_else(|| {
                 DaemonError::NotAllowed("nobody vouches for who makes this call".to_owned())
+            })
+    }
+
+    /// `caller` and this connection.
+    fn ends<'a>(
+        &'a self,
+        connection: &'a Connection,
+        caller: &'a OwnedUniqueName,
+    ) -> Result<Ends<'a>, DaemonError> {
+        Ok(Ends {
+            bus: &self.bus,
+            service: self.handshake.service,
+            caller,
+            owner: connection
+                .unique_name()
+                .ok_or_else(|| DaemonError::Failed("this connection has no name".to_owned()))?,
+        })
+    }
+
+    async fn key(&self) -> Result<Key, DaemonError> {
+        key_of(&self.handshake.place, KeyPlace::read_or_make)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "cannot read the key of this Asya Drive");
+                DaemonError::Failed("the key of this Asya Drive cannot be read".to_owned())
             })
     }
 }
@@ -460,33 +614,35 @@ impl Service {
                 "the random value has to have {LENGTH} bytes"
             )));
         }
-        let owner = connection
-            .unique_name()
-            .ok_or_else(|| DaemonError::Failed("this connection has no name".to_owned()))?;
-        let key = key_of(&self.0.place, KeyPlace::read_or_make)
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, "cannot read the key of this Asya Drive");
-                DaemonError::Failed("the key of this Asya Drive cannot be read".to_owned())
-            })?;
-        self.0
-            .hello(&key, &caller, owner.as_str(), &random, Instant::now())
+        let ends = self.ends(connection, &caller)?;
+        let key = self.key().await?;
+        self.handshake
+            .hello(&key, ends, &random, Instant::now())
+            .map_err(|error| DaemonError::Failed(error.to_string()))
     }
 
-    /// Ends: the caller's HMAC.
+    /// Ends: the two random values of the `Hello` it answers, and the caller's HMAC.
     async fn prove(
         &self,
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
+        random: Vec<u8>,
+        answered: Vec<u8>,
         proof: Vec<u8>,
     ) -> Result<(), DaemonError> {
         let caller = Self::caller(&header)?;
-        if let Err(error) = self.0.prove(&caller, &proof, Instant::now()) {
+        let exchange = Exchange {
+            ends: self.ends(connection, &caller)?,
+            from_caller: &random,
+            from_owner: &answered,
+        };
+        let key = self.key().await?;
+        if let Err(error) = self.handshake.prove(&key, exchange, &proof, Instant::now()) {
             tracing::debug!(caller = %caller, "a program did not prove that it belongs to this Asya Drive");
             return Err(error);
         }
         tracing::debug!(caller = %caller, "a program proved that it belongs to this Asya Drive");
-        self.0.forget_the_gone(connection, &caller).await;
+        self.handshake.forget_the_gone(connection, &caller).await;
         Ok(())
     }
 }
@@ -554,10 +710,19 @@ impl Recognise<'_> {
         connection: &Connection,
         place: &KeyPlace,
     ) -> Result<(), HandshakeError> {
-        let (proxy, proof) = self.begin(connection, place).await?;
-        take_name(connection).await.map_err(HandshakeError::Bus)?;
-        proxy
-            .call_with_flags::<_, _, ()>("Prove", MethodFlags::NO_AUTO_START, &(proof,))
+        let begun = self.begin(connection, place).await?;
+        if place.proxied {
+            take_name(connection, &begun.key, &begun.bus)
+                .await
+                .map_err(HandshakeError::Bus)?;
+        }
+        begun
+            .proxy
+            .call_with_flags::<_, _, ()>(
+                "Prove",
+                MethodFlags::NO_AUTO_START,
+                &(begun.from_caller, begun.from_owner, begun.proof),
+            )
             .await
             .map(drop)
             .map_err(failed)
@@ -568,7 +733,7 @@ impl Recognise<'_> {
         &self,
         connection: &Connection,
         place: &KeyPlace,
-    ) -> Result<(Proxy<'static>, Vec<u8>), HandshakeError> {
+    ) -> Result<Begun, HandshakeError> {
         let us = connection
             .unique_name()
             .ok_or(HandshakeError::Bus(zbus::Error::InvalidReply))?;
@@ -580,14 +745,11 @@ impl Recognise<'_> {
             .build()
             .await
             .map_err(HandshakeError::Bus)?;
-        let mut from_caller = [0_u8; LENGTH];
+        let bus = bus_id(connection).await.map_err(HandshakeError::Bus)?;
+        let mut from_caller = vec![0_u8; LENGTH];
         fill(&mut from_caller).map_err(HandshakeError::Key)?;
         let (from_owner, proof): (Vec<u8>, Vec<u8>) = proxy
-            .call_with_flags(
-                "Hello",
-                MethodFlags::NO_AUTO_START,
-                &(from_caller.to_vec(),),
-            )
+            .call_with_flags("Hello", MethodFlags::NO_AUTO_START, &(&from_caller,))
             .await
             .map_err(failed)?
             // `None` only for `NO_REPLY_EXPECTED`, which is not set.
@@ -600,9 +762,12 @@ impl Recognise<'_> {
             return Err(HandshakeError::NotProven);
         }
         let exchange = Exchange {
-            service: self.service,
-            caller: us.as_str(),
-            owner: self.owner.as_str(),
+            ends: Ends {
+                bus: &bus,
+                service: self.service,
+                caller: us,
+                owner: self.owner,
+            },
             from_caller: &from_caller,
             from_owner: &from_owner,
         };
@@ -611,8 +776,27 @@ impl Recognise<'_> {
             .verify_slice(&proof)
             .map_err(|_| HandshakeError::NotProven)?;
         let ours = exchange.mac(&key, Side::Caller).finalize().into_bytes();
-        Ok((proxy, ours.to_vec()))
+        Ok(Begun {
+            proof: ours.to_vec(),
+            proxy,
+            key,
+            bus,
+            from_caller,
+            from_owner,
+        })
     }
+}
+
+/// An owner that proved itself, and what we answer it with.
+struct Begun {
+    proxy: Proxy<'static>,
+    key: Key,
+    /// The id of the bus.
+    bus: String,
+    from_caller: Vec<u8>,
+    from_owner: Vec<u8>,
+    /// Our proof.
+    proof: Vec<u8>,
 }
 
 /// What a failed call of the handshake says of the owner.
@@ -637,31 +821,45 @@ fn failed(error: zbus::Error) -> HandshakeError {
     }
 }
 
-/// The name a caller takes, made from its unique name so that the same connection always takes the same.
-fn caller_name(unique: &str) -> String {
+/// The name a caller takes. Its end comes from the key: the same connection takes the same name each time, and nobody
+/// else can know it, and take it, before. `other` gives another one.
+fn caller_name(key: &Key, bus: &str, unique: &str, other: u8) -> String {
     let own: String = unique
         .chars()
         .filter(|character| *character != ':')
         .map(|character| if character == '.' { '_' } else { character })
         .collect();
-    format!("{CALLER_NAME}{own}")
+    let end = mac_of(key, &[NAMING, bus.as_bytes(), unique.as_bytes(), &[other]])
+        .finalize()
+        .into_bytes();
+    let mut name = format!("{CALLER_NAME}{own}_");
+    for byte in end.iter().take(8) {
+        // Writing to a `String` never fails.
+        let _ = write!(name, "{byte:02x}");
+    }
+    name
 }
 
-/// Takes that name for `connection`; see the module's documentation.
-async fn take_name(connection: &Connection) -> zbus::Result<()> {
+/// Takes that name for `connection`, and the other one where somebody has it all the same; see the module's
+/// documentation.
+async fn take_name(connection: &Connection, key: &Key, bus: &str) -> zbus::Result<()> {
     let unique = connection.unique_name().ok_or(zbus::Error::InvalidReply)?;
-    let name = WellKnownName::try_from(caller_name(unique.as_str()))?;
     // Not `Connection::request_name`: it warns when nothing is served, and nothing is.
-    let reply = DBusProxy::builder(connection)
+    let names = DBusProxy::builder(connection)
         .cache_properties(CacheProperties::No)
         .build()
-        .await?
-        .request_name(name, RequestNameFlags::DO_NOT_QUEUE)
         .await?;
-    match reply {
-        RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => Ok(()),
-        RequestNameReply::InQueue | RequestNameReply::Exists => Err(zbus::Error::NameTaken),
+    for other in 0..2 {
+        let name = WellKnownName::try_from(caller_name(key, bus, unique.as_str(), other))?;
+        match names
+            .request_name(name, RequestNameFlags::DO_NOT_QUEUE)
+            .await?
+        {
+            RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => return Ok(()),
+            RequestNameReply::InQueue | RequestNameReply::Exists => {}
+        }
     }
+    Err(zbus::Error::NameTaken)
 }
 
 #[cfg(test)]
@@ -673,6 +871,9 @@ mod tests {
     use super::*;
 
     const SERVICE: &str = "io.github.dogusp.AsyaDrive.Daemon";
+
+    /// A bus's id.
+    const BUS: &str = "0123456789abcdef0123456789abcdef";
 
     fn key(byte: u8) -> Key {
         Zeroizing::new([byte; LENGTH])
@@ -693,18 +894,63 @@ mod tests {
         Handshake::new(KeyPlace::at("/nonexistent"), SERVICE)
     }
 
-    fn answer(key: &Key, caller: &str, from_caller: &[u8], from_owner: &[u8]) -> Vec<u8> {
-        Exchange {
-            service: SERVICE,
-            caller,
-            owner: ":1.1",
-            from_caller,
-            from_owner,
+    /// The two of a test, on a bus of theirs.
+    struct Pair {
+        caller: OwnedUniqueName,
+        owner: OwnedUniqueName,
+    }
+
+    impl Pair {
+        fn of(caller: &str) -> Self {
+            Self {
+                caller: name(caller),
+                owner: name(":1.1"),
+            }
         }
-        .mac(key, Side::Caller)
-        .finalize()
-        .into_bytes()
-        .to_vec()
+
+        fn ends(&self) -> Ends<'_> {
+            Ends {
+                bus: BUS,
+                service: SERVICE,
+                caller: &self.caller,
+                owner: &self.owner,
+            }
+        }
+
+        /// The caller's `Hello` with `[1; 32]`: the owner's value.
+        fn hello(&self, owner: &Handshake, now: Instant) -> Vec<u8> {
+            owner
+                .hello(&key(9), self.ends(), &[1; LENGTH], now)
+                .unwrap()
+                .0
+        }
+
+        fn exchange<'a>(&'a self, from_owner: &'a [u8]) -> Exchange<'a> {
+            Exchange {
+                ends: self.ends(),
+                from_caller: &[1; LENGTH],
+                from_owner,
+            }
+        }
+
+        /// The right proof.
+        fn proof(&self, from_owner: &[u8]) -> Vec<u8> {
+            self.exchange(from_owner)
+                .mac(&key(9), Side::Caller)
+                .finalize()
+                .into_bytes()
+                .to_vec()
+        }
+
+        fn prove(
+            &self,
+            owner: &Handshake,
+            from_owner: &[u8],
+            proof: &[u8],
+            now: Instant,
+        ) -> Result<(), DaemonError> {
+            owner.prove(&key(9), self.exchange(from_owner), proof, now)
+        }
     }
 
     #[test]
@@ -783,17 +1029,13 @@ mod tests {
     fn the_hmac_covers_every_part_with_its_length() {
         let from_caller = [1_u8; LENGTH];
         let from_owner = [2_u8; LENGTH];
-        let exchange = Exchange {
-            service: SERVICE,
-            caller: ":1.7",
-            owner: ":1.1",
-            from_caller: &from_caller,
-            from_owner: &from_owner,
-        };
+        let pair = Pair::of(":1.7");
+        let exchange = pair.exchange(&from_owner);
         let mut text = Vec::new();
         for part in [
             b"Asya Drive handshake 1".as_slice(),
             b"caller",
+            BUS.as_bytes(),
             SERVICE.as_bytes(),
             b":1.7",
             b":1.1",
@@ -814,98 +1056,205 @@ mod tests {
     #[test]
     fn a_caller_with_the_key_is_proven_and_nobody_else() {
         let owner = owner();
-        let caller = name(":1.7");
+        let pair = Pair::of(":1.7");
         let now = Instant::now();
-        assert!(!owner.is_proven(&caller));
-        let (from_owner, _) = owner
-            .hello(&key(9), &caller, ":1.1", &[1; LENGTH], now)
+        assert!(!owner.is_proven(&pair.caller));
+        let from_owner = pair.hello(&owner, now);
+        assert_eq!(from_owner.len(), LENGTH);
+        assert!(!owner.is_proven(&pair.caller), "Hello proves nothing");
+        pair.prove(&owner, &from_owner, &pair.proof(&from_owner), now)
             .unwrap();
-        assert!(!owner.is_proven(&caller), "Hello proves nothing");
-        let proof = answer(&key(9), ":1.7", &[1; LENGTH], &from_owner);
-        owner.prove(&caller, &proof, now).unwrap();
-        assert!(owner.is_proven(&caller));
+        assert!(owner.is_proven(&pair.caller));
         assert!(!owner.is_proven(&name(":1.70")));
     }
 
     #[test]
     fn each_hello_is_good_for_one_try() {
         let owner = owner();
-        let caller = name(":1.7");
+        let pair = Pair::of(":1.7");
         let now = Instant::now();
-        let (from_owner, _) = owner
-            .hello(&key(9), &caller, ":1.1", &[1; LENGTH], now)
-            .unwrap();
-        let proof = answer(&key(9), ":1.7", &[1; LENGTH], &from_owner);
-        assert!(owner.prove(&caller, &[0; LENGTH], now).is_err());
+        let first = pair.hello(&owner, now);
+        let proof = pair.proof(&first);
+        assert!(pair.prove(&owner, &first, &[0; LENGTH], now).is_err());
         assert!(
-            owner.prove(&caller, &proof, now).is_err(),
+            pair.prove(&owner, &first, &proof, now).is_err(),
             "the right one after a wrong one"
         );
         // The same proof after another Hello, with the same value of the caller's.
-        owner
-            .hello(&key(9), &caller, ":1.1", &[1; LENGTH], now)
-            .unwrap();
-        assert!(owner.prove(&caller, &proof, now).is_err(), "a replay");
-        assert!(!owner.is_proven(&caller));
+        let second = pair.hello(&owner, now);
+        assert_ne!(first, second);
+        assert!(
+            pair.prove(&owner, &second, &proof, now).is_err(),
+            "a replay"
+        );
+        assert!(!owner.is_proven(&pair.caller));
+
+        let third = pair.hello(&owner, now);
+        let proof = pair.proof(&third);
+        pair.prove(&owner, &third, &proof, now).unwrap();
+        assert!(pair.prove(&owner, &third, &proof, now).is_err());
     }
 
     #[test]
     fn a_proof_is_worth_nothing_to_another_caller_or_too_late() {
         let owner = owner();
-        let (ours, other) = (name(":1.7"), name(":1.8"));
+        let (ours, other) = (Pair::of(":1.7"), Pair::of(":1.8"));
         let now = Instant::now();
-        let (from_owner, _) = owner
-            .hello(&key(9), &ours, ":1.1", &[1; LENGTH], now)
-            .unwrap();
-        let proof = answer(&key(9), ":1.7", &[1; LENGTH], &from_owner);
-        assert!(owner.prove(&other, &proof, now).is_err(), "without a Hello");
-        owner
-            .hello(&key(9), &other, ":1.1", &[1; LENGTH], now)
-            .unwrap();
-        assert!(owner.prove(&other, &proof, now).is_err());
-        assert!(owner.prove(&ours, &proof, now + PROVE_WITHIN).is_err());
-        assert!(!owner.is_proven(&ours) && !owner.is_proven(&other));
-    }
-
-    #[test]
-    fn those_that_wait_are_bounded_and_make_room_with_time() {
-        let owner = owner();
-        let now = Instant::now();
-        let hello = |number: usize, now| {
-            owner.hello(
-                &key(9),
-                &name(&format!(":1.{number}")),
-                ":1.1",
-                &[1; LENGTH],
-                now,
-            )
-        };
-        for number in 0..WAITING_MOST {
-            hello(number, now).unwrap();
-        }
-        assert!(matches!(
-            hello(WAITING_MOST, now),
-            Err(DaemonError::Busy(_))
-        ));
-        hello(0, now).expect("one that waits already may begin again");
-        hello(WAITING_MOST, now + PROVE_WITHIN).unwrap();
-    }
-
-    #[test]
-    fn a_callers_name_is_a_name_on_the_bus() {
-        assert_eq!(
-            caller_name(":1.42"),
-            "io.github.dogusp.AsyaDrive.Client.c1_42"
+        let from_owner = ours.hello(&owner, now);
+        let proof = ours.proof(&from_owner);
+        assert!(
+            other.prove(&owner, &from_owner, &proof, now).is_err(),
+            "without a Hello"
         );
-        assert!(WellKnownName::try_from(caller_name(":1.42")).is_ok());
+        other.hello(&owner, now);
+        assert!(other.prove(&owner, &from_owner, &proof, now).is_err());
+        // Even a proof of its own is none for a value that another one was given.
+        assert!(
+            other
+                .prove(&owner, &from_owner, &other.proof(&from_owner), now)
+                .is_err()
+        );
+        assert!(
+            ours.prove(&owner, &from_owner, &proof, now + PROVE_WITHIN)
+                .is_err()
+        );
+        assert!(!owner.is_proven(&ours.caller) && !owner.is_proven(&other.caller));
+        // None of these used it up.
+        ours.prove(&owner, &from_owner, &proof, now).unwrap();
+    }
+
+    /// The owner believes only values it made itself, in this run: not those of a daemon before it.
+    #[test]
+    fn a_value_the_owner_did_not_make_is_refused() {
+        let pair = Pair::of(":1.7");
+        let now = Instant::now();
+        let before = pair.hello(&owner(), now);
+        let owner = owner();
+        for made in [false, true] {
+            if made {
+                pair.hello(&owner, now);
+            }
+            for value in [before.clone(), vec![0; LENGTH], Vec::new(), vec![0; 16]] {
+                let refused = pair.prove(&owner, &value, &pair.proof(&value), now);
+                assert!(refused.is_err(), "{value:?}");
+            }
+        }
+        // Nor one whose time was changed.
+        let mut later = pair.hello(&owner, now);
+        later[STAMP - 1] ^= 1;
+        assert!(
+            pair.prove(&owner, &later, &pair.proof(&later), now)
+                .is_err()
+        );
+        assert!(!owner.is_proven(&pair.caller));
+    }
+
+    #[test]
+    fn strangers_that_only_say_hello_keep_nobody_out_and_nothing_of_them_is_kept() {
+        let owner = owner();
+        let ours = Pair::of(":1.7");
+        let now = Instant::now();
+        let from_owner = ours.hello(&owner, now);
+        for number in 100..10_000 {
+            let stranger = Pair::of(&format!(":1.{number}"));
+            let value = stranger.hello(&owner, now);
+            // Some of them guess too.
+            if number % 2 == 0 {
+                assert!(stranger.prove(&owner, &value, &[0; LENGTH], now).is_err());
+            }
+        }
+        ours.prove(&owner, &from_owner, &ours.proof(&from_owner), now)
+            .unwrap();
+        let callers = owner.callers();
+        assert_eq!(callers.proven.len(), 1);
+        assert_eq!(callers.spent.len(), SPENT_MOST);
+    }
+
+    #[test]
+    fn a_callers_name_is_a_name_on_the_bus_that_only_the_key_gives() {
+        let first = caller_name(&key(9), BUS, ":1.42", 0);
+        assert!(
+            first.starts_with("io.github.dogusp.AsyaDrive.Client.c1_42_"),
+            "{first}"
+        );
+        assert!(WellKnownName::try_from(first.clone()).is_ok());
+        assert_eq!(caller_name(&key(9), BUS, ":1.42", 0), first);
+        for other in [
+            caller_name(&key(8), BUS, ":1.42", 0),
+            caller_name(&key(9), "another", ":1.42", 0),
+            caller_name(&key(9), BUS, ":1.43", 0),
+            caller_name(&key(9), BUS, ":1.42", 1),
+        ] {
+            assert_ne!(other[other.len() - 16..], first[first.len() - 16..]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_whose_name_is_taken_tries_another_one_once() {
+        let bus = asya_drive_test_bus::TestBus::builder().start_or_fail();
+        let (ours, stranger) = (bus.connect().await.unwrap(), bus.connect().await.unwrap());
+        let id = bus_id(&ours).await.unwrap();
+        assert_eq!(bus_id(&stranger).await.unwrap(), id);
+        let unique = ours.unique_name().unwrap().clone();
+        let named = |other| caller_name(&key(9), &id, unique.as_str(), other);
+
+        stranger.request_name(named(0)).await.unwrap();
+        take_name(&ours, &key(9), &id).await.unwrap();
+        let names = DBusProxy::new(&ours).await.unwrap();
+        let second = WellKnownName::try_from(named(1)).unwrap();
+        assert_eq!(names.get_name_owner(second.into()).await.unwrap(), unique);
+        // Again, as after a new start of the daemon: it has it.
+        take_name(&ours, &key(9), &id).await.unwrap();
+
+        ours.release_name(named(1)).await.unwrap();
+        stranger.request_name(named(1)).await.unwrap();
+        assert!(matches!(
+            take_name(&ours, &key(9), &id).await,
+            Err(zbus::Error::NameTaken)
+        ));
     }
 
     #[test]
     fn what_is_written_for_the_log_has_no_key() {
         let (_folder, place) = place();
-        place.read_or_make().unwrap();
-        let text = format!("{:?}", Handshake::new(place, SERVICE));
-        assert!(text.contains("waiting: 0"), "{text}");
+        let shared = place.read_or_make().unwrap();
+        let owner = Handshake::new(place, SERVICE);
+        Pair::of(":1.7").hello(&owner, Instant::now());
+        let secret = owner.secret().unwrap();
+        let written = [format!("{owner:?}"), format!("{owner:#?}")];
+        for hidden in [shared, secret] {
+            // Its first bytes, in every way that bytes are written.
+            let part = &hidden[..4];
+            let decimal: Vec<_> = part.iter().map(u8::to_string).collect();
+            let hex: Vec<_> = part.iter().map(|byte| format!("{byte:02x}")).collect();
+            for text in &written {
+                // `{:#?}` puts each byte on a line of its own.
+                let text: String = text.split_whitespace().collect::<String>().to_lowercase();
+                assert!(!text.contains(&decimal.join(",")), "{text}");
+                assert!(!text.contains(&hex.concat()), "{text}");
+                assert!(!text.contains(&hex.join(",")), "{text}");
+            }
+        }
+    }
+
+    /// In the AppImage the key counts only in a folder that nobody else can have filled.
+    #[test]
+    fn a_folder_others_can_use_gives_the_appimage_no_key() {
+        let runtime = tempfile::tempdir().unwrap();
+        let own = runtime.path().join("asya-drive");
+        make_private(&own).unwrap();
+        let place = KeyPlace::at(&own).without_proxy();
+        let key = place.read_or_make().unwrap();
+        for folder in [own.as_path(), runtime.path()] {
+            let allow = |mode| {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            allow(0o750);
+            assert!(place.read().is_err());
+            assert!(place.read_or_make().is_err());
+            allow(0o700);
+        }
+        assert_eq!(place.read().unwrap(), key);
     }
 
     proptest! {
@@ -916,22 +1265,23 @@ mod tests {
             caller in ":1\\.[0-9]{1,6}",
             random in any::<[u8; LENGTH]>(),
         ) {
-            prop_assume!(caller != ":1.7" && random != [1; LENGTH]);
-            let base = Exchange {
-                service: SERVICE,
-                caller: ":1.7",
-                owner: ":1.1",
-                from_caller: &[1; LENGTH],
-                from_owner: &[2; LENGTH],
-            };
+            // Those of `base` itself, on either side.
+            prop_assume!(caller != ":1.7" && caller != ":1.1");
+            prop_assume!(random != [1; LENGTH] && random != [2; LENGTH]);
+            let pair = Pair::of(":1.7");
+            let ends = pair.ends();
+            let base = pair.exchange(&[2; LENGTH]);
+            let another = name(&caller);
             let proof = base.mac(&key(9), Side::Caller).finalize().into_bytes();
+            let with = |ends| Exchange { ends, ..base }.mac(&key(9), Side::Caller);
             let changed = [
                 base.mac(&key(other), Side::Caller),
                 base.mac(&key(9), Side::Owner),
-                Exchange { service: "io.github.dogusp.AsyaDrive", ..base }.mac(&key(9), Side::Caller),
-                Exchange { caller: &caller, ..base }.mac(&key(9), Side::Caller),
-                Exchange { owner: &caller, ..base }.mac(&key(9), Side::Caller),
-                Exchange { caller: ":1.1", owner: ":1.7", ..base }.mac(&key(9), Side::Caller),
+                with(Ends { bus: "0123456789abcdef0123456789abcdee", ..ends }),
+                with(Ends { service: "io.github.dogusp.AsyaDrive", ..ends }),
+                with(Ends { caller: &another, ..ends }),
+                with(Ends { owner: &another, ..ends }),
+                with(Ends { caller: &pair.owner, owner: &pair.caller, ..ends }),
                 Exchange { from_caller: &random, ..base }.mac(&key(9), Side::Caller),
                 Exchange { from_owner: &random, ..base }.mac(&key(9), Side::Caller),
             ];
@@ -944,11 +1294,22 @@ mod tests {
         #[test]
         fn a_made_up_proof_is_refused(proof in proptest::collection::vec(any::<u8>(), 0..80)) {
             let owner = owner();
-            let caller = name(":1.7");
+            let pair = Pair::of(":1.7");
             let now = Instant::now();
-            owner.hello(&key(9), &caller, ":1.1", &[1; LENGTH], now).unwrap();
-            prop_assert!(owner.prove(&caller, &proof, now).is_err());
-            prop_assert!(!owner.is_proven(&caller));
+            let from_owner = pair.hello(&owner, now);
+            prop_assume!(proof != pair.proof(&from_owner));
+            prop_assert!(pair.prove(&owner, &from_owner, &proof, now).is_err());
+            prop_assert!(!owner.is_proven(&pair.caller));
+        }
+
+        /// Nor does a value the owner did not make, whatever its length.
+        #[test]
+        fn a_made_up_value_is_refused(value in proptest::collection::vec(any::<u8>(), 0..80)) {
+            let owner = owner();
+            let pair = Pair::of(":1.7");
+            let now = Instant::now();
+            pair.hello(&owner, now);
+            prop_assert!(pair.prove(&owner, &value, &pair.proof(&value), now).is_err());
         }
     }
 }
