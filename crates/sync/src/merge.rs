@@ -2066,7 +2066,13 @@ impl<'a> Merge<'a> {
     /// While the base and the mark do not say the same of a file, it neither goes from here nor anywhere
     /// else: first the base has to know what is here, and the next plan decides.
     fn settle_first(&mut self, index: u32, node: &mut Node<'_>, fate: Fate) -> Fate {
-        if matches!(node.shown, Shown::Content | Shown::Online)
+        // A copy that has the mark, while the one the base knows is gone: nothing takes that away before the base knows it.
+        let is_copy = node.shown == Shown::Online
+            && self.base.get(at(node.base)).is_some_and(|known| {
+                known.local.identity != self.local.item(node.local).facts.identity
+            });
+        if node.shown == Shown::Content
+            || node.shown == Shown::Online && !is_copy
             || node.base == NONE
             || matches!(fate, Fate::Frozen | Fate::Forget | Fate::DeleteRemote)
             || fate == Fate::Keep && node.has_remote()
@@ -2077,7 +2083,7 @@ impl<'a> Merge<'a> {
         let can_renew = node.has_remote() && self.remote.item(node.remote).version().is_some();
         match node.shown {
             Shown::Unsure | Shown::Bare if can_renew => node.content = Content::Renew,
-            Shown::Unsure | Shown::Arrived => node.content = Content::Settle,
+            Shown::Unsure | Shown::Arrived | Shown::Online => node.content = Content::Settle,
             _ => {
                 self.report_node(index, Reason::OnlineUnknown);
                 return Fate::Frozen;

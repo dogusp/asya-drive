@@ -491,6 +491,30 @@ fn an_online_only_file_that_cannot_get_into_its_folder_is_told() {
     );
 }
 
+/// The user copied it with its mark and deleted the first one. What takes files away looks for the very one the base knows.
+#[test]
+fn a_copy_that_is_left_of_an_online_only_file_is_recorded_before_it_goes() {
+    check(
+        &on_demand(),
+        &[
+            (
+                "it was deleted there",
+                "1 a=x !online",
+                "1 a=x !deleted",
+                "51 a=x !online !of:1",
+                &["settle a"],
+            ),
+            (
+                "it is there still",
+                "1 a=x !online",
+                "=",
+                "51 a=x !online !of:1",
+                &["record a = 1"],
+            ),
+        ],
+    );
+}
+
 /// The drive lists everything anew and lost the item, and a new file has its name there. What stands for the old one has no content that
 /// could go up beside the new one, whether it has its mark or not, and wherever it is.
 #[test]
