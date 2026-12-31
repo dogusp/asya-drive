@@ -329,7 +329,11 @@ async fn until_group(
         if right(&items) {
             return items;
         }
-        assert!(Instant::now() < deadline, "{group:?}: still {items:?}");
+        if Instant::now() >= deadline {
+            let status = core.account_status(id.to_owned()).await;
+            let issues = core.sync_issues(id.to_owned()).await;
+            panic!("{group:?}: still {items:?}; {status:?}, {issues:?}");
+        }
         core.check_now(id.to_owned()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
