@@ -113,6 +113,37 @@ fn both_versions_are_listed_and_the_list_says_what_is_where() {
     }
 }
 
+/// The user gave the drive's version another name, and then keeps the one of this computer. It gets that name as a new
+/// version of the same item, which has its history, its links and its sharing still.
+#[test]
+fn the_kept_version_of_a_file_that_was_moved_is_its_next_version() {
+    for world in kinds(190) {
+        let (mut world, id, mine, _) = conflicting(world);
+        let mut worker = world.sync();
+        fs::rename(world.path("a"), world.path("b")).unwrap();
+        // The drive does not take the new name, so the base has the old one while the version is kept.
+        world.fake.cloud().moods.push(Mood::Offline);
+        assert!(worker.cycle().is_err());
+        assert_eq!(only(&world).remote.path, Path::new("b"));
+        let known = (world.database.store()).base_item(world.root, &item_id(&id));
+        assert_eq!(known.unwrap().unwrap().name.as_str(), "a");
+        assert_eq!(want(&world, Keep::Here), KeepAnswer::Accepted);
+        world.sync_with(&mut worker);
+        world.check().unwrap();
+        world.agree().unwrap();
+        assert_eq!(world.names(), ["b"]);
+        assert_eq!(world.read("b"), Some(mine));
+        let there = world
+            .fake
+            .cloud()
+            .nodes
+            .get(&id)
+            .and_then(|node| node.content);
+        assert_eq!(there, Some(mine), "the same item");
+        assert_eq!(all(&world), []);
+    }
+}
+
 /// Google's counter goes up for a share or a comment, and for things of its own: the user is not asked
 /// again for that, neither before they choose nor after.
 #[test]

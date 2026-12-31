@@ -429,9 +429,14 @@ fn the_base_learns_at_once_whose_the_kept_file_is() {
             assert_eq!(stage, ConflictStage::Begun);
             continue;
         }
-        assert_eq!(of("a").local.identity, who(12), "until it is uploaded");
+        // Else an original that has another name than in the base would count as deleted here.
+        assert_eq!(of("a").local.identity, who(4), "wherever it is moved");
         assert_eq!(of("b").local.identity, who(12));
         assert_eq!(stage, ConflictStage::Here);
+        // Done twice it says the same.
+        let before = store.base_items(root).unwrap();
+        store.conflict_is_here(root, key).unwrap();
+        assert_eq!(store.base_items(root).unwrap(), before);
         // The new version of the original is no upload of the copy.
         store.update_base(root, &synced("a", 4)).unwrap();
         assert_eq!(only(&store, root).twin, Some(id("b")));

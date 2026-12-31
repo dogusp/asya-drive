@@ -645,11 +645,10 @@ impl Store {
     }
 
     /// What was asked for of the conflict `key`, and begun, is done here. When this computer's version was kept, the
-    /// file of the copy has the original's place now, and the base is told in the same transaction: the
-    /// uploaded copy is given the original's file, which is gone, so the next plan finds the original
-    /// edited and the copy deleted, and not the copy moved. When no upload of the copy is known, the original
-    /// is given the copy's file, with a time that is not the file's: an upload nobody has heard of cannot
-    /// claim that file any more, and the original counts as edited.
+    /// file of the copy has the original's place now, and the base is told in the same transaction. The original
+    /// is given the copy's file, with a time that is not the file's: it counts as edited, wherever the user moves it
+    /// before the next plan, and an upload nobody has heard of cannot claim that file any more. A copy that was
+    /// uploaded is given the original's file, which is gone, so the next plan finds it deleted, and not moved.
     ///
     /// # Errors
     ///
@@ -667,7 +666,7 @@ impl Store {
                          FROM base_item WHERE base_item.root_key = conflict_pair.root_key \
                             AND base_item.item_id = conflict_pair.item_id) \
                      WHERE root_key = ?1 AND conflict_key = ?2 AND keep = 'here' \
-                        AND stage IN ('begun', 'here') AND EXISTS (SELECT 1 FROM base_item \
+                        AND stage = 'begun' AND EXISTS (SELECT 1 FROM base_item \
                             WHERE base_item.root_key = conflict_pair.root_key \
                                AND base_item.item_id = conflict_pair.item_id)",
                     (root.0, key.0),
@@ -681,7 +680,7 @@ impl Store {
                             original_birth_nsec FROM conflict_pair WHERE conflict_key = ?2) \
                      WHERE root_key = ?1 AND item_id = (SELECT twin_id FROM conflict_pair \
                         WHERE root_key = ?1 AND conflict_key = ?2 AND keep = 'here' \
-                           AND stage IN ('begun', 'here'))",
+                           AND stage = 'begun')",
                     (root.0, key.0),
                 )
                 .map_err(fail)?;
@@ -694,7 +693,7 @@ impl Store {
                         local_mtime_sec = local_mtime_sec - 1 \
                      WHERE root_key = ?1 AND item_id = (SELECT item_id FROM conflict_pair \
                         WHERE root_key = ?1 AND conflict_key = ?2 AND keep = 'here' \
-                           AND twin_id IS NULL AND stage = 'begun')",
+                           AND stage = 'begun')",
                     (root.0, key.0),
                 )
                 .map_err(fail)?;
