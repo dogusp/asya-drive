@@ -10,8 +10,8 @@
 # 3. the person starting it is the repository's owner and types the version again;
 # 4. the tag, Cargo.toml, Cargo.lock, CHANGELOG.md and the AppStream metainfo name one version,
 #    without a pre-release suffix, and CI is green for that commit;
-# 5. the environment `release`, where the owner approves the two jobs that need it: the one that has the certificate for macOS, and
-#    the one that may write.
+# 5. the environment `release`, which only a tag `v*` can use: the job that has the certificate for macOS and the one that may
+#    write are in it.
 #
 # The steps for the owner are in packaging/README.md, "Releasing". Flathub is not touched: its
 # packages are built from a pull request in Flathub's own repository.

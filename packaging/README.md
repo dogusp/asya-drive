@@ -339,8 +339,8 @@ Only the owner releases (CLAUDE.md). Nothing below happens by itself.
 
 **Once, before the first release** (GitHub, the repository's Settings):
 
-1. Environments: make `release`, with yourself as required reviewer and deployment limited to
-   tags `v*`.
+1. Environments: make `release`, with deployment limited to tags `v*`. Nobody has to approve a job (the owner,
+   2026-12-31, as in Asya Mail): starting the workflow is the decision.
 2. Rules, tags: only you may create, move or delete `v*`.
 3. Secrets and variables, Actions, Variables: `RELEASES_ENABLED` = `true`. Until this exists, the
    release workflow skips every job.
@@ -352,9 +352,7 @@ Only the owner releases (CLAUDE.md). Nothing below happens by itself.
    "Release X.Y.Z: <headline>", push, wait for CI.
 2. Tag that commit `vX.Y.Z` and push the tag.
 3. Actions, Release, Run workflow: choose the tag, type the version. It builds and tests every
-   package again and waits twice for your approval, before it signs for macOS and before it makes
-   a **draft** release with the packages, the two source archives, Qt's source for the `.exe` and the `.dmg`, and `SHA256SUMS`. Approve within five days: the built files are kept no
-   longer.
+   package again, signs for macOS and makes a **draft** release with the packages, the two source archives, Qt's source for the `.exe` and the `.dmg`, and `SHA256SUMS`.
 4. Install the drafts' packages on real machines. Then publish the draft on GitHub, or delete it.
 5. `python3 -I packaging/package.py bump X.Y+1.0-dev`, commit, push.
 
