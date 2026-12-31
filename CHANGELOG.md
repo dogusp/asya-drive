@@ -6,7 +6,9 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ## [Unreleased]
 
-Nothing has been released yet.
+## [1.0.0] - 2026-12-31
+
+The first release.
 
 ### Added
 

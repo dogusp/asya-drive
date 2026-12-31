@@ -20,9 +20,9 @@ A native client for OneDrive and Google Drive, for Linux, Windows and macOS. Wri
 
 </div>
 
-> **Not released yet, and not ready for your files.** The first release will have OneDrive and Google Drive, on Linux, Windows and macOS.
-> Today it is built and tested on all three systems, against stand-ins for Microsoft and Google. With real accounts it has been tried on Linux,
-> and with OneDrive on macOS; not on Windows yet.
+> **This is a first release.** With real accounts, OneDrive has been tried on Linux, Windows and macOS, and Google Drive on Linux; everything
+> else is tested on all three systems against stand-ins for Microsoft and Google. Keep a copy of what you can't lose, as with any program
+> that syncs.
 
 ## Why Asya Drive
 
@@ -61,12 +61,11 @@ The people and files in these pictures are made up.
 | **On the desktop** | Starts at login, an icon in the tray where there is one, a notification when something needs you. Each can be turned off. |
 | **At a terminal** | Every function in `asya-drive-cli`, with `--json` for scripts. |
 
-Files on demand has been tried by hand with real drives on Linux and macOS; on Windows it has passed its automatic tests and is
-[still being tried](docs/ROADMAP.md).
+Files on demand has been tried by hand with real drives on Linux, Windows and macOS.
 
 ## Installing
 
-There is nothing to download yet. These packages are being prepared for the first release:
+Download the package for your computer from the [latest release](https://github.com/dogusp/asya-drive/releases/latest):
 
 | Your computer | Package |
 | --- | --- |

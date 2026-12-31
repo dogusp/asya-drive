@@ -5,9 +5,7 @@ and their state are kept outside this repository, in the owner's own notes.
 
 ## The first release, 1.0.0
 
-It has everything in the table, on Linux, Windows and macOS. Nothing has been released yet: all of its code is written, and
-it goes out when every part was tried on all three systems, with real accounts too. The letters are used in the other
-documents and in the code.
+It has everything in the table, on Linux, Windows and macOS. The letters are used in the other documents and in the code.
 
 | | Part |
 | --- | --- |

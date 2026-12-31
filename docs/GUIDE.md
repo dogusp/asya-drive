@@ -2,8 +2,8 @@
 
 How to use Asya Drive, from the first sign-in to the day something goes wrong. [README](../README.md) says what it is.
 
-> **Not released yet.** Asya Drive is built and tested on Linux, Windows and macOS against stand-ins for Microsoft and Google. With real
-> accounts it has been tried on Linux, and with OneDrive on macOS. Don't use it with files you have no other copy of.
+> **This is a first release.** With real accounts, OneDrive has been tried on Linux, Windows and macOS, and Google Drive on Linux. Keep a
+> copy of what you can't lose, as with any program that syncs.
 
 ## Contents
 
