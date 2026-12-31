@@ -3319,14 +3319,12 @@ impl World {
             let mut places = cloud.places(id);
             let was = self.synced_path(id);
             let at = places.iter().position(|place| Some(place) == was.as_ref());
-            // It is not shown in a folder that is left out while another one has it.
+            // Only that place says whether it is left out: another folder that has it too brings it back to nobody.
             let folders = std::iter::once(&cloud.nodes[id].parent).chain(&cloud.nodes[id].also_in);
             let out: Vec<bool> = folders
                 .map(|folder| self.is_left_out(&cloud, folder))
                 .collect();
-            let at = at
-                .or_else(|| out.iter().position(|is_out| !is_out))
-                .unwrap_or(0);
+            let at = at.unwrap_or(0);
             let is_out = out[at] || out.len() == 1 && self.is_left_out(&cloud, id);
             let path = places.swap_remove(at);
             // The user moved it into a folder that does not sync, and was told of that folder.
