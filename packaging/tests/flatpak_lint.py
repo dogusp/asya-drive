@@ -9,26 +9,23 @@ import json
 import sys
 from pathlib import Path
 
-# Each one has to be settled before the first submission to Flathub (packaging/README.md).
+# The Flatpak is offered on GitHub and not at Flathub (the owner, 2026-12-31), so what only Flathub asks for is not wanted.
 EXPECTED = {
     "finish-args-home-filesystem-access":
-        "sync folders are anywhere in home (ARCHITECTURE §9); Flathub grants this by exception, "
-        "asked for with the submission",
+        "sync folders are anywhere in home (ARCHITECTURE §9)",
     "appid-url-not-reachable":
-        "the linter looks for github.com/dogusp/asyadrive, and the repository is asya-drive; the "
-        "owner chooses before the submission between another app id and Flathub's exception "
-        "(docs/ROADMAP.md)",
+        "the linter looks for github.com/dogusp/asyadrive, and the repository is asya-drive; "
+        "only Flathub asks for that",
+    "appstream-screenshots-not-mirrored-in-ostree":
+        "the mirror is Flathub's own",
+    "metainfo-missing-screenshots":
+        "they come with the first release that has the Flatpak (packaging/README.md)",
 }
 
-# These hold only while nothing has been released: from the first version on they fail, so none goes
-# out without them.
+# This holds only while nothing has been released: from the first version on it fails.
 UNRELEASED = {
     "appstream-failed-validation":
         "the metainfo lists no release, as there is none yet; `package.py bump` writes the first",
-    "metainfo-missing-screenshots":
-        "their addresses name the release's tag, so they come with the first one",
-    "appstream-screenshots-not-mirrored-in-ostree":
-        "there are no screenshots yet, as above",
 }
 
 

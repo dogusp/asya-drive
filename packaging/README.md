@@ -59,7 +59,7 @@ run both through file triggers, so the packages need no scriptlets of their own.
 The AppStream metainfo (`metainfo/io.github.dogusp.AsyaDrive.metainfo.xml`, installed to
 `share/metainfo/`) is what software centres and Flathub show. It says only what the app does today:
 its description changes in the same change as a feature. Its releases are `CHANGELOG.md`'s, written
-by `package.py bump` and compared by `package.py check`. Screenshots are still missing: they will be
+by `package.py bump` and compared by `package.py check`. Screenshots come with the first release that has the Flatpak:
 those of `docs/pictures` (docs/DEVELOPMENT.md, "The pictures"), at addresses that name the release's tag. The package builds run
 `appstreamcli validate` on it, the Flatpak build Flathub's linter.
 

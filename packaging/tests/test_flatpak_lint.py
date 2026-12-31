@@ -13,11 +13,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flatpak_lint  # noqa: E402
 
-UNRELEASED = [
-    "appstream-failed-validation",
-    "appstream-screenshots-not-mirrored-in-ostree",
-    "metainfo-missing-screenshots",
-]
+UNRELEASED = ["appstream-failed-validation"]
 NO_RELEASE = "E:io.github.dogusp.AsyaDrive.metainfo.xml:releases-info-missing This component is missing"
 
 
@@ -32,7 +28,9 @@ class Judging(unittest.TestCase):
         return self.judge("the linter ran\n" + json.dumps({"errors": errors, "appstream": appstream}))
 
     def test_known_findings_pass_and_others_fail(self) -> None:
-        self.assertEqual(self.report(["appid-url-not-reachable"]), 0)
+        # What it said of 1.0.0's.
+        self.assertEqual(self.report(["appid-url-not-reachable", "metainfo-missing-screenshots",
+                                      "appstream-screenshots-not-mirrored-in-ostree"]), 0)
         self.assertEqual(self.report(["appid-url-not-reachable", "finish-args-host"]), 1)
 
     def test_what_a_release_brings_may_be_missing_before_the_first(self) -> None:
