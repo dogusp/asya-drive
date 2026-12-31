@@ -855,7 +855,18 @@ fn a_held_file_is_changed_only_from_what_the_caller_says_it_is() {
     let Some(at) = bare() else { return };
     let root = at.folder.root();
     let path = at.folder.storage.join("a");
-    let take = |purpose| at.mounted.hold(&root, &rel("a"), purpose).unwrap();
+    // Another test may start a program at this moment, which has every open file too until it runs.
+    let take = |purpose| {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match at.mounted.hold(&root, &rel("a"), purpose) {
+                Err(NotHeld::InUse) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                held => return held.unwrap(),
+            }
+        }
+    };
     let changed = |done| matches!(done, Err(NotDone::Changed));
     let (first, second) = (shows("v1", 4), shows("v2", 9));
 
