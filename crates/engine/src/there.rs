@@ -423,7 +423,8 @@ fn remote_items(
 }
 
 /// Of what `base` has, only that is gone which the library said so of when it was asked for it: the rest is a question, or
-/// stays because the account may not see it any more.
+/// stays because the account may not see it any more. What `base` does not have is no question either once the library said
+/// that the account may not see it.
 fn only_proven(
     tree: &SettledTree<'_>,
     items: &mut [RemoteItem],
@@ -436,8 +437,11 @@ fn only_proven(
         if !matches!(
             item.existence,
             Existence::Deleted | Existence::Unlisted | Existence::Waiting
-        ) || !synced.contains(&item.id)
-        {
+        ) {
+            continue;
+        }
+        let is_synced = synced.contains(&item.id);
+        if !is_synced && item.existence != Existence::Unlisted {
             continue;
         }
         let Ok(id) = ItemId::new(item.id.as_str()) else {
@@ -447,6 +451,14 @@ fn only_proven(
             continue;
         };
         let said = absences.of(item.id.as_str(), Some(since), now);
+        if !is_synced {
+            // Nothing of it is here. It is there as far as anybody can know, so its folder is not deleted there; and asking
+            // again would never end.
+            if said == Some(Existence::Lost) {
+                item.existence = Existence::Waiting;
+            }
+            continue;
+        }
         item.existence = match (item.existence, said) {
             // Also in a folder that is gone and waits for it. One that was not found once waits for the second time.
             (_, Some(said @ (Existence::Lost | Existence::Waiting)))

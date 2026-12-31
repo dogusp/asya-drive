@@ -17,7 +17,11 @@ fn is_there(world: &World, id: &str) -> bool {
 fn told(worker: &Worker<Fake>) -> Vec<(Group, String)> {
     let issues = worker.view.issues.iter();
     let mut told: Vec<_> = issues
-        .map(|issue| (issue.group, issue.path.display().to_string()))
+        .map(|issue| {
+            // With the same strokes on every system.
+            let names = issue.path.iter().map(|name| name.to_string_lossy());
+            (issue.group, names.collect::<Vec<_>>().join("/"))
+        })
         .collect();
     told.sort_by(|one, other| one.1.cmp(&other.1));
     told
@@ -301,7 +305,7 @@ fn what_turns_out_to_be_hidden_at_the_last_question_stays() {
     assert!(world.trashed().is_empty());
     let expected = [
         (Group::NoAccess, "a".to_owned()),
-        (Group::NoAccess, by_system_path("d/b")),
+        (Group::NoAccess, "d/b".to_owned()),
     ];
     assert_eq!(told(&worker), expected);
 }
@@ -334,6 +338,36 @@ fn a_folder_that_cannot_be_read_here_changes_nothing_in_a_library() {
     assert_eq!(world.read("d/inside"), Some(inside));
     assert_eq!(world.names(), ["d", "d/inside", "keep"]);
     assert_eq!(world.fake.cloud().nodes.len(), before - 1);
+}
+
+/// The folder has a file that never came here, and that a full listing leaves out because the account may not see it any more.
+/// Nobody can say more of it: the engine rests, and does not delete the folder with it there.
+#[test]
+fn a_file_that_never_came_and_may_not_be_seen_is_no_question_without_an_end() {
+    let mut world = World::library(42);
+    let folder = world.fake.cloud().add(ROOT, "d", None);
+    world.put(&folder, "a");
+    world.put(ROOT, "keep");
+    let mut worker = world.sync();
+    let (never_here, _) = world.put(&folder, "b");
+    world.feed();
+    world.fake.cloud().deny(&never_here);
+    world.sync_with(&mut worker);
+    world.resync(ResyncKind::ApplyDifferences);
+    world.sync_with(&mut worker);
+    fs::remove_dir_all(world.path("d")).unwrap();
+    worker.note(Message::Look);
+    world.sync_with(&mut worker);
+    later(&mut world, &mut worker, LONG);
+    assert!(is_there(&world, &folder));
+    let is_untouched = world
+        .fake
+        .cloud()
+        .library()
+        .denied
+        .contains_key(&never_here);
+    assert!(is_untouched, "what nobody here may see was deleted");
+    assert_eq!(world.names(), ["keep"]);
 }
 
 /// The folder was deleted there, and one file of it was put out of the account's reach before.
@@ -504,17 +538,12 @@ fn lost_access_deletes_nothing_wherever_the_program_ends() {
     };
     crash_everywhere(make, |world, worker, after| {
         assert_eq!(world.names(), ["d", "d/hidden", "keep"], "{after}");
-        let expected = [(Group::NoAccess, by_system_path("d/hidden"))];
+        let expected = [(Group::NoAccess, "d/hidden".to_owned())];
         // A program that ends while a file goes to the trash cannot tell whether it was changed a moment before, and says so.
         let mut told = told(worker);
         told.retain(|issue| *issue != (Group::ChangedInTrash, "gone".to_owned()));
         assert_eq!(told, expected, "{after}");
     });
-}
-
-/// `path` as the system writes it.
-fn by_system_path(path: &str) -> String {
-    path.split('/').collect::<PathBuf>().display().to_string()
 }
 
 #[test]
@@ -821,7 +850,7 @@ fn one_file_that_is_refused_does_not_keep_the_others_of_its_folder() {
     }
     world.sync_with(&mut worker);
     assert_eq!(world.fake.cloud().uploads, 5);
-    let expected = [(Group::NoPermission, by_system_path("d/a bad one"))];
+    let expected = [(Group::NoPermission, "d/a bad one".to_owned())];
     assert_eq!(told(&worker), expected);
     // It is tried again in its time, and what comes later goes all the same.
     world.write("d/later");
@@ -852,7 +881,7 @@ fn a_folder_that_was_wrongly_taken_for_one_that_takes_nothing_goes_on() {
     later(&mut world, &mut worker, 2);
     assert_eq!(world.fake.cloud().uploads, 5);
     // The two say nothing of the folder any more, however often they are refused.
-    let expected = ["d/a", "d/b"].map(|path| (Group::NoPermission, by_system_path(path)));
+    let expected = ["d/a", "d/b"].map(|path| (Group::NoPermission, path.to_owned()));
     assert_eq!(told(&worker), expected);
     world.write("d/later");
     later(&mut world, &mut worker, 25);
@@ -902,7 +931,7 @@ fn a_folder_that_takes_nothing_can_be_left_out() {
     assert!(!world.path("d/old").exists());
     assert!(mine.iter().all(|number| all_here(&world).contains(number)));
     let mut expected = vec![(Group::LikeUnsynced, "d".to_owned())];
-    expected.extend((0..4).map(|at| (Group::OnlyHere, by_system_path(&format!("d/new {at}")))));
+    expected.extend((0..4).map(|at| (Group::OnlyHere, format!("d/new {at}"))));
     assert_eq!(told(&worker), expected);
     world.check().unwrap();
 }
@@ -923,7 +952,7 @@ fn new_versions_that_are_refused_are_told_one_by_one() {
     world.sync_with(&mut worker);
     assert_eq!(world.fake.cloud().library().refused, 4);
     let expected: Vec<_> = (0..4)
-        .map(|at| (Group::NoPermission, by_system_path(&format!("d/file {at}"))))
+        .map(|at| (Group::NoPermission, format!("d/file {at}")))
         .collect();
     assert_eq!(told(&worker), expected);
     assert!(mine.iter().all(|number| all_here(&world).contains(number)));

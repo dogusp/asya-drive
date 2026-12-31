@@ -5502,6 +5502,22 @@ fn one_google_course() {
     play_in(World::google(seed), seed).unwrap_or_else(|problem| panic!("{problem}"));
 }
 
+/// The same with the library of a site.
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_library_course() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_in(World::library(seed), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// The same with the library of a site and files on demand.
+#[test]
+#[ignore = "plays the one course its environment names"]
+fn one_library_course_on_demand() {
+    let seed = std::env::var("ENGINE_SEED").unwrap().parse().unwrap();
+    play_in(World::library(seed).on_demand(), seed).unwrap_or_else(|problem| panic!("{problem}"));
+}
+
 /// The same with files on demand.
 #[test]
 #[ignore = "plays the one course its environment names"]
