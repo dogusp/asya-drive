@@ -30,7 +30,18 @@ use rustix::process::{Pid, Signal, kill_process};
 
 const LONG: Duration = Duration::from_secs(20);
 
+/// One of these tests at a time. The kernel gives the number of a mount that is gone to the next one, whoever asks for it,
+/// and a mounting program takes away what has the number it was told. A user has one such program; each of these tests
+/// has its own, which would take away the mount of another test.
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Running(Child);
+
+/// The mounting program of a test, which is alone for as long as it has this.
+struct Program {
+    running: Running,
+    _alone: tokio::sync::MutexGuard<'static, ()>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -75,13 +86,17 @@ fn open_again(place: &Path) {
 }
 
 /// A bus with the mounting program, and a connection that owns the daemon's name.
-async fn asked() -> (Running, zbus::Connection, TestBus) {
+async fn asked() -> (Program, zbus::Connection, TestBus) {
+    let alone = ALONE.lock().await;
     let bus = TestBus::builder().start_or_fail();
     let program = (bus.command(env!("CARGO_BIN_EXE_asya-drive-mount")))
         .env(DEVELOPMENT_VARIABLE, "1")
         .spawn()
         .unwrap();
-    let program = Running(program);
+    let program = Program {
+        running: Running(program),
+        _alone: alone,
+    };
     let daemon = bus.connect().await.unwrap();
     daemon.request_name(BUS_NAME).await.unwrap();
     wait_for_owner(&daemon, MOUNT_NAME, LONG).await.unwrap();
@@ -122,8 +137,7 @@ async fn a_mount_goes_with_the_daemon_that_asked_for_it() {
     soon(|| !is_mounted(&place).unwrap()).await;
     // And the program too: the next daemon may be a newer one, and gets a newer one.
     soon(|| {
-        program
-            .0
+        (program.running.0)
             .try_wait()
             .unwrap()
             .is_some_and(|done| done.success())
@@ -175,10 +189,9 @@ async fn told_to_end_it_leaves_the_folders_of_a_daemon_that_runs() {
     let folder = tempfile::tempdir().unwrap();
     let place = place(folder.path());
     let device = mounter(&daemon).mount(&place).await.unwrap();
-    kill_process(Pid::from_child(&program.0), Signal::TERM).unwrap();
+    kill_process(Pid::from_child(&program.running.0), Signal::TERM).unwrap();
     soon(|| {
-        program
-            .0
+        (program.running.0)
             .try_wait()
             .unwrap()
             .is_some_and(|done| done.success())
