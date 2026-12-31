@@ -2506,7 +2506,6 @@ fn changes_there_come_to_their_end_after_any_write_of_the_database() {
 /// before it heard of the session.
 #[test]
 fn an_empty_file_the_drive_began_becomes_the_file_that_was_to_go_there() {
-    quiet_crashes();
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Then {
         Nothing,
@@ -2517,6 +2516,7 @@ fn an_empty_file_the_drive_began_becomes_the_file_that_was_to_go_there() {
         Filled,
     }
     use Then::{Deleted, Edited, Filled, Nothing, Renamed};
+    quiet_crashes();
     let mut begun = 0;
     for then in [Nothing, Renamed, Edited, Deleted, Filled] {
         for after in 1.. {
