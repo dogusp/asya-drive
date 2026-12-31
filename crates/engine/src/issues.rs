@@ -86,6 +86,13 @@ pub enum Group {
     TryLater,
     /// The drive is full.
     Quota,
+    /// It looks like an online-only file, and nobody knows of which: a copy of one, or its mark is gone. It has
+    /// no content, is not uploaded, and nothing but the user takes it away.
+    OnlineUnknown,
+    /// It is online only, and the drive does not have it any more where it could be fetched from. It stays
+    /// because the user wanted to keep it, or put it back here after it was deleted. With another detail when
+    /// the drive was asked and did not give it back.
+    OnlineGone,
     /// Of a Live Photo only the still picture is here.
     LivePhoto,
     /// The drive sends another content than it lists.
@@ -121,13 +128,6 @@ pub enum Group {
     /// A page that opens a document, but not the document's own: a copy of it. It is not uploaded. With a
     /// detail when there is no such document any more.
     LinkCopy,
-    /// It looks like an online-only file, and nobody knows of which: a copy of one, or its mark is gone. It has
-    /// no content, is not uploaded, and nothing but the user takes it away.
-    OnlineUnknown,
-    /// It is online only, and the drive does not have it any more where it could be fetched from. It stays
-    /// because the user wanted to keep it, or put it back here after it was deleted. With another detail when
-    /// the drive was asked and did not give it back.
-    OnlineGone,
 }
 
 impl Group {
@@ -1107,6 +1107,20 @@ mod tests {
         issues.end(true, &mut file, root).unwrap();
         assert_eq!(issues.list(), Vec::new());
         assert_eq!(Issues::load(&file, root).unwrap().list(), Vec::new());
+    }
+
+    /// Such a file does not sync, and that its drive sends another content than it lists says nothing of it.
+    #[test]
+    fn a_file_nobody_knows_is_told_before_what_is_only_worth_knowing() {
+        for lesser in [Group::AsServed, Group::LivePhoto] {
+            for online in [Group::OnlineUnknown, Group::OnlineGone] {
+                let mut issues = Issues::default();
+                meet(&mut issues, lesser, "v", Retry::Seen, 1);
+                meet(&mut issues, online, "v", Retry::Soon, 1);
+                meet(&mut issues, lesser, "v", Retry::Seen, 1);
+                assert_eq!(issues.met["ix"].group, online);
+            }
+        }
     }
 
     #[test]
