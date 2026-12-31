@@ -286,6 +286,31 @@ fn number(path: &Path) -> Option<u64> {
     by_system::number(path).ok()
 }
 
+/// Whether what is at `path` is the very file `marked` was said of. A mark goes with its file, but Linux' disks give the
+/// number of a deleted one to the next file or folder, whose birth is another. The other systems' disks do not, and a Mac
+/// moves a file's birth when its time is set.
+fn is_the_file(marked: &Marked, path: &Path) -> bool {
+    let Ok(about) = path.symlink_metadata() else {
+        return false;
+    };
+    about.is_file() && (!cfg!(target_os = "linux") || is_born(marked.file, about.created().ok()))
+}
+
+/// Whether `file` was made at `born`. On a disk that does not say, nobody can tell.
+fn is_born(file: FileKey, born: Option<SystemTime>) -> bool {
+    let (Some(then), Some(born)) = (file.born, born) else {
+        return true;
+    };
+    let since = born
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    (i128::from(then.sec()), i128::from(then.nsec()))
+        == (
+            i128::from(since.as_secs()),
+            i128::from(since.subsec_nanos()),
+        )
+}
+
 impl Plain {
     pub(super) fn new(fake: Fake, dir: &Path) -> Self {
         Self {
@@ -471,7 +496,8 @@ impl Plain {
     /// The mark of the file `path`, if it has one.
     pub(super) fn at(&self, path: &Path) -> Option<Marked> {
         let marks = lock(&self.files.marks);
-        marks.get(&number(path)?).cloned()
+        let marked = marks.get(&number(path)?)?;
+        is_the_file(marked, path).then(|| marked.clone())
     }
 
     /// Whether the file with the inode `file` is marked as the item `id`. Once a file is deleted the disk gives its
@@ -487,9 +513,10 @@ impl Plain {
         let Some(file) = number(path).filter(|_| !self.is_like_explorer()) else {
             return;
         };
-        let Some(lost) = lock(&self.files.marks).remove(&file) else {
+        let Some(lost) = self.at(path) else {
             return;
         };
+        lock(&self.files.marks).remove(&file);
         if let Some(number) = lost.number {
             lock(&self.files.taken).insert(number);
             lock(&self.files.bare).insert(file, number);
@@ -522,21 +549,26 @@ impl Plain {
     pub(super) fn forget_gone(&self) {
         let mut paths = Vec::new();
         below(&self.dir, &mut paths);
-        let there: HashSet<u64> = paths.iter().filter_map(|path| number(path)).collect();
-        lock(&self.files.marks).retain(|file, _| there.contains(file));
-        lock(&self.files.bare).retain(|file, _| there.contains(file));
-        lock(&self.files.hollow).retain(|file| there.contains(file));
-        lock(&self.files.unsettled).retain(|file| there.contains(file));
-        lock(&self.files.told).retain(|file, _| there.contains(file));
-        lock(&self.files.pins).retain(|file, _| there.contains(file));
+        let there: HashMap<u64, &PathBuf> = (paths.iter())
+            .filter_map(|path| Some((number(path)?, path)))
+            .collect();
+        lock(&self.files.marks).retain(|file, marked| {
+            there
+                .get(file)
+                .is_some_and(|path| is_the_file(marked, path))
+        });
+        lock(&self.files.bare).retain(|file, _| there.contains_key(file));
+        lock(&self.files.hollow).retain(|file| there.contains_key(file));
+        lock(&self.files.unsettled).retain(|file| there.contains_key(file));
+        lock(&self.files.told).retain(|file, _| there.contains_key(file));
+        lock(&self.files.pins).retain(|file, _| there.contains_key(file));
     }
 
     /// The contents that the online-only files below `folder` stand for.
     pub(super) fn online_in(&self, folder: &Path) -> Vec<usize> {
         let mut paths = Vec::new();
         below(folder, &mut paths);
-        let marks = lock(&self.files.marks);
-        let marked = paths.iter().filter_map(|path| marks.get(&number(path)?));
+        let marked = paths.iter().filter_map(|path| self.at(path));
         marked.filter_map(|marked| marked.number).collect()
     }
 
@@ -619,7 +651,10 @@ impl Plain {
         }
         let is_unsettled = self.is_unsettled(file.inode);
         let marks = lock(&self.files.marks);
-        marks.get(&file.inode).map_or(Marking::No, |marked| {
+        let marked = marks
+            .get(&file.inode)
+            .filter(|marked| !cfg!(target_os = "linux") || marked.file.born == file.birth);
+        marked.map_or(Marking::No, |marked| {
             let mut mark = marked.shows.mark.clone();
             if is_unsettled {
                 // No drive gives such a version.
