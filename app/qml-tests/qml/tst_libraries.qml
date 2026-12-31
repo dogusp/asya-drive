@@ -370,6 +370,8 @@ TestCase {
         compare(stand.asked[stand.asked.length - 1], "unfold one")
         tryVerify(() => findChild(sidebar, "library3") !== null)
         focused(sidebar, "account0")
+        // The new rows stand over the account until the next frame puts them below it.
+        waitForRendering(sidebar)
         mouseClick(chevron)
         compare(stand.asked[stand.asked.length - 1], "fold one")
     }
