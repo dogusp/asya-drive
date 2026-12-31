@@ -894,8 +894,10 @@ Folder names are short; Cargo package names carry the project's prefix (`asya-dr
   most) before it gives the name up.
   - **The account file**, `$XDG_STATE_HOME/asya-drive/accounts.json` (`~/.local/state/asya-drive/`),
     beside the window's `window.toml`: what the daemon keeps of each account between runs, never a
-    token. JSON (`"version": 3`), because it is a handful of records written whole; what is on the
-    drives is in the state databases (§6), one per account. Per account: a random 128-bit id (never reused), the provider, the name, the
+    token. JSON (`"version": 6`, and `7` while there is a SharePoint library), because it is a handful of records written whole; what is on the
+    drives is in the state databases (§6), one per account and one per library. What each version added is listed in
+    `crates/core/src/file.rs` ("Formats"); versions 1 to 3 are told here, folders came with 4, Google's accounts with 5, files on demand
+    with 6, and libraries (§5, "SharePoint libraries") with 7. Per account: a random 128-bit id (never reused), the provider, the name, the
     canonical identity (§5), the client id, why it is signed out (the reasons above but
     `missing`) with the details Microsoft gave, the last storage figure with its time; and the
     queue of sign-ins to delete from the password store. An account and a queue entry also carry
@@ -2085,12 +2087,14 @@ read that day: driveItem
 
 **Later:** Dropbox, Box, Nextcloud/WebDAV, others, each as one more `Remote`.
 
-### SharePoint libraries (designed 2026-12-31, **not built** but for the provider's part and the records)
+### SharePoint libraries (designed 2026-12-31; the provider's and the core's part are written, the interface and what the engine needs are not)
 
 A document library of a SharePoint site as a folder on the computer, with the safety, the files on demand and the
 choice of folders the user's own drive has. What is said of Microsoft here was read in its documentation on
-2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs`, `columns.rs` and `write/check_in.rs` are written with their tests against made-up answers, and the core
-keeps the records of libraries (`crates/core/src/libraries.rs`). Nothing makes such a record yet, and nothing is started for one.
+2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs`, `columns.rs` and `write/check_in.rs` are written with their tests against made-up answers. In the core, `libraries.rs` has the records, `live.rs` what runs, and
+`sites.rs` finding, adding and ending one. The D-Bus interface has none of these calls yet, so no user can reach them. **No engine that
+writes starts for a library** (`is_refused` in `crates/core/src/syncing/host.rs`, the one place where engines are started) until the engine
+knows read-only libraries, a loss of access that is no deletion, and the first upload that goes alone.
 
 **Permissions.** Syncing a library needs none that an account does not have. `Files.ReadWrite.All` opens "all files the
 signed-in user can access" ([reference](https://learn.microsoft.com/graph/permissions-reference#filesreadwriteall)),
@@ -2166,17 +2170,32 @@ more:
     original file set aside; its folder is not touched and its database not queued. At most 1,000 are kept.
   - **With the account:** its removal takes its libraries out in the same write, and one that could not be written brings them back.
     A removal cut short is finished for them at the next start.
-- **In memory a library is one more entry like an account's** (decided 2026-12-31, not built), as nearly all of the core takes
+- **In memory a library is one more entry like an account's** (decided 2026-12-31, `crates/core/src/live.rs`), as nearly all of the core takes
   the id of an account and asks for its folder, tree, engine, issues and stop. The part both have is split off from `Live`, the state of an
   account in this run: id, name, folder, `paused`, `database_id`, `tree_notice`, `tree`, `sync`, `synced`, and the drive's id. A search by id
   finds both; a walk over the accounts finds accounts alone, and a walk over all folders (roots that must not overlap, files on
   demand, notices, the removal of the programs) is one of its own, so that each place says which it means. What only an account has stays
   with it: identity, client, sign-in, password store, storage, a replaced drive. The session of a library is its account's, with
-  the library's drive id.
+  the library's drive id. It gets it when the account's check passed, and also while the account's own OneDrive is
+  replaced by another, which is no matter of the library's.
+- **Before each round of its change feed the library itself is asked for.** `403` or `404` is "no access" or "not found": the round
+  ends there, nothing is read as a deletion, and it is tried again by itself.
+- **What the record keeps besides** (2026-12-31): `writing`, whether an upload can reach it (not known until the first one; or
+  why not), and `starts_with`, the folder that a pasted address or a shortcut led to, until the setup is finished. **Try again** for a read-only library sets
+  `writing` back to "not known", so its next upload goes alone again.
+- **Adding asks Graph for the library once more:** its names and address are never the caller's. It is written before it is started, and
+  taken out again when that fails. The account having it already is an answer with its id, not an error.
+- **What a caller was shown is kept for that caller** until it leaves the bus, in memory: how a list goes on, under a random word, so that
+  no link of Graph's passes the interface; and the titles of the sites. A word is worth nothing to another caller, for another account or for
+  another site. 64 lists and 2,000 titles are kept for each. A new question about sites ends the one before.
+- **A refused permission is remembered for an hour;** looking again on the user's word renews the account's token, which forgets it.
 - **Requests** go through the account's one `Session`, so its four requests at a time and its throttle hold for
   all of its libraries together. Its own drive comes first.
-- **The account's end:** signing out stops its libraries and keeps their folders and databases, as with its own drive.
-  Removing it removes their records and leaves every file on the computer. Removing one library does the same for that one.
+- **The account's end:** signing out in the window removes the account, and its libraries with it, each as the account's own drive:
+  their records go in the same write, their databases are deleted, every file on the computer stays, and what is online only leaves it.
+  Stopping one library does the same for that one alone.
+- **A sign-in that ended by itself** (Microsoft ended it, a password was changed, an administrator refused) is something else: the account
+  stays, and its libraries wait for it with their records, folders and databases as they are. They go on once it is signed in again.
 - **The folder** is `~/{organisation}/{site} - {library}` unless the user picks another. The rules of §6 hold; roots never
   overlap, and one library can't be synced twice under the same account.
 - **The window** lists libraries below their account, each with a page like the account's own, without storage: a site's

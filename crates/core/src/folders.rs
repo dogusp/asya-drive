@@ -90,9 +90,7 @@ impl Running {
             .await
             .map_err(TreeError::reply)?;
         let drive = self
-            .visible(account, |live| {
-                live.record.identity.drive_id().map(str::to_owned)
-            })?
+            .visible(account, |live| live.drive_id().map(str::to_owned))?
             .ok_or_else(|| TreeError::NotReady.reply())?;
         let drive =
             DriveId::new(&drive).map_err(|error| TreeError::Local(error.to_string()).reply())?;
@@ -103,7 +101,7 @@ impl Running {
         &self,
         account: &str,
     ) -> Result<FolderTreeStatus, DaemonError> {
-        self.visible(account, shared::Live::tree_status)
+        self.visible(account, |live| live.tree_status())
     }
 
     pub(crate) async fn folder_tree_summary(
@@ -237,7 +235,7 @@ impl Running {
             let root = live.record.folder.as_ref();
             (
                 root.map_or(0, |root| root.path.len()),
-                live.record.service() == Service::OneDrive,
+                live.service() == Service::OneDrive,
             )
         })?;
         let opened = self.opened(account).await?;

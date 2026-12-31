@@ -14,7 +14,7 @@ use asya_drive_state::{Answer, Cursor, DeltaPage, Failure, ItemId};
 use tracing::warn;
 
 use super::Error;
-use crate::remote;
+use crate::{live::OutOfReach, remote};
 
 /// The drive of one account.
 #[derive(Clone)]
@@ -31,6 +31,18 @@ impl Drive {
     pub(super) fn onedrive(graph: Graph, id: &str) -> Option<Self> {
         let id = onedrive::DriveId::new(id).ok()?;
         Some(Self::OneDrive { graph, id })
+    }
+
+    /// Why this library cannot be reached; `None` when it can. A drive that is no library any more is as good as gone.
+    pub(crate) async fn out_of_reach(&self) -> Result<Option<OutOfReach>, Error> {
+        let Self::OneDrive { graph, id } = self else {
+            return Ok(None);
+        };
+        Ok(match graph.library(id).await? {
+            onedrive::Found::There(_) => None,
+            onedrive::Found::NoAccess => Some(OutOfReach::NoAccess),
+            onedrive::Found::Nothing | onedrive::Found::SomethingElse => Some(OutOfReach::NotFound),
+        })
     }
 
     /// Asks for the page at `cursor`, the whole drive's first when that has no link.

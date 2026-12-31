@@ -51,7 +51,7 @@ use super::{
 use crate::{
     Running,
     pending::{self, Change, NotMade, Subject},
-    shared::{Live, Shared},
+    shared::{Entry, Live, Shared},
     tree::TreeError,
 };
 
@@ -446,7 +446,7 @@ pub(super) async fn look(shared: &Shared, id: &str) -> bool {
     let _turn = sync.conflicts.lock().await;
     let of_account = shared.with(|state| {
         let live = state.live(id)?;
-        let binding = binding(live)?;
+        let binding = binding(&live)?;
         Some((binding, Arc::clone(&live.tree)))
     });
     let (binding, count) = match of_account {
@@ -463,9 +463,8 @@ pub(super) async fn look(shared: &Shared, id: &str) -> bool {
     };
     let told = shared.update(id, |live| {
         // Else a setup or another folder came in between: this is not about it.
-        if self::binding(live).map(|now| now.folder.marker)
-            != binding.map(|then| then.folder.marker)
-        {
+        let then = binding.as_ref().map(|then| &then.folder.marker);
+        if bound(live).map(|now| &now.marker) != then {
             return (live.synced.conflicts_known, false);
         }
         let synced = &mut live.synced;
@@ -481,19 +480,24 @@ pub(super) async fn look(shared: &Shared, id: &str) -> bool {
     is_known
 }
 
-/// What a decision for the account is about now; `None` without a folder that is set up.
-fn binding(live: &Live) -> Option<Binding> {
+/// The folder of `live`, once it is set up.
+fn bound(live: &Live) -> Option<&FolderRecord> {
     let folder = live.record.folder.as_ref();
-    let folder = folder.filter(|folder| folder.state == FolderState::Bound)?;
+    folder.filter(|folder| folder.state == FolderState::Bound)
+}
+
+/// What a decision for the account is about now; `None` without a folder that is set up.
+fn binding(live: &Entry<'_>) -> Option<Binding> {
+    let folder = bound(live)?;
     Some(Binding {
-        drive: DriveId::new(live.record.identity.drive_id()?).ok()?,
+        drive: DriveId::new(live.drive_id()?).ok()?,
         folder: folder.clone(),
         database_id: live.record.database_id.clone(),
     })
 }
 
 /// Why nothing can be decided about the account's conflicts now, if that is so.
-fn not_now(live: &Live, wanted: &Wanted) -> Option<ConflictResult> {
+fn not_now(live: &Entry<'_>, wanted: &Wanted) -> Option<ConflictResult> {
     let why = selection::not_now(live)?;
     match (why, wanted) {
         (SelectionResult::SettingUp, _) => Some(ConflictResult::SettingUp),
@@ -652,7 +656,7 @@ impl Running {
             Err(NotDone::Failed(error)) => return Err(error),
         };
         let is_taken = matches!(result, ConflictResult::Applied | ConflictResult::Waiting);
-        let waits_for = self.visible(account, Live::syncing_waits_for)?;
+        let waits_for = self.visible(account, |live| live.syncing_waits_for())?;
         Ok(ConflictAnswer {
             result,
             change,

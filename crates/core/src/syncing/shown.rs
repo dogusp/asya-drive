@@ -26,7 +26,7 @@ use super::{
 use crate::{
     on_demand::Fetch,
     provider::{Identity, Service},
-    shared::Live,
+    shared::{Entry, Live},
     status,
     tree::choice::Left,
 };
@@ -38,9 +38,12 @@ pub(crate) const LIMIT_FILES: u32 = 500;
 /// How many days the recycle bin of a personal OneDrive and the trash of a Google Drive keep things.
 const BIN_DAYS: u32 = 30;
 
+/// How many days a site's recycle bin keeps things, both of its stages together.
+const SITE_BIN_DAYS: u32 = 93;
+
 /// How many days what is deleted on the drive of `identity` is kept there, when that is known: an
 /// organisation at Microsoft sets its own number, which the account may not read.
-pub(crate) fn retention_days(identity: &Identity) -> Option<u32> {
+fn retention_days(identity: &Identity) -> Option<u32> {
     match (identity.service(), identity.kind()) {
         (Service::Google, _) | (Service::OneDrive, AccountKind::Personal) => Some(BIN_DAYS),
         (Service::OneDrive, _) => None,
@@ -238,38 +241,23 @@ impl Synced {
     }
 }
 
-impl Live {
-    /// The files are on their way into the storage folder or back.
-    pub(crate) fn is_moving(&self) -> bool {
-        let folder = self.record.folder.as_ref();
-        folder.is_some_and(super::record::FolderRecord::is_moving)
-    }
-
-    /// The user agreed that what they change in the folder reaches the drive.
-    pub(crate) fn is_two_way(&self) -> bool {
-        let folder = self.record.folder.as_ref();
-        folder.is_some_and(|folder| folder.two_way)
-    }
-
-    /// Counts anew what does not sync, by what the user has seen of it.
-    pub(crate) fn count_issues(&mut self) {
-        let nothing = BTreeMap::new();
-        let folder = self.record.folder.as_ref();
-        let seen = folder.map_or(&nothing, |folder| &folder.seen);
-        let synced = &mut self.synced;
-        let totals = issues::totals(&synced.filed, seen, crate::unix_now());
-        synced.to_fix = totals.to_fix;
-        synced.to_review = totals.to_review;
-        synced.files_waiting = totals.waiting;
-        synced.none_missing = issues::none_missing(&synced.filed, seen);
+/// What is worked out from the account's sign-in too.
+impl Entry<'_> {
+    /// How many days what is deleted on its drive is kept there, when that is known.
+    pub(crate) fn retention_days(&self) -> Option<u32> {
+        if self.library.is_some() {
+            return Some(SITE_BIN_DAYS);
+        }
+        retention_days(&self.account.own.identity)
     }
 
     pub(crate) fn wish(&self) -> Wish {
-        let record = &self.record;
+        let record = &self.live.record;
         let could_run = self.startable()
-            && record.identity.drive_id().is_some()
-            && record.replaced_by.is_none()
-            && record.signed_out.is_none();
+            && self.drive_id().is_some()
+            && !self.is_replaced()
+            && self.out_of_reach().is_none()
+            && self.account.own.signed_out.is_none();
         Wish {
             folder: record.folder.as_ref().map(|folder| {
                 (
@@ -285,15 +273,15 @@ impl Live {
                 (folder.when_opened, at)
             }),
             two_way: self.is_two_way(),
-            drive: record.identity.drive_id().unwrap_or_default().to_owned(),
-            may_run: could_run && !record.paused,
-            only_paused: could_run && record.paused,
+            drive: self.drive_id().unwrap_or_default().to_owned(),
+            may_run: could_run && !self.is_paused(),
+            only_paused: could_run && self.is_paused(),
         }
     }
 
     /// The account's state, and all that belongs to it.
     pub(crate) fn status(&self) -> AccountStatus {
-        let email = self.record.identity.email().to_owned();
+        let email = self.account.own.identity.email().to_owned();
         let mut status = AccountStatus::new(AccountState::SetupNotFinished, email);
         let (own, reason) = status::state(self.facts());
         self.of_the_sign_in(&mut status, reason);
@@ -323,7 +311,7 @@ impl Live {
                 let why = self.in_the_way();
                 status.problem = why.filter(|why| *why == TreeProblem::ProviderNotOffered);
             }
-        } else if self.record.replaced_by.is_some() {
+        } else if self.is_replaced() {
             status.state = AccountState::DriveReplaced;
         } else {
             self.of_the_folder(&mut status, folder.state);
@@ -355,14 +343,14 @@ impl Live {
     fn is_offline(&self) -> bool {
         self.synced.waiting == Some(TreeProblem::Offline)
             || self.tree.view().lasting == Some(TreeProblem::Offline)
-            || self.last_error == Some(StorageError::Offline)
+            || self.account.last_error == Some(StorageError::Offline)
     }
 
     /// What keeps the account from syncing, when it is something that can last and that the user knows.
     pub(crate) fn syncing_waits_for(&self) -> Option<LeavingWait> {
-        if self.record.signed_out.is_some() {
+        if self.account.own.signed_out.is_some() {
             Some(LeavingWait::SignedOut)
-        } else if self.record.paused {
+        } else if self.is_paused() {
             Some(LeavingWait::Paused)
         } else if self.is_offline() {
             Some(LeavingWait::Offline)
@@ -392,22 +380,22 @@ impl Live {
     /// What keeps the account from its drive though its sign-in is or would be good, until somebody changes
     /// it.
     fn in_the_way(&self) -> Option<TreeProblem> {
-        if self.last_error == Some(StorageError::ProviderNotOffered) {
+        if self.account.last_error == Some(StorageError::ProviderNotOffered) {
             return Some(TreeProblem::ProviderNotOffered);
         }
-        self.api_off.then_some(TreeProblem::ApiNotEnabled)
+        self.account.api_off.then_some(TreeProblem::ApiNotEnabled)
     }
 
     /// Until when the sign-in is good, or why it is not any more.
     fn of_the_sign_in(&self, status: &mut AccountStatus, reason: Option<StatusReason>) {
-        if let Some(signed_out) = &self.record.signed_out {
+        if let Some(signed_out) = &self.account.own.signed_out {
             // Of several states that hold, another one may be shown.
             if reason == Some(StatusReason::Expired) {
                 status.expiry = signed_out.expiry;
             } else if reason == Some(StatusReason::ClientRefused) {
                 status.client_problem.clone_from(&signed_out.client_problem);
             }
-        } else if let Some(signed_in) = self.record.signed_in {
+        } else if let Some(signed_in) = self.account.own.signed_in {
             status.sign_in_ends = signed_in.ends;
             status.expiry = signed_in.will_end();
         }
@@ -458,15 +446,15 @@ impl Live {
             status.folder_problem = Some(synced.folder.unwrap_or_else(|| problem(told)));
         } else if state == Some(&State::DiskFull) {
             status.state = AccountState::DiskFull;
-        } else if lasting == Some(TreeProblem::DriveNotFound) {
+        } else if self.out_of_reach().is_some() || lasting == Some(TreeProblem::DriveNotFound) {
             wait(status, TreeProblem::DriveNotFound, retry_at);
         } else if let Some(problem) = self.in_the_way() {
             wait(status, problem, None);
-        } else if self.record.paused {
+        } else if self.is_paused() {
             status.state = AccountState::Paused;
         } else if synced.waiting == Some(TreeProblem::Offline)
             || lasting == Some(TreeProblem::Offline)
-            || self.last_error == Some(StorageError::Offline)
+            || self.account.last_error == Some(StorageError::Offline)
         {
             status.state = AccountState::Offline;
         } else if let Some(problem) = lasting.filter(|problem| *problem != TreeProblem::Provider) {
@@ -497,6 +485,33 @@ impl Live {
                 }
             }
         }
+    }
+}
+
+impl Live {
+    /// The files are on their way into the storage folder or back.
+    pub(crate) fn is_moving(&self) -> bool {
+        let folder = self.record.folder.as_ref();
+        folder.is_some_and(super::record::FolderRecord::is_moving)
+    }
+
+    /// The user agreed that what they change in the folder reaches the drive.
+    pub(crate) fn is_two_way(&self) -> bool {
+        let folder = self.record.folder.as_ref();
+        folder.is_some_and(|folder| folder.two_way)
+    }
+
+    /// Counts anew what does not sync, by what the user has seen of it.
+    pub(crate) fn count_issues(&mut self) {
+        let nothing = BTreeMap::new();
+        let folder = self.record.folder.as_ref();
+        let seen = folder.map_or(&nothing, |folder| &folder.seen);
+        let synced = &mut self.synced;
+        let totals = issues::totals(&synced.filed, seen, crate::unix_now());
+        synced.to_fix = totals.to_fix;
+        synced.to_review = totals.to_review;
+        synced.files_waiting = totals.waiting;
+        synced.none_missing = issues::none_missing(&synced.filed, seen);
     }
 
     /// The safety stop that waits for the user, as a notification tells it: its number, its side, why, and how
@@ -802,16 +817,16 @@ pub(crate) mod tests {
         }
     }
 
-    fn live(state: State) -> Live {
-        let mut live = Live::new(record(1));
+    fn live(state: State) -> Account {
+        let mut live = Account::new(record(1));
         live.record.folder = Some(folder("/home/ada/OneDrive"));
         live.synced.running = true;
         live.synced.view = Some(Arc::new(view(state)));
         live
     }
 
-    fn shown(live: &Live) -> AccountState {
-        live.status().state
+    fn shown(live: &Account) -> AccountState {
+        live.entry().status().state
     }
 
     #[test]
@@ -821,7 +836,7 @@ pub(crate) mod tests {
         // From the last in the order to the first.
         live.tree.view().lasting = Some(TreeProblem::Throttled);
         assert_eq!(shown(&live), AccountState::Waiting);
-        assert_eq!(live.status().problem, Some(TreeProblem::Throttled));
+        assert_eq!(live.entry().status().problem, Some(TreeProblem::Throttled));
         live.last_error = Some(StorageError::Offline);
         assert_eq!(shown(&live), AccountState::Offline);
         live.record.paused = true;
@@ -832,19 +847,22 @@ pub(crate) mod tests {
         assert_eq!(shown(&live), AccountState::DiskFull);
         live.synced.view = Some(Arc::new(view(State::Folder(Problem::Newer))));
         assert_eq!(shown(&live), AccountState::FolderProblem);
-        assert_eq!(live.status().folder_problem, Some(FolderProblem::OtherTime));
+        assert_eq!(
+            live.entry().status().folder_problem,
+            Some(FolderProblem::OtherTime)
+        );
         let error = asya_drive_engine::OnDemandError::NotAvailable;
         let state = State::Folder(Problem::OnDemand(error));
         let before = live.synced.view.replace(Arc::new(view(state)));
         assert_eq!(shown(&live), AccountState::FilesUnavailable);
         assert_eq!(
-            live.status().files_unavailable,
+            live.entry().status().files_unavailable,
             Some(FilesUnavailable::System)
         );
         live.synced.view = before;
         live.synced.folder = Some(FolderProblem::DiskNotConnected);
         assert_eq!(
-            live.status().folder_problem,
+            live.entry().status().folder_problem,
             Some(FolderProblem::DiskNotConnected)
         );
         live.record.folder.as_mut().unwrap().state = FolderState::Again;
@@ -853,15 +871,18 @@ pub(crate) mod tests {
             at: 1,
         });
         assert_eq!(shown(&live), AccountState::SetupAgain);
-        assert_eq!(live.status().notice, Some(TreeNotice::Replaced));
+        assert_eq!(live.entry().status().notice, Some(TreeNotice::Replaced));
         live.synced.failed = Some("the journal".to_owned());
         assert_eq!(shown(&live), AccountState::Database);
-        assert_eq!(live.problem().details.as_deref(), Some("the journal"));
+        assert_eq!(
+            live.entry().problem().details.as_deref(),
+            Some("the journal")
+        );
         live.tree.view().lasting = Some(TreeProblem::DatabaseNewer);
         assert_eq!(shown(&live), AccountState::DatabaseNewer);
-        live.record.replaced_by = Some(record(1).identity);
+        live.own.replaced_by = Some(record(1).identity);
         assert_eq!(shown(&live), AccountState::DriveReplaced);
-        live.record.signed_out = Some(SignedOutRecord::new(SignedOut::Ended, "x"));
+        live.own.signed_out = Some(SignedOutRecord::new(SignedOut::Ended, "x"));
         assert_eq!(shown(&live), AccountState::SignedOut);
         let mut stopped = view(State::SafetyStop);
         stopped.stop = Some(stop(&["a"], 1));
@@ -942,7 +963,7 @@ pub(crate) mod tests {
             ..stop(&["a", "b"], 10)
         });
         let mut live = live(State::Syncing);
-        assert_eq!(live.syncing_waits_for(), None);
+        assert_eq!(live.entry().syncing_waits_for(), None);
         live.synced.view = Some(Arc::new(now.clone()));
         assert_eq!(shown(&live), AccountState::Syncing);
         assert!(live.synced.stop().is_none() && live.stop_in_short().is_none());
@@ -951,7 +972,12 @@ pub(crate) mod tests {
                 .last_stop()
                 .is_some_and(|(_, answered)| answered)
         );
-        let waits = |live: &Live| (live.syncing_waits_for(), live.leaving_waits_for());
+        let waits = |live: &Account| {
+            (
+                live.entry().syncing_waits_for(),
+                live.entry().leaving_waits_for(),
+            )
+        };
         let answer = Some(LeavingWait::StopAnswer);
         assert_eq!(waits(&live), (answer, answer));
         // What the user can do something about, or knows already, goes before it.
@@ -974,8 +1000,8 @@ pub(crate) mod tests {
     #[test]
     fn what_does_not_sync_is_counted_only_once_it_is_known() {
         let mut live = live(State::GettingReady(EnginePhase::Listing));
-        let counts = |live: &Live| {
-            let status = live.status();
+        let counts = |live: &Account| {
+            let status = live.entry().status();
             [
                 status.files_to_fix,
                 status.files_to_review,
@@ -1032,7 +1058,7 @@ pub(crate) mod tests {
         live.record.paused = true;
         live.tree.view().lasting = Some(TreeProblem::Offline);
         assert_eq!(shown(&live), AccountState::SetupNotFinished);
-        assert!(!live.summary().setup_finished);
+        assert!(!live.entry().summary().setup_finished);
         assert_eq!(live.sync_details(), None);
     }
 
@@ -1047,11 +1073,11 @@ pub(crate) mod tests {
         assert_eq!(shown(&live), AccountState::Syncing);
         live.synced.waiting = Some(TreeProblem::Throttled);
         live.synced.retry_at = Some(99);
-        let status = live.status();
+        let status = live.entry().status();
         assert_eq!(status.state, AccountState::Waiting);
         assert_eq!(status.retry_at, Some(99));
         live.synced = Synced::default();
-        assert_eq!(live.status().phase, Some(Phase::Listing));
+        assert_eq!(live.entry().status().phase, Some(Phase::Listing));
     }
 
     #[test]
@@ -1165,36 +1191,42 @@ pub(crate) mod tests {
     fn a_google_account_says_what_its_sign_in_and_its_project_need() {
         use asya_drive_ipc::types::{Expiry, codes};
 
-        let mut live = Live::new(google_record(1, None));
-        let status = live.status();
+        let mut live = Account::new(google_record(1, None));
+        let status = live.entry().status();
         assert_eq!(status.state, AccountState::SetupNotFinished);
         assert_eq!(status.sign_in_ends, Some(1_700_604_800));
         assert_eq!(status.expiry, Some(Expiry::TestingOrTimeLimit));
         assert_eq!(status.problem, None);
         live.api_off = true;
-        assert_eq!(live.status().problem, Some(TreeProblem::ApiNotEnabled));
+        assert_eq!(
+            live.entry().status().problem,
+            Some(TreeProblem::ApiNotEnabled)
+        );
 
         // With a folder it waits for the API too.
         live.record.folder = Some(folder("/home/ada/Google Drive"));
         assert_eq!(shown(&live), AccountState::Waiting);
-        assert_eq!(live.status().problem, Some(TreeProblem::ApiNotEnabled));
-        assert!(!live.wish().may_run);
+        assert_eq!(
+            live.entry().status().problem,
+            Some(TreeProblem::ApiNotEnabled)
+        );
+        assert!(!live.entry().wish().may_run);
 
         // A daemon that does not work with Google says so, with a folder and without.
         live.api_off = false;
         live.last_error = Some(StorageError::ProviderNotOffered);
         let not_offered = Some(TreeProblem::ProviderNotOffered);
         assert_eq!(shown(&live), AccountState::Waiting);
-        assert_eq!(live.status().problem, not_offered);
+        assert_eq!(live.entry().status().problem, not_offered);
         let folder = live.record.folder.take();
         assert_eq!(shown(&live), AccountState::SetupNotFinished);
-        assert_eq!(live.status().problem, not_offered);
+        assert_eq!(live.entry().status().problem, not_offered);
         live.record.folder = folder;
 
         let mut signed_out = SignedOutRecord::new(SignedOut::Expired, "x");
         signed_out.expiry = Some(Expiry::TimeLimit);
-        live.record.signed_out = Some(signed_out);
-        let status = live.status();
+        live.own.signed_out = Some(signed_out);
+        let status = live.entry().status();
         assert_eq!(status.state, AccountState::SignedOut);
         assert_eq!(status.reason, Some(StatusReason::Expired));
         assert_eq!(status.expiry, Some(Expiry::TimeLimit));
@@ -1203,17 +1235,17 @@ pub(crate) mod tests {
         assert_eq!(status.problem, not_offered);
         let folder = live.record.folder.take();
         assert_eq!(shown(&live), AccountState::SignedOut);
-        assert_eq!(live.status().problem, not_offered);
+        assert_eq!(live.entry().status().problem, not_offered);
         live.record.folder = folder;
         // Where it does, being signed out is all there is to say.
         live.last_error = None;
         live.api_off = true;
-        assert_eq!(live.status().problem, None);
+        assert_eq!(live.entry().status().problem, None);
 
         let mut refused = SignedOutRecord::new(SignedOut::ClientRefused, "x");
         refused.client_problem = Some(codes::CLIENT_DELETED.to_owned());
-        live.record.signed_out = Some(refused);
-        let status = live.status();
+        live.own.signed_out = Some(refused);
+        let status = live.entry().status();
         assert_eq!(
             status.client_problem.as_deref(),
             Some(codes::CLIENT_DELETED)
@@ -1221,19 +1253,19 @@ pub(crate) mod tests {
         assert_eq!(status.expiry, None);
         // Another state is shown first: what is wrong with the client waits.
         live.store_refused(Some(crate::status::StoreBlock::Locked), "x".to_owned());
-        assert_eq!(live.status().state, AccountState::KeyringLocked);
-        assert_eq!(live.status().client_problem, None);
+        assert_eq!(live.entry().status().state, AccountState::KeyringLocked);
+        assert_eq!(live.entry().status().client_problem, None);
     }
 
     /// An engine never runs on once the user's word is another.
     #[test]
     fn the_engine_begins_anew_when_changes_go_both_ways() {
         let mut live = live(State::UpToDate);
-        let before = live.wish();
+        let before = live.entry().wish();
         assert!(!before.two_way);
         live.record.folder.as_mut().unwrap().two_way = true;
-        assert_ne!(live.wish(), before);
+        assert_ne!(live.entry().wish(), before);
         live.record.folder = None;
-        assert!(!live.wish().two_way);
+        assert!(!live.entry().wish().two_way);
     }
 }

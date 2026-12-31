@@ -285,6 +285,10 @@ pub struct Script {
     pub identity_requests: usize,
     /// How long Graph takes to describe the account (`/me`).
     pub identity_delay: Duration,
+    /// Whether the permission to look for `SharePoint` sites is given, or the number of Microsoft's refusal.
+    pub sites: Result<(), u32>,
+    /// What Graph answers at other paths, without `/v1.0/`, with the status.
+    pub answers: HashMap<String, (u16, Value)>,
     /// How the quota is answered.
     pub quota: QuotaAnswer,
     /// How requests for a drive's changes are answered, by the token they carry (empty for the
@@ -352,6 +356,9 @@ impl Default for Script {
             echo_secrets_of_graph: false,
             identity_requests: 0,
             identity_delay: Duration::ZERO,
+            // The user was not asked for it yet.
+            sites: Err(65001),
+            answers: HashMap::new(),
             quota: QuotaAnswer::Figures {
                 used: 110_514_176,
                 total: 5_368_709_120,
@@ -588,6 +595,10 @@ impl Script {
                     self.refresh_tokens.remove(&presented);
                 }
                 delay = self.refresh_delay;
+                let scope = form.get("scope").map(String::as_str).unwrap_or_default();
+                if scope.contains("Sites.Read.All") {
+                    return self.sites_token(&client, account);
+                }
                 match self.refresh {
                     RefreshAnswer::Rotate => account,
                     RefreshAnswer::Expired => return expired(),
@@ -667,6 +678,36 @@ impl Script {
         .set_delay(delay)
     }
 
+    /// The answer to a request for the access token for looking for sites.
+    fn sites_token(&mut self, client: &str, account: Account) -> ResponseTemplate {
+        if let Err(number) = self.sites {
+            return answer(
+                400,
+                &json!({
+                    "error": "invalid_grant",
+                    "error_description": format!("AADSTS{number}: the test says so."),
+                    "error_codes": [number],
+                }),
+            );
+        }
+        self.issued += 1;
+        let access = format!("fake-sites-token-{}", self.issued);
+        let refresh = format!("fake-refresh-token-{}", self.issued);
+        self.access.insert(access.clone(), account);
+        self.refresh_tokens.insert(refresh.clone(), account);
+        answer(
+            200,
+            &json!({
+                "token_type": "Bearer",
+                "scope": "https://graph.microsoft.com/Files.ReadWrite.All https://graph.microsoft.com/Sites.Read.All profile openid",
+                "expires_in": 3599,
+                "access_token": access,
+                "refresh_token": refresh,
+                "id_token": id_token(client, account),
+            }),
+        )
+    }
+
     /// Microsoft Graph.
     fn graph(&mut self, request: &Request) -> ResponseTemplate {
         let bearer = request
@@ -690,6 +731,14 @@ impl Script {
         }
         if let Some(graph_as) = self.graph_as {
             account = graph_as;
+        }
+        let plain = request.url.path().replace("%2C", ",");
+        let plain = plain.strip_prefix("/v1.0/").unwrap_or_default();
+        if let Some((status, body)) = self.answers.get(plain) {
+            let is_sites_token = bearer.starts_with("fake-sites-token");
+            let needs_it = matches!(plain, "me/followedSites" | "sites") || plain.contains(":/");
+            assert_eq!(is_sites_token, needs_it, "the wrong token for {plain}");
+            return answer(*status, body);
         }
         let select = request
             .url

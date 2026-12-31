@@ -38,7 +38,7 @@ use crate::{
     Running,
     diagnostics::{Preview, Previews},
     file::{AccountFile, FileError},
-    shared::{Live, Shared},
+    shared::{Entry, Shared},
     unknown_account,
 };
 pub use desktop::Desktop;
@@ -291,10 +291,10 @@ fn open_window(
     });
 }
 
-impl Live {
+impl Entry<'_> {
     /// Whether its folder can be synced at all: what the tray and the notifications speak of.
     fn has_folder(&self) -> bool {
-        self.visible() && self.record.folder.is_some()
+        self.visible() && self.folder().is_some()
     }
 }
 
@@ -358,14 +358,10 @@ impl Running {
 
     /// Lets the account's large files go on the metered network.
     pub(crate) fn sync_anyway(&self, account: &str) -> Result<(), DaemonError> {
-        let known = self.shared.update(account, |live| {
-            let known = live.visible();
-            live.anyway |= known && live.record.folder.is_some();
-            known
-        });
-        if known != Some(true) {
-            return Err(unknown_account());
-        }
+        self.visible(account, |_| ())?;
+        let known =
+            (self.shared).update(account, |live| live.anyway |= live.record.folder.is_some());
+        known.ok_or_else(unknown_account)?;
         debug!(account = %account, "large files go on a metered network until they are done");
         network::apply(&self.shared);
         self.shared.life.changed();

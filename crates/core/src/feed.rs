@@ -64,8 +64,9 @@ use tracing::{debug, info, warn};
 
 use crate::{
     cancel::either,
-    provider::{Drive, Error as ProviderError, Identity, Session, Trouble},
-    shared::{Runtime, Shared},
+    live::OutOfReach,
+    provider::{Drive, Error as ProviderError, Session, Trouble},
+    shared::{Library, Runtime, Shared},
     tree::{AccountTree, Step, TreeError, View, unix_at},
     waiting::backoff,
 };
@@ -98,6 +99,8 @@ enum Ended {
     Gone,
     /// The provider's answer, or none; `whole` when it was to the request for the whole drive.
     Provider { error: ProviderError, whole: bool },
+    /// The library cannot be reached, though its account can.
+    OutOfReach(OutOfReach),
     /// The state database.
     Database(TreeError),
     /// The feed rests, for this reason.
@@ -269,14 +272,14 @@ impl Feed {
 
     /// One look at the drive's changes.
     async fn round(&mut self) -> Next {
-        match self.identity() {
+        match self.drive_id() {
             // The Google Drive API is off: the account's task looks again, and hands over a session
             // once it knows the drive.
-            Ok(identity) if identity.drive_id().is_none() => {
+            Ok(None) => {
                 self.session.borrow_and_update();
                 return Next::Session;
             }
-            Ok(_) => {}
+            Ok(Some(_)) => {}
             Err(ended) => return self.failed(ended),
         }
         if let Err(error) = self.tree.open(&self.shared, &self.id).await {
@@ -364,6 +367,15 @@ impl Feed {
                 not_before = Some(timing.rest_gap);
                 (Some(problem), timing.rest)
             }
+            Ended::OutOfReach(why) => {
+                let is_new = self.shared.update_library(&self.id, |library| {
+                    library.out_of_reach.replace(why) != Some(why)
+                });
+                if is_new == Some(true) {
+                    info!(library = %self.id, ?why, "a library cannot be reached any more; it stops and nothing is deleted");
+                }
+                (Some(TreeProblem::DriveNotFound), delay)
+            }
             Ended::Provider { error, whole } => {
                 debug!(account = %self.id, error = %chain(&error), "the drive's changes could not be read");
                 match error.trouble() {
@@ -430,28 +442,62 @@ impl Feed {
         }
     }
 
-    fn identity(&self) -> Result<Identity, Ended> {
+    /// The id of the drive now, when it is known.
+    fn drive_id(&self) -> Result<Option<String>, Ended> {
         self.shared
-            .with(|state| Some(state.live(&self.id)?.record.identity.clone()))
+            .with(|state| Some(state.live(&self.id)?.drive_id().map(str::to_owned)))
             .ok_or(Ended::Gone)
     }
 
     /// The account's drive now: the account's check may have found another one.
     fn drive(&self) -> Result<DriveId, Ended> {
-        drive_of(&self.identity()?)
+        drive_of(self.drive_id()?)
     }
 
     /// The same, and as `session` reaches it.
     fn reached(&self, session: &Session) -> Result<(Drive, DriveId), Ended> {
-        let identity = self.identity()?;
-        let reached = session.drive(&identity).ok_or_else(no_drive)?;
-        Ok((reached, drive_of(&identity)?))
+        let (reached, id) = self
+            .shared
+            .with(|state| {
+                let live = state.live(&self.id)?;
+                Some((live.reached(session), live.drive_id().map(str::to_owned)))
+            })
+            .ok_or(Ended::Gone)?;
+        Ok((reached.ok_or_else(no_drive)?, drive_of(id)?))
+    }
+
+    /// Makes sure that a library can be reached, before its changes are read: what they say of a library that was taken
+    /// away from the user is not known, and could look like a deletion of everything in it (ARCHITECTURE §5).
+    async fn look_at_library(&mut self, session: &Session) -> Result<(), Ended> {
+        if self.shared.with(|state| state.library(&self.id).is_none()) {
+            return Ok(());
+        }
+        let (reached, _) = self.reached(session)?;
+        let answer = tokio::select! {
+            answer = reached.out_of_reach() => answer,
+            () = taken_back(&mut self.session) => return Err(Ended::NoSession),
+        };
+        match answer {
+            Ok(None) => {
+                let is_back = |library: &mut Library| library.out_of_reach.take().is_some();
+                if self.shared.update_library(&self.id, is_back) == Some(true) {
+                    info!(library = %self.id, "a library can be reached again");
+                }
+                Ok(())
+            }
+            Ok(Some(why)) => Err(Ended::OutOfReach(why)),
+            Err(error) => Err(Ended::Provider {
+                error,
+                whole: false,
+            }),
+        }
     }
 
     /// Reads the changes until there are no more.
     async fn read(&mut self, session: &Session) -> Result<(), Ended> {
         let mut stale = 0;
         let mut asked = 0;
+        self.look_at_library(session).await?;
         loop {
             let (reached, drive) = self.reached(session)?;
             let database = self.tree.database().await.map_err(Ended::Database)?;
@@ -672,10 +718,10 @@ async fn taken_back(session: &mut tokio::sync::watch::Receiver<Option<Session>>)
     }
 }
 
-/// The id of `identity`'s drive in the state database. An identity is checked when it is read, and a
+/// The id of a drive in the state database. It is checked when the account file is read, and a
 /// drive that is known stays so.
-fn drive_of(identity: &Identity) -> Result<DriveId, Ended> {
-    let id = identity.drive_id().and_then(|id| DriveId::new(id).ok());
+fn drive_of(id: Option<String>) -> Result<DriveId, Ended> {
+    let id = id.and_then(|id| DriveId::new(&id).ok());
     id.ok_or_else(no_drive)
 }
 

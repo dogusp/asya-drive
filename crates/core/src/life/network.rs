@@ -14,7 +14,7 @@ use asya_drive_ipc::Event;
 use tracing::{debug, info};
 
 use super::Inner;
-use crate::shared::Shared;
+use crate::shared::{Live, Shared, State};
 
 /// The size of the smallest file that waits on a metered network: one byte over 10 MB, so that a file of
 /// exactly 10 MB still goes.
@@ -76,7 +76,7 @@ pub(crate) fn apply(shared: &Shared) {
         (waits, goes, inner.metered)
     });
     shared.with(|state| {
-        for live in &mut state.accounts {
+        for live in state.all_mut() {
             if live.anyway && (metered != Some(true) || live.synced.has_nothing_on_its_way()) {
                 debug!(account = %live.record.id, "large files wait on a metered network again");
                 live.anyway = false;
@@ -92,11 +92,25 @@ pub(super) fn go_on(shared: &Shared) {
     let now = Instant::now();
     let told: Vec<String> = shared.with(|state| {
         let mut told = Vec::new();
-        for live in state.accounts.iter_mut().filter(|live| live.visible()) {
-            live.go_on(now);
-            // "It opens when you're back online": from now on that is no news.
+        let State {
+            accounts,
+            libraries,
+            ..
+        } = state;
+        // "It opens when you're back online": from now on that is no news.
+        let mut reached = |live: &mut Live| {
             if live.synced.opening.is_reached() {
                 told.push(live.record.id.clone());
+            }
+        };
+        for live in accounts.iter_mut().filter(|live| live.visible()) {
+            let may_ask = live.may_ask(now);
+            live.go_on(now);
+            reached(&mut live.live);
+            let below = libraries.iter_mut();
+            for library in below.filter(|library| library.account == live.live.record.id) {
+                library.go_on(may_ask);
+                reached(&mut library.live);
             }
         }
         told
@@ -157,7 +171,7 @@ mod tests {
 
     use super::*;
     use crate::testing::Session;
-    use crate::{databases::tests::shared_at, file::tests::record, shared::Live};
+    use crate::{databases::tests::shared_at, file::tests::record, shared::Account};
 
     /// What was allowed on one hotspot is not allowed on the next, though between the two nobody said
     /// "not metered".
@@ -168,7 +182,7 @@ mod tests {
         let machine = crate::Machine::new(dir.path());
         let shared = shared_at(&session, dir.path(), machine, &crate::Timing::default()).await;
         // Its files are still on their way.
-        shared.with(|state| state.accounts.push(Live::new(record(1))));
+        shared.with(|state| state.accounts.push(Account::new(record(1))));
         for (metered, stays) in [(Some(true), true), (None, false), (Some(false), false)] {
             shared.with(|state| state.accounts[0].anyway = true);
             shared.life.with(|inner| inner.metered = metered);

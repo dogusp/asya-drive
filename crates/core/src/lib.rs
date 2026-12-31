@@ -39,6 +39,7 @@ mod folders;
 mod ids;
 mod libraries;
 mod life;
+mod live;
 #[cfg(target_os = "linux")]
 mod mounted;
 mod names;
@@ -56,6 +57,7 @@ mod saving;
 mod shared;
 mod signin;
 mod signout;
+pub mod sites;
 mod status;
 mod syncing;
 #[cfg(test)]
@@ -371,6 +373,7 @@ impl Core {
                 let view = state.views.remove(name);
                 state.checks.forget(name);
                 state.clients.forget(name);
+                state.questions.forget(name);
                 state.changes.forget(name);
                 state.previews.forget(name);
                 for op in state.sign_ins.values().filter(|op| op.caller == *name) {
@@ -416,13 +419,9 @@ impl Core {
             for op in state.sign_outs.values() {
                 op.cancel.cancel();
             }
-            for live in &mut state.accounts {
-                if let Some(runtime) = live.runtime.take() {
-                    runtime.stop.cancel();
-                }
-            }
-            let accounts = state.accounts.iter();
-            accounts
+            state.all_mut().for_each(account::end);
+            state
+                .all()
                 .map(|live| (Arc::clone(&live.tree), Arc::clone(&live.sync)))
                 .collect()
         });
@@ -514,6 +513,20 @@ fn new_operation_id() -> Result<String, DaemonError> {
     ids::new_id().map_err(|error| DaemonError::Failed(format!("cannot make an id: {error}")))
 }
 
+/// The account `id`, when the window may see it. That of a library is refused by what it is.
+fn shown_account<'a>(
+    state: &'a shared::State,
+    id: &str,
+) -> Result<&'a shared::Account, DaemonError> {
+    if state.library(id).is_some() {
+        return Err(DaemonError::InvalidArgument(
+            "that is a SharePoint library; only its account has this".to_owned(),
+        ));
+    }
+    let live = state.account(id).filter(|live| live.visible());
+    live.ok_or_else(unknown_account)
+}
+
 /// Does `work`, which waits for a file or a pipe, on a thread of its own.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
@@ -527,11 +540,23 @@ impl Running {
     fn visible<T>(
         &self,
         account: &str,
-        pick: impl FnOnce(&shared::Live) -> T,
+        pick: impl FnOnce(&shared::Entry<'_>) -> T,
     ) -> Result<T, DaemonError> {
         self.shared
-            .with(|state| state.visible(account).map(pick))
+            .with(|state| state.visible(account).as_ref().map(pick))
             .ok_or_else(unknown_account)
+    }
+
+    /// The same for what only an account has: its sign-in, its storage, its name. A library is refused.
+    fn of_account<T>(
+        &self,
+        account: &str,
+        pick: impl FnOnce(&shared::Account) -> T,
+    ) -> Result<T, DaemonError> {
+        self.shared.with(|state| {
+            let live = shown_account(state, account)?;
+            Ok(pick(live))
+        })
     }
 
     fn accounts(&self) -> Vec<AccountSummary> {
@@ -540,18 +565,26 @@ impl Running {
                 .accounts
                 .iter()
                 .filter(|live| live.visible())
-                .map(shared::Live::summary)
+                .map(|live| live.entry().summary())
                 .collect()
         })
     }
 
-    /// Wakes the account's task, unless [`shared::Live::may_check`] says it is too soon.
+    /// Wakes the account's task, unless [`shared::Account::may_check`] says it is too soon; of a library its change feed.
     fn check_now(&self, account: &str) -> Result<(), DaemonError> {
         let gap = self.shared.env.timing.check_now_gap;
         let now = std::time::Instant::now();
         self.shared.with(|state| {
+            let is_visible = state.visible(account).is_some();
+            if let Some(library) = state.library_mut(account).filter(|_| is_visible) {
+                if library.may_look(now, gap) {
+                    library.look(now);
+                    library.live.sync.look();
+                }
+                return Ok(());
+            }
             let live = state
-                .live_mut(account)
+                .account_mut(account)
                 .filter(|live| live.visible())
                 .ok_or_else(unknown_account)?;
             if live.may_check(now, gap) {
@@ -650,7 +683,7 @@ impl Running {
                 ));
             }
             if let Some(account) = &account {
-                let live = state.visible(account).ok_or_else(unknown_account)?;
+                let live = shown_account(state, account)?;
                 if live.signing_out {
                     return Err(DaemonError::Busy(
                         "the account is being signed out".to_owned(),
@@ -728,13 +761,13 @@ impl Running {
 
     /// Starts signing `account` in again with the client it has.
     fn begin_again(&self, caller: OwnedUniqueName, account: &str) -> Result<String, DaemonError> {
-        let client = self.visible(account, |live| match &live.record.client_id {
+        let client = self.of_account(account, |live| match &live.own.client_id {
             ClientId::Microsoft(id) => signin::Client::Microsoft(*id, signin::Way::Browser),
             ClientId::Google(id) => signin::Client::Google {
                 key: GoogleKey {
                     id: id.clone(),
                     secret: KeySecret::OfAccount(account.to_owned()),
-                    project: live.record.project.clone(),
+                    project: live.own.project.clone(),
                 },
                 draft: None,
             },
@@ -751,7 +784,7 @@ impl Running {
         client_id: Option<&str>,
     ) -> Result<String, DaemonError> {
         let id = match (
-            self.visible(account, |live| live.record.client_id.microsoft())?,
+            self.of_account(account, |live| live.own.client_id.microsoft())?,
             client_id,
         ) {
             (None, _) => return Err(no_code_at_google()),
@@ -769,7 +802,18 @@ impl Running {
         account: &str,
         client: signin::Client,
     ) -> Result<String, DaemonError> {
-        let identity = self.visible(account, |live| live.record.identity.clone())?;
+        self.begin_again_for(caller, account, client, None)
+    }
+
+    /// The same, asking for one more `permission`.
+    fn begin_again_for(
+        &self,
+        caller: OwnedUniqueName,
+        account: &str,
+        client: signin::Client,
+        permission: Option<sites::Permission>,
+    ) -> Result<String, DaemonError> {
+        let identity = self.of_account(account, |live| live.own.identity.clone())?;
         if identity.service() != client.service() {
             return Err(DaemonError::InvalidArgument(
                 "the client is of another provider than the account".to_owned(),
@@ -778,6 +822,7 @@ impl Running {
         let kind = signin::Kind::Again {
             account: account.to_owned(),
             identity: Box::new(identity),
+            permission,
         };
         self.begin(caller, kind, client)
     }
@@ -862,12 +907,12 @@ impl Running {
         account: &str,
     ) -> Result<ClientDraft, DaemonError> {
         self.google()?;
-        let client = self.visible(account, |live| {
-            let id = live.record.client_id.google()?.clone();
+        let client = self.of_account(account, |live| {
+            let id = live.own.client_id.google()?.clone();
             Some(GoogleKey {
                 id,
                 secret: KeySecret::OfAccount(account.to_owned()),
-                project: live.record.project.clone(),
+                project: live.own.project.clone(),
             })
         })?;
         let client = client.ok_or_else(|| {
@@ -886,7 +931,7 @@ impl Running {
         self.google()?;
         let project = match (account, draft) {
             (_, Some(draft)) => self.draft(caller, draft)?.project,
-            (Some(account), None) => self.visible(account, |live| live.record.project.clone())?,
+            (Some(account), None) => self.of_account(account, |live| live.own.project.clone())?,
             (None, None) => None,
         };
         Ok(clients::page_address(page, project.as_deref()))
@@ -948,10 +993,11 @@ impl Running {
         account: &str,
         name: String,
     ) -> Result<RenameResult, DaemonError> {
+        self.of_account(account, |_| ())?;
         let _turn = self.shared.renames.lock().await;
         let previous = self
             .shared
-            .update(account, |live| {
+            .update_account(account, |live| {
                 live.visible()
                     .then(|| std::mem::replace(&mut live.record.name, name.clone()))
             })
@@ -984,11 +1030,8 @@ impl Running {
         let id = new_operation_id()?;
         let cancel = Cancel::new();
         let taken_back = self.shared.with(|state| {
-            let live = state
-                .accounts
-                .iter_mut()
-                .find(|live| live.record.id == account && live.visible())
-                .ok_or_else(unknown_account)?;
+            shown_account(state, &account)?;
+            let live = state.account_mut(&account).ok_or_else(unknown_account)?;
             if live.signing_out {
                 return Err(DaemonError::Busy(
                     "the account is being signed out already".to_owned(),
@@ -1010,8 +1053,16 @@ impl Running {
                     cancel: cancel.clone(),
                 },
             );
-            // Nothing that waits is made any more, also when the sign-out fails.
-            Ok(state.changes.of_account(&account))
+            // Nothing that waits is made any more, also when the sign-out fails, nor in its libraries.
+            let below = state.libraries_of(&account);
+            let mut ids: Vec<_> = below
+                .map(|library| library.live.record.id.clone())
+                .collect();
+            ids.push(account.clone());
+            Ok(ids
+                .iter()
+                .flat_map(|id| state.changes.of_account(id))
+                .collect())
         })?;
         pending::cancelled(&self.shared, taken_back);
         debug!(sign_out = %id, account = %account, "a sign-out starts");
@@ -1069,10 +1120,10 @@ impl Running {
             // figure is older than five minutes (DESIGN §5.5).
             if let Some(account) = now_shown
                 && shown(previous.as_ref()).as_deref() != Some(account.as_str())
-                && let Some(live) = state.live_mut(&account)
+                && let Some(live) = state.account_mut(&account)
             {
                 let stale_seconds = i64::try_from(timing.stale.as_secs()).unwrap_or(i64::MAX);
-                let old = live.record.storage.as_ref().is_none_or(|storage| {
+                let old = live.own.storage.as_ref().is_none_or(|storage| {
                     unix_now().saturating_sub(storage.checked_at) >= stale_seconds
                 });
                 let now = std::time::Instant::now();
@@ -1100,28 +1151,32 @@ impl Backend for Core {
     }
 
     fn account_status(&self, account: String) -> BoxFuture<'_, Result<AccountStatus, DaemonError>> {
-        Box::pin(async move { self.ready().await?.visible(&account, shared::Live::status) })
+        Box::pin(async move { self.ready().await?.visible(&account, |live| live.status()) })
     }
 
     fn account_storage(
         &self,
         account: String,
     ) -> BoxFuture<'_, Result<AccountStorage, DaemonError>> {
-        Box::pin(async move { self.ready().await?.visible(&account, shared::Live::storage) })
+        Box::pin(async move {
+            self.ready()
+                .await?
+                .of_account(&account, shared::Account::storage)
+        })
     }
 
     fn account_details(
         &self,
         account: String,
     ) -> BoxFuture<'_, Result<AccountDetails, DaemonError>> {
-        Box::pin(async move { self.ready().await?.visible(&account, shared::Live::details) })
+        Box::pin(async move { self.ready().await?.visible(&account, |live| live.details()) })
     }
 
     fn account_problem(
         &self,
         account: String,
     ) -> BoxFuture<'_, Result<AccountProblem, DaemonError>> {
-        Box::pin(async move { self.ready().await?.visible(&account, shared::Live::problem) })
+        Box::pin(async move { self.ready().await?.visible(&account, |live| live.problem()) })
     }
 
     fn check_now(&self, account: String) -> BoxFuture<'_, Result<(), DaemonError>> {

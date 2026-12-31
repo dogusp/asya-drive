@@ -16,7 +16,10 @@ use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 
 use super::{desktop::TrayPlace, open_window, words::files};
-use crate::{Running, shared::Shared};
+use crate::{
+    Running,
+    shared::{Entry, Shared},
+};
 
 /// That the place for the sign-ins is locked, as the system calls it.
 const WAITING_FOR_KEYRING: &str = if cfg!(target_os = "macos") {
@@ -27,12 +30,15 @@ const WAITING_FOR_KEYRING: &str = if cfg!(target_os = "macos") {
     "Waiting for your keyring"
 };
 
-/// What the tray shows of an account.
+/// What the tray shows of an account, or of a library below one.
 #[derive(Debug, Clone)]
 struct Account {
     id: String,
     name: String,
+    /// It, or for a library the account above it.
     paused: bool,
+    /// It is a library whose account has a folder itself: pausing that one pauses this one too.
+    follows: bool,
     status: AccountStatus,
     /// Files on their way.
     transfers: u64,
@@ -40,14 +46,15 @@ struct Account {
 
 fn accounts(shared: &Shared) -> Vec<Account> {
     shared.with(|state| {
-        let accounts = state.accounts.iter().filter(|live| live.has_folder());
+        let accounts = state.all().filter(Entry::has_folder);
         accounts
             .map(|live| {
                 let progress = live.progress();
                 Account {
                     id: live.record.id.clone(),
                     name: live.record.name.clone(),
-                    paused: live.record.paused,
+                    paused: live.is_paused(),
+                    follows: live.library.is_some() && live.account.entry().has_folder(),
                     status: live.status(),
                     transfers: progress.downloading + progress.uploading,
                 }
@@ -241,8 +248,10 @@ fn pause(shared: &Arc<Shared>, paused: bool) {
     let running = Running {
         shared: Arc::clone(shared),
     };
+    // A library that was paused by itself stays so when only its account goes on, but not when everything does.
     let ids: Vec<String> = accounts(shared)
         .into_iter()
+        .filter(|account| !(paused && account.follows))
         .map(|account| account.id)
         .collect();
     shared.spawn(async move {
@@ -277,6 +286,7 @@ mod tests {
             id: "1".to_owned(),
             name: "Work".to_owned(),
             paused: state == AccountState::Paused,
+            follows: false,
             status: AccountStatus::new(state, "ada@example.org".to_owned()),
             transfers: 0,
         }

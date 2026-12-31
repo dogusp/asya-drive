@@ -64,7 +64,8 @@ use crate::{
     names::Names,
     provider::{ClientId, Error as ProviderError, Identity, Service, Session},
     saving,
-    shared::{Live, Shared},
+    shared::{Account, Shared},
+    sites::Permission,
 };
 
 /// How the user signs in.
@@ -108,6 +109,9 @@ pub(crate) enum Kind {
         account: String,
         /// Its stored identity.
         identity: Box<Identity>,
+        /// A permission the sign-in asks for besides the usual ones, at Microsoft in the browser. The account
+        /// keeps its sign-in when nothing comes of it, as in every other sign-in again.
+        permission: Option<Permission>,
     },
 }
 
@@ -118,6 +122,13 @@ impl Kind {
             Self::Again { identity, .. } => {
                 Some(identity.email()).filter(|email| !email.is_empty())
             }
+            Self::New => None,
+        }
+    }
+
+    fn permission(&self) -> Option<Permission> {
+        match self {
+            Self::Again { permission, .. } => *permission,
             Self::New => None,
         }
     }
@@ -243,7 +254,9 @@ async fn sign_in(
             // The one the account has is no other secret.
             let is_known =
                 |account: &str| matches!(&key.secret, KeySecret::OfAccount(of) if of == account);
-            if let Kind::Again { account, identity } = kind
+            if let Kind::Again {
+                account, identity, ..
+            } = kind
                 && !is_known(account)
             {
                 let tried = Tried {
@@ -271,7 +284,9 @@ async fn sign_in(
     };
     let account = match kind {
         Kind::New => add(shared, attempt, new).await?,
-        Kind::Again { account, identity } => {
+        Kind::Again {
+            account, identity, ..
+        } => {
             if !identity.same_account(&new.identity) {
                 info!(account = %account, "signed in again to another drive of the same person; an account without a folder takes the new one");
             }
@@ -365,7 +380,18 @@ async fn at_microsoft(
             let options = BrowserSignInOptions {
                 login_hint: kind.hint().map(str::to_owned),
             };
-            let sign_in = or_abort(shared, attempt, oauth.start_browser_sign_in(&options))
+            let started = async {
+                match kind.permission() {
+                    None => oauth.start_browser_sign_in(&options).await,
+                    Some(Permission::Sites) => {
+                        oauth.start_browser_sign_in_for_sites(&options).await
+                    }
+                    Some(Permission::Uploads) => {
+                        oauth.start_browser_sign_in_for_uploads(&options).await
+                    }
+                }
+            };
+            let sign_in = or_abort(shared, attempt, started)
                 .await?
                 .map_err(|error| failed(error, known))?;
             let page = SignInPage {
@@ -523,8 +549,8 @@ async fn with_secret(
     let mut ids = vec![key.id.clone()];
     shared.with(|state| {
         if let Some(live) = state.visible(account) {
-            let record = &live.record;
-            let all = std::iter::once(&record.client_id).chain(&record.other_client_ids);
+            let own = &live.account.own;
+            let all = std::iter::once(&own.client_id).chain(&own.other_client_ids);
             ids.extend(all.filter_map(ClientId::google).cloned());
         }
     });
@@ -586,8 +612,8 @@ impl Tried<'_> {
     ) -> Result<Secret, Failure> {
         let client_id = ClientId::Google(self.key.id.clone());
         let time = shared.with(|state| {
-            let record = &state.visible(self.account)?.record;
-            (record.client_id == client_id).then_some(record.signed_in)
+            let own = &state.visible(self.account)?.account.own;
+            (own.client_id == client_id).then_some(own.signed_in)
         });
         let Some(Some(time)) = time else {
             return Ok(Secret::NotTried);
@@ -640,13 +666,13 @@ impl Tried<'_> {
         account::stop(shared, self.account);
         let saved = self.store(shared, attempt, renewed).await;
         if saved.is_ok() {
-            shared.update(self.account, |live| {
+            shared.update_account(self.account, |live| {
                 let client = ClientId::Google(self.key.id.clone());
-                if live.record.settle_client(client) || self.key.project.is_some() {
-                    live.record.project.clone_from(&self.key.project);
+                if live.own.settle_client(client) || self.key.project.is_some() {
+                    live.own.project.clone_from(&self.key.project);
                 }
                 if !is_over {
-                    live.record.signed_out = None;
+                    live.own.signed_out = None;
                     live.last_error = None;
                     live.store_answered();
                 }
@@ -780,7 +806,7 @@ async fn add(shared: &Arc<Shared>, attempt: &Attempt, new: New) -> Result<String
         if let Some(existing) = state
             .accounts
             .iter()
-            .find(|live| live.record.identity.same_user(identity))
+            .find(|live| live.own.identity.same_user(identity))
         {
             return Some(existing.record.id.clone());
         }
@@ -790,7 +816,7 @@ async fn add(shared: &Arc<Shared>, attempt: &Attempt, new: New) -> Result<String
             .map(|live| live.record.name.as_str())
             .collect::<Names>()
             .take_default(identity);
-        state.accounts.push(Live::new(AccountRecord {
+        state.accounts.push(Account::new(AccountRecord {
             id: id.clone(),
             provider: identity.service().id().to_owned(),
             name,
@@ -840,8 +866,8 @@ async fn add(shared: &Arc<Shared>, attempt: &Attempt, new: New) -> Result<String
         return Err(error);
     }
     shared.with(|state| {
-        if let Some(live) = state.live_mut(&id) {
-            live.record.pending = None;
+        if let Some(live) = state.account_mut(&id) {
+            live.own.pending = None;
         }
     });
     if let Err(error) = shared.persist().await {
@@ -887,12 +913,12 @@ async fn again(
     } = new;
     let old = shared.with(|state| {
         state
-            .live(id)
+            .account(id)
             .filter(|live| live.visible() && !live.signing_out)
             .map(|live| {
-                let record = &live.record;
-                let others = record.other_client_ids.clone();
-                (record.client_id.clone(), others, record.project.clone())
+                let own = &live.own;
+                let others = own.other_client_ids.clone();
+                (own.client_id.clone(), others, own.project.clone())
             })
     });
     let Some((old_client_id, old_others, old_project)) = old else {
@@ -918,10 +944,10 @@ async fn again(
     });
     let set_client = |current: &ClientId, others: &[ClientId], project: &Option<String>| {
         shared.with(|state| {
-            if let Some(live) = state.live_mut(id) {
-                live.record.client_id = current.clone();
-                live.record.other_client_ids = others.to_vec();
-                live.record.project.clone_from(project);
+            if let Some(live) = state.account_mut(id) {
+                live.own.client_id = current.clone();
+                live.own.other_client_ids = others.to_vec();
+                live.own.project.clone_from(project);
             }
         });
     };
@@ -948,16 +974,16 @@ async fn again(
         // stored once it gets the lock, and nothing of this sign-in may start after it.
         let out = stored.is_ok()
             && shared
-                .update(id, |live| {
+                .update_account(id, |live| {
                     if !live.startable() {
                         return true;
                     }
                     live.set_identity(identity);
-                    live.record.signed_out = None;
-                    live.record.client_id = client_id.clone();
-                    live.record.other_client_ids = still_possible(&live.record.prompts, &others);
-                    live.record.project = project;
-                    live.record.signed_in = signed_in_at;
+                    live.own.signed_out = None;
+                    live.own.client_id = client_id.clone();
+                    live.own.other_client_ids = still_possible(&live.own.prompts, &others);
+                    live.own.project = project;
+                    live.own.signed_in = signed_in_at;
                     live.store_answered();
                     live.last_error = None;
                     live.retry_at = None;

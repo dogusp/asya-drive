@@ -14,8 +14,8 @@ use std::{
 use asya_drive_ipc::{
     Event,
     types::{
-        AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, Page, StatusReason, StorageError, StorageLevel, TreeProblem,
+        AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary, Page,
+        TreeProblem,
     },
 };
 use asya_drive_log::chain;
@@ -32,319 +32,21 @@ use crate::{
     cancel::Cancel,
     clients::Drafts,
     env::{Environment, Google},
-    errors,
     file::{
-        self, AccountFile, AccountRecord, FileError, LeavingFolder, LeftPrompts, LostFolder,
-        LostKind, MAX_LOST, Pending, QueuedDeletion, Stored, TreeNoticeRecord,
+        self, AccountFile, FileError, LeavingFolder, LeftPrompts, LostFolder, LostKind, MAX_LOST,
+        QueuedDeletion, Stored, TreeNoticeRecord,
     },
-    libraries::LibraryRecord,
     life::Life,
     pending::Changes,
-    provider::{Identity, Service, Session},
-    status::{self, Facts, StoreBlock},
+    provider::Service,
+    sites::Questions,
     syncing::{
-        AccountSync, Synced, reach::Looks, record::FolderRecord, selection::Previews, setup::Checks,
+        reach::Looks, record::FolderRecord, selection::Previews, setup::Checks, shown::Wish,
     },
-    tree::AccountTree,
     waiting::{Before, UserActions, backoff},
 };
 
-/// One account in this run.
-#[derive(Debug)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "each is a fact of its own about the account"
-)]
-pub(crate) struct Live {
-    /// What is kept between runs.
-    pub(crate) record: AccountRecord,
-    /// Why the password store cannot give its sign-in, when it cannot.
-    pub(crate) block: Option<StoreBlock>,
-    /// The password store answered and holds no sign-in for it (in this run only: it may come
-    /// back, with the keyring that holds it set as the default again).
-    pub(crate) token_missing: bool,
-    /// What the password store said, as the text behind **Show details**, while `block` or
-    /// `token_missing` holds.
-    pub(crate) store_details: Option<String>,
-    /// A check runs now.
-    pub(crate) checking: bool,
-    /// When the last check ended.
-    pub(crate) last_check: Option<Instant>,
-    /// When `CheckNow` last woke the task: the 30-second gap counts from it as well.
-    pub(crate) last_wake: Option<Instant>,
-    /// When `RetrySyncIssues` last had the engine try again: the same gap counts from it.
-    pub(crate) last_retry: Option<Instant>,
-    /// The provider asked to wait until then (throttled): no check is made sooner, on request or
-    /// not.
-    pub(crate) retry_at: Option<Instant>,
-    /// A rotated sign-in cannot be stored without a prompt of the password store, which
-    /// background work never shows: it waits for the user to unlock (shown as a locked keyring).
-    /// The writer (by its number) that waits; `None` when none does.
-    pub(crate) writes_blocked: Option<u64>,
-    /// Why the last check of the storage failed (offline, throttled, the provider's error).
-    pub(crate) last_error: Option<StorageError>,
-    /// The Google Drive API is off for the user's project, as the last check found: nothing of the
-    /// drive can be read, though the sign-in is good.
-    pub(crate) api_off: bool,
-    /// It is being signed out.
-    pub(crate) signing_out: bool,
-    /// Its task, while it runs.
-    pub(crate) runtime: Option<Runtime>,
-    /// The session that knows its newest refresh token, which the password store may not have yet. The
-    /// next one takes over from it, and only then is put here in its place; it outlives the task. `None`
-    /// once the account is signed out, and before the first one was loaded.
-    pub(crate) last_session: Option<Session>,
-    /// Its folder tree. One for as long as the account exists: the state database can be open
-    /// only once.
-    pub(crate) tree: Arc<AccountTree>,
-    /// The handles of its sync engine: one for as long as the account exists, as there is one engine
-    /// at a time.
-    pub(crate) sync: Arc<AccountSync>,
-    /// What the engine last said.
-    pub(crate) synced: Synced,
-    /// The user lets large files go on a metered network, until they are done.
-    pub(crate) anyway: bool,
-}
-
-/// The handles of an account's task.
-#[derive(Debug, Clone)]
-pub(crate) struct Runtime {
-    /// Wakes the task for a check now.
-    pub(crate) wake: Arc<Notify>,
-    /// Wakes the change feed for a look now.
-    pub(crate) feed_wake: Arc<Notify>,
-    /// Ends the change feed's wait between two rounds; no rest, and no wait for Microsoft.
-    pub(crate) feed_soon: Arc<Notify>,
-    /// The session the change feed may use: there once its identity check passed, gone when the
-    /// task gives it up.
-    pub(crate) session: Arc<watch::Sender<Option<Session>>>,
-    /// Stops the task, its writer of rotated sign-ins and the change feed.
-    pub(crate) stop: Cancel,
-}
-
-impl Runtime {
-    pub(crate) fn new() -> Self {
-        Self {
-            wake: Arc::default(),
-            feed_wake: Arc::default(),
-            feed_soon: Arc::default(),
-            session: Arc::new(watch::Sender::new(None)),
-            stop: Cancel::new(),
-        }
-    }
-}
-
-impl Live {
-    pub(crate) fn new(record: AccountRecord) -> Self {
-        Self {
-            block: None,
-            token_missing: false,
-            store_details: None,
-            checking: false,
-            last_check: None,
-            last_wake: None,
-            last_retry: None,
-            retry_at: None,
-            writes_blocked: None,
-            last_error: None,
-            api_off: false,
-            signing_out: false,
-            runtime: None,
-            last_session: None,
-            tree: Arc::new(AccountTree::new(record.service().hash())),
-            record,
-            sync: Arc::default(),
-            synced: Synced::default(),
-            anyway: false,
-        }
-    }
-
-    /// Whether the window may see it: not while it is being added.
-    pub(crate) fn visible(&self) -> bool {
-        self.record.pending != Some(Pending::Adding)
-    }
-
-    /// Whether its task may run: not while it is being added or signed out.
-    pub(crate) fn startable(&self) -> bool {
-        !self.signing_out && self.record.pending.is_none()
-    }
-
-    pub(crate) fn facts(&self) -> Facts {
-        Facts {
-            block: self
-                .block
-                .or(self.writes_blocked.map(|_| StoreBlock::Locked)),
-            signed_out: self
-                .record
-                .signed_out
-                .as_ref()
-                .map(|signed_out| signed_out.reason.reason())
-                .or(self.token_missing.then_some(StatusReason::Missing)),
-        }
-    }
-
-    pub(crate) fn summary(&self) -> AccountSummary {
-        let identity = &self.record.identity;
-        AccountSummary {
-            id: self.record.id.clone(),
-            name: self.record.name.clone(),
-            provider: identity.service().id().to_owned(),
-            kind: identity.kind(),
-            email: identity.email().to_owned(),
-            state: self.status().state,
-            setup_finished: self.record.folder.is_some(),
-        }
-    }
-
-    pub(crate) fn storage(&self) -> AccountStorage {
-        let stored = self.record.storage.as_ref();
-        AccountStorage {
-            used: stored.and_then(|storage| storage.used),
-            total: stored.and_then(|storage| storage.total),
-            used_in_drive: stored.and_then(|storage| storage.used_in_drive),
-            used_in_trash: stored.and_then(|storage| storage.used_in_trash),
-            level: stored.map_or(StorageLevel::Normal, status::level),
-            updated_at: stored.map(|storage| storage.checked_at),
-            checking: self.checking,
-            last_error: status::storage_blocked(self.facts())
-                .or(self
-                    .record
-                    .replaced_by
-                    .is_some()
-                    .then_some(StorageError::DriveReplaced))
-                .or(self.last_error),
-        }
-    }
-
-    /// Records what the password store said when the sign-in was needed: `block` (`None`: it
-    /// holds no sign-in for the account), with the text behind **Show details**.
-    pub(crate) fn store_refused(&mut self, block: Option<StoreBlock>, details: String) {
-        self.token_missing = block.is_none();
-        self.block = block;
-        self.store_details = Some(details);
-    }
-
-    /// The password store gave the sign-in.
-    pub(crate) fn store_answered(&mut self) {
-        self.token_missing = false;
-        self.block = None;
-        self.store_details = None;
-    }
-
-    /// What stands behind the state shown (DESIGN §5.4).
-    pub(crate) fn problem(&self) -> AccountProblem {
-        let identity = &self.record.identity;
-        let signed_out = self.record.signed_out.as_ref();
-        let shown = self.status();
-        let reason = shown.reason;
-        let details = match shown.state {
-            AccountState::SignedOut if reason != Some(StatusReason::Missing) => {
-                signed_out.and_then(|signed_out| signed_out.details.clone())
-            }
-            AccountState::KeyringLocked if self.block.is_none() => {
-                Some(errors::renewed_sign_in_waits())
-            }
-            AccountState::KeyringLocked
-            | AccountState::SignedOut
-            | AccountState::SecretStoreMissing
-            | AccountState::NoDefaultKeyring => self.store_details.clone(),
-            _ => self.sync_details(),
-        };
-        let needs_consent = reason == Some(StatusReason::AdminConsentRequired);
-        AccountProblem {
-            details,
-            organisation: identity.organisation().map(str::to_owned),
-            admin_consent_address: needs_consent
-                .then(|| identity.admin_consent_address(&self.record.client_id))
-                .flatten(),
-            project: self.record.project.clone(),
-        }
-    }
-
-    /// Whether the account's task may be woken for a check at `now`, for any caller's request:
-    /// not while a check runs, nor when the last check or wake-up was less than `gap` ago, nor
-    /// before the time the provider asked to wait for (throttled). However often it is asked, the
-    /// task wakes at most once per gap.
-    pub(crate) fn may_check(&self, now: Instant, gap: Duration) -> bool {
-        let recent =
-            |at: Option<Instant>| at.is_some_and(|at| now.saturating_duration_since(at) < gap);
-        !self.checking
-            && !recent(self.last_check)
-            && !recent(self.last_wake)
-            && self.retry_at.is_none_or(|at| now >= at)
-    }
-
-    /// Wakes the account's task for a check, when it has one; with `changes`, its change feed too,
-    /// which ends a rest of the feed: only for what the user asked for.
-    pub(crate) fn wake(&mut self, now: Instant, changes: bool) {
-        if let Some(runtime) = &self.runtime {
-            self.last_wake = Some(now);
-            runtime.wake.notify_one();
-            if changes {
-                runtime.feed_wake.notify_one();
-            }
-        }
-    }
-
-    /// The network is there again, or the computer woke up: whatever waits for the drive asks it now,
-    /// but never before the time the provider asked to wait for, and a rest of the feed goes on.
-    pub(crate) fn go_on(&mut self, now: Instant) {
-        if self.retry_at.is_none_or(|at| now >= at) {
-            self.wake(now, false);
-            if let Some(runtime) = &self.runtime {
-                runtime.feed_soon.notify_one();
-            }
-        }
-        self.sync.look();
-    }
-
-    /// Takes the account's identity as the provider gives it now; whether it has another drive. With a
-    /// sync folder another drive is only noted: a folder is never compared with a drive it was not
-    /// synced with before the user said so.
-    ///
-    /// A sign-in while the Google Drive API was off says nothing of the drive, which stays as it is
-    /// known then.
-    pub(crate) fn set_identity(&mut self, identity: Identity) -> bool {
-        if identity.drive_id().is_none() {
-            return false;
-        }
-        if self.record.folder.is_some() {
-            if !self.record.identity.same_account(&identity) {
-                self.record.replaced_by = Some(identity);
-                return false;
-            }
-            self.record.replaced_by = None;
-        }
-        self.take_drive(identity)
-    }
-
-    /// Takes `identity`, whatever its drive; whether that is another one.
-    pub(crate) fn take_drive(&mut self, identity: Identity) -> bool {
-        let old = self.record.identity.drive_id().map(str::to_owned);
-        let moved = identity.drive_id() != old.as_deref();
-        self.record.identity = identity;
-        if moved {
-            let new = self.record.identity.drive_id();
-            let replaced = &mut self.record.replaced_drives;
-            replaced.retain(|drive| Some(drive.as_str()) != new && Some(drive) != old.as_ref());
-            replaced.extend(old);
-            self.tree.drive_changed();
-        }
-        moved
-    }
-
-    pub(crate) fn details(&self) -> AccountDetails {
-        AccountDetails {
-            client_id: self.record.client_id.to_string(),
-            builtin_client_id: self.record.client_id.is_builtin(),
-            path: self
-                .record
-                .folder
-                .as_ref()
-                .map(|folder| folder.path.clone()),
-        }
-    }
-}
+pub(crate) use crate::live::{Account, Entry, Library, Live, Runtime};
 
 /// A sign-in in progress.
 #[derive(Debug)]
@@ -419,9 +121,10 @@ impl State {
 /// Everything behind the lock.
 #[derive(Debug, Default)]
 pub(crate) struct State {
-    pub(crate) accounts: Vec<Live>,
-    /// The `SharePoint` libraries below them. Nothing runs for them yet (`crate::libraries`).
-    pub(crate) libraries: Vec<LibraryRecord>,
+    pub(crate) accounts: Vec<Account>,
+    /// The `SharePoint` libraries below them, in the order they were added. The account of each is there: both go in one
+    /// step ([`crate::signout`]).
+    pub(crate) libraries: Vec<Library>,
     /// The folders no account may take yet: a removed account's engine can be in the middle of a
     /// step in one, and nothing else keeps two engines out of one folder.
     pub(crate) leaving: Vec<Leaving>,
@@ -442,6 +145,8 @@ pub(crate) struct State {
     pub(crate) checks: Checks,
     /// The clients of Google's the callers gave, until a sign-in with them succeeded.
     pub(crate) clients: Drafts,
+    /// What the callers were shown while they looked for a `SharePoint` library.
+    pub(crate) questions: Questions,
     /// The changes the callers can still take back.
     pub(crate) changes: Changes,
     /// The previews of a choice of folders being worked out.
@@ -458,24 +163,78 @@ impl State {
         views.any(|view| view.page == Page::Account && view.account.as_deref() == Some(id))
     }
 
-    pub(crate) fn live(&self, id: &str) -> Option<&Live> {
+    pub(crate) fn account(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|live| live.record.id == id)
     }
 
-    pub(crate) fn live_mut(&mut self, id: &str) -> Option<&mut Live> {
+    pub(crate) fn account_mut(&mut self, id: &str) -> Option<&mut Account> {
         self.accounts.iter_mut().find(|live| live.record.id == id)
     }
 
-    /// The account the window may see.
-    pub(crate) fn visible(&self, id: &str) -> Option<&Live> {
-        self.live(id).filter(|live| live.visible())
+    pub(crate) fn library(&self, id: &str) -> Option<&Library> {
+        self.libraries
+            .iter()
+            .find(|library| library.live.record.id == id)
+    }
+
+    pub(crate) fn library_mut(&mut self, id: &str) -> Option<&mut Library> {
+        self.libraries
+            .iter_mut()
+            .find(|library| library.live.record.id == id)
+    }
+
+    /// The libraries of account `id`.
+    pub(crate) fn libraries_of(&self, id: &str) -> impl Iterator<Item = &Library> {
+        self.libraries
+            .iter()
+            .filter(move |library| library.account == id)
+    }
+
+    fn entry_of<'a>(&'a self, library: &'a Library) -> Option<Entry<'a>> {
+        Some(Entry {
+            live: &library.live,
+            account: self.account(&library.account)?,
+            library: Some(library),
+        })
+    }
+
+    /// The account or the library with this id. No two have the same.
+    pub(crate) fn live(&self, id: &str) -> Option<Entry<'_>> {
+        if let Some(account) = self.account(id) {
+            return Some(account.entry());
+        }
+        self.entry_of(self.library(id)?)
+    }
+
+    /// What the account or the library with this id has in common with the other kind.
+    pub(crate) fn live_mut(&mut self, id: &str) -> Option<&mut Live> {
+        self.all_mut().find(|live| live.record.id == id)
+    }
+
+    /// The account or the library the window may see.
+    pub(crate) fn visible(&self, id: &str) -> Option<Entry<'_>> {
+        self.live(id).filter(Entry::visible)
+    }
+
+    /// All that can have a sync folder and an engine: the accounts, then the libraries.
+    pub(crate) fn all(&self) -> impl Iterator<Item = Entry<'_>> {
+        let accounts = self.accounts.iter().map(Account::entry);
+        let libraries = self.libraries.iter();
+        accounts.chain(libraries.filter_map(|library| self.entry_of(library)))
+    }
+
+    /// The same, to change what both kinds have.
+    pub(crate) fn all_mut(&mut self) -> impl Iterator<Item = &mut Live> {
+        let accounts = self.accounts.iter_mut().map(|account| &mut account.live);
+        let libraries = self.libraries.iter_mut();
+        accounts.chain(libraries.map(|library| &mut library.live))
     }
 
     /// Forgets the secret lock of account `id` when nothing needs it any more: the account is
     /// gone, its sign-in is not queued, and nobody holds or waits for the lock (whoever does
     /// holds a clone of it).
     pub(crate) fn release_secret_lock(&mut self, id: &str) {
-        let needed = self.live(id).is_some()
+        let needed = self.account(id).is_some()
             || self
                 .pending_deletions
                 .iter()
@@ -543,12 +302,13 @@ impl std::fmt::Debug for Shared {
     }
 }
 
-/// What the window sees of one account, to tell which events a change needs.
+/// What the window sees of one account or library, to tell which events a change needs.
 #[derive(PartialEq)]
 struct Seen {
     summary: AccountSummary,
     status: AccountStatus,
-    storage: AccountStorage,
+    /// Of an account: a library shows none.
+    storage: Option<AccountStorage>,
     details: AccountDetails,
     problem: AccountProblem,
 }
@@ -558,14 +318,45 @@ struct Seen {
 type SeenOfTree = (Option<TreeProblem>, Option<TreeNoticeRecord>);
 
 impl Seen {
-    fn of(live: &Live) -> Option<Self> {
+    fn of(live: &Entry<'_>) -> Option<Self> {
         live.visible().then(|| Self {
             summary: live.summary(),
             status: live.status(),
-            storage: live.storage(),
+            storage: live.library.is_none().then(|| live.account.storage()),
             details: live.details(),
             problem: live.problem(),
         })
+    }
+}
+
+/// An account or a library as it is before or after a change, for all that follows from one.
+struct Look {
+    id: String,
+    seen: Option<Seen>,
+    tree: Option<SeenOfTree>,
+    /// What decides whether and how its engine runs.
+    wish: Wish,
+}
+
+impl Look {
+    fn of(live: &Entry<'_>) -> Self {
+        Self {
+            id: live.record.id.clone(),
+            seen: Seen::of(live),
+            tree: live
+                .visible()
+                .then(|| (live.tree_blocked(), live.record.tree_notice)),
+            wish: live.wish(),
+        }
+    }
+
+    /// Whatever a change of `id` can show in: that itself, and the libraries of an account, whose sign-in and pause
+    /// are theirs too.
+    fn at(state: &State, id: &str) -> Vec<Self> {
+        let below = state.libraries_of(id);
+        let below = below.filter_map(|library| state.entry_of(library));
+        let all = state.live(id).into_iter().chain(below);
+        all.map(|live| Self::of(&live)).collect()
     }
 }
 
@@ -589,8 +380,8 @@ impl Shared {
             life: Life::new(file.clone()),
             file,
             state: Mutex::new(State {
-                accounts: stored.accounts.into_iter().map(Live::new).collect(),
-                libraries: stored.libraries,
+                accounts: stored.accounts.into_iter().map(Account::new).collect(),
+                libraries: stored.libraries.into_iter().map(Library::new).collect(),
                 pending_deletions: stored.pending_key_deletions,
                 deletable_databases: stored.pending_database_deletions.clone(),
                 pending_databases: stored.pending_database_deletions,
@@ -647,26 +438,51 @@ impl Shared {
         f(&mut self.lock())
     }
 
-    /// Changes account `id` with `f` and sends the events the change needs; `None` when the
-    /// account does not exist.
+    /// Changes the account or the library `id` with `f` and sends the events the change needs; `None` when there is
+    /// none.
     pub(crate) fn update<T>(&self, id: &str, f: impl FnOnce(&mut Live) -> T) -> Option<T> {
-        let of_tree = |live: &Live| -> Option<SeenOfTree> {
-            live.visible()
-                .then(|| (live.tree_blocked(), live.record.tree_notice))
-        };
-        let (result, before, after, tree_changed) = {
+        self.change(id, |state| state.live_mut(id).map(f))
+    }
+
+    /// The same for what only an account has. Its libraries follow it.
+    pub(crate) fn update_account<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Account) -> T,
+    ) -> Option<T> {
+        self.change(id, |state| state.account_mut(id).map(f))
+    }
+
+    /// The same for what only a library has.
+    pub(crate) fn update_library<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Library) -> T,
+    ) -> Option<T> {
+        self.change(id, |state| state.library_mut(id).map(f))
+    }
+
+    /// The same for a change of more than one of these. `f` takes no account and no library out and puts none in.
+    pub(crate) fn change<T>(&self, id: &str, f: impl FnOnce(&mut State) -> Option<T>) -> Option<T> {
+        let (result, before, after) = {
             let mut state = self.lock();
-            let live = state.live_mut(id)?;
-            let (before, tree, wish) = (Seen::of(live), of_tree(live), live.wish());
-            let result = f(live);
-            if live.wish() != wish {
-                live.sync.poke();
+            let before = Look::at(&state, id);
+            let result = f(&mut state)?;
+            let after = Look::at(&state, id);
+            for (before, after) in before.iter().zip(&after) {
+                if before.wish != after.wish
+                    && let Some(live) = state.live(&after.id)
+                {
+                    live.sync.poke();
+                }
             }
-            (result, before, Seen::of(live), of_tree(live) != tree)
+            (result, before, after)
         };
-        self.announce(id, before.as_ref(), after.as_ref());
-        if tree_changed {
-            self.emit(Event::FolderTreeChanged(id.to_owned()));
+        for (before, after) in before.iter().zip(&after) {
+            self.announce(&after.id, before.seen.as_ref(), after.seen.as_ref());
+            if before.tree != after.tree {
+                self.emit(Event::FolderTreeChanged(after.id.clone()));
+            }
         }
         Some(result)
     }
@@ -674,7 +490,7 @@ impl Shared {
     /// Runs `change`, which changes something the account's state is made of outside this lock (its
     /// folder tree), and sends the events that needs. Changes that come together may each send one.
     pub(crate) fn watching<T>(&self, id: &str, change: impl FnOnce() -> T) -> T {
-        let seen = || self.with(|state| state.live(id).and_then(Seen::of));
+        let seen = || self.with(|state| state.live(id).as_ref().and_then(Seen::of));
         let before = seen();
         let result = change();
         self.announce(id, before.as_ref(), seen().as_ref());
@@ -747,8 +563,8 @@ impl Shared {
     ) {
         self.with(|state| {
             let marker = &folder.marker;
-            let of_account = state.accounts.iter().find_map(|live| {
-                let own = live.record.folder.as_ref()?;
+            let of_account = state.all().find_map(|live| {
+                let own = live.folder()?;
                 (own.marker == *marker).then(|| (live.record.id.clone(), live.record.name.clone()))
             });
             let of_left = || {
@@ -867,12 +683,8 @@ impl Shared {
     pub(crate) async fn persist(&self) -> Result<(), FileError> {
         let turn = Arc::clone(&self.file_turn).lock_owned().await;
         let stored = self.with(|state| Stored {
-            accounts: state
-                .accounts
-                .iter()
-                .map(|live| live.record.clone())
-                .collect(),
-            libraries: state.libraries.clone(),
+            accounts: state.accounts.iter().map(Account::to_record).collect(),
+            libraries: state.libraries.iter().map(Library::to_record).collect(),
             pending_key_deletions: state.pending_deletions.clone(),
             pending_database_deletions: state.pending_databases.clone(),
             lost_folders: state.lost.clone(),
@@ -974,118 +786,7 @@ impl Drop for UserWork<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        file::{
-            SignedOut, SignedOutRecord,
-            tests::{google_record, record},
-        },
-        provider::google_identity,
-    };
-
-    #[test]
-    fn a_problem_belongs_to_the_state_shown() {
-        let mut live = Live::new(record(1));
-        let organisation = Some("Example".to_owned());
-        let nothing = AccountProblem {
-            organisation: organisation.clone(),
-            ..AccountProblem::default()
-        };
-        assert_eq!(live.problem(), nothing);
-
-        live.record.signed_out = Some(SignedOutRecord::new(
-            SignedOut::Ended,
-            "Asya Drive error: sign_in_again\nCodes: AADSTS700082\n",
-        ));
-        let problem = live.problem();
-        assert_eq!(
-            problem.details.as_deref(),
-            Some("Asya Drive error: sign_in_again\nCodes: AADSTS700082\n")
-        );
-        assert_eq!(problem.admin_consent_address, None);
-
-        // Only for this reason, built from the account's tenant and its client id.
-        live.record.signed_out = Some(SignedOutRecord::new(SignedOut::AdminConsentRequired, "x"));
-        let problem = live.problem();
-        assert_eq!(problem.organisation, organisation);
-        let address = problem.admin_consent_address.unwrap();
-        assert!(
-            address.starts_with(
-                "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/"
-            ) && address.contains(&live.record.client_id.to_string()),
-            "{address}"
-        );
-
-        // The password store's state is shown first, and so are its details.
-        live.store_refused(Some(StoreBlock::Locked), "the store's".to_owned());
-        assert_eq!(live.problem().details.as_deref(), Some("the store's"));
-        assert_eq!(live.problem().admin_consent_address, None);
-        live.store_answered();
-        live.record.signed_out = None;
-        assert_eq!(live.problem(), nothing);
-        live.store_refused(None, "none found".to_owned());
-        assert_eq!(live.status().reason, Some(StatusReason::Missing));
-        assert_eq!(live.problem().details.as_deref(), Some("none found"));
-        live.store_answered();
-        live.writes_blocked = Some(1);
-        assert_eq!(live.status().state, AccountState::KeyringLocked);
-        let waiting = live.problem().details.unwrap();
-        assert!(
-            waiting.starts_with("Asya Drive error: keyring_locked\n"),
-            "{waiting}"
-        );
-    }
-
-    #[test]
-    fn a_google_drive_is_taken_once_it_is_known() {
-        let mut live = Live::new(google_record(1, None));
-        let drives = |live: &Live| live.record.replaced_drives.clone();
-        assert_eq!(live.summary().provider, "google");
-        // Signed in again while the API is still off: nothing new.
-        assert!(!live.set_identity(google_identity(1, None)));
-        assert!(live.set_identity(google_identity(1, Some("ROOT1"))));
-        assert_eq!(live.record.identity.drive_id(), Some("ROOT1"));
-        assert_eq!(drives(&live), Vec::<String>::new());
-        assert!(!live.set_identity(google_identity(1, None)));
-        assert_eq!(live.record.identity.drive_id(), Some("ROOT1"));
-        assert!(live.set_identity(google_identity(1, Some("ROOT2"))));
-        assert_eq!(drives(&live), ["ROOT1"]);
-
-        // With a folder another drive is only noted, and one that is not known is none.
-        live.record.folder = Some(crate::syncing::record::tests::folder(
-            "/home/ada/Google Drive",
-        ));
-        assert!(!live.set_identity(google_identity(1, None)));
-        assert_eq!(live.record.replaced_by, None);
-        assert!(!live.set_identity(google_identity(1, Some("ROOT3"))));
-        assert!(live.record.replaced_by.is_some());
-        assert_eq!(live.record.identity.drive_id(), Some("ROOT2"));
-    }
-
-    /// The gate every request for a check goes through.
-    #[test]
-    fn a_check_is_due_once_per_gap_and_never_before_microsofts_time() {
-        let gap = Duration::from_secs(30);
-        let long_ago = Instant::now();
-        let just_now = long_ago + Duration::from_secs(2);
-        let now = long_ago + Duration::from_secs(31);
-        let mut live = Live::new(record(1));
-        assert!(live.may_check(now, gap));
-        live.last_check = Some(long_ago);
-        live.last_wake = Some(long_ago);
-        assert!(live.may_check(now, gap));
-        live.last_check = Some(just_now);
-        assert!(!live.may_check(now, gap));
-        live.last_check = Some(long_ago);
-        live.last_wake = Some(just_now);
-        assert!(!live.may_check(now, gap));
-        live.last_wake = Some(long_ago);
-        live.retry_at = Some(now + Duration::from_secs(1));
-        assert!(!live.may_check(now, gap));
-        live.retry_at = Some(now);
-        assert!(live.may_check(now, gap));
-        live.checking = true;
-        assert!(!live.may_check(now, gap));
-    }
+    use crate::file::tests::record;
 
     #[test]
     fn a_secret_lock_is_forgotten_only_when_nothing_needs_it() {
@@ -1093,7 +794,7 @@ mod tests {
         let id = format!("{:032x}", 1);
         let lock = Arc::new(tokio::sync::Mutex::new(()));
         state.secret_locks.insert(id.clone(), Arc::clone(&lock));
-        state.accounts.push(Live::new(record(1)));
+        state.accounts.push(Account::new(record(1)));
         // The account exists.
         state.release_secret_lock(&id);
         assert!(state.secret_locks.contains_key(&id));

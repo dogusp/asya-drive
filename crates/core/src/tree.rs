@@ -62,7 +62,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     file::{DatabaseEvent, TreeNoticeRecord},
-    shared::{Live, Shared},
+    shared::{Entry, Shared},
     status,
     syncing::record::FolderState,
 };
@@ -619,10 +619,9 @@ impl AccountTree {
         let (known, drive) = shared
             .with(|state| {
                 state.live(id).map(|live| {
-                    let record = &live.record;
                     (
-                        record.database_id.clone(),
-                        record.identity.drive_id().map(str::to_owned),
+                        live.record.database_id.clone(),
+                        live.drive_id().map(str::to_owned),
                     )
                 })
             })
@@ -1086,8 +1085,8 @@ impl AccountTree {
         let replaced = shared
             .with(|state| {
                 state
-                    .live(id)
-                    .map(|live| live.record.replaced_drives.clone())
+                    .account(id)
+                    .map(|live| live.own.replaced_drives.clone())
             })
             .unwrap_or_default();
         if replaced.is_empty() {
@@ -1109,9 +1108,9 @@ impl AccountTree {
             let removed = self
                 .on_store(writer, move |store| {
                     let is_current = core.with(|state| {
-                        state.live(&account).is_none_or(|live| {
-                            live.record.identity.drive_id() == Some(drive.as_str())
-                        })
+                        state
+                            .live(&account)
+                            .is_none_or(|live| live.drive_id() == Some(drive.as_str()))
                     });
                     if is_current {
                         return Ok(());
@@ -1133,8 +1132,8 @@ impl AccountTree {
             }
         }
         if !forgotten.is_empty() {
-            shared.update(id, |live| {
-                live.record
+            shared.update_account(id, |live| {
+                live.own
                     .replaced_drives
                     .retain(|drive| !forgotten.contains(drive));
             });
@@ -1386,7 +1385,7 @@ impl AccountTree {
     }
 }
 
-impl Live {
+impl Entry<'_> {
     /// Why the drive cannot be read, as far as the account itself says.
     pub(crate) fn tree_blocked(&self) -> Option<TreeProblem> {
         status::storage_blocked(self.facts())
@@ -1397,7 +1396,7 @@ impl Live {
                     .runtime
                     .as_ref()
                     .is_some_and(|runtime| runtime.session.borrow().is_some());
-                self.last_error.filter(|_| !started)
+                self.account.last_error.filter(|_| !started)
             })
             .map(|error| match error {
                 StorageError::Offline => TreeProblem::Offline,
@@ -1409,7 +1408,7 @@ impl Live {
                 StorageError::ProviderNotOffered => TreeProblem::ProviderNotOffered,
                 _ => TreeProblem::Provider,
             })
-            .or(self.api_off.then_some(TreeProblem::ApiNotEnabled))
+            .or(self.account.api_off.then_some(TreeProblem::ApiNotEnabled))
     }
 
     /// What `FolderTreeStatus` answers.

@@ -160,4 +160,20 @@ impl Session {
             _ => None,
         }
     }
+
+    /// The `SharePoint` library with the drive's id `id`; `None` at another provider, or when it is no such id.
+    pub(crate) fn library(&self, id: &str) -> Option<Drive> {
+        match self {
+            Self::OneDrive(session) => Drive::onedrive(Graph::new(session.clone()), id),
+            Self::Google(_) => None,
+        }
+    }
+
+    /// Microsoft Graph with this session; `None` at another provider.
+    pub(crate) fn graph(&self) -> Option<Graph> {
+        match self {
+            Self::OneDrive(session) => Some(Graph::new(session.clone())),
+            Self::Google(_) => None,
+        }
+    }
 }

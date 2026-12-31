@@ -19,7 +19,7 @@ use tokio::{sync::oneshot, time::timeout};
 use tracing::{debug, info};
 
 use super::{Inner, settings::KeptLogin};
-use crate::shared::{Live, Shared};
+use crate::shared::Shared;
 
 /// How long a caller waits for the desktop before it is told that it is being asked, and how long the
 /// settings wait for systemd.
@@ -313,7 +313,7 @@ fn is_first_account(shared: &Shared) -> bool {
     !shared.life.with(|inner| inner.kept.login.offered)
         // One that is not installed yet, as on a Mac's disk image, leaves it to the one that will be.
         && !shared.life.with(|inner| inner.login.answer == Some(LoginAnswer::NotInstalled))
-        && shared.with(|state| state.accounts.iter().any(Live::has_folder))
+        && shared.with(|state| state.all().any(|live| live.has_folder()))
 }
 
 /// DESIGN §9.2: "on after the first account". Once: what the user makes of it holds, before and after.

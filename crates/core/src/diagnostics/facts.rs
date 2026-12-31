@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::{TEXT_MAX, clean::Private, is_word};
 use crate::{
-    shared::{Live, State},
+    shared::{Entry, Library, State},
     syncing::issues,
 };
 
@@ -130,30 +130,61 @@ pub(super) fn settings(settings: &Settings, private: &Private, names: bool) -> S
     facts.text
 }
 
-/// The accounts the user sees, numbered as in the log.
+/// The accounts the user sees and then their libraries, numbered as in the log.
 pub(super) fn accounts(state: &State, private: &Private, names: bool, now: i64) -> String {
     let mut text = String::new();
-    let shown = state.accounts.iter().filter(|live| live.visible());
-    let count = shown.clone().count();
-    let _ = writeln!(text, "Accounts: {count}");
+    let shown: Vec<_> = state.all().filter(Entry::visible).collect();
+    let count = shown.len();
+    let libraries = shown.iter().filter(|live| live.library.is_some()).count();
+    let _ = writeln!(text, "Accounts: {}", count - libraries);
+    if libraries > 0 {
+        let _ = writeln!(text, "SharePoint libraries: {libraries}");
+    }
     let queued = state.pending_deletions.len();
     let _ = writeln!(text, "Sign-ins still to delete: {queued}");
-    for (n, live) in shown.enumerate() {
-        let account = account(live, private, names, now);
+    for (n, live) in shown.iter().enumerate() {
+        let (kind, first) = match live.library {
+            None => ("Account", String::new()),
+            Some(library) => {
+                let above = shown
+                    .iter()
+                    .position(|above| above.record.id == library.account);
+                ("Library", of_library(library, above))
+            }
+        };
+        let account = first + &account(live, private, names, now);
         if text.len() + account.len() > TEXT_MAX {
             let _ = writeln!(text, "\nThe other {} are left out.", count - n);
             break;
         }
-        let _ = write!(text, "\nAccount {}\n{account}", n + 1);
+        let _ = write!(text, "\n{kind} {}\n{account}", n + 1);
     }
     text
 }
 
-fn account(live: &Live, private: &Private, names: bool, now: i64) -> String {
-    let mut facts = Facts {
-        text: String::new(),
-        indent: "  ",
-    };
+impl Facts {
+    /// Those of one account or library.
+    fn below() -> Self {
+        Self {
+            text: String::new(),
+            indent: "  ",
+        }
+    }
+}
+
+/// What only a library has. `above`: the place of its account among those listed.
+fn of_library(library: &Library, above: Option<usize>) -> String {
+    let mut facts = Facts::below();
+    if let Some(above) = above {
+        facts.add("Of account", above + 1);
+    }
+    facts.word("Writing", Some(library.writing));
+    facts.word("Cannot be reached", library.out_of_reach);
+    facts.text
+}
+
+fn account(live: &Entry<'_>, private: &Private, names: bool, now: i64) -> String {
+    let mut facts = Facts::below();
     let (summary, status, problem) = (live.summary(), live.status(), live.problem());
     if names {
         facts.said("Name", Some(&summary.name), private);
@@ -163,7 +194,7 @@ fn account(live: &Live, private: &Private, names: bool, now: i64) -> String {
     }
     facts.word("Provider", Some(&summary.provider));
     facts.word("Kind", Some(summary.kind));
-    let builtin = live.record.client_id.is_builtin();
+    let builtin = live.account.own.client_id.is_builtin();
     facts.flag("Built-in client ID", Some(builtin));
     facts.word("State", Some(status.state));
     facts.word("Reason", status.reason);
@@ -179,7 +210,7 @@ fn account(live: &Live, private: &Private, names: bool, now: i64) -> String {
         facts.said("Details", details, private);
     }
     facts.flag("Being signed out", Some(live.signing_out));
-    let storage = live.storage();
+    let storage = live.account.storage();
     facts.word("Storage", Some(storage.level));
     facts.word("Storage problem", storage.last_error);
     // In whole GB: the bytes would be the same nowhere else.
@@ -202,7 +233,7 @@ fn account(live: &Live, private: &Private, names: bool, now: i64) -> String {
 }
 
 /// How far the account's syncing is, and what does not sync.
-fn progress(facts: &mut Facts, live: &Live, now: i64) {
+fn progress(facts: &mut Facts, live: &Entry<'_>, now: i64) {
     let progress = live.progress();
     facts.number("Files", progress.total_files);
     facts.number("Files in step", progress.synced_files);

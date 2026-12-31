@@ -33,7 +33,7 @@ use super::{
 use crate::{
     Running,
     on_demand::Fetch,
-    shared::{Live, Shared},
+    shared::{Entry, Live, Shared},
 };
 
 /// How long a file that could not be opened is told of.
@@ -92,7 +92,7 @@ pub(crate) struct LongDownload {
 
 /// What of an account decides whether a reason still holds.
 #[derive(Debug, Clone, Copy)]
-struct Around {
+pub(crate) struct Around {
     signed_out: bool,
     store_blocked: bool,
 }
@@ -301,18 +301,20 @@ pub(crate) struct ToTell {
     pub(crate) has_settled: bool,
 }
 
-impl Live {
-    fn around(&self) -> Around {
+impl Entry<'_> {
+    pub(crate) fn around(&self) -> Around {
         let facts = self.facts();
         Around {
             signed_out: facts.signed_out.is_some(),
             store_blocked: facts.block.is_some(),
         }
     }
+}
 
+impl Live {
     /// What `FilesNotOpened` answers.
-    fn files_not_opened(&mut self) -> FilesNotOpened {
-        let (around, now) = (self.around(), Instant::now());
+    fn files_not_opened(&mut self, around: Around) -> FilesNotOpened {
+        let now = Instant::now();
         let opening = &mut self.synced.opening;
         opening.settle(around, now, crate::unix_now());
         opening
@@ -321,8 +323,8 @@ impl Live {
     }
 
     /// What the notifications say of the files that programs opened.
-    pub(crate) fn opening_to_tell(&mut self) -> ToTell {
-        let (around, now, unix) = (self.around(), Instant::now(), crate::unix_now());
+    pub(crate) fn opening_to_tell(&mut self, around: Around) -> ToTell {
+        let (now, unix) = (Instant::now(), crate::unix_now());
         let folder = self.record.folder.as_ref();
         // Windows and macOS show the progress of such a download by themselves.
         let fetches = folder
@@ -342,7 +344,9 @@ impl Live {
             has_settled,
         }
     }
+}
 
+impl Entry<'_> {
     /// Why a file could not be opened, in the user's terms; `None` when that is not worth a word.
     fn reason(&self, why: NotOpened, online: Option<bool>) -> Option<Reason> {
         let around = self.around();
@@ -466,10 +470,11 @@ fn ended(
         _ => None,
     };
     let waits = (why == NotOpened::Changed).then_some(CHANGED_AFTER);
-    let is_told = shared.update(id, |live| {
-        let Some(reason) = live.reason(why, online) else {
-            return false;
+    let is_told = shared.change(id, |state| {
+        let Some(reason) = state.live(id)?.reason(why, online) else {
+            return Some(false);
         };
+        let live = state.live_mut(id)?;
         let missed = Missed {
             name,
             reason,
@@ -480,7 +485,7 @@ fn ended(
             from: now + waits.unwrap_or_default(),
         };
         live.synced.opening.missed(file.path, missed);
-        true
+        Some(true)
     });
     if is_told != Some(true) {
         return;
@@ -499,8 +504,8 @@ fn ended(
 
 impl Running {
     pub(crate) fn files_not_opened(&self, account: &str) -> Result<FilesNotOpened, DaemonError> {
-        self.visible(account, |_| ())?;
-        let files = self.shared.update(account, Live::files_not_opened);
+        let around = self.visible(account, |live| live.around())?;
+        let files = (self.shared).update(account, |live| live.files_not_opened(around));
         files.ok_or_else(crate::unknown_account)
     }
 
@@ -520,6 +525,7 @@ impl Running {
 #[allow(clippy::unwrap_used, reason = "a panic is how a test fails")]
 mod tests {
     use super::*;
+    use crate::shared::Account;
 
     const HERE: Around = Around {
         signed_out: false,
@@ -734,8 +740,8 @@ mod tests {
 
     #[test]
     fn the_account_knows_better_why_nothing_came() {
-        let mut live = Live::new(crate::file::tests::record(1));
-        let reason = |live: &Live, why, online| live.reason(why, online);
+        let mut live = Account::new(crate::file::tests::record(1));
+        let reason = |live: &Account, why, online| live.entry().reason(why, online);
         assert_eq!(reason(&live, NotOpened::Stopped, None), None);
         for (online, wanted) in [(Some(false), Reason::Offline), (None, Reason::Failed)] {
             let why = reason(&live, NotOpened::NotServed, online);

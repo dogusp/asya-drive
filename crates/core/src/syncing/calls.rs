@@ -25,10 +25,16 @@ use tracing::{debug, info};
 use super::{
     AccountSync, disk, issues,
     setup::{blocking, failed, no_answer, no_folder},
-    shown::{TwoWay, retention_days, safety_stop, stop_choices, stop_id},
+    shown::{TwoWay, safety_stop, stop_choices, stop_id},
     stops,
 };
-use crate::{Running, provider::Service, shared::Live, tree::TreeError, unknown_account};
+use crate::{
+    Running,
+    provider::Service,
+    shared::{Entry, Live},
+    tree::TreeError,
+    unknown_account,
+};
 
 /// Where the trash of a Google Drive is seen in a browser.
 const GOOGLES_TRASH: &str = "https://drive.google.com/drive/trash";
@@ -66,7 +72,11 @@ fn size(limit: u32) -> usize {
 
 impl Running {
     /// Reads something of an account that has a sync folder.
-    fn syncing<T>(&self, account: &str, pick: impl FnOnce(&Live) -> T) -> Result<T, DaemonError> {
+    fn syncing<T>(
+        &self,
+        account: &str,
+        pick: impl FnOnce(&Entry<'_>) -> T,
+    ) -> Result<T, DaemonError> {
         self.visible(account, |live| {
             live.record.folder.is_some().then(|| pick(live))
         })?
@@ -132,9 +142,9 @@ impl Running {
     }
 
     /// Where the journal of the engine is that syncs the account's folder, or did.
-    fn journal_of(&self, account: &str, live: &Live) -> Option<PathBuf> {
+    fn journal_of(&self, account: &str, live: &Entry<'_>) -> Option<PathBuf> {
         let folder = live.record.folder.as_ref()?;
-        let key = super::journal_key(&folder.marker, live.record.identity.drive_id()?);
+        let key = super::journal_key(&folder.marker, live.drive_id()?);
         Some(super::journal(&self.shared, account, &key))
     }
 
@@ -200,7 +210,7 @@ impl Running {
     pub(crate) async fn sync_both_ways(&self, account: &str) -> Result<(), DaemonError> {
         // No setup exchanges the folder's record meanwhile.
         let _turn = self.shared.setups.lock().await;
-        if self.syncing(account, Live::is_two_way)? {
+        if self.syncing(account, |live| live.is_two_way())? {
             return Ok(());
         }
         // Nothing is uploaded on a word that is not written down.
@@ -229,7 +239,7 @@ impl Running {
     }
 
     pub(crate) fn sync_progress(&self, account: &str) -> Result<SyncProgress, DaemonError> {
-        self.syncing(account, Live::progress)
+        self.syncing(account, |live| live.progress())
     }
 
     pub(crate) fn activity(
@@ -283,9 +293,10 @@ impl Running {
         self.syncing(account, |_| ())?;
         let (now, gap) = (Instant::now(), self.shared.env.timing.check_now_gap);
         self.shared.with(|state| {
+            let may_run = state.live(account).map(|live| live.wish().may_run);
             let live = state.live_mut(account).ok_or_else(unknown_account)?;
             // Before the gap: the last try may have been an engine's that has ended.
-            if !live.wish().may_run || !live.sync.has_engine() {
+            if may_run != Some(true) || !live.sync.has_engine() {
                 return Err(not_syncing());
             }
             let mut last = live.last_retry;
@@ -387,7 +398,7 @@ impl Running {
         items: &[String],
     ) -> Result<u32, DaemonError> {
         let ids = documents(items)?;
-        if !self.syncing(account, Live::is_two_way)? {
+        if !self.syncing(account, |live| live.is_two_way())? {
             return Err(DaemonError::OnlyDownloads(
                 "the account only downloads, and this would change its drive".to_owned(),
             ));
@@ -407,10 +418,10 @@ impl Running {
         let (service, wrong_name, tree, drive) = self.syncing(account, |live| {
             let filed = &live.synced.filed;
             (
-                live.record.service(),
+                live.service(),
                 item.and_then(|id| issues::has_wrong_name(filed, id)),
                 Arc::clone(&live.tree),
-                live.record.identity.drive_id().map(str::to_owned),
+                live.drive_id().map(str::to_owned),
             )
         })?;
         if service != Service::Google {
@@ -444,11 +455,10 @@ impl Running {
         let shown = self.syncing(account, |live| {
             let (stop, answered) = live.synced.last_stop()?;
             let stop = stop.clone();
-            let identity = &live.record.identity;
-            let drive = identity.drive_id()?.to_owned();
+            let drive = live.drive_id()?.to_owned();
             let handles = (Arc::clone(&live.sync), Arc::clone(&live.tree), drive);
             let two_way = live.is_two_way();
-            Some(((stop, answered), handles, two_way, retention_days(identity)))
+            Some(((stop, answered), handles, two_way, live.retention_days()))
         })?;
         let Some(((stop, answered), (sync, tree, drive), agreed, kept_days)) = shown else {
             return Ok(Vec::new());
@@ -502,7 +512,7 @@ impl Running {
                     shown.clone(),
                     Arc::clone(&live.sync),
                     Arc::clone(&live.tree),
-                    live.record.identity.drive_id()?.to_owned(),
+                    live.drive_id()?.to_owned(),
                 ))
             })?
             .ok_or_else(|| {
@@ -656,6 +666,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::shared::Account;
     use crate::testing::Session;
     use crate::{databases::tests::shared_at, file::tests::record, syncing::record::tests::folder};
 
@@ -665,7 +676,7 @@ mod tests {
         let mut account = record(1);
         account.folder = Some(folder("/home/ada/OneDrive"));
         let id = account.id.clone();
-        shared.with(|state| state.accounts.push(Live::new(account)));
+        shared.with(|state| state.accounts.push(Account::new(account)));
         (Running { shared }, id)
     }
 

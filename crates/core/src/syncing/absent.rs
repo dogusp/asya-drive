@@ -406,7 +406,7 @@ impl Running {
     /// The folder `account` had, when the user has to confirm it again and it had been in step.
     fn folder_before(&self, account: &str) -> Option<Before> {
         self.shared.with(|state| {
-            let folder = state.visible(account)?.record.folder.as_ref()?;
+            let folder = state.visible(account)?.folder()?;
             let before = Before {
                 root: folder.root()?,
                 in_step: folder.in_step?,
@@ -480,7 +480,7 @@ mod tests {
     use crate::testing::Session;
     use crate::testing::{link, private_folder};
     use crate::{
-        databases::tests::shared_at, file::tests::record, shared::Live,
+        databases::tests::shared_at, file::tests::record, shared::Account,
         syncing::record::FolderRecord,
     };
 
@@ -815,13 +815,13 @@ mod tests {
                 ..crate::Timing::default()
             };
             let shared = shared_at(&session, dir.path(), machine, &timing).await;
-            let mut live = Live::new(record(1));
+            let mut live = Account::new(record(1));
             let mut folder = FolderRecord::binding(root.path(), &root.record(), None).unwrap();
             folder.state = FolderState::Again;
             folder.in_step = Some(IN_STEP);
             live.record.folder = Some(folder);
             let id = live.record.id.clone();
-            let drive = DriveId::new(live.record.identity.drive_id().unwrap()).unwrap();
+            let drive = DriveId::new(live.own.identity.drive_id().unwrap()).unwrap();
             let tree = Arc::clone(&live.tree);
             shared.with(|state| state.accounts.push(live));
             tree.open(&shared, &id).await.unwrap();

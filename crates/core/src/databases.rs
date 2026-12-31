@@ -268,7 +268,7 @@ async fn look(shared: &Shared, now: i64) {
 fn is_known(shared: &Shared, id: &str) -> bool {
     shared.with(|state| {
         state.live(id).is_some()
-            || state.libraries.iter().any(|library| library.id == id)
+            || state.library(id).is_some()
             || state.leaving.iter().any(|leaving| leaving.account == id)
             || state.pending_databases.iter().any(|queued| queued == id)
     })
@@ -530,7 +530,7 @@ pub(crate) mod tests {
         }
 
         fn knows(&self, n: u8) {
-            let live = crate::shared::Live::new(crate::file::tests::record(n));
+            let live = crate::shared::Account::new(crate::file::tests::record(n));
             self.shared.with(|state| state.accounts.push(live));
         }
     }

@@ -383,7 +383,7 @@ async fn show(
         }));
     };
     look_at_storage(shared, folder).await?;
-    let service = shared.with(|state| Some(state.live(id)?.record.identity.service().name()));
+    let service = shared.with(|state| Some(state.live(id)?.service().name()));
     let lives = Arc::new(AtomicBool::new(true));
     let (of_end, account) = (Arc::clone(&lives), Arc::downgrade(sync));
     let ended = Box::new(move || {
@@ -786,7 +786,7 @@ impl Moving {
     async fn forget_synced(&self, place: PathBuf) {
         let of = self.shared.with(|state| {
             let live = state.live(&self.id)?;
-            let drive = live.record.identity.drive_id()?;
+            let drive = live.drive_id()?;
             Some((Arc::clone(&live.tree), DriveId::new(drive).ok()?))
         });
         let Some((tree, drive)) = of else { return };
@@ -916,7 +916,7 @@ pub(super) async fn known_online(
 ) -> Option<Known> {
     let (tree, drive) = shared.with(|state| {
         let live = state.live(id)?;
-        let drive = live.record.identity.drive_id()?.to_owned();
+        let drive = live.drive_id()?.to_owned();
         Some((Arc::clone(&live.tree), DriveId::new(&drive).ok()?))
     })?;
     known_in(shared, &tree, drive, folder).await
@@ -1237,7 +1237,7 @@ pub(super) async fn shelve(
     let on_demand = &shared.env.machine.on_demand;
     let mut todo = todo(folder, on_demand.lies_in_storage(folder.folder()));
     let drive = shared.with(|state| {
-        let drive = state.live(id)?.record.identity.drive_id()?.to_owned();
+        let drive = state.live(id)?.drive_id()?.to_owned();
         DriveId::new(&drive).ok()
     });
     let needs_database = matches!(todo, Todo::Begin | Todo::Do(Step::Into | Step::Back));
@@ -1356,7 +1356,7 @@ async fn seat(
     let _ = holds.wait_for(|holds| *holds == 0).await;
     let seat = Arc::clone(&sync.seat).lock_owned().await;
     let is_same = shared.with(|state| {
-        let now = state.live(id).and_then(|live| live.record.folder.as_ref());
+        let now = state.live(id).and_then(|live| live.folder());
         now.is_some_and(|now| is_as(now, folder) && now.state == folder.state)
     });
     let is_removed = shared.is_removed.load(Ordering::SeqCst);

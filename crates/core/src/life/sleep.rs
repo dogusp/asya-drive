@@ -25,8 +25,7 @@ const LONGEST: Duration = Duration::from_secs(120);
 
 fn has_transfers(shared: &Shared) -> bool {
     shared.with(|state| {
-        let mut accounts = state.accounts.iter();
-        accounts.any(|live| {
+        state.all().any(|live| {
             let view = live.synced.view.as_ref();
             let syncs = view.is_some_and(|view| !view.transfers.is_empty());
             (live.synced.running && syncs) || live.sync.shelf.is_fetching()
@@ -91,10 +90,8 @@ pub(super) async fn run(
 /// Keeps every engine from running until the computer is awake again. `departure` is dropped once they
 /// have ended, or [`READY`] later.
 async fn sleep<D>(shared: &Shared, departure: D, events: &mut mpsc::Receiver<SleepEvent>) {
-    let syncs: Vec<_> = shared.with(|state| {
-        let accounts = state.accounts.iter();
-        accounts.map(|live| Arc::clone(&live.sync)).collect()
-    });
+    let syncs: Vec<_> =
+        shared.with(|state| state.all().map(|live| Arc::clone(&live.sync)).collect());
     // Programs still run until the computer sleeps. Whichever way this ends, they get their files again.
     let _refused = Refused::by(&syncs);
     // Held from the first look at this on, and until it is dropped at the end.
@@ -128,7 +125,7 @@ mod tests {
 
     use super::*;
     use crate::testing::Session;
-    use crate::{databases::tests::shared_at, file::tests::record, shared::Live};
+    use crate::{databases::tests::shared_at, file::tests::record, shared::Account};
 
     #[tokio::test]
     async fn no_engine_runs_while_the_computer_sleeps() {
@@ -137,7 +134,7 @@ mod tests {
         let machine = crate::Machine::new(dir.path());
         let shared = shared_at(&session, dir.path(), machine, &crate::Timing::default()).await;
         let sync = shared.with(|state| {
-            state.accounts.push(Live::new(record(1)));
+            state.accounts.push(Account::new(record(1)));
             Arc::clone(&state.accounts[0].sync)
         });
         // An engine in the middle of a step.

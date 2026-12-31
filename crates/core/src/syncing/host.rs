@@ -50,7 +50,7 @@ use crate::{
     file::{DatabaseEvent, TreeNoticeRecord},
     on_demand::moves,
     provider::Drive as ProviderDrive,
-    shared::{Live, Runtime, Shared},
+    shared::{Entry, Live, Runtime, Shared},
     tree::{AccountTree, Figures, Settled, TreeError, unix_at},
     waiting::backoff,
 };
@@ -251,7 +251,7 @@ impl Host {
         if *self.sync.holds.borrow() > 0
             || self
                 .shared
-                .with(|state| state.live(&self.id).map(Live::wish))
+                .with(|state| state.live(&self.id).map(|live| live.wish()))
                 .as_ref()
                 != Some(&wish)
         {
@@ -277,11 +277,16 @@ impl Host {
         }
         let drive = session.and_then(|session| {
             self.shared
-                .with(|state| session.drive(&state.live(&self.id)?.record.identity))
+                .with(|state| state.live(&self.id)?.reached(&session))
         });
         let Some(drive) = drive else {
             return Next::Wait(rest);
         };
+        let is_refused = (self.shared).with(|state| Some(is_refused(&state.live(&self.id)?)));
+        if supply.is_none() && is_refused != Some(false) {
+            warn!(library = %self.id, "a library does not sync both ways yet; nothing in it is synced");
+            return Next::Wait(rest);
+        }
         if !self.tidied {
             // What a crash right after a binding left, or a journal that could not be taken over then.
             self.tidied = true;
@@ -339,7 +344,7 @@ impl Host {
             return;
         }
         let drive = self.shared.with(|state| {
-            let drive = state.live(&self.id)?.record.identity.drive_id()?.to_owned();
+            let drive = state.live(&self.id)?.drive_id()?.to_owned();
             DriveId::new(&drive).ok()
         });
         let Some(drive) = drive else {
@@ -499,7 +504,7 @@ impl Host {
         self.shared.with(|state| {
             state
                 .live(&self.id)
-                .is_some_and(|live| live.record.identity.kind() == AccountKind::Work)
+                .is_some_and(|live| live.account.own.identity.kind() == AccountKind::Work)
         })
     }
 
@@ -683,10 +688,10 @@ impl Host {
                 && self.tree.view().is_ready()
                 && self
                     .shared
-                    .with(|state| state.live(&self.id).is_some_and(Live::is_shelved))
+                    .with(|state| state.live(&self.id).is_some_and(|live| live.is_shelved()))
                 && self
                     .shared
-                    .with(|state| state.live(&self.id).map(Live::wish))
+                    .with(|state| state.live(&self.id).map(|live| live.wish()))
                     .as_ref()
                     == Some(wish);
             if !goes_on {
@@ -748,7 +753,7 @@ impl Host {
             let (last_sync, in_step) = self
                 .shared
                 .with(|state| {
-                    let folder = state.live(&self.id)?.record.folder.as_ref()?;
+                    let folder = state.live(&self.id)?.folder()?;
                     Some((folder.last_sync, folder.in_step.is_some()))
                 })
                 .unwrap_or_default();
@@ -887,9 +892,7 @@ impl Host {
                 warn!(account = %self.id, error = %said, "an account's sync engine cannot use its database");
                 let drive = self
                     .shared
-                    .with(|state| {
-                        Some(state.live(&self.id)?.record.identity.drive_id()?.to_owned())
-                    })
+                    .with(|state| Some(state.live(&self.id)?.drive_id()?.to_owned()))
                     .and_then(|drive| DriveId::new(&drive).ok());
                 // A damaged one is noticed by using it: it is then closed, and the feed opens it again.
                 if let Some(drive) = drive
@@ -963,7 +966,7 @@ impl Host {
         }
         let drive = self
             .shared
-            .with(|state| Some(state.live(&self.id)?.record.identity.drive_id()?.to_owned()))?;
+            .with(|state| Some(state.live(&self.id)?.drive_id()?.to_owned()))?;
         let drive = DriveId::new(&drive).ok()?;
         let Ok(Some(Figures { outline, .. })) = self.tree.outline(drive.clone()).await else {
             return None;
@@ -1114,6 +1117,14 @@ fn ends(live: &mut Live, now: &View) {
     note_last_sync(live, now);
 }
 
+/// Whether no engine may start for this one, whatever else is right: a library that is to be synced both ways. The engine
+/// does not know yet that a library can take no changes, or an upload only once it is checked in, so it writes to none
+/// (ARCHITECTURE §5). One that only downloads changes nothing there. **This is the only place that says so**, and it goes
+/// with what is missing.
+fn is_refused(live: &Entry<'_>) -> bool {
+    live.library.is_some() && live.is_two_way()
+}
+
 /// Notes when both sides were in step, which only goes on.
 fn note_last_sync(live: &mut Live, now: &View) {
     if let Some(folder) = &mut live.record.folder {
@@ -1163,6 +1174,7 @@ mod tests {
     use asya_drive_engine::Waiting;
 
     use super::*;
+    use crate::shared::{Account, Library};
     use crate::syncing::{
         Synced,
         issues::tests::issue,
@@ -1199,11 +1211,32 @@ mod tests {
             .unwrap();
     }
 
+    /// Nothing is ever written to a library before the engine knows what one can refuse.
+    #[test]
+    fn no_engine_that_writes_starts_for_a_library() {
+        let mut account = Account::new(crate::file::tests::record(1));
+        let below = crate::libraries::tests::library(1, &account.to_record());
+        let mut library = Library::new(below);
+        for two_way in [false, true] {
+            let mut folder = crate::syncing::record::tests::folder("/home/ada/Plans");
+            folder.two_way = two_way;
+            library.live.record.folder = Some(folder.clone());
+            account.live.record.folder = Some(folder);
+            let of_library = Entry {
+                live: &library.live,
+                account: &account,
+                library: Some(&library),
+            };
+            assert_eq!(is_refused(&of_library), two_way);
+            assert!(!is_refused(&account.entry()));
+        }
+    }
+
     /// What an engine says at its end can be of the folder before, and once folders come back what it said
     /// before says nothing of these.
     #[test]
     fn a_folder_is_in_step_only_by_its_own_engine() {
-        let mut live = Live::new(crate::file::tests::record(1));
+        let mut live = Account::new(crate::file::tests::record(1));
         let note = |live: &mut Live, last_sync, last_sync_revision| {
             let now = View {
                 last_sync,
@@ -1315,9 +1348,9 @@ mod tests {
             store.forget_base(root.key, &doc).map(|_| ())
         };
         staged.tree.stage(drive, forget).await;
-        let told = staged.shared.update(&staged.id, |live| {
+        let told = staged.shared.update_account(&staged.id, |live| {
             live.synced.running = true;
-            let before = live.status().folders_leaving;
+            let before = live.entry().status().folders_leaving;
             ends(live, &view(State::UpToDate));
             (before, live.synced.leaving_known)
         });
@@ -1331,7 +1364,7 @@ mod tests {
     /// or that nobody answered, is not.
     #[test]
     fn a_lost_answer_is_counted_once() {
-        let mut live = Live::new(crate::file::tests::record(1));
+        let mut live = Account::new(crate::file::tests::record(1));
         let first = |live: &mut Live, id| {
             let mut now = view(State::SafetyStop);
             now.stop = Some(asya_drive_engine::Stop {
@@ -1359,29 +1392,29 @@ mod tests {
     /// What came in the last moment before a pause is told while the account is paused.
     #[test]
     fn what_an_engine_found_at_its_end_is_told() {
-        let mut live = Live::new(crate::file::tests::record(1));
+        let mut live = Account::new(crate::file::tests::record(1));
         live.record.folder = Some(crate::syncing::record::tests::folder("/home/ada/OneDrive"));
         let mut now = view(State::Stopped);
         now.issues = Arc::new(vec![issue("link_deleted", "a.html", 1, None)]);
         // Nothing of it was shown, so what the tree holds back is not known either.
         live.synced.running = true;
         ends(&mut live, &now);
-        assert_eq!(live.status().files_to_review, None);
+        assert_eq!(live.entry().status().files_to_review, None);
         live.synced.issues_known = true;
         ends(&mut live, &now);
-        assert_eq!(live.status().files_to_review, Some(1));
+        assert_eq!(live.entry().status().files_to_review, Some(1));
         // Its journal could not be read at the end: what was known stays.
         let mut unknown = view(State::Stopped);
         unknown.issues_known = false;
         ends(&mut live, &unknown);
-        assert_eq!(live.status().files_to_review, Some(1));
+        assert_eq!(live.entry().status().files_to_review, Some(1));
         // Another folder: nothing is known of it, and nothing of this one is told as its.
         begins_anew(&mut live);
-        let status = live.status();
+        let status = live.entry().status();
         assert_eq!((status.files_to_fix, status.files_to_review), (None, None));
         assert!(live.synced.filed.is_empty());
         live.synced.issues_known = true;
-        assert_eq!(live.status().files_to_review, Some(0));
+        assert_eq!(live.entry().status().files_to_review, Some(0));
     }
 
     #[test]

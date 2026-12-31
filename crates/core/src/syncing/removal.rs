@@ -66,10 +66,9 @@ impl Drop for Still<'_> {
             return;
         }
         self.shared.is_removed.store(false, Ordering::SeqCst);
-        let all: Vec<Arc<AccountSync>> = self.shared.with(|state| {
-            let accounts = state.accounts.iter();
-            accounts.map(|live| Arc::clone(&live.sync)).collect()
-        });
+        let all: Vec<Arc<AccountSync>> = self
+            .shared
+            .with(|state| state.all().map(|live| Arc::clone(&live.sync)).collect());
         for sync in all {
             sync.poke();
         }
@@ -103,7 +102,7 @@ impl Running {
             if let Some(left) = leaving.find(|left| left.folder.storage.is_some()) {
                 return Err(moves_already(left));
             }
-            let all = state.accounts.iter().filter_map(|live| {
+            let all = state.all().filter_map(|live| {
                 let folder = live.record.folder.clone();
                 Some(Stored {
                     account: live.record.id.clone(),
@@ -183,10 +182,9 @@ impl Running {
         // Held to the end: no folder is set up or moved meanwhile.
         let _turn = self.shared.setups.lock().await;
         let still = Still::begin(&self.shared);
-        let syncs: Vec<Arc<AccountSync>> = self.shared.with(|state| {
-            let accounts = state.accounts.iter();
-            accounts.map(|live| Arc::clone(&live.sync)).collect()
-        });
+        let syncs: Vec<Arc<AccountSync>> = self
+            .shared
+            .with(|state| state.all().map(|live| Arc::clone(&live.sync)).collect());
         let holds = join_all(syncs.iter().map(|sync| self.hold(sync))).await;
         let _holds: Vec<_> = holds.into_iter().collect::<Result<_, _>>()?;
         // Only now nothing comes and goes any more.

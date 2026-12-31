@@ -23,7 +23,7 @@ use asya_drive_portable::{is_ordinary, write_all_at};
 use tracing::{info, warn};
 use zbus::names::OwnedUniqueName;
 
-use crate::{Running, file::AccountRecord, ids::new_id, shared::State};
+use crate::{Running, ids::new_id, live::SignIn, shared::State};
 use clean::Private;
 use log::Numbers;
 
@@ -205,40 +205,44 @@ fn write(file: OwnedFile, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-/// The accounts the user sees, by their ids, numbered from 1.
+/// The accounts the user sees and then their libraries, by their ids, numbered from 1.
 fn numbers(state: &State) -> Numbers {
-    let shown = state.accounts.iter().filter(|live| live.visible());
+    let shown = state.all().filter(|live| live.visible());
     let ids = shown.map(|live| live.record.id.clone());
     ids.zip(1..).collect()
 }
 
-/// Every id the account file knows, of accounts, people, organisations, drives, clients and disks.
+/// Every id the account file knows, of accounts, libraries, people, organisations, drives, clients and disks.
 fn add_ids(state: &State, private: &mut Private) {
-    for live in &state.accounts {
-        let record = &live.record;
-        private.add_id(&record.id);
-        for identity in [Some(&record.identity), record.replaced_by.as_ref()] {
-            if let Some(Ok(value)) = identity.map(serde_json::to_value) {
-                add_strings(&value, private);
-            }
-        }
-        for drive in &record.replaced_drives {
-            private.add_id(drive);
-        }
-        if let Some(folder) = &record.folder {
+    for live in state.all() {
+        private.add_id(&live.record.id);
+        if let Some(folder) = live.folder() {
             private.add_id(&folder.marker);
             if let Some(disk) = &folder.disk {
                 private.add_id(disk);
             }
         }
-        add_clients(record, private);
+        if let Some(library) = live.library {
+            private.add_id(&library.drive_id);
+            continue;
+        }
+        let own = &live.account.own;
+        for identity in [Some(&own.identity), own.replaced_by.as_ref()] {
+            if let Some(Ok(value)) = identity.map(serde_json::to_value) {
+                add_strings(&value, private);
+            }
+        }
+        for drive in &own.replaced_drives {
+            private.add_id(drive);
+        }
+        add_clients(own, private);
     }
 }
 
 /// The user's own clients, and the Google projects they belong to: Google's messages name a project by its
 /// ID or by its number, with which its client ids begin.
-fn add_clients(record: &AccountRecord, private: &mut Private) {
-    for client in std::iter::once(&record.client_id).chain(&record.other_client_ids) {
+fn add_clients(own: &SignIn, private: &mut Private) {
+    for client in std::iter::once(&own.client_id).chain(&own.other_client_ids) {
         if client.is_builtin() {
             continue;
         }
@@ -249,7 +253,7 @@ fn add_clients(record: &AccountRecord, private: &mut Private) {
             private.add_id(&id[..number]);
         }
     }
-    if let Some(project) = &record.project {
+    if let Some(project) = &own.project {
         private.add_id(project);
     }
 }
@@ -280,8 +284,46 @@ mod tests {
     use super::*;
     use crate::{
         file::tests::{google_record, record},
+        libraries::tests::library,
         provider::{ClientId, tests::google_client},
+        shared::{Account, Library},
     };
+
+    /// A library is numbered after the accounts, and neither its drive nor its site is named.
+    #[test]
+    fn a_library_is_in_the_report_without_its_names() {
+        let account = record(1);
+        let mut below = library(1, &account);
+        below.writing = crate::libraries::Writing::CheckOut;
+        let (id, drive) = (below.id.clone(), below.drive_id.clone());
+        let mut state = State {
+            accounts: vec![Account::new(account), Account::new(record(2))],
+            libraries: vec![Library::new(below)],
+            ..State::default()
+        };
+        state.libraries[0].out_of_reach = Some(crate::live::OutOfReach::NoAccess);
+        assert_eq!(numbers(&state).get(&id), Some(&3));
+        let mut private = Private::default();
+        add_ids(&state, &mut private);
+        assert_eq!(private.clean(&format!("{id} {drive}")), "[id] [id]");
+        let text = facts::accounts(&state, &private, false, 0);
+        assert!(
+            text.starts_with("Accounts: 2\nSharePoint libraries: 1\n"),
+            "{text}"
+        );
+        let (_, library) = text.split_once("\nLibrary 3\n").unwrap();
+        assert!(
+            library.contains("  Of account: 1\n  Writing: check_out\n"),
+            "{text}"
+        );
+        assert!(
+            library.contains("  Cannot be reached: no_access\n"),
+            "{text}"
+        );
+        for private in ["Team", "Plans", "sharepoint.com"] {
+            assert!(!text.contains(private), "{text}");
+        }
+    }
 
     /// What Google says while its Drive API is off names the user's own project, by number and by ID.
     #[test]
@@ -290,7 +332,7 @@ mod tests {
         account.project = Some("annas-drive-482913".to_owned());
         account.other_client_ids = vec![google_client(2)];
         let mut private = Private::new(Path::new("/home/anna"), "Linux", "");
-        add_clients(&account, &mut private);
+        add_clients(&Account::new(account).own, &mut private);
         for number in ["123456789011", "123456789012"] {
             let said = format!(
                 "Google Drive API has not been used in project {number} before or it is disabled. \
@@ -315,7 +357,7 @@ mod tests {
         let client = asya_drive_onedrive::ClientId::parse(own).unwrap();
         account.other_client_ids = vec![ClientId::Microsoft(client)];
         let mut private = Private::default();
-        add_clients(&account, &mut private);
+        add_clients(&Account::new(account).own, &mut private);
         assert_eq!(private.clean(&format!("by {own}.")), "by [id].");
     }
 }

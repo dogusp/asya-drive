@@ -43,7 +43,7 @@
 //!
 //! A refresh token may be good for one use only, and the newest one may be in memory alone: the store was
 //! locked, or a request was under way when the task was stopped. So an account keeps its last session
-//! ([`Live::last_session`]) also without a task, and a session loaded from the store takes over from it
+//! ([`Account::last_session`]) also without a task, and a session loaded from the store takes over from it
 //! before it asks for anything, and only then is the last one itself. A hand-over that is cut short leaves
 //! the old one in its place, as does a store that does not answer. The session of a sign-in the user just
 //! made has a token of its own and replaces it at once. When the account is signed out or removed it goes.
@@ -100,9 +100,10 @@ use crate::{
     file::{AccountRecord, SignedInAt, SignedOut, SignedOutRecord, StoredStorage},
     provider::{ClientId, Error as ProviderError, Identity, Service, Session, Trouble},
     saving,
-    shared::{Live, Runtime, Shared},
+    shared::{Account, Live, Runtime, Shared},
     status::StoreBlock,
-    syncing,
+    syncing::{self, AccountSync},
+    tree::AccountTree,
     waiting::{Before, StoreWait, after_error, backoff, is_final},
 };
 
@@ -190,56 +191,119 @@ fn hold(
     }
 }
 
+/// What the tasks of an account or a library are started with.
+struct Tasks {
+    id: String,
+    runtime: Runtime,
+    tree: Arc<AccountTree>,
+    sync: Arc<AccountSync>,
+}
+
+impl Tasks {
+    /// Ends those `live` has, and notes the new ones.
+    fn of(live: &mut Live, runtime: Runtime) -> Self {
+        end(live);
+        live.runtime = Some(runtime.clone());
+        Self {
+            id: live.record.id.clone(),
+            runtime,
+            tree: Arc::clone(&live.tree),
+            sync: Arc::clone(&live.sync),
+        }
+    }
+
+    /// Runs the change feed and the host of the engine.
+    fn spawn(self, shared: &Arc<Shared>) {
+        let Self {
+            id,
+            runtime,
+            tree,
+            sync,
+        } = self;
+        shared.spawn(feed::run(
+            Arc::clone(shared),
+            id.clone(),
+            runtime.clone(),
+            Arc::clone(&tree),
+        ));
+        shared.spawn(syncing::host::run(
+            Arc::clone(shared),
+            id,
+            runtime,
+            tree,
+            sync,
+        ));
+    }
+}
+
 /// Starts account `id`'s task, with a session when a sign-in just made one (its identity
-/// checked); stops a task it had. Nothing starts for an account being added or signed out:
-/// checked under the state lock, so a sign-out that begins at the same time either sees the new
+/// checked), and the tasks of its libraries; stops those there were. Nothing starts for an account being added or
+/// signed out: checked under the state lock, so a sign-out that begins at the same time either sees the new
 /// task (and stops it) or prevents it.
 pub(crate) fn start(shared: &Arc<Shared>, id: &str, signed_in: Option<SignedIn>) {
     let runtime = Runtime::new();
-    let started = shared.update(id, |live| {
-        live.startable().then(|| {
-            end_task(live);
-            live.runtime = Some(runtime.clone());
-            if let Some(signed_in) = &signed_in {
-                live.last_session = Some(signed_in.session.clone());
-            }
-            (Arc::clone(&live.tree), Arc::clone(&live.sync))
-        })
+    let started = shared.change(id, |state| {
+        let live = state.account_mut(id).filter(|live| live.startable())?;
+        live.checking = false;
+        if let Some(signed_in) = &signed_in {
+            live.last_session = Some(signed_in.session.clone());
+        }
+        let mut all = vec![Tasks::of(&mut live.live, runtime.clone())];
+        let below = state.libraries.iter_mut();
+        let below = below.filter(|library| library.account == id && !library.live.signing_out);
+        all.extend(below.map(|library| Tasks::of(&mut library.live, runtime.of_library())));
+        Some(all)
     });
-    let Some((tree, sync)) = started.flatten() else {
+    let Some(started) = started else {
         debug!(account = %id, "an account's task is not started: it is being added, signed out or removed");
         return;
     };
-    shared.spawn(feed::run(
-        Arc::clone(shared),
-        id.to_owned(),
-        runtime.clone(),
-        Arc::clone(&tree),
-    ));
-    shared.spawn(syncing::host::run(
-        Arc::clone(shared),
-        id.to_owned(),
-        runtime.clone(),
-        tree,
-        sync,
-    ));
+    for tasks in started {
+        tasks.spawn(shared);
+    }
     let held = signed_in.map(|signed_in| hold(shared, id, signed_in, true, &runtime.stop));
     shared.spawn(run(Arc::clone(shared), id.to_owned(), runtime, held));
 }
 
-/// Stops account `id`'s task and its writer of rotated sign-ins; a rotation not stored yet is
-/// dropped (the account is being signed out, or signed in again).
-pub(crate) fn stop(shared: &Shared, id: &str) {
-    shared.update(id, end_task);
+/// Starts the tasks of library `id`, which was just added or is still there after all. While those of its account do not
+/// run nothing starts: they start it with them.
+pub(crate) fn start_library(shared: &Arc<Shared>, id: &str) {
+    let started = shared.change(id, |state| {
+        let account = state.library(id)?.account.clone();
+        let of_account = state.account(&account)?.runtime.as_ref()?.of_library();
+        let library = state.library_mut(id);
+        let library = library.filter(|library| !library.live.signing_out)?;
+        Some(Tasks::of(&mut library.live, of_account))
+    });
+    if let Some(tasks) = started {
+        tasks.spawn(shared);
+    }
 }
 
-/// Stops the task `live` has, and with it a check it is in the middle of. Under the state lock,
-/// where the task marks a check as running only when it was not stopped: no mark outlives it.
-fn end_task(live: &mut Live) {
+/// Stops account `id`'s task and its writer of rotated sign-ins, and the tasks of its libraries; a rotation not stored
+/// yet is dropped (the account is being signed out, or signed in again).
+///
+/// With it stops a check it is in the middle of. Under the state lock, where the task marks a check as running only when
+/// it was not stopped: no mark outlives it.
+pub(crate) fn stop(shared: &Shared, id: &str) {
+    shared.change(id, |state| {
+        let live = state.account_mut(id)?;
+        live.checking = false;
+        end(&mut live.live);
+        for library in &mut state.libraries {
+            if library.account == id {
+                end(&mut library.live);
+            }
+        }
+        Some(())
+    });
+}
+
+/// Stops the tasks `live` has.
+pub(crate) fn end(live: &mut Live) {
     if let Some(runtime) = live.runtime.take() {
         runtime.stop.cancel();
     }
-    live.checking = false;
 }
 
 /// Waits for `delay` (forever with `None`), a wake-up or the stop; `false` when stopped.
@@ -325,7 +389,7 @@ impl Task {
             }
             let Some(record) = self
                 .shared
-                .with(|state| state.live(&self.id).map(|live| live.record.clone()))
+                .with(|state| state.account(&self.id).map(Account::to_record))
             else {
                 return;
             };
@@ -380,43 +444,63 @@ impl Task {
 
     /// Changes the account with `f`, unless the task was stopped or the account is gone: `None`
     /// then, and nothing was changed.
-    fn update<T>(&self, f: impl FnOnce(&mut Live) -> T) -> Option<T> {
+    fn update<T>(&self, f: impl FnOnce(&mut Account) -> T) -> Option<T> {
         self.shared
-            .update(&self.id, |live| {
-                // Whoever stops the task does it under this lock: see `end_task`.
+            .update_account(&self.id, |live| {
+                // Whoever stops the task does it under this lock: see `stop`.
                 (!self.runtime.stop.is_cancelled()).then(|| f(live))
             })
             .flatten()
     }
 
-    /// Lets the change feed and the sync engine use the session, whose identity check passed; not
-    /// while the account's drive is not the one its folder was synced with.
+    /// Lets the change feeds and the sync engines of the account and its libraries use the session, whose identity check
+    /// passed; not the account's own while its drive is not the one its folder was synced with.
     fn hand_over(&self, session: &Session) {
-        let is_replaced = self.shared.with(|state| {
-            state
-                .live(&self.id)
-                .is_none_or(|live| live.record.replaced_by.is_some())
+        let (is_replaced, libraries) = self.shared.with(|state| {
+            let own = state.account(&self.id);
+            let below = state.libraries_of(&self.id);
+            (
+                own.is_none_or(|live| live.own.replaced_by.is_some()),
+                below
+                    .map(|library| library.live.record.id.clone())
+                    .collect::<Vec<_>>(),
+            )
         });
+        let give = |to: &watch::Sender<Option<Session>>| {
+            to.send_if_modified(|given| {
+                let new = given.is_none();
+                if new {
+                    *given = Some(session.clone());
+                }
+                new
+            })
+        };
+        let mut given = Vec::new();
         if is_replaced {
-            self.take_back();
-            return;
+            self.take_back_own();
+        } else if give(&self.runtime.session) {
+            given.push(self.id.clone());
         }
-        let given = self.runtime.session.send_if_modified(|given| {
-            let new = given.is_none();
-            if new {
-                *given = Some(session.clone());
-            }
-            new
-        });
-        if given {
+        if give(&self.runtime.of_libraries) {
+            given.extend(libraries);
+        }
+        for id in given {
             // Until now what was wrong with the check was what the tree showed.
             self.shared
-                .emit(asya_drive_ipc::Event::FolderTreeChanged(self.id.clone()));
+                .emit(asya_drive_ipc::Event::FolderTreeChanged(id));
         }
     }
 
-    /// Takes the session back from the change feed: it is given up.
+    /// Takes the session back from the change feeds: it is given up.
     fn take_back(&self) {
+        self.take_back_own();
+        self.runtime
+            .of_libraries
+            .send_if_modified(|given| given.take().is_some());
+    }
+
+    /// Takes it back from the account's own feed and engine alone.
+    fn take_back_own(&self) {
         self.runtime
             .session
             .send_if_modified(|given| given.take().is_some());
@@ -434,7 +518,7 @@ impl Task {
     async fn succeed(&self, session: &Session) -> bool {
         let before = self
             .shared
-            .with(|state| state.live(&self.id)?.last_session.clone());
+            .with(|state| state.account(&self.id)?.last_session.clone());
         if let Some(before) = before {
             tokio::select! {
                 () = session.take_over(&before) => {}
@@ -464,9 +548,9 @@ impl Task {
                     // The change to the account's client was cut short before its sign-in was stored.
                     let client_id = signed_in.client_id.clone();
                     let kept = self.update(|live| {
-                        live.record.settle_client(client_id);
+                        live.own.settle_client(client_id);
                         // It is of the client that was not kept.
-                        live.record.project = None;
+                        live.own.project = None;
                     });
                     if kept.is_none() {
                         return Next::Stop;
@@ -560,7 +644,7 @@ impl Task {
         let storage = match outcome {
             Ok((None, storage)) => {
                 // The drive of before is there again.
-                let back = self.update(|live| live.record.replaced_by.take().is_some());
+                let back = self.update(|live| live.own.replaced_by.take().is_some());
                 match back {
                     None => return Next::Stop,
                     Some(true) => self.shared.persist_or_log().await,
@@ -581,11 +665,11 @@ impl Task {
                 let settled = self.settled;
                 let written = self.update(|live| {
                     // Of a drive the user did not take yet this is not the account's.
-                    if live.record.replaced_by.is_none() {
-                        live.record.storage = Some(storage);
+                    if live.own.replaced_by.is_none() {
+                        live.own.storage = Some(storage);
                     }
-                    if settled && live.record.prompts.is_empty() {
-                        live.record.other_client_ids.clear();
+                    if settled && live.own.prompts.is_empty() {
+                        live.own.other_client_ids.clear();
                     }
                     let was_off = std::mem::take(&mut live.api_off);
                     let had_failed = live.last_error.take().is_some() || was_off;
@@ -600,8 +684,11 @@ impl Task {
                 if had_failed {
                     // Whatever the engine waited for is over too.
                     self.shared.with(|state| {
-                        if let Some(live) = state.live(&self.id) {
+                        if let Some(live) = state.account(&self.id) {
                             live.sync.look();
+                        }
+                        for library in state.libraries_of(&self.id) {
+                            library.live.sync.look();
                         }
                     });
                 }
@@ -668,12 +755,12 @@ impl Task {
         };
         let is_replaced = self.shared.with(|state| {
             state
-                .live(&self.id)
-                .is_some_and(|live| live.record.replaced_by.is_some())
+                .account(&self.id)
+                .is_some_and(|live| live.own.replaced_by.is_some())
         });
         if is_replaced {
             // Nothing reads the new drive before the user takes it.
-            self.take_back();
+            self.take_back_own();
         }
         if moved {
             self.runtime.feed_wake.notify_one();
@@ -703,7 +790,7 @@ impl Task {
             self.first_refusal
                 .get_or_insert((record.client_id.clone(), refusal));
             let swapped = self.update(|live| {
-                let record = &mut live.record;
+                let record = &mut live.own;
                 if !record.other_client_ids.is_empty() {
                     let next = record.other_client_ids.remove(0);
                     let refused = std::mem::replace(&mut record.client_id, next);
@@ -724,7 +811,7 @@ impl Task {
         };
         self.tried_others = 0;
         let written = self.update(|live| {
-            let record = &mut live.record;
+            let record = &mut live.own;
             let refused = std::mem::replace(&mut record.client_id, client_id);
             if record.prompts.is_empty() {
                 record.other_client_ids.clear();
@@ -749,11 +836,7 @@ impl Task {
     }
 
     /// An error that asking again may change: shown, and waited out.
-    fn wait_out(
-        &mut self,
-        error: &ProviderError,
-        ended: impl FnOnce(&mut crate::shared::Live),
-    ) -> Next {
+    fn wait_out(&mut self, error: &ProviderError, ended: impl FnOnce(&mut Account)) -> Next {
         let (last_error, delay, throttled) = match error.trouble() {
             Trouble::Offline => (StorageError::Offline, self.next_backoff(), false),
             // Never sooner than the doubling wait: the client already waited out the short
@@ -782,7 +865,7 @@ impl Task {
 }
 
 /// Records that a check ended now.
-fn ended(live: &mut Live) {
+fn ended(live: &mut Account) {
     live.checking = false;
     live.last_check = Some(Instant::now());
 }
@@ -976,7 +1059,7 @@ async fn write_rotations(
 
 /// The account `id` does not show as "keyring locked" for `writer` any more.
 fn unblock(shared: &Shared, id: &str, writer: u64) {
-    shared.update(id, |live| {
+    shared.update_account(id, |live| {
         if live.writes_blocked == Some(writer) {
             live.writes_blocked = None;
         }
@@ -1013,9 +1096,9 @@ async fn either_ends(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
 fn email_of(shared: &Shared, id: &str) -> Option<String> {
     shared.with(|state| {
         state
-            .live(id)
+            .account(id)
             .filter(|live| live.startable())
-            .map(|live| live.record.identity.email().to_owned())
+            .map(|live| live.own.identity.email().to_owned())
     })
 }
 
@@ -1113,7 +1196,7 @@ async fn write(
             match what {
                 StoreWait::UserAction => {
                     info!(account = %id, "a rotated sign-in waits for the user to unlock the password store; nothing is shown without them");
-                    shared.update(id, |live| live.writes_blocked = Some(writer));
+                    shared.update_account(id, |live| live.writes_blocked = Some(writer));
                 }
                 StoreWait::Time => {
                     warn!(account = %id, error = %chain(&error), "cannot store a rotated sign-in; trying again");
@@ -1193,7 +1276,8 @@ mod tests {
             settled: false,
             first_refusal: None,
         };
-        let last_error = || shared.with(|state| state.live(&id).and_then(|live| live.last_error));
+        let last_error =
+            || shared.with(|state| state.account(&id).and_then(|live| live.last_error));
 
         let error = onedrive::Error::Throttled { retry_after: None }.into();
         assert!(matches!(task.wait_out(&error, |_| ()), Next::Wait(Some(_))));
@@ -1202,7 +1286,7 @@ mod tests {
         // While the Google Drive API is off it is looked at again soon only when somebody watches.
         assert!(matches!(task.api_is_off(), Next::WaitForApi(_)));
         assert_eq!(last_error(), None);
-        assert!(shared.with(|state| state.live(&id).unwrap().api_off));
+        assert!(shared.with(|state| state.account(&id).unwrap().api_off));
         let long = Duration::from_secs(3600);
         let soon = Duration::from_millis(100);
         let unseen = tokio::time::timeout(soon, task.wait_for_api(long)).await;
@@ -1221,14 +1305,14 @@ mod tests {
 
         // A sign-in again stops the task and starts afresh.
         stop(&shared, &id);
-        shared.update(&id, |live| live.last_error = None);
+        shared.update_account(&id, |live| live.last_error = None);
         assert!(matches!(task.wait_out(&error, |_| ()), Next::Stop));
         assert!(matches!(task.api_is_off(), Next::Stop));
         assert!(!task.wait_for_api(long).await);
         assert_eq!(last_error(), None);
         assert_eq!(task.update(|live| live.token_missing = true), None);
         assert_eq!(
-            shared.with(|state| state.live(&id).map(|live| live.token_missing)),
+            shared.with(|state| state.account(&id).map(|live| live.token_missing)),
             Some(false)
         );
     }

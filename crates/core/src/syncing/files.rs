@@ -43,7 +43,7 @@ use super::{
 use crate::{
     Running, new_operation_id,
     pending::{self, Change, NotMade, Subject},
-    shared::{Live, Shared},
+    shared::{Entry, Shared},
     tree::{
         AccountTree, TreeError,
         stored::{Contents, FileHere, Named, Synced},
@@ -345,7 +345,7 @@ fn joined(answers: Vec<FilesAnswer>, outside: Vec<RefusedPath>) -> FilesAnswer {
 }
 
 /// What keeps files that are to come from coming.
-fn waits_for(live: &Live) -> Option<FilesWait> {
+fn waits_for(live: &Entry<'_>) -> Option<FilesWait> {
     let view = live.synced.view.as_ref().filter(|_| live.synced.running);
     match live.syncing_waits_for() {
         Some(LeavingWait::SignedOut) => Some(FilesWait::SignedOut),
@@ -359,7 +359,7 @@ fn waits_for(live: &Live) -> Option<FilesWait> {
 
 /// Why the drive cannot be asked now whether it has a file, or nobody would do anything with the answer; `Err` when
 /// it is the user who has to do something first.
-fn stands_still(live: &Live) -> Result<bool, String> {
+fn stands_still(live: &Entry<'_>) -> Result<bool, String> {
     if live.synced.stop().is_some() {
         return Err(
             "syncing stopped to keep your files safe, and waits for your answer".to_owned(),
@@ -502,7 +502,7 @@ impl Running {
             Some((
                 Arc::clone(&live.tree),
                 Arc::clone(&live.sync),
-                live.record.identity.drive_id().map(str::to_owned),
+                live.drive_id().map(str::to_owned),
                 folder.when_opened,
                 folder.files().to_owned(),
                 activity::parts(folder.folder()).1,
@@ -827,14 +827,14 @@ impl Running {
                     self.of(account)?;
                 }
                 let roots = self.shared.with(|state| {
-                    let accounts = state.accounts.iter().filter(|live| live.visible());
+                    let accounts = state.all().filter(Entry::visible);
                     let wanted = accounts.filter(|live| {
                         account
                             .as_ref()
                             .is_none_or(|account| live.record.id == *account)
                     });
-                    let of = |live: &Live| {
-                        let folder = live.record.folder.as_ref()?;
+                    let of = |live: Entry<'_>| {
+                        let folder = live.folder()?;
                         Some((live.record.id.clone(), folder.folder().to_owned()))
                     };
                     wanted.filter_map(of).collect::<Vec<_>>()
@@ -1183,7 +1183,8 @@ impl Running {
             };
             let what = match freed.result {
                 FreedUpResult::Unreachable if freed.freed_bytes == 0 => {
-                    let waits = shared.with(|state| state.live(&account).and_then(waits_for));
+                    let waits =
+                        shared.with(|state| state.live(&account).as_ref().and_then(waits_for));
                     Told::Unreachable(waits)
                 }
                 FreedUpResult::Done | FreedUpResult::Unreachable if freed.stayed > 0 => {
@@ -1322,7 +1323,7 @@ fn note_activity(shared: &Shared, account: &str, kind: ActivityKind, paths: &[&s
 pub(super) async fn freed_by_the_system(shared: &Arc<Shared>, account: &str, paths: Vec<PathBuf>) {
     let of = shared.with(|state| {
         let live = state.live(account)?;
-        let drive = live.record.identity.drive_id()?;
+        let drive = live.drive_id()?;
         Some((
             Arc::clone(&live.tree),
             Arc::clone(&live.sync),
@@ -1390,7 +1391,7 @@ async fn begin_freeing(
     ids: Vec<ItemId>,
     freeing: Freeing,
 ) -> Result<(), DaemonError> {
-    let still = shared.with(|state| state.live(account).map(stands_still));
+    let still = shared.with(|state| state.live(account).as_ref().map(stands_still));
     match still {
         None => return Err(crate::unknown_account()),
         Some(Err(details)) => {
@@ -1465,7 +1466,7 @@ async fn follow_freeing(
                 continue;
             }
         }
-        match shared.with(|state| state.live(account).map(stands_still)) {
+        match shared.with(|state| state.live(account).as_ref().map(stands_still)) {
             None => {
                 break (
                     FreedUpResult::Failed,

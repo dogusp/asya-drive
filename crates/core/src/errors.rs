@@ -52,6 +52,11 @@ pub(crate) fn signed_out(error: &ProviderError, client_id: &ClientId, known: &Kn
     details(error.code(), said(error, client_id), known)
 }
 
+/// The details of an answer of the provider's to a question of the user's that says nothing of the account.
+pub(crate) fn of_a_question(error: &ProviderError) -> String {
+    details(error.code(), error.details_text(), &Known::default())
+}
+
 /// What the provider said, and for a policy of Google's the client's ID: an administrator who wants to
 /// allow the client needs it (DESIGN §18.5). It is no secret.
 fn said(error: &ProviderError, client_id: &ClientId) -> Option<String> {

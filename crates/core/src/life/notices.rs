@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
     file::LostFolder,
-    shared::{Live, Shared, View},
+    shared::{Entry, Live, Shared, View},
     syncing::issues,
 };
 
@@ -217,23 +217,27 @@ fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Subjects {
     let home = shared.env.machine.places.home.to_string_lossy();
     let (mut next, mut settled) = (None, Vec::new());
     let all = shared.with(|state| {
-        let accounts = state.accounts.iter_mut().filter(|live| live.has_folder());
-        accounts
-            .map(|live| {
-                let opening = live.opening_to_tell();
+        let shown = state.all().filter(Entry::has_folder);
+        let ids: Vec<_> = shown
+            .map(|live| (live.record.id.clone(), live.around()))
+            .collect();
+        ids.into_iter()
+            .filter_map(|(id, around)| {
+                let opening = state.live_mut(&id)?.opening_to_tell(around);
                 next = [next, opening.next].into_iter().flatten().min();
                 if opening.has_settled {
-                    settled.push(live.record.id.clone());
+                    settled.push(id.clone());
                 }
+                let live = state.live(&id)?;
                 let (status, stop) = (live.status(), live.stop_in_short());
-                let Live { record, synced, .. } = live;
+                let Live { record, synced, .. } = live.live;
                 let known = conflicts.get(&record.id).copied().unwrap_or(0);
                 let path = record.folder.as_ref().map(|folder| folder.path.as_str());
-                Subject {
-                    id: record.id.clone(),
+                Some(Subject {
+                    id,
                     name: record.name.clone(),
-                    provider: record.service(),
-                    own_client: !record.client_id.is_builtin(),
+                    provider: live.service(),
+                    own_client: !live.account.own.client_id.is_builtin(),
                     path: short(path.unwrap_or_default(), &home),
                     status,
                     stop: stop.map(|(id, side, reason, count)| Stopped {
@@ -253,7 +257,7 @@ fn subjects(shared: &Shared, conflicts: &HashMap<String, u64>) -> Subjects {
                         .kept_both_since(known)
                         .map(|(count, newest)| (count, newest.clone())),
                     apart: issues::apart(&synced.filed),
-                }
+                })
             })
             .collect()
     });
@@ -440,8 +444,7 @@ impl Notifier {
     /// file that is added later is one more again.
     async fn forget(&mut self, subjects: &[Subject]) {
         let (ids, answered): (Vec<String>, Vec<Option<u64>>) = self.shared.with(|state| {
-            let accounts = state.accounts.iter();
-            accounts
+            (state.all())
                 .map(|live| (live.record.id.clone(), live.synced.answered))
                 .unzip()
         });

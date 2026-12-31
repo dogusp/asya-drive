@@ -529,7 +529,7 @@ mod tests {
 
     use super::*;
     use crate::testing::Session;
-    use crate::{Timing, file::tests::record, shared::Live};
+    use crate::{Timing, file::tests::record, shared::Account};
 
     #[test]
     fn a_newer_word_about_the_same_files_replaces_the_older_one() {
@@ -583,8 +583,8 @@ mod tests {
         let shared = crate::databases::tests::shared_with_events(session, folder, machine, timing);
         let (shared, events) = shared.await;
         shared.with(|state| {
-            state.accounts.push(Live::new(record(1)));
-            state.accounts.push(Live::new(record(2)));
+            state.accounts.push(Account::new(record(1)));
+            state.accounts.push(Account::new(record(2)));
         });
         (Running { shared }, events)
     }

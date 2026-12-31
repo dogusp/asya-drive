@@ -60,9 +60,11 @@ use super::{
 };
 use crate::{
     Running, ids,
+    libraries::StartsWith,
+    live::{Record, SignIn},
     on_demand::moves,
     provider::Identity,
-    shared::{Leaving, Live, Shared, State},
+    shared::{Entry, Leaving, Live, Shared, State},
     tree::{AccountTree, Figures, TreeError},
     unknown_account,
 };
@@ -283,10 +285,10 @@ pub(crate) fn others(
     own: bool,
 ) -> Option<(Vec<OtherRoot>, Vec<RootRecord>)> {
     state.visible(account)?;
-    let live = state.accounts.iter().filter(|live| live.visible());
+    let live = state.all().filter(Entry::visible);
     let folders = live
         .filter_map(|live| {
-            let record = &live.record;
+            let record = &live.live.record;
             Some((&record.id, &record.name, record.folder.as_ref()?))
         })
         .chain(
@@ -736,12 +738,64 @@ pub(super) fn turns_text(letter: char) -> bool {
         '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+/// What a commit changes, as it was.
+struct Before {
+    record: Record,
+    /// What an account alone has, when its drive is taken in the same step.
+    own: Option<SignIn>,
+    /// What a library alone has.
+    starts_with: Option<StartsWith>,
+}
+
+/// The place proposed for a sync folder in the home folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Proposed {
+    /// The folder it lies in: an ordinary one, in which the libraries of an organisation are side by side.
+    within: Option<String>,
+    name: String,
+}
+
+impl Proposed {
+    fn of(live: &Entry<'_>) -> Self {
+        let identity = &live.account.own.identity;
+        let Some(library) = live.library else {
+            return Self {
+                within: None,
+                name: proposed_name(identity),
+            };
+        };
+        // As Microsoft's own client names them (DESIGN §22.5).
+        // Titles are other people's text: none names a hidden folder, or the one above.
+        let part = |text: &str| {
+            let name = cut(cleaned(text).trim_start_matches(['.', ' ']).to_owned());
+            (!name.is_empty()).then_some(name)
+        };
+        let organisation = identity.organisation().and_then(part);
+        let title = part(&library.title).unwrap_or_else(|| "Library".to_owned());
+        let name = match library.site.as_deref().and_then(part) {
+            Some(site) => cut(format!("{site} - {title}")),
+            None => title,
+        };
+        Self {
+            within: Some(organisation.unwrap_or_else(|| "SharePoint".to_owned())),
+            name,
+        }
+    }
+}
+
 /// The name proposed for the folder of `identity`'s account: its service's, with the organisation's.
 fn proposed_name(identity: &Identity) -> String {
     let service = identity.service().name();
-    let organisation: String = identity
-        .organisation()
-        .unwrap_or_default()
+    let organisation = cleaned(identity.organisation().unwrap_or_default());
+    if organisation.is_empty() {
+        return service.to_owned();
+    }
+    cut(format!("{service} - {organisation}"))
+}
+
+/// `text` without what some system takes in no name, and without spaces around it.
+fn cleaned(text: &str) -> String {
+    let kept: String = text
         .chars()
         .filter(|letter| {
             // What some system takes in no name.
@@ -749,11 +803,11 @@ fn proposed_name(identity: &Identity) -> String {
             !(is_refused || letter.is_control() || turns_text(*letter))
         })
         .collect();
-    let organisation = organisation.trim();
-    if organisation.is_empty() {
-        return service.to_owned();
-    }
-    let mut name = format!("{service} - {organisation}");
+    kept.trim().to_owned()
+}
+
+/// `name` no longer than a file system takes, and with an end that Windows keeps.
+fn cut(mut name: String) -> String {
     let mut end = name.len().min(NAME_BYTES);
     while !name.is_char_boundary(end) {
         end -= 1;
@@ -796,11 +850,7 @@ impl Running {
         let (tree, drive) = self.shared.with(|state| {
             let live = state.visible(account)?;
             // Of the drive that is there now nothing is known yet.
-            let drive = live
-                .record
-                .identity
-                .drive_id()
-                .filter(|_| live.record.replaced_by.is_none())?;
+            let drive = live.drive_id().filter(|_| !live.is_replaced())?;
             Some((Arc::clone(&live.tree), drive.to_owned()))
         })?;
         Some((tree, DriveId::new(&drive).ok()?))
@@ -830,7 +880,7 @@ impl Running {
                 .shared
                 .with(|state| {
                     let live = state.live(account);
-                    let drive = live.and_then(|live| live.record.replaced_by.as_ref());
+                    let drive = live.and_then(|live| live.replaced_by());
                     let drive = drive.and_then(|drive| drive.drive_id().map(str::to_owned));
                     let what = What::Folder {
                         token,
@@ -846,13 +896,10 @@ impl Running {
     }
 
     pub(crate) async fn proposed_sync_root(&self, account: &str) -> Result<String, DaemonError> {
-        let (identity, own) = self.visible(account, |live| {
+        let (proposed, own) = self.visible(account, |live| {
             let own = live.record.folder.as_ref();
             let own = own.filter(|folder| folder.state == FolderState::Again);
-            (
-                live.record.identity.clone(),
-                own.map(|folder| folder.path.clone()),
-            )
+            (Proposed::of(live), own.map(|folder| folder.path.clone()))
         })?;
         if let Some(own) = own {
             return Ok(own);
@@ -860,7 +907,8 @@ impl Running {
         let around = self.around(account, false, &[]).await?;
         let home = self.shared.env.machine.places.home.clone();
         blocking(move || {
-            let name = proposed_name(&identity);
+            let Proposed { within, name } = proposed;
+            let home = within.map_or(home.clone(), |within| home.join(within));
             let is_free = |path: &Path| {
                 let real = asya_drive_local::real_path(path).unwrap_or_else(|_| path.to_owned());
                 !around.others.iter().any(|other| other.path == real)
@@ -886,7 +934,7 @@ impl Running {
             let folder = live.record.folder.as_ref();
             (
                 live.asks_again(),
-                live.record.replaced_by.is_some(),
+                live.is_replaced(),
                 folder.is_some_and(|folder| folder.storage.is_some()),
             )
         })?;
@@ -1167,7 +1215,7 @@ impl Running {
             let mut others = state.leaving.iter().filter(|other| !is_own(other));
             let is_of_others = others.any(|other| other.folder.marker == left.marker);
             let has = state.live(account);
-            let has = has.and_then(|live| live.record.folder.as_ref());
+            let has = has.and_then(|live| live.folder());
             if is_of_others || has.is_some_and(|folder| folder.marker == left.marker) {
                 state.leaving.retain(|other| !is_own(other));
                 return false;
@@ -1183,8 +1231,7 @@ impl Running {
     /// ordinary one, every file that is online only in it would be an empty file of the user's.
     fn is_kept_elsewhere(&self, marker: &str) -> bool {
         self.shared.with(|state| {
-            let own = state.accounts.iter();
-            let own = own.filter_map(|live| live.record.folder.as_ref());
+            let own = state.all().filter_map(|live| live.folder());
             let left = state.leaving.iter().map(|left| &left.folder);
             own.chain(left)
                 .any(|folder| folder.marker == marker && folder.storage.is_some())
@@ -1200,7 +1247,7 @@ impl Running {
         root: &SyncRoot,
     ) -> Option<bool> {
         let is_wanted = self.shared.with(|state| {
-            let folder = state.live(account)?.record.folder.as_ref()?;
+            let folder = state.live(account)?.folder()?;
             Some(folder.when_opened)
         });
         if chosen.is_some() || is_wanted != Some(true) {
@@ -1213,6 +1260,35 @@ impl Running {
             info!(account = %account, "files cannot download when they are opened in the new folder of an account, so all are kept there");
         }
         (!can).then_some(false)
+    }
+
+    /// Has everything as it was `before` a commit that could not be written.
+    fn take_back(&self, account: &str, before: Before) {
+        let Before {
+            record,
+            own,
+            starts_with,
+        } = before;
+        self.shared.change(account, |state| {
+            let live = state.live_mut(account)?;
+            live.record.folder = record.folder;
+            live.record.tree_notice = live.record.tree_notice.or(record.tree_notice);
+            if let Some(library) = state.library_mut(account) {
+                library.starts_with = starts_with;
+            }
+            let own = own.filter(|own| own.replaced_by.is_some());
+            if let Some(own) = own
+                && let Some(live) = state.account_mut(account)
+                && live.own.replaced_by.is_none()
+            {
+                live.own.identity = own.identity;
+                live.own.replaced_by = own.replaced_by;
+                live.own.replaced_drives = own.replaced_drives;
+                live.own.storage = own.storage;
+                live.tree.drive_changed();
+            }
+            Some(())
+        });
     }
 
     /// Writes down that `account` syncs with `root`, as `word` says. When the account file cannot be
@@ -1248,15 +1324,18 @@ impl Running {
         folder.when_opened = chosen.unwrap_or_default();
         let written = self
             .shared
-            .update(account, |live| {
-                if !live.startable() {
-                    return Err(NotKept::Failed(
+            .change(account, |state| {
+                if !state.live(account)?.startable() {
+                    return Some(Err(NotKept::Failed(
                         "the account is being signed out".to_owned(),
-                    ));
+                    )));
                 }
+                let own = state.account(account).filter(|_| drive.is_some());
+                let own = own.map(|live| live.own.clone());
+                let live = state.live_mut(account)?;
                 // Whoever finds the database lost says so in this record, at any moment until now.
                 if goes_on && live.asks_again() {
-                    return Err(NotKept::AskedAgain);
+                    return Some(Err(NotKept::AskedAgain));
                 }
                 let before = live.record.clone();
                 folder.two_way = agreed;
@@ -1270,12 +1349,22 @@ impl Running {
                 }
                 live.record.folder = Some(folder.clone());
                 live.record.tree_notice = None;
-                if let Some(drive) = drive {
-                    live.record.replaced_by = None;
-                    live.record.storage = None;
+                // The folders are chosen now.
+                let starts_with = state
+                    .library_mut(account)
+                    .and_then(|library| library.starts_with.take());
+                if let Some(drive) = drive
+                    && let Some(live) = state.account_mut(account)
+                {
+                    live.own.replaced_by = None;
+                    live.own.storage = None;
                     live.take_drive(drive);
                 }
-                Ok(before)
+                Some(Ok(Before {
+                    record: before,
+                    own,
+                    starts_with,
+                }))
             })
             .unwrap_or_else(|| Err(NotKept::Failed("the account was removed".to_owned())));
         let before = match written {
@@ -1286,19 +1375,7 @@ impl Running {
             }
         };
         if let Err(error) = self.shared.persist().await {
-            self.shared.update(account, |live| {
-                live.record.folder.clone_from(&before.folder);
-                live.record.tree_notice = live.record.tree_notice.or(before.tree_notice);
-                if live.record.replaced_by.is_none() && before.replaced_by.is_some() {
-                    live.record.identity = before.identity.clone();
-                    live.record.replaced_by.clone_from(&before.replaced_by);
-                    live.record
-                        .replaced_drives
-                        .clone_from(&before.replaced_drives);
-                    live.record.storage.clone_from(&before.storage);
-                    live.tree.drive_changed();
-                }
-            });
+            self.take_back(account, before);
             self.unreserve(account, reserved, left);
             // Whatever the file holds after the failure, it gets what is true.
             self.shared.persist_until_written();
@@ -1371,7 +1448,7 @@ impl Running {
             (
                 live.record.folder.is_some(),
                 live.asks_again(),
-                live.record.replaced_by.is_some(),
+                live.is_replaced(),
             )
         })?;
         if has_folder && !again {
@@ -1442,8 +1519,8 @@ impl Running {
         within: &str,
         silent: &[PathBuf],
     ) -> Result<FolderCheck, DaemonError> {
-        let (folder, identity) = self.visible(account, |live| {
-            (live.record.folder.clone(), live.record.identity.clone())
+        let (folder, proposed) = self.visible(account, |live| {
+            (live.record.folder.clone(), Proposed::of(live))
         })?;
         let folder = folder.ok_or_else(no_folder)?;
         if !self.needs_a_place(&folder) {
@@ -1454,8 +1531,7 @@ impl Running {
         // What is shown to the user is no place to move anything to, so its own folder counts too.
         let around = self.around(account, false, silent).await?;
         let within = within.to_owned();
-        let name = proposed_name(&identity);
-        blocking(move || around.place_in(&within, &name, folder.files())).await
+        blocking(move || around.place_in(&within, &proposed.name, folder.files())).await
     }
 
     /// Whether an ordinary folder for the files of `folder` needs a place the user has to be shown: the system chose the one
@@ -1541,12 +1617,12 @@ impl Running {
         excluded: Vec<String>,
     ) -> Result<SetupAnswer, DaemonError> {
         let _turn = self.shared.setups.lock().await;
-        let (has_folder, again, replaced, identity) = self.visible(account, |live| {
+        let (has_folder, again, replaced, proposed) = self.visible(account, |live| {
             (
                 live.record.folder.is_some(),
                 live.asks_again(),
-                live.record.replaced_by.is_some(),
-                live.record.identity.clone(),
+                live.is_replaced(),
+                Proposed::of(live),
             )
         })?;
         if has_folder && !again {
@@ -1580,8 +1656,8 @@ impl Running {
         let shared = Arc::clone(&self.shared);
         let made = blocking(move || {
             let machine = &shared.env.machine;
-            let root = moves::make_root(&proposed_name(&identity), &machine.places)
-                .map_err(|error| chain(&error))?;
+            let root =
+                moves::make_root(&proposed.name, &machine.places).map_err(|error| chain(&error))?;
             match root.trash_usable(&machine.trash()) {
                 Ok(()) => Ok(root),
                 Err(error) => {
@@ -1636,7 +1712,7 @@ impl Running {
             (
                 live.record.folder.clone(),
                 Arc::clone(&live.tree),
-                live.record.identity.drive_id().map(str::to_owned),
+                live.drive_id().map(str::to_owned),
             )
         })?;
         let folder = folder.ok_or_else(no_folder)?;
@@ -1668,10 +1744,7 @@ impl Running {
                 .folder
                 .as_ref()
                 .is_some_and(|folder| folder.state != FolderState::Again);
-            (
-                live.record.folder.is_some(),
-                bound && live.record.replaced_by.is_none(),
-            )
+            (live.record.folder.is_some(), bound && !live.is_replaced())
         })?;
         if !has_folder {
             return Err(no_folder());
@@ -1782,9 +1855,7 @@ impl Running {
         let offered = self.visible(account, |live| {
             let folder = live.record.folder.as_ref().ok_or_else(no_folder)?;
             // The folders to leave out are to be confirmed too then.
-            Ok::<_, DaemonError>(
-                folder.state != FolderState::Again && live.record.replaced_by.is_none(),
-            )
+            Ok::<_, DaemonError>(folder.state != FolderState::Again && !live.is_replaced())
         })??;
         if path.is_none() {
             return Err(unknown_check());
@@ -2019,7 +2090,7 @@ impl Running {
     fn replaced(&self, account: &str) -> Result<(Identity, FolderRecord), DaemonError> {
         self.visible(account, |live| {
             let folder = live.record.folder.clone().ok_or_else(no_folder)?;
-            let drive = live.record.replaced_by.clone().ok_or_else(|| {
+            let drive = live.replaced_by().cloned().ok_or_else(|| {
                 DaemonError::NotReplaced("the account's drive was not replaced".to_owned())
             })?;
             Ok((drive, folder))
@@ -2097,7 +2168,7 @@ impl Running {
     /// Has the account's task check the drive that was just taken, and give its session to the feed.
     fn look_at_new_drive(&self, account: &str) {
         self.shared.with(|state| {
-            if let Some(live) = state.live_mut(account) {
+            if let Some(live) = state.account_mut(account) {
                 live.wake(std::time::Instant::now(), true);
             }
         });
@@ -2173,6 +2244,8 @@ mod tests {
     use crate::{
         databases::tests::shared_at,
         file::tests::record,
+        libraries::tests::library,
+        shared::{Account, Library},
         syncing::shown::tests::view,
         testing::{Session, private_folder},
     };
@@ -2267,7 +2340,7 @@ mod tests {
         };
         let shared = shared_at(session, &outer.join("state"), machine, &timing).await;
         shared.with(|state| {
-            state.accounts = vec![Live::new(record(1)), Live::new(record(2))];
+            state.accounts = vec![Account::new(record(1)), Account::new(record(2))];
         });
         (Running { shared }, home)
     }
@@ -2362,7 +2435,7 @@ mod tests {
             .unwrap();
         running
             .shared
-            .update(&one, |live| live.record.replaced_by = Some(new));
+            .update_account(&one, |live| live.own.replaced_by = Some(new));
         assert_busy(&running.adopt_replaced_drive(&me, &one, &taking).await);
 
         assert_eq!(folder_of(&running, &one), before);
@@ -2517,7 +2590,7 @@ mod tests {
             let new = Some(record(n).identity);
             running
                 .shared
-                .update(&id, |live| live.record.replaced_by = new);
+                .update_account(&id, |live| live.own.replaced_by = new);
         };
         // Checked before there was another drive, and before there was this one.
         let early = check().await;
@@ -2545,9 +2618,7 @@ mod tests {
         assert_eq!(folder.path, path);
         assert_eq!(folder.state, FolderState::Binding);
         let drive = running
-            .visible(&id, |live| {
-                live.record.identity.drive_id().map(str::to_owned)
-            })
+            .visible(&id, |live| live.drive_id().map(str::to_owned))
             .unwrap();
         assert_eq!(drive.as_deref(), record(3).identity.drive_id());
         let used = running.adopt_drive_in_folder(&me, &id, &third).await;
@@ -2649,5 +2720,57 @@ mod tests {
         assert_eq!(name(Some("a\u{202e}b")), "OneDrive - ab");
         let long = name(Some(&"ü".repeat(200)));
         assert!(long.len() <= NAME_BYTES && long.starts_with("OneDrive - üü"));
+    }
+    #[test]
+    fn a_librarys_folder_is_proposed_in_its_organisations() {
+        let account = Account::new(record(1));
+        let proposed = |site: Option<&str>, title: &str| {
+            let mut library = library(1, &record(1));
+            library.site = site.map(str::to_owned);
+            title.clone_into(&mut library.name);
+            let library = Library::new(library);
+            Proposed::of(&Entry {
+                live: &library.live,
+                account: &account,
+                library: Some(&library),
+            })
+        };
+        let plans = proposed(Some("Team"), "Plans");
+        assert_eq!(plans.within.as_deref(), Some("Example"));
+        assert_eq!(plans.name, "Team - Plans");
+        assert_eq!(proposed(None, "Plans").name, "Plans");
+        assert_eq!(proposed(Some("a/b: c"), "x\\y").name, "ab c - xy");
+        // Other people chose these titles.
+        assert_eq!(proposed(Some(".."), "..").name, "Library");
+        assert_eq!(proposed(None, ".ssh").name, "ssh");
+        let long = proposed(Some(&"ü".repeat(200)), &"ü".repeat(200)).name;
+        assert!(long.len() <= NAME_BYTES);
+    }
+
+    /// Neither may take the other's folder, whichever was there first.
+    #[tokio::test]
+    async fn a_library_and_its_account_are_others_to_each_other() {
+        let session = Session::start();
+        let dir = tempfile::tempdir().unwrap();
+        let limit = crate::Timing::default().engine_end;
+        let (running, home) = core(&session, dir.path(), limit).await;
+        let one = record(1).id;
+        let below = library(1, &record(1));
+        let id = below.id.clone();
+        running
+            .shared
+            .with(|state| state.libraries.push(Library::new(below)));
+        let (own, team) = (home.join("OneDrive"), home.join("Team"));
+        give(&running, &one, &root(&running, &own), FolderState::Bound);
+        give(&running, &id, &root(&running, &team), FolderState::Bound);
+        for (account, theirs) in [(&one, &team), (&id, &own)] {
+            let (others, marks) = running
+                .shared
+                .with(|state| others(state, account, true))
+                .unwrap();
+            let paths: Vec<_> = others.iter().map(|other| other.path.clone()).collect();
+            assert_eq!(paths, [asya_drive_local::real_path(theirs).unwrap()]);
+            assert_eq!(marks.len(), 2);
+        }
     }
 }

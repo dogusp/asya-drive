@@ -403,23 +403,6 @@ impl AccountRecord {
         self.identity.service()
     }
 
-    /// Notes that the stored sign-in is of `client`, whatever was known before. The other ids are over, but
-    /// while a prompt of the store's is left that may still put one of their sign-ins in its place
-    /// ([`crate::account`]). Returns whether the account had another client.
-    pub(crate) fn settle_client(&mut self, client: ClientId) -> bool {
-        let former = std::mem::replace(&mut self.client_id, client);
-        let changed = former != self.client_id;
-        if self.prompts.is_empty() {
-            self.other_client_ids.clear();
-        } else if changed {
-            let settled = &self.client_id;
-            self.other_client_ids.retain(|other| other != settled);
-            self.other_client_ids.insert(0, former);
-            self.other_client_ids.truncate(MAX_OTHER_CLIENT_IDS);
-        }
-        changed
-    }
-
     /// Whether provider, identity and clients are of one provider, and the identity can be one.
     fn belongs_together(&self) -> bool {
         let service = self.service();
@@ -1703,7 +1686,7 @@ pub(crate) mod tests {
     }
 
     /// A client id of a user's own.
-    fn client(n: u8) -> ClientId {
+    pub(crate) fn client(n: u8) -> ClientId {
         let text = format!("12345678-0000-0000-0000-0000000000{n:02x}");
         ClientId::Microsoft(onedrive::ClientId::parse(&text).unwrap())
     }
@@ -1717,34 +1700,12 @@ pub(crate) mod tests {
     }
 
     /// `open` prompts left by the service `:1.{service}`.
-    fn left(service: u32, open: u32) -> LeftPrompts {
+    pub(crate) fn left(service: u32, open: u32) -> LeftPrompts {
         LeftPrompts {
             bus: "0123456789abcdef0123456789abcdef".to_owned(),
             service: format!(":1.{service}"),
             open,
         }
-    }
-
-    /// The other clients are forgotten only when no prompt can bring their sign-ins back.
-    #[test]
-    fn a_settled_client_leaves_the_others_known_while_a_prompt_is_open() {
-        let mut account = record(1);
-        account.client_id = client(1);
-        account.other_client_ids = vec![client(3), client(2)];
-        account.prompts = vec![left(7, 2)];
-        assert!(account.settle_client(client(2)));
-        assert_eq!(account.client_id, client(2));
-        assert_eq!(account.other_client_ids, [client(1), client(3)]);
-        assert!(!account.settle_client(client(2)));
-        assert_eq!(account.other_client_ids, [client(1), client(3)]);
-
-        account.prompts.clear();
-        assert!(account.settle_client(client(3)));
-        assert_eq!(account.client_id, client(3));
-        assert_eq!(
-            account.other_client_ids,
-            [] as [crate::provider::ClientId; 0]
-        );
     }
 
     /// What a file that needed no cleaning loads as.

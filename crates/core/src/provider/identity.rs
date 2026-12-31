@@ -202,6 +202,16 @@ impl Identity {
             _ => None,
         }
     }
+
+    /// The same for the permission to look for `SharePoint` sites alone.
+    pub(crate) fn sites_consent_address(&self, client: &ClientId) -> Option<String> {
+        match (self, client) {
+            (Self::OneDrive(identity), ClientId::Microsoft(client)) => {
+                identity.tenant_id()?.sites_consent_address(client)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl PartialEq for Identity {

@@ -92,7 +92,7 @@ pub(crate) async fn none_left(shared: &Shared, id: &str) -> bool {
 /// the account was removed.
 fn prompts_of<'a>(state: &'a mut State, id: &str) -> Option<&'a mut Vec<LeftPrompts>> {
     if let Some(at) = state.accounts.iter().position(|live| live.record.id == id) {
-        return Some(&mut state.accounts[at].record.prompts);
+        return Some(&mut state.accounts[at].own.prompts);
     }
     state
         .pending_deletions

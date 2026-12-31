@@ -41,7 +41,7 @@ use super::{
 use crate::{
     databases::tests::shared_with_events,
     file::tests::{onedrive_identity, record},
-    shared::{Live, Runtime, Shared},
+    shared::{Account, Entry, Live, Runtime, Shared},
     syncing::{
         AccountSync, host,
         record::{FolderRecord, FolderState, Step},
@@ -1266,11 +1266,11 @@ impl World {
         let state = dir.path().join("state");
         crate::testing::private_folder(&state);
         let (shared, events) = shared_with_events(&session, &state, machine, &timing).await;
-        let mut live = Live::new(record(1));
+        let mut live = Account::new(record(1));
         live.record.folder = Some(bound_record(&place, &root));
         live.record.paused = true;
         let id = live.record.id.clone();
-        let drive = DriveId::new(live.record.identity.drive_id().unwrap()).unwrap();
+        let drive = DriveId::new(live.own.identity.drive_id().unwrap()).unwrap();
         let (tree, sync) = (Arc::clone(&live.tree), Arc::clone(&live.sync));
         shared.with(|state| state.accounts.push(live));
         tree.open(&shared, &id).await.unwrap();
@@ -1415,10 +1415,10 @@ impl World {
     }
 
     /// `is_so` is asked while the state is locked, so it cannot ask for the state itself.
-    pub(crate) async fn until(&self, what: &str, is_so: impl Fn(&Live) -> bool) {
+    pub(crate) async fn until(&self, what: &str, is_so: impl Fn(&Entry<'_>) -> bool) {
         let is_so = || {
             self.shared
-                .with(|state| state.live(&self.id).is_some_and(&is_so))
+                .with(|state| state.live(&self.id).as_ref().is_some_and(&is_so))
         };
         Self::until_so(what, is_so).await;
     }
@@ -1486,12 +1486,12 @@ impl World {
     }
 }
 
-fn is_shown(live: &Live) -> bool {
+fn is_shown(live: &Entry<'_>) -> bool {
     let folder = live.record.folder.as_ref();
     folder.is_some_and(|folder| folder.is_stored() && live.sync.shelf.shows(folder))
 }
 
-fn state_of(live: &Live) -> AccountState {
+fn state_of(live: &Entry<'_>) -> AccountState {
     live.status().state
 }
 
@@ -1762,7 +1762,7 @@ async fn a_download_is_stopped_by_its_number() {
     world.end().await;
 }
 
-fn is_ordinary(live: &Live) -> bool {
+fn is_ordinary(live: &Entry<'_>) -> bool {
     let folder = live.record.folder.as_ref();
     folder.is_some_and(|folder| folder.storage.is_none())
 }
@@ -1887,7 +1887,12 @@ async fn the_storage_folder_is_not_taken_for_the_folder() {
 async fn a_new_drive_does_not_get_the_storage_folder() {
     let world = World::stored(MINE).await;
     put_online(&world.hidden().join("online.txt"), "v1");
-    world.change(|live| live.record.replaced_by = Some(record(2).identity));
+    world
+        .shared
+        .update_account(&world.id, |live| {
+            live.own.replaced_by = Some(record(2).identity);
+        })
+        .unwrap();
     let named = world.hidden().to_str().unwrap().to_owned();
     let (running, caller) = (world.running(), me());
     let found = running.locate_sync_root(&caller, &world.id, named);
@@ -1910,7 +1915,7 @@ async fn files_on_demand_can_be_turned_off_where_they_cannot_be_shown() {
     world.set_online("a.txt", true).await;
     world.change(|live| live.record.folder.as_mut().unwrap().when_opened = false);
     // One is only on the drive: it is said what helps.
-    let says_how = |live: &Live| {
+    let says_how = |live: &Entry<'_>| {
         let away = live.synced.away.as_ref();
         matches!(away, Some(shelf::Away::Unavailable(not)) if not.details.contains("choose another folder"))
     };
@@ -2014,10 +2019,11 @@ async fn a_second_daemon_leaves_the_folder_alone() {
     let state = world.dir.path().join("state");
     let timing = world.shared.env.timing;
     let (other, _events) = shared_with_events(&world.session, &state, machine, &timing).await;
-    let live = Live::new(world.shared.with(|state| {
-        let live = state.live(&world.id).unwrap();
-        live.record.clone()
-    }));
+    let live = Account::new(
+        world
+            .shared
+            .with(|state| state.account(&world.id).unwrap().to_record()),
+    );
     let (tree, sync) = (Arc::clone(&live.tree), Arc::clone(&live.sync));
     other.with(|state| state.accounts.push(live));
     let why = || {
@@ -2056,7 +2062,7 @@ async fn a_second_daemon_leaves_the_folder_alone() {
     assert!(
         world
             .shared
-            .with(|state| is_shown(state.live(&world.id).unwrap()))
+            .with(|state| is_shown(&state.live(&world.id).unwrap()))
     );
 
     // The first one ends.
@@ -2499,8 +2505,8 @@ async fn files_that_cannot_go_back_are_told_of_and_so_is_what_the_system_kept() 
 async fn a_new_drive_gets_the_folder_without_what_only_the_old_one_had() {
     let world = World::without_a_host().await;
     let new = record(2).identity;
-    world.shared.update(&world.id, |live| {
-        live.record.replaced_by = Some(new.clone());
+    world.shared.update_account(&world.id, |live| {
+        live.own.replaced_by = Some(new.clone());
     });
     let running = world.running();
     let offered = running.prepare_adopt_drive(&me(), &world.id).await.unwrap();
@@ -2511,7 +2517,7 @@ async fn a_new_drive_gets_the_folder_without_what_only_the_old_one_had() {
     assert_eq!(taken.unwrap(), AdoptResult::Ok);
     world.is_ordinary_and_merges();
     let now = world.shared.with(|state| {
-        let record = &state.live(&world.id).unwrap().record;
+        let record = &state.account(&world.id).unwrap().own;
         (record.identity.clone(), record.replaced_by.is_none())
     });
     assert_eq!(now, (new, true));
@@ -2548,7 +2554,7 @@ async fn a_setup_with_files_on_demand_ends_with_the_folder_shown() {
     assert!(
         world
             .shared
-            .with(|state| has_none(state.live(&world.id).unwrap()))
+            .with(|state| has_none(state.live(&world.id).unwrap().live))
     );
 
     world.fake.asked().possible = None;
@@ -2826,7 +2832,7 @@ async fn a_folder_is_not_shown_again_during_a_removal() {
     let turn = world.sync.shelf.take_turn().await;
     world.change(|live| live.record.folder.as_mut().unwrap().when_opened = true);
     world.host();
-    let is_there = |live: &Live| live.record.folder.as_ref().unwrap().is_stored();
+    let is_there = |live: &Entry<'_>| live.record.folder.as_ref().unwrap().is_stored();
     world.until("it is in the storage folder", is_there).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     world.shared.is_removed.store(true, Ordering::SeqCst);
@@ -3067,7 +3073,7 @@ async fn a_removal_that_fails_at_the_second_folder_loses_nothing() {
     folder.storage.as_mut().unwrap().step = Step::There;
     folder.when_opened = true;
     folder.state = FolderState::Again;
-    let mut live = Live::new(record(2));
+    let mut live = Account::new(record(2));
     live.record.folder = Some(folder);
     world.shared.with(|state| state.accounts.push(live));
     world.host();
@@ -3095,7 +3101,7 @@ async fn a_removal_that_fails_at_the_second_folder_loses_nothing() {
     let again = async {
         while !world
             .shared
-            .with(|state| state.live(&world.id).is_some_and(is_shown))
+            .with(|state| state.live(&world.id).as_ref().is_some_and(is_shown))
         {
             let is_ready = world.tree.view().is_ready();
             if !is_ready && world.tree.open(&world.shared, &world.id).await.is_ok() {
@@ -3252,7 +3258,9 @@ async fn what_programs_could_not_open_is_told_until_it_is_over() {
     world.running().dismiss_files_not_opened(&world.id).unwrap();
     assert_eq!(told(), nothing);
     // Nobody is signed in, and no engine runs.
-    world.change(|live| live.token_missing = true);
+    let out = (world.shared).update_account(&world.id, |live| live.token_missing = true);
+    out.unwrap();
+    world.sync.poke();
     say("a.txt", Err(NoContent::Failed));
     assert_eq!(told().reason, Some(NotOpenedReason::SignedOut));
     // Another account's files are nobody's business here.

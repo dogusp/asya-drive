@@ -66,7 +66,7 @@ pub(super) async fn look(shared: &Shared, id: &str) -> bool {
         let live = state.live(id)?;
         let folder = live.record.folder.as_ref();
         let folder = folder.filter(|folder| folder.state == FolderState::Bound)?;
-        let drive = DriveId::new(live.record.identity.drive_id()?).ok()?;
+        let drive = DriveId::new(live.drive_id()?).ok()?;
         Some((folder.marker.clone(), drive, Arc::clone(&live.tree)))
     });
     let Some((marker, drive, tree)) = of_account else {
@@ -115,7 +115,7 @@ pub(crate) mod tests {
     use crate::{
         databases::tests::{shared, shared_at},
         file::tests::record,
-        shared::Live,
+        shared::Account,
         syncing::{AccountSync, record::tests::folder, shown::tests::view},
         tree::AccountTree,
     };
@@ -150,11 +150,11 @@ pub(crate) mod tests {
             };
             let machine = crate::Machine::new(dir.path());
             let shared = shared_at(&session, dir.path(), machine, &timing).await;
-            let mut live = Live::new(record(1));
+            let mut live = Account::new(record(1));
             live.record.folder = Some(folder("/home/ada/OneDrive"));
             live.record.paused = true;
             let id = live.record.id.clone();
-            let drive = DriveId::new(live.record.identity.drive_id().unwrap()).unwrap();
+            let drive = DriveId::new(live.own.identity.drive_id().unwrap()).unwrap();
             let (tree, sync) = (Arc::clone(&live.tree), Arc::clone(&live.sync));
             shared.with(|state| state.accounts.push(live));
             tree.open(&shared, &id).await.unwrap();
@@ -299,12 +299,12 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_folder_waits_for_is_what_keeps_the_account() {
-        let mut live = Live::new(record(1));
+        let mut live = Account::new(record(1));
         live.record.folder = Some(folder("/home/ada/OneDrive"));
-        assert_eq!(live.status().folders_leaving, None);
+        assert_eq!(live.entry().status().folders_leaving, None);
         live.synced.leaving = vec![left("A!1", "Work"), left("A!2", "Old")];
-        let shown = |live: &Live| {
-            let status = live.status();
+        let shown = |live: &Account| {
+            let status = live.entry().status();
             (status.folders_leaving, status.leaving_waits_for)
         };
         assert_eq!(shown(&live), (Some(2), None));
@@ -322,7 +322,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_trash_that_takes_nothing_is_what_they_wait_for() {
-        let mut live = Live::new(record(1));
+        let mut live = Account::new(record(1));
         live.record.folder = Some(folder("/home/ada/OneDrive"));
         live.synced.leaving = vec![left("A!1", "Work")];
         let mut now = view(State::UpToDate);
@@ -332,9 +332,12 @@ pub(crate) mod tests {
         });
         live.synced.view = Some(Arc::new(now));
         // What an engine said that does not run any more is not what it is waiting for.
-        assert_eq!(live.status().leaving_waits_for, None);
+        assert_eq!(live.entry().status().leaving_waits_for, None);
         live.synced.running = true;
-        assert_eq!(live.status().leaving_waits_for, Some(LeavingWait::Trash));
+        assert_eq!(
+            live.entry().status().leaving_waits_for,
+            Some(LeavingWait::Trash)
+        );
     }
 
     #[tokio::test]
@@ -344,7 +347,7 @@ pub(crate) mod tests {
         let shared = shared(&session, dir.path()).await;
         let id = record(1).id;
         shared.with(|state| {
-            let mut live = Live::new(record(1));
+            let mut live = Account::new(record(1));
             live.record.folder = Some(folder("/home/ada/OneDrive"));
             live.synced.leaving = vec![left("A!1", "Work"), left("A!2", "Old")];
             state.accounts.push(live);

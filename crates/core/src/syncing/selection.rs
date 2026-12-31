@@ -50,7 +50,7 @@ use crate::{
     folders::item_id,
     pending::{self, Change, NotMade, Subject},
     provider::Service,
-    shared::Live,
+    shared::Entry,
     tree::{
         TreeError,
         choice::{Going, Missing, SyncedFile},
@@ -129,12 +129,12 @@ fn answer(result: SelectionResult, change: Option<String>) -> SelectionAnswer {
 }
 
 /// Why no folders can be chosen for the account now, if that is so.
-pub(super) fn not_now(live: &Live) -> Option<SelectionResult> {
+pub(super) fn not_now(live: &Entry<'_>) -> Option<SelectionResult> {
     // Without a folder a choice is only written down.
     let folder = live.record.folder.as_ref()?;
     if folder.state != FolderState::Bound {
         Some(SelectionResult::SettingUp)
-    } else if live.record.replaced_by.is_some() {
+    } else if live.is_replaced() {
         Some(SelectionResult::DriveReplaced)
     } else if live.synced.has_folder_problem() {
         // Before the stop, as in the account's state: its answer would do nothing now.
@@ -635,7 +635,7 @@ impl Running {
         let of_account = self.visible(account, |live| {
             let folder = live.record.folder.as_ref()?;
             let not_sent = not_sent(live.synced.view.as_ref());
-            let service = live.record.identity.service();
+            let service = live.service();
             Some((folder.files().to_owned(), service, not_sent))
         })?;
         let names: Vec<String> = going
@@ -855,6 +855,7 @@ mod tests {
     use super::*;
     use crate::{
         file::tests::record,
+        shared::Account,
         syncing::{
             issues::tests::issue,
             record::tests::folder,
@@ -1166,15 +1167,15 @@ mod tests {
 
     #[test]
     fn folders_are_chosen_only_while_the_folder_is_sound() {
-        let mut live = Live::new(record(1));
-        assert_eq!(not_now(&live), None);
+        let mut live = Account::new(record(1));
+        assert_eq!(not_now(&live.entry()), None);
         live.record.folder = Some(folder("/home/ada/OneDrive"));
         // Whatever keeps the account from syncing, the choice is taken and waits.
         live.record.paused = true;
-        assert_eq!(not_now(&live), None);
+        assert_eq!(not_now(&live.entry()), None);
         live.synced.running = true;
         live.synced.view = Some(Arc::new(view(State::Folder(FolderProblem::Missing))));
-        assert_eq!(not_now(&live), Some(SelectionResult::FolderProblem));
+        assert_eq!(not_now(&live.entry()), Some(SelectionResult::FolderProblem));
         // As the account's state: the stop comes after what keeps its answer from being carried out.
         for (state, expected) in [
             (
@@ -1186,14 +1187,14 @@ mod tests {
             let mut now = view(state);
             now.stop = Some(stop(&["a"], 1));
             live.synced.view = Some(Arc::new(now));
-            assert_eq!(not_now(&live), Some(expected));
+            assert_eq!(not_now(&live.entry()), Some(expected));
         }
         live.tree.view().lasting = Some(TreeProblem::Database);
-        assert_eq!(not_now(&live), None, "the database says it");
+        assert_eq!(not_now(&live.entry()), None, "the database says it");
         live.tree.view().lasting = None;
         for state in [FolderState::Binding, FolderState::Again] {
             live.record.folder.as_mut().unwrap().state = state;
-            assert_eq!(not_now(&live), Some(SelectionResult::SettingUp));
+            assert_eq!(not_now(&live.entry()), Some(SelectionResult::SettingUp));
         }
     }
 

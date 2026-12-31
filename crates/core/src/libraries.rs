@@ -15,9 +15,9 @@
 //!   account is not in the file is dropped, and with the same care as an account's record: the
 //!   file is set aside, and its database is not queued, as both may be a newer Asya Drive's.
 //!
-//! **Nothing syncs yet.** The records are read, kept, and removed with their account; no session, no database and no engine is
-//! started for them. Before one may be, the engine has to know read-only libraries, a loss of access that is no
-//! deletion, and the first upload that goes alone.
+//! **Nothing makes such a record yet** but the core's own functions, which the interface does not reach. What runs for a library is
+//! [`crate::live::Library`]. No engine that writes to one is started before the engine knows read-only libraries, a loss of
+//! access that is no deletion, and the first upload that goes alone ([`crate::syncing::host`]).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,7 +25,7 @@ use std::{
 };
 
 use asya_drive_ipc::types::{AccountKind, NAME_MAX, is_id};
-use asya_drive_onedrive::{DriveId, SharePointAddress};
+use asya_drive_onedrive::{DriveId, ItemId, SharePointAddress};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -43,6 +43,57 @@ const TITLE_MAX: usize = 255;
 
 /// The title of a library whose own has nothing that can be shown.
 const NO_TITLE: &str = "Library";
+
+/// A folder of a library that its setup starts with: a shortcut or an address led to it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartsWith {
+    /// Its id in the library.
+    pub id: String,
+    /// Its name, to show until the library is listed: text from outside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Without the name.
+impl fmt::Debug for StartsWith {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StartsWith").finish_non_exhaustive()
+    }
+}
+
+/// Whether what is changed here can reach the library (ARCHITECTURE §5, "Read-only libraries"). No field of
+/// Graph says so beforehand: the first upload does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Writing {
+    /// Not known yet: the first upload goes alone.
+    #[default]
+    NotKnown,
+    /// An upload was taken as it is.
+    Possible,
+    /// Read-only here: every file wants to be checked out before a change, and checked in after it.
+    CheckOut,
+    /// Read-only here: details have to be filled in for every file.
+    RequiredColumns,
+    /// Read-only here: somebody has to approve each change.
+    Approval,
+    /// Read-only here: what it serves is protected for each person.
+    Protected,
+    /// Read-only here, for a reason that is none of these.
+    Refused,
+}
+
+impl Writing {
+    fn is_not_known(&self) -> bool {
+        *self == Self::NotKnown
+    }
+
+    /// Files are only read in this library.
+    pub(crate) fn is_read_only(self) -> bool {
+        !matches!(self, Self::NotKnown | Self::Possible)
+    }
+}
 
 /// One `SharePoint` library as it is kept between runs.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +113,12 @@ pub(crate) struct LibraryRecord {
     pub(crate) site: Option<String>,
     /// Its own title.
     pub(crate) name: String,
+    /// The folder that alone starts checked in its setup, until that is finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) starts_with: Option<StartsWith>,
+    /// Whether changes can reach it.
+    #[serde(default, skip_serializing_if = "Writing::is_not_known")]
+    pub(crate) writing: Writing,
     /// See [`AccountRecord::database_id`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) database_id: Option<String>,
@@ -84,11 +141,39 @@ impl fmt::Debug for LibraryRecord {
             .field("account", &self.account)
             .field("has_folder", &self.folder.is_some())
             .field("paused", &self.paused)
+            .field("writing", &self.writing)
             .finish_non_exhaustive()
     }
 }
 
 impl LibraryRecord {
+    /// The record of `library`, which `account` is to sync, with the name of its site as far as it is known.
+    pub(crate) fn new(
+        id: String,
+        account: &str,
+        library: &asya_drive_onedrive::Library,
+        site: Option<String>,
+        starts_with: Option<StartsWith>,
+    ) -> Self {
+        let mut record = Self {
+            id,
+            account: account.to_owned(),
+            drive_id: library.drive.as_str().to_owned(),
+            address: library.address.clone(),
+            site,
+            name: library.name.clone(),
+            starts_with,
+            writing: Writing::NotKnown,
+            database_id: None,
+            tree_notice: None,
+            folder: None,
+            paused: false,
+        };
+        // Names and address are text from outside: the rules are those for what is read back.
+        record.tidy();
+        record
+    }
+
     /// The site and the library, as one name no longer than an account's.
     pub(crate) fn shown_name(&self) -> String {
         let whole = match &self.site {
@@ -110,6 +195,13 @@ impl LibraryRecord {
             !address.starts_with("https://") || SharePointAddress::parse(address).is_err()
         };
         changed |= self.address.take_if(is_wrong).is_some();
+        let is_none = |folder: &mut StartsWith| ItemId::new(&folder.id).is_err();
+        changed |= self.starts_with.take_if(is_none).is_some();
+        if let Some(folder) = &mut self.starts_with {
+            let name = folder.name.as_deref().and_then(title);
+            changed |= name != folder.name;
+            folder.name = name;
+        }
         changed |= tidy_database_id(&mut self.database_id);
         changed | tidy_folder(&mut self.folder)
     }
@@ -214,6 +306,8 @@ pub(crate) mod tests {
             address: Some("https://example.sharepoint.com/sites/Team/Plans".to_owned()),
             site: Some("Team".to_owned()),
             name: format!("Plans {n}"),
+            starts_with: None,
+            writing: Writing::NotKnown,
             database_id: None,
             tree_notice: None,
             folder: None,
@@ -238,6 +332,7 @@ pub(crate) mod tests {
         whole.database_id = Some("a".repeat(32));
         whole.folder = Some(folder("/home/ada/Example/Team - Plans"));
         whole.paused = true;
+        whole.writing = Writing::CheckOut;
         let mut bare = library(2, &accounts[0]);
         bare.address = None;
         bare.site = None;
@@ -248,6 +343,27 @@ pub(crate) mod tests {
         let read = read_back(&written, &accounts);
         assert_eq!(read.kept, written);
         assert!(read.ended.is_empty() && !read.broke_a_rule);
+    }
+
+    #[test]
+    fn that_nothing_is_known_of_writing_is_not_written() {
+        let account = record(1);
+        let mut library = library(1, &account);
+        let json = |library: &LibraryRecord| serde_json::to_value(library).unwrap();
+        assert_eq!(json(&library).get("writing"), None);
+        for (writing, text, is_read_only) in [
+            (Writing::Possible, "possible", false),
+            (Writing::CheckOut, "check_out", true),
+            (Writing::RequiredColumns, "required_columns", true),
+            (Writing::Approval, "approval", true),
+            (Writing::Protected, "protected", true),
+            (Writing::Refused, "refused", true),
+        ] {
+            library.writing = writing;
+            assert_eq!(json(&library)["writing"], text);
+            assert_eq!(writing.is_read_only(), is_read_only);
+        }
+        assert!(!Writing::NotKnown.is_read_only());
     }
 
     #[test]
@@ -302,6 +418,7 @@ pub(crate) mod tests {
             with("id", "../../etc".into()),
             with("drive_id", "a b".into()),
             with("drive_id", "".into()),
+            with("writing", "sometimes".into()),
             with("from_the_future", true.into()),
         ] {
             let values = vec![bad, serde_json::to_value(&good).unwrap()];
@@ -380,5 +497,37 @@ pub(crate) mod tests {
         for private in ["Team", "Plans", "example", "b!library"] {
             assert!(!text.contains(private), "{text}");
         }
+    }
+    /// What Microsoft says of a library is made fit for the window and the browser before it is kept.
+    #[test]
+    fn a_new_record_keeps_the_rules_of_a_read_one() {
+        let account = record(1);
+        let starts_with = |id: &str| {
+            Some(StartsWith {
+                id: id.to_owned(),
+                name: Some("Pl\u{202e}ans".to_owned()),
+            })
+        };
+        let id = library(1, &account).id;
+        let found = library(1, &account);
+        let mut new = LibraryRecord {
+            name: "\u{202e}".to_owned(),
+            address: Some("https://example.com/sites/Team".to_owned()),
+            starts_with: starts_with("01FOLDER"),
+            ..found
+        };
+        assert!(new.tidy());
+        assert_eq!(new.name, NO_TITLE);
+        assert_eq!(new.address, None);
+        let folder = new.starts_with.clone().unwrap();
+        assert_eq!(folder.name.as_deref(), Some("Plans"));
+        // It is read back as it was written.
+        let read = read_back(std::slice::from_ref(&new), std::slice::from_ref(&account));
+        assert!(!read.broke_a_rule);
+        assert_eq!(read.kept, [new.clone()]);
+        assert_eq!(read.kept[0].id, id);
+        new.starts_with = starts_with("");
+        assert!(new.tidy());
+        assert_eq!(new.starts_with, None);
     }
 }
