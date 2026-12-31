@@ -7,7 +7,7 @@
 use std::{
     fs::{self, File},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use asya_drive_watch::{Options, Scan, Update, Watcher};
@@ -60,6 +60,11 @@ fn an_idle_watcher_sleeps_and_a_stopped_one_is_gone() {
 
     watcher.stop();
     drop(updates);
+    // The thread has ended, and the kernel takes it off the list a moment later when there is much to do.
+    let until = Instant::now() + Duration::from_secs(5);
+    while !threads().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(threads(), Vec::<PathBuf>::new());
     assert_eq!(descriptors(), before);
 }
