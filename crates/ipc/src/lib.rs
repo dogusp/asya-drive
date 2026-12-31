@@ -158,9 +158,21 @@
 //! | `StopFetch` | method | `(s account, t fetch) → ()` | own | stop a download that runs because its file was opened ([`types::Transfer::fetch`]); one that has ended is no error |
 //! | `FilesNotOpened` | method | `(s account) → a{sv}` | own | [`types::FilesNotOpened`]: the files that could not be opened |
 //! | `DismissFilesNotOpened` | method | `(s account) → ()` | own | the user has read of them |
+//! | `ListLibraries` | method | `() → aa{sv}` | any | [`types::LibrarySummary`] per SharePoint library, in the order added |
+//! | `LibraryDetails` | method | `(s library) → a{sv}` | own | [`types::LibraryDetails`]: its address, its organisation, whether changes can reach it and why not |
+//! | `SitesAccess` | method | `(s account, b again) → a{sv}` | own | [`types::SitesAccessAnswer`]: whether the account may look for sites; `again` asks Microsoft also when it refused a moment ago |
+//! | `BeginPermission` | method | `(s account, s permission) → s id` | own | sign an account in again for one [`types::Permission`] more, as the same account only; the sign-in of before stays until that succeeded |
+//! | `FindSites` | method | `(s account, s words, s next) → a{sv}` | own | [`types::SitePage`]: the sites that match the words, or without any those the user follows; `next` (empty: from the first) is that of the page before, given to this connection. A new question ends the one before (`replaced`) |
+//! | `SiteLibraries` | method | `(s account, s site, s next) → a{sv}` | own | [`types::SiteLibraryPage`]: the libraries of a site; `next` as for `FindSites`; needs no permission of its own |
+//! | `LookAtAddress` | method | `(s account, s address) → a{sv}` | own | [`types::AddressAnswer`]: where a pasted address leads, with the folder in the library; it is neither kept nor logged |
+//! | `LibraryShortcuts` | method | `(s account) → a{sv}` | own | [`types::LibraryShortcuts`]: the shortcuts in the account's own drive that lead into a library |
+//! | `AddLibrary` | method | `(s account, s drive, s folder, s folder_name) → a{sv}` | own | [`types::AddLibraryAnswer`]: add a library, whose setup is to be finished; `folder` (may be empty, with its name) alone starts checked there |
+//! | `StopLibrary` | method | `(s library) → ()` | own | end syncing a library, or its unfinished setup; every file stays but those that are online only, and nothing changes on the site |
+//! | `CancelLibrary` | method | `(s library) → b` | own | the same for a library whose setup is not finished; one that is set up by now stays. Whether it ended |
+//! | `TryWritingAgain` | method | `(s library) → ()` | own | count a library that took no changes as one that does, until an upload says otherwise |
 //! | `OpenSyncRoot` | method | `(s account, s activation_token) → s` | any | [`types::ShowResult`]: open the sync folder in the file manager |
 //! | `ShowInFolder` | method | `(s account, s path, s activation_token) → s` | any | [`types::ShowResult`]: show something in the sync folder there; it is never opened |
-//! | `AccountsChanged` | signal, to all | `()` | | the list changed: read `ListAccounts` again |
+//! | `AccountsChanged` | signal, to all | `()` | | the list of accounts or that of libraries changed: read `ListAccounts` and `ListLibraries` again |
 //! | `AccountChanged` | signal, to all | `(s account)` | | an account's status, storage, details, safety stops, or its folder's disk and trash changed |
 //! | `FolderTreeChanged` | signal, to all | `(s account)` | | the tree, its status or the excluded folders changed; at most about once a second while a drive is listed; also when sizes that took long are there. One that comes during `ListRemoteFolders` means: ask again after the reply |
 //! | `SyncProgressChanged` | signal, to all | `(s account)` | | `SyncProgress` changed; at most twice a second, as the two below |
@@ -175,6 +187,14 @@
 //! | `SignOutProgress` | signal, to the caller only | `(s id, s step, a{sv} data)` | | [`types::SignOutStep`] |
 //! | `PendingChangeFinished` | signal, to the caller only | `(s id, a{sv} outcome)` | | [`types::ChangeOutcome`]: how a change that waited ended |
 //!
+//! # SharePoint libraries
+//!
+//! A library has an id like an account's, and **every member that takes an `account` takes it**, but for those about
+//! the sign-in, the storage and the name, which refuse it with `InvalidArgument`. The signals carry it in the same place. `ListAccounts` never
+//! lists one, so a client that knows nothing of libraries takes none for an account (ARCHITECTURE §4).
+//!
+//! # Progress signals, ids and errors
+//!
 //! Progress signals are sent with the destination set to the connection that started the
 //! operation (a unicast signal): they carry e-mail addresses and Microsoft's messages, which are
 //! own-only. A client subscribes to them before it starts the operation. Ids are 32 hexadecimal
@@ -184,8 +204,8 @@
 //! `UnknownClient`, `UnknownSignOut`, `InvalidArgument`, `Busy`, `TooManyAccounts`, `TooManySignIns`,
 //! `UnknownFolder`, `TreeNotReady`, `NoSyncRoot`, `HasSyncRoot`, `UnknownCheck`, `UnknownStop`,
 //! `UnknownChange`, `NotReplaced`, `NotSyncing`, `OnlyDownloads`, `NotSupported`, `Failed`, all under
-//! [`ERROR_PREFIX`]. A daemon older than files on demand answers their calls with `UnknownMethod`; the client
-//! makes both that and `NotSupported` [`Error::NotSupported`].
+//! [`ERROR_PREFIX`]. A daemon older than files on demand, or than libraries, answers their calls with `UnknownMethod`;
+//! the client makes both that and `NotSupported` [`Error::NotSupported`].
 //!
 //! The interface carries names, states and progress, never tokens, pre-authenticated URLs or
 //! file contents. Every argument a method receives is untrusted input: ids are checked for their

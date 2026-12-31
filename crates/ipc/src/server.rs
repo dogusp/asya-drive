@@ -24,20 +24,21 @@ use crate::{
     sys::{caller::refusal_text, serve::is_there},
     types::{
         ACTIVATION_TOKEN_MAX, AccountDetails, AccountProblem, AccountStatus, AccountStorage,
-        AccountSummary, ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, CONFLICTS_MAX,
-        ChangeFilesAnswer, ChangeOutcome, ChangeStep, ClientCheck, ClientDraft, ConflictAnswer,
-        ConflictPage, DOCUMENTS_MAX, DiagnosticsPreview, DriveAdoption, EXCLUDED_MAX,
-        FOLDER_PATH_MAX, FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FolderCheck,
-        FolderRefusal, FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp, GooglePage,
-        ISSUE_ID_MAX, ITEM_NAME_MAX, InstallKind, IssueGroup, IssuePage, IssueSection, KeptVersion,
+        AccountSummary, ActivityPage, AddLibraryAnswer, AddressAnswer, AddressLeadsTo, AdoptResult,
+        AlwaysKeptPage, Appearance, CONFLICTS_MAX, ChangeFilesAnswer, ChangeOutcome, ChangeStep,
+        ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DOCUMENTS_MAX, DiagnosticsPreview,
+        DriveAdoption, EXCLUDED_MAX, FOLDER_PATH_MAX, FilesAnswer, FilesHere, FilesMode,
+        FilesNotOpened, FolderCheck, FolderRefusal, FolderTreeStatus, FolderTreeSummary,
+        FoundFolder, FreedUp, GooglePage, ISSUE_ID_MAX, ITEM_NAME_MAX, InstallKind, IssueGroup,
+        IssuePage, IssueSection, KeptVersion, LibraryDetails, LibraryShortcuts, LibrarySummary,
         LinkAnswer, NewVersion, PAGE_MAX, PASTED_ADDRESS_MAX, PATH_BYTES_MAX, PATH_LEVELS_MAX,
         PROVIDER_ONEDRIVE, PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PathsAre, PendingSelection,
-        RemoteFolderPage, RemoteOtherPage, Removal, RenameResult, RequestedPage, SafetyStop,
-        SecretStoreState, Selection, SelectionAnswer, SelectionPreview, Settings, SetupAnswer,
-        ShowResult, SignInStep, SignOutData, SignOutStep, StartAtLogin, StepData, StopAnswer,
-        StopChoice, StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, TellBy,
-        UNDO_HOLD_LIMIT, UnusableItemPage, WhenStoreUnreachable, check_paths, is_id, is_item_id,
-        is_relative_path,
+        Permission, RemoteFolderPage, RemoteOtherPage, Removal, RenameResult, RequestedPage,
+        SafetyStop, SecretStoreState, Selection, SelectionAnswer, SelectionPreview, Settings,
+        SetupAnswer, ShowResult, SignInStep, SignOutData, SignOutStep, SiteLibraryPage, SitePage,
+        SitesAccessAnswer, StartAtLogin, StartFolder, StepData, StopAnswer, StopChoice,
+        StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, TellBy, UNDO_HOLD_LIMIT,
+        UnusableItemPage, WhenStoreUnreachable, check_paths, is_id, is_item_id, is_relative_path,
     },
 };
 
@@ -959,6 +960,116 @@ pub trait Backend: Send + Sync + 'static {
         let _ = account;
         no_files_on_demand()
     }
+
+    // SharePoint libraries. Whatever takes an account's id takes a library's too, but for the calls about the
+    // sign-in, the storage and the name, which refuse it.
+
+    /// The libraries in the order they were added.
+    fn list_libraries(&self) -> BoxFuture<'_, Result<Vec<LibrarySummary>, DaemonError>> {
+        no_libraries()
+    }
+    /// What only a library has.
+    fn library_details(
+        &self,
+        library: String,
+    ) -> BoxFuture<'_, Result<LibraryDetails, DaemonError>> {
+        let _ = library;
+        no_libraries()
+    }
+    /// Whether the account may look for sites; with `again` Microsoft is asked also when it refused a moment ago.
+    fn sites_access(
+        &self,
+        account: String,
+        again: bool,
+    ) -> BoxFuture<'_, Result<SitesAccessAnswer, DaemonError>> {
+        let _ = (account, again);
+        no_libraries()
+    }
+    /// Starts signing the account in once more, for one permission more; the sign-in's id.
+    fn begin_permission(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        permission: Permission,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let _ = (caller, account, permission);
+        no_libraries()
+    }
+    /// The sites that match `words`; without any those the user follows. `next` goes on with a list of `caller`'s.
+    /// A new question of a caller ends its one before.
+    fn find_sites(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        words: String,
+        next: Option<String>,
+    ) -> BoxFuture<'_, Result<SitePage, DaemonError>> {
+        let _ = (caller, account, words, next);
+        no_libraries()
+    }
+    /// The libraries of a site.
+    fn site_libraries(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        site: String,
+        next: Option<String>,
+    ) -> BoxFuture<'_, Result<SiteLibraryPage, DaemonError>> {
+        let _ = (caller, account, site, next);
+        no_libraries()
+    }
+    /// Where a pasted address leads. It is not to be logged.
+    fn look_at_address(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<AddressAnswer, DaemonError>> {
+        let _ = (caller, account, address);
+        no_libraries()
+    }
+    /// The shortcuts of the account's own drive that lead into a library.
+    fn library_shortcuts(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<LibraryShortcuts, DaemonError>> {
+        let _ = (caller, account);
+        no_libraries()
+    }
+    /// Adds the library with this drive below the account; `starts_with` alone starts checked in its setup.
+    fn add_library(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        drive: String,
+        starts_with: Option<StartFolder>,
+    ) -> BoxFuture<'_, Result<AddLibraryAnswer, DaemonError>> {
+        let _ = (caller, account, drive, starts_with);
+        no_libraries()
+    }
+    /// Ends syncing a library. Every file stays but those that are online only, and nothing changes on the site.
+    fn stop_library(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = library;
+        no_libraries()
+    }
+    /// The same for a library whose setup is not finished; one that is set up by now stays. Whether it ended.
+    fn cancel_library(&self, library: String) -> BoxFuture<'_, Result<bool, DaemonError>> {
+        let _ = library;
+        no_libraries()
+    }
+    /// Counts a library that took no changes as one that does, until an upload says otherwise.
+    fn try_writing_again(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let _ = library;
+        no_libraries()
+    }
+}
+
+/// The answer of a backend without libraries.
+fn no_libraries<'a, T: Send + 'a>() -> BoxFuture<'a, Result<T, DaemonError>> {
+    Box::pin(std::future::ready(Err(DaemonError::NotSupported(
+        "this daemon has no SharePoint libraries".to_owned(),
+    ))))
 }
 
 /// The answer of a backend without files on demand.
@@ -1263,6 +1374,43 @@ fn item_id(id: &str) -> Result<Option<String>, DaemonError> {
             "no folder has this id".to_owned(),
         ))
     }
+}
+
+/// Checks the shape of an id Microsoft gave for a site or a drive.
+fn sharepoint_id(id: &str, what: &str) -> Result<String, DaemonError> {
+    if is_item_id(id) {
+        Ok(id.to_owned())
+    } else {
+        Err(DaemonError::InvalidArgument(format!(
+            "that isn't the id of a {what}"
+        )))
+    }
+}
+
+/// Checks what a list goes on with; empty is `None`, the start.
+fn list_goes_on(next: &str) -> Result<Option<String>, DaemonError> {
+    if next.is_empty() {
+        Ok(None)
+    } else if is_id(next) {
+        Ok(Some(next.to_owned()))
+    } else {
+        Err(DaemonError::InvalidArgument(
+            "this list does not go on; ask for it anew".to_owned(),
+        ))
+    }
+}
+
+/// Checks the folder a new library starts with; without an id there is none, and then no name either.
+fn start_folder(id: &str, name: &str) -> Result<Option<StartFolder>, DaemonError> {
+    if name.len() > ITEM_NAME_MAX || (id.is_empty() && !name.is_empty()) {
+        return Err(DaemonError::InvalidArgument(
+            "a folder needs its id and a name of its length".to_owned(),
+        ));
+    }
+    Ok(item_id(id)?.map(|id| StartFolder {
+        id,
+        name: (!name.is_empty()).then(|| name.to_owned()),
+    }))
 }
 
 /// Checks how many entries a list call asks for.
@@ -3325,8 +3473,196 @@ impl DaemonInterface {
             .await
     }
 
-    /// The list of accounts changed: one was added, removed, renamed or changed state. Ids
-    /// only (none here); read `ListAccounts` again.
+    /// The libraries in the order they were added (DESIGN §22.2). Any admitted caller.
+    async fn list_libraries(
+        &self,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<Vec<LibrarySummary>, DaemonError> {
+        self.admit(connection, &header, false).await?;
+        self.backend.list_libraries().await
+    }
+
+    /// What only a library has (DESIGN §22.6, §22.8). Own: it has the site's address.
+    async fn library_details(
+        &self,
+        library: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<LibraryDetails, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.library_details(account_id(library)?).await
+    }
+
+    /// Whether an account may look for sites (DESIGN §22.4). Own: it carries Microsoft's messages.
+    async fn sites_access(
+        &self,
+        account: &str,
+        again: bool,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<SitesAccessAnswer, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.sites_access(account_id(account)?, again).await
+    }
+
+    /// Signs an account in once more, for one permission more (DESIGN §22.4, §22.12). Own.
+    async fn begin_permission(
+        &self,
+        account: &str,
+        permission: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<String, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let permission = known(
+            choice(permission, "permission")?,
+            &Permission::Unknown,
+            "permission",
+        )?;
+        let id = self
+            .backend
+            .begin_permission(caller.clone(), account, permission)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        id
+    }
+
+    /// The sites that match some words, or without any those the user follows (DESIGN §22.3). Own.
+    async fn find_sites(
+        &self,
+        account: &str,
+        words: &str,
+        next: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<SitePage, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let next = list_goes_on(next)?;
+        if words.len() > PASTED_ADDRESS_MAX {
+            return Err(DaemonError::InvalidArgument(
+                "that is too long to search for".to_owned(),
+            ));
+        }
+        let page = self
+            .backend
+            .find_sites(caller.clone(), account, words.to_owned(), next)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        page
+    }
+
+    /// The libraries of a site (DESIGN §22.3). Own.
+    async fn site_libraries(
+        &self,
+        account: &str,
+        site: &str,
+        next: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<SiteLibraryPage, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let site = sharepoint_id(site, "site")?;
+        let next = list_goes_on(next)?;
+        let page = self
+            .backend
+            .site_libraries(caller.clone(), account, site, next)
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        page
+    }
+
+    /// Where a pasted address leads (DESIGN §22.3). Own. The address is never logged.
+    async fn look_at_address(
+        &self,
+        account: &str,
+        address: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<AddressAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        if address.len() > PASTED_ADDRESS_MAX {
+            return Ok(AddressAnswer::new(AddressLeadsTo::NotSharepoint));
+        }
+        let answer = self
+            .backend
+            .look_at_address(caller.clone(), account, address.to_owned())
+            .await;
+        self.forget_if_gone(connection, &caller).await;
+        answer
+    }
+
+    /// The shortcuts in an account's own drive that lead into a library (DESIGN §22.11). Own.
+    async fn library_shortcuts(
+        &self,
+        account: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<LibraryShortcuts, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        self.backend
+            .library_shortcuts(caller, account_id(account)?)
+            .await
+    }
+
+    /// Adds a library below an account; its setup is to be finished (DESIGN §22.5). Own.
+    async fn add_library(
+        &self,
+        account: &str,
+        drive: &str,
+        folder: &str,
+        folder_name: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<AddLibraryAnswer, DaemonError> {
+        let caller = self.admit(connection, &header, true).await?;
+        let account = account_id(account)?;
+        let drive = sharepoint_id(drive, "drive")?;
+        let starts_with = start_folder(folder, folder_name)?;
+        self.backend
+            .add_library(caller, account, drive, starts_with)
+            .await
+    }
+
+    /// Ends syncing a library, also one whose setup is not finished (DESIGN §22.9). Own.
+    async fn stop_library(
+        &self,
+        library: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.stop_library(account_id(library)?).await
+    }
+
+    /// Ends a library whose setup is not finished, and leaves one that is set up by now (DESIGN §22.13). Own.
+    async fn cancel_library(
+        &self,
+        library: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<bool, DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.cancel_library(account_id(library)?).await
+    }
+
+    /// Tries to change files in a library again that took no changes (DESIGN §22.8). Own.
+    async fn try_writing_again(
+        &self,
+        library: &str,
+        #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), DaemonError> {
+        self.admit(connection, &header, true).await?;
+        self.backend.try_writing_again(account_id(library)?).await
+    }
+
+    /// The list of accounts or of libraries changed: one was added, removed, renamed or changed state. Ids
+    /// only (none here); read `ListAccounts` and `ListLibraries` again.
     #[zbus(signal)]
     async fn accounts_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
@@ -3403,7 +3739,7 @@ impl DaemonInterface {
 /// A signal the daemon's core asks to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// `AccountsChanged`, to every listener.
+    /// `AccountsChanged`, to every listener: the accounts or the libraries.
     AccountsChanged,
     /// `AccountChanged(account)`, to every listener: ids only.
     AccountChanged(String),
@@ -3688,6 +4024,36 @@ mod tests {
         assert!(super::excluded_folders(vec!["a b".to_owned()]).is_err());
     }
 
+    #[test]
+    fn arguments_about_libraries_are_bounded() {
+        let longest = "a".repeat(super::ITEM_NAME_MAX);
+        assert_eq!(
+            super::sharepoint_id("example.sharepoint.com,1,2", "site").unwrap(),
+            "example.sharepoint.com,1,2"
+        );
+        for odd in ["", "a b", "a\nb", "é", &"a".repeat(513)] {
+            assert!(super::sharepoint_id(odd, "drive").is_err(), "{odd}");
+        }
+        assert_eq!(super::list_goes_on("").unwrap(), None);
+        let word = "0123456789abcdef0123456789abcdef";
+        assert_eq!(super::list_goes_on(word).unwrap().as_deref(), Some(word));
+        // An address of Microsoft's never goes through here.
+        assert!(super::list_goes_on("https://graph.microsoft.com/v1.0/sites?a").is_err());
+
+        assert_eq!(super::start_folder("", "").unwrap(), None);
+        let folder = super::start_folder("01A", "").unwrap().unwrap();
+        assert_eq!((folder.id.as_str(), folder.name), ("01A", None));
+        let folder = super::start_folder("01A", &longest).unwrap().unwrap();
+        assert_eq!(folder.name.as_deref(), Some(longest.as_str()));
+        for (id, name) in [
+            ("", "Plans"),
+            ("a b", "Plans"),
+            ("01A", &*format!("{longest}a")),
+        ] {
+            assert!(super::start_folder(id, name).is_err(), "{id}");
+        }
+    }
+
     /// The standard interface of property reads and writes.
     #[cfg(unix)]
     const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -3809,6 +4175,18 @@ mod tests {
         "StopFetch",
         "FilesNotOpened",
         "DismissFilesNotOpened",
+        "ListLibraries",
+        "LibraryDetails",
+        "SitesAccess",
+        "BeginPermission",
+        "FindSites",
+        "SiteLibraries",
+        "LookAtAddress",
+        "LibraryShortcuts",
+        "AddLibrary",
+        "StopLibrary",
+        "CancelLibrary",
+        "TryWritingAgain",
     ];
 
     #[test]
@@ -3981,6 +4359,28 @@ mod tests {
             }
             "FreedUp" => send(&(id, id)).await,
             "StopFetch" => send(&(id, 1_u64)).await,
+            other => call_for_libraries(client, other).await,
+        }
+    }
+
+    /// The same for the methods of libraries.
+    #[cfg(unix)]
+    async fn call_for_libraries(
+        client: &zbus::Connection,
+        method: &str,
+    ) -> zbus::Result<zbus::message::Message> {
+        let id = "0123456789abcdef0123456789abcdef";
+        let send = async |body: &(dyn erased::Body + Sync)| body.send(client, method).await;
+        match method {
+            "ListLibraries" => send(&()).await,
+            "LibraryDetails" | "LibraryShortcuts" | "StopLibrary" | "CancelLibrary"
+            | "TryWritingAgain" => send(&(id,)).await,
+            "SitesAccess" => send(&(id, true)).await,
+            "BeginPermission" => send(&(id, "sites")).await,
+            "FindSites" => send(&(id, "marketing", "")).await,
+            "SiteLibraries" => send(&(id, "example.sharepoint.com,1,2", "")).await,
+            "LookAtAddress" => send(&(id, "https://example.sharepoint.com/sites/marketing")).await,
+            "AddLibrary" => send(&(id, "b!abc", "01A", "Plans")).await,
             other => panic!("no arguments for {other}"),
         }
     }

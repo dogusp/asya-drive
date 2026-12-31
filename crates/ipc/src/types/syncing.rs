@@ -389,7 +389,7 @@ pub struct SyncProgress {
     pub downloading: u64,
     /// Files being uploaded or waiting for their turn.
     pub uploading: u64,
-    /// Bytes all of these have left.
+    /// Bytes all of these have left; 0 also when that is not known.
     pub bytes_left: u64,
     /// Renames, moves, new folders and removals still to be done.
     pub applying: u64,
@@ -674,6 +674,13 @@ pub enum IssueGroup {
     Documents,
     /// The same of files the user's organisation encrypts.
     Encrypted,
+    /// Of a library: the user may not open them any more. What is here stays, and does not sync.
+    NoAccess,
+    /// Of a library that takes no changes: what the user changed all the same. It is only here, and is never
+    /// overwritten.
+    ReadOnlyHere,
+    /// Of a library: they were uploaded and could not be checked in, so nobody else sees them yet.
+    CheckedOutThere,
     /// A group this version does not know (sent by a newer daemon).
     #[serde(other)]
     Unknown,
@@ -690,6 +697,7 @@ impl IssueGroup {
                 | Self::TookAlong
                 | Self::MaybeOvertaken
                 | Self::LeftDrive
+                | Self::CheckedOutThere
         )
     }
 }
@@ -1212,6 +1220,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn what_libraries_added_has_the_names_of_the_design() {
+        for (group, name) in [
+            (IssueGroup::NoAccess, "no_access"),
+            (IssueGroup::ReadOnlyHere, "read_only_here"),
+            (IssueGroup::CheckedOutThere, "checked_out_there"),
+        ] {
+            let encoded = to_bytes(Context::new(LE, 0), &group).unwrap();
+            let read: String = encoded.deserialize().unwrap().0;
+            assert_eq!(read, name);
+            assert_eq!(round_trip(&group), group);
+        }
+    }
+
     /// What an older daemon sends, which knows nothing of files on demand, is read all the same.
     #[test]
     fn an_older_daemons_records_are_read() {
@@ -1246,6 +1268,7 @@ mod tests {
             IssueGroup::TookAlong,
             IssueGroup::MaybeOvertaken,
             IssueGroup::LeftDrive,
+            IssueGroup::CheckedOutThere,
         ] {
             assert!(group.is_notice(), "{group:?}");
         }

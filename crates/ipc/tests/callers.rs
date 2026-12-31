@@ -15,7 +15,10 @@ use std::io::Write as _;
 
 use asya_drive_ipc::{
     BUS_NAME, DaemonInterface, DaemonProxy, Event, NOT_ALLOWED, emit, serve,
-    testing::{FakeAccount, FakeBackend, FakeFiles, FakeState, FakeSyncing, FakeTree},
+    testing::{
+        FakeAccount, FakeBackend, FakeFiles, FakeLibraries, FakeLibrary, FakeState, FakeSyncing,
+        FakeTree,
+    },
     types::{
         AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
         AccountSummary, DriveAdoption, FolderCheck, FolderRefusal, PASTED_ADDRESS_MAX,
@@ -27,6 +30,7 @@ use asya_drive_test_bus::TestBus;
 use futures_util::StreamExt;
 
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
+const LIBRARY: &str = "000000000000000000000000000000a1";
 const STOP: &str = "000000000000000000000000000000d1";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -107,6 +111,15 @@ async fn daemon() -> (TestBus, zbus::Connection, Arc<FakeBackend>) {
             stops: vec![(stop(), Vec::new())],
             ..FakeSyncing::default()
         },
+        libraries: FakeLibraries {
+            list: vec![FakeLibrary::new(
+                LIBRARY,
+                &account(),
+                "Marketing",
+                "Documents",
+            )],
+            ..FakeLibraries::default()
+        },
         ..FakeState::default()
     }));
     let registration = serve(&connection, DaemonInterface::with_fake("1", fake.clone()))
@@ -143,6 +156,7 @@ async fn call_every_method(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     called.extend(call_syncing_methods(proxy).await);
     called.extend(call_conflict_methods(proxy).await);
     called.extend(call_on_demand_methods(proxy).await);
+    called.extend(call_library_methods(proxy).await);
     called
 }
 
@@ -475,6 +489,77 @@ async fn call_on_demand_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     ]
 }
 
+/// SharePoint libraries.
+async fn call_library_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
+    let address = "https://example.sharepoint.com/sites/marketing";
+    vec![
+        (
+            "ListLibraries",
+            false,
+            outcome(proxy.list_libraries().await),
+        ),
+        (
+            "LibraryDetails",
+            true,
+            outcome(proxy.library_details(LIBRARY).await),
+        ),
+        (
+            "SitesAccess",
+            true,
+            outcome(proxy.sites_access(ACCOUNT, false).await),
+        ),
+        (
+            "BeginPermission",
+            true,
+            outcome(proxy.begin_permission(ACCOUNT, "sites").await),
+        ),
+        (
+            "FindSites",
+            true,
+            outcome(proxy.find_sites(ACCOUNT, "", "").await),
+        ),
+        (
+            "SiteLibraries",
+            true,
+            outcome(
+                proxy
+                    .site_libraries(ACCOUNT, "example.sharepoint.com,1,2", "")
+                    .await,
+            ),
+        ),
+        (
+            "LookAtAddress",
+            true,
+            outcome(proxy.look_at_address(ACCOUNT, address).await),
+        ),
+        (
+            "LibraryShortcuts",
+            true,
+            outcome(proxy.library_shortcuts(ACCOUNT).await),
+        ),
+        (
+            "AddLibrary",
+            true,
+            outcome(proxy.add_library(ACCOUNT, "b!abc", "", "").await),
+        ),
+        (
+            "TryWritingAgain",
+            true,
+            outcome(proxy.try_writing_again(LIBRARY).await),
+        ),
+        (
+            "CancelLibrary",
+            true,
+            outcome(proxy.cancel_library(LIBRARY).await),
+        ),
+        (
+            "StopLibrary",
+            true,
+            outcome(proxy.stop_library(LIBRARY).await),
+        ),
+    ]
+}
+
 /// Files that changed in two places.
 async fn call_conflict_methods(proxy: &DaemonProxy<'_>) -> Vec<Called> {
     vec![
@@ -719,7 +804,7 @@ async fn call_from_another_program(bus: &TestBus, test: &str, mode: &str) -> Vec
         .filter_map(|line| line.split_once(" = "))
         .map(|(method, outcome)| (method.to_owned(), outcome.to_owned()))
         .collect();
-    assert_eq!(outcomes.len(), 93, "{stdout}");
+    assert_eq!(outcomes.len(), 104, "{stdout}");
     outcomes
 }
 
@@ -770,6 +855,7 @@ async fn our_own_program_may_make_every_call() {
         organisation: Some("Example".to_owned()),
         admin_consent_address: None,
         project: None,
+        uploads: None,
     };
     let problem = proxy.account_problem(ACCOUNT).await.unwrap();
     assert_eq!(problem, fake.state().problem);
@@ -809,6 +895,7 @@ async fn our_own_program_may_make_every_call() {
     syncing.extend(call_syncing_methods(&proxy).await);
     syncing.extend(call_conflict_methods(&proxy).await);
     syncing.extend(call_on_demand_methods(&proxy).await);
+    syncing.extend(call_library_methods(&proxy).await);
     for (method, _, outcome) in &syncing {
         assert_eq!(outcome, "ok", "{method}");
     }
@@ -847,6 +934,8 @@ async fn a_caller_that_left_during_its_call_is_forgotten() {
         ("BeginSignInWithClient", vec!["google", FakeState::DRAFT]),
         ("SetClient", vec![ACCOUNT, FakeState::DRAFT]),
         ("ReportView", vec![ACCOUNT, "account"]),
+        ("BeginPermission", vec![ACCOUNT, "uploads"]),
+        ("FindSites", vec![ACCOUNT, "marketing", ""]),
     ] {
         let release = Arc::new(tokio::sync::Notify::new());
         {
@@ -864,6 +953,7 @@ async fn a_caller_that_left_during_its_call_is_forgotten() {
             [one] => message.build(&(*one,)),
             [one, two] if method == "ReportView" => message.build(&(*one, *two, true)),
             [one, two] => message.build(&(*one, *two)),
+            [one, two, three] => message.build(&(*one, *two, *three)),
             other => panic!("{other:?}"),
         }
         .unwrap();
@@ -924,7 +1014,7 @@ async fn another_program_of_the_user_may_only_read_and_ask_for_checks() {
         }
     }
     // Only the "any" calls reached the core.
-    assert_eq!(fake.state().calls.len(), 19, "{:?}", fake.state().calls);
+    assert_eq!(fake.state().calls.len(), 20, "{:?}", fake.state().calls);
 }
 
 #[tokio::test]
@@ -1020,6 +1110,17 @@ const OWN_ONLY: &[&str] = &[
     "DismissFilesNotOpened",
     "BeforeRemoval",
     "MakeReadyForRemoval",
+    "LibraryDetails",
+    "SitesAccess",
+    "BeginPermission",
+    "FindSites",
+    "SiteLibraries",
+    "LookAtAddress",
+    "LibraryShortcuts",
+    "AddLibrary",
+    "TryWritingAgain",
+    "CancelLibrary",
+    "StopLibrary",
 ];
 
 #[tokio::test]

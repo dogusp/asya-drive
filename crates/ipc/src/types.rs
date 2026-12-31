@@ -15,6 +15,7 @@ use zbus::{DeserializeDict, SerializeDict, Type};
 
 mod conflicts;
 mod google;
+mod libraries;
 mod life;
 mod on_demand;
 mod selection;
@@ -23,6 +24,7 @@ mod version;
 
 pub use conflicts::*;
 pub use google::*;
+pub use libraries::*;
 pub use life::*;
 pub use on_demand::*;
 pub use selection::*;
@@ -249,6 +251,14 @@ pub struct AccountStatus {
     pub files_unavailable: Option<FilesUnavailable>,
     /// With [`FilesUnavailable::NoFuse`]: the command that installs what is missing, where one is known.
     pub files_command: Option<String>,
+    /// Of a library: why it cannot be reached. The state is [`AccountState::Waiting`] with
+    /// [`TreeProblem::DriveNotFound`] then, unless one that comes first holds as well. Nothing is deleted.
+    pub out_of_reach: Option<OutOfReach>,
+    /// Of a library: it waits until its account is signed in again or its sign-in can be read, and goes on by
+    /// itself then. Absent otherwise.
+    pub waits_for_account: Option<bool>,
+    /// Of a library: its account is paused, whatever it was set to itself. Absent otherwise.
+    pub paused_with_account: Option<bool>,
 }
 
 impl AccountStatus {
@@ -277,6 +287,9 @@ impl AccountStatus {
             conflicts_reviewed: None,
             files_unavailable: None,
             files_command: None,
+            out_of_reach: None,
+            waits_for_account: None,
+            paused_with_account: None,
         }
     }
 }
@@ -383,6 +396,9 @@ pub struct AccountProblem {
     pub admin_consent_address: Option<String>,
     /// The ID of the Google project the account's client belongs to, when the client's file named it.
     pub project: Option<String>,
+    /// With files in [`IssueGroup::UploadPermission`]: what is in the way of the permission they need, and who can
+    /// do something ([`Permission::Uploads`], DESIGN §22.12). Absent while there are none, and when that is not known.
+    pub uploads: Option<PermissionAccess>,
 }
 
 /// What the password store can do right now (`CheckSecretStore`, DESIGN §7.8).
@@ -1434,6 +1450,9 @@ mod tests {
             leaving_waits_for: Some(LeavingWait::Paused),
             conflicts: Some(7),
             conflicts_reviewed: Some(8),
+            out_of_reach: Some(OutOfReach::NoAccess),
+            waits_for_account: Some(true),
+            paused_with_account: Some(true),
             ..AccountStatus::new(AccountState::Waiting, "ada@example.com".to_owned())
         };
         assert_eq!(round_trip(&status), status);

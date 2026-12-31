@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     arguments::{self, Of, Setting},
+    libraries::places,
     run::{Failure, note, pick, print},
     show,
     sync::account_json,
@@ -39,8 +40,8 @@ pub(crate) async fn quit(as_json: bool) -> Result<(), Failure> {
 
 /// Lets the large files of the account go on a metered network, until all of them are synced.
 pub(crate) async fn sync_anyway(daemon: &DaemonClient, asked: &Of) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     let waiting = daemon.sync_progress(&account.id).await?;
     if waiting.metered_files > 0 {
         daemon.sync_anyway(&account.id).await?;

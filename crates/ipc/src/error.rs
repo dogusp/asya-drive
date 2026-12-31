@@ -83,7 +83,8 @@ pub enum Error {
     Call(#[source] zbus::Error),
 
     /// The daemon does not know this call, as one that is older than this program and still runs, or it cannot
-    /// do what it is about. Only the calls about files on demand end so; everything else goes on working.
+    /// do what it is about. Only the calls about files on demand and about SharePoint libraries end so; everything
+    /// else goes on working.
     #[error("the Asya Drive daemon that is running does not support this")]
     NotSupported(#[source] zbus::Error),
 
@@ -122,14 +123,15 @@ pub enum DaemonError {
     /// No sign-out has this id, or it belongs to another connection.
     UnknownSignOut(String),
     /// An argument is out of its bounds: a malformed client id, an unknown provider, page or
-    /// choice, a text too long.
+    /// choice, a text too long. Also a library where only an account can be meant (its sign-in, storage and
+    /// name), and an account where only a library can.
     InvalidArgument(String),
     /// The account is signing in or signing out already; or the sign-in's page is not ready
     /// yet (`SignInAddress`); or the folder tree is being written on a disk that does not let it
     /// be read meanwhile (a home folder on a network): ask again in a moment.
     Busy(String),
     /// `BeginSignIn`: Asya Drive keeps as many accounts as it can (1,000); one has to be removed
-    /// first (DESIGN §7.3).
+    /// first (DESIGN §7.3). `AddLibrary`: the same of the libraries.
     TooManyAccounts(String),
     /// `BeginSignIn`, `ReauthenticateAccount`, `SetClientId`: as many sign-ins run at once as
     /// Asya Drive allows (4), for all windows and the command line together; one has to end first
@@ -166,7 +168,7 @@ pub enum DaemonError {
     /// `RestoreDocuments`: the account only downloads, so nothing is changed on its drive, and the documents
     /// stay in the trash there. `SyncBothWays` changes that.
     OnlyDownloads(String),
-    /// The calls about files on demand: this daemon does not have them. [`Error::NotSupported`] on the client's
+    /// The calls about files on demand and about SharePoint libraries: this daemon does not have them. [`Error::NotSupported`] on the client's
     /// side.
     NotSupported(String),
     /// Something on the daemon's side failed (its account list could not be written).

@@ -23,7 +23,39 @@ asya-drive-cli \- command line of the Asya Drive cloud drive client
 .RB [ \-\-device\-code ]
 .RB [ \-\-json ]
 .br
+.B asya-drive-cli sign-in
+.RI [ ACCOUNT ]
+.B \-\-allow sites\fR|\fPuploads
+.RB [ \-\-json ]
+.br
 .B asya-drive-cli accounts
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli sites
+.RI [ ACCOUNT ]
+.RI [ WORDS ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli libraries
+.RI [ ACCOUNT ]
+.RI [ SITE ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli add-library
+.RI [ ACCOUNT ]
+.I ADDRESS
+.RI [ FOLDER ]
+.RB [ \-\-when\-opened " | " \-\-everything ]
+.RB [ \-\-exclude
+.IR PATH "]... "
+.RB [ \-\-as
+.IR ADDRESS ]
+.RB [ \-\-yes ]
+.RB [ \-\-json ]
+.br
+.B asya-drive-cli stop-library
+.I LIBRARY
+.RB [ \-\-yes ]
 .RB [ \-\-json ]
 .br
 .B asya-drive-cli folders
@@ -238,6 +270,45 @@ works here too. Only the same account can sign in again; another one is refused 
 .B accounts
 List the accounts with their state and id.
 .TP
+.B sites
+List the SharePoint sites you follow, or with
+.I WORDS
+those that have them in their name. A single argument that is an account's name means that account. It needs a permission that
+.B sign\-in \-\-allow sites
+asks for, once; without it,
+.B add\-library
+still takes the address of a library.
+.TP
+.B libraries
+List the SharePoint libraries that are synced on this computer, with their addresses and ids. With
+.IR SITE ,
+which is a site's name, address or id, those the site has.
+.IP
+A library stands wherever a command takes an
+.IR ACCOUNT ,
+by its name, such as \(lqMarketing \- Documents\(rq, or its id; only
+.BR sign\-in ", " sites ", " libraries " and " add\-library
+want the account itself. Two libraries of one name have their account's name and a slash before it. Without a name a command
+is never about a library.
+.TP
+.B add-library
+Sync the library at
+.IR ADDRESS ,
+which is what the browser shows with the library open. It becomes a folder on this computer, looked at and set up as with
+.BR setup ,
+whose options it takes. What you delete in it is deleted for everyone who uses the site. The address of a folder in the library
+keeps that folder alone; the command then waits until the library is listed. The address of a site is enough when the site has
+one library. When it is not set up after all, the library is taken away again. Ctrl+C at the question ends the
+command at once and leaves the library as \(lqSetup not finished\(rq:
+.B setup
+with its id goes on with it, and
+.B stop\-library
+takes it away.
+.TP
+.B stop-library
+Stop syncing a library. The files on this computer stay as ordinary files, those that are online only leave it, and
+nothing changes on the site. It says how many these are, and asks.
+.TP
 .B folders
 Show a folder and the folders in it, each with the size and the number of all files below it;
 \(lq...\(rq while these are not known yet. \(lq(not kept)\(rq marks folders chosen not to be kept on
@@ -338,7 +409,7 @@ only when files download as they are opened, how many files could not be opened,
 leave this computer, and how many files
 do not sync. Without
 .IR ACCOUNT ,
-of all accounts.
+of all accounts. The libraries of an account come below it; in JSON they are a list of their own.
 .TP
 .B issues
 List the files that do not sync, and why. What is only news is listed too: files that were changed at the
@@ -482,6 +553,15 @@ For
 and
 .B sign\-in
 with OneDrive: show an address and a code to enter there on any device, instead of a page in the browser.
+.TP
+.BI \-\-allow " WHAT"
+For
+.BR sign\-in :
+ask Microsoft for one permission more, for a work or school account.
+.B sites
+is for finding SharePoint sites,
+.B uploads
+for files over 250 MB. The sign\-in of before stays when nothing comes of it.
 .TP
 .BI \-\-depth " N"
 How many levels of folders to show, 1 to 200; 1 when left out.
@@ -690,7 +770,7 @@ use only the new drive with this id, as the command shows it. Needed with
 .TP
 .BI \-\-as " ADDRESS"
 For
-.BR setup ", " choose ", " locate
+.BR setup ", " add\-library ", " choose ", " locate
 and
 .BR use\-new\-drive :
 do nothing unless the account is signed in as this address. The files go to that account's drive, so a
@@ -701,7 +781,7 @@ difference.
 .TP
 .BR \-y ", " \-\-yes
 For
-.BR setup ", " files ", " free\-up ", " choose ", " review ", " locate ", " before\-removal
+.BR setup ", " add\-library ", " stop\-library ", " files ", " free\-up ", " choose ", " review ", " locate ", " before\-removal
 and
 .BR use\-new\-drive :
 do not ask.

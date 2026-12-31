@@ -17,19 +17,24 @@ use std::{
 
 use asya_drive_ipc::{
     About, CallerPolicy, DaemonInterface, Event,
-    testing::{FakeAccount, FakeBackend, FakeFiles, FakeState, FakeSyncing, FakeTree},
+    testing::{
+        FakeAccount, FakeBackend, FakeFiles, FakeLibraries, FakeLibrary, FakeState, FakeSyncing,
+        FakeTree,
+    },
     types::{
-        AbsentFolder, AccountDetails, AccountKind, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, AlwaysKept, ChangeFilesAnswer, ChangeFilesResult, Conflict, ConflictResult,
+        AbsentFolder, Access, AccountDetails, AccountKind, AccountState, AccountStatus,
+        AccountStorage, AccountSummary, AddLibraryAnswer, AddResult, AddressAnswer, AddressFolder,
+        AddressLeadsTo, AlwaysKept, ChangeFilesAnswer, ChangeFilesResult, Conflict, ConflictResult,
         ConflictVersion, DriveAdoption, FilesAnswer, FilesMode, FilesNotOpened, FilesResult,
         FolderCheck, FolderCheckResult, FolderContents, FolderFiles, FolderProblem, FolderRefusal,
-        FolderTreeStatus, FreedUp, FreedUpResult, InstallKind, IssueCount, IssueGroup, IssueItem,
-        IssueReason, IssueSection, KeptVersion, LeavingWait, LoginAnswer, NewVersion,
-        NewVersionResult, NotOpenedReason, PathRefusal, RefusedPath, RemoteFolderPage,
-        RemoteSubfolder, RemovalFolder, SafetyStop, SelectionPreview, SelectionResult, SetupAnswer,
-        SetupResult, SignInError, SignInStep, Space, StartAtLogin, StayedFile, StayedReason,
-        StopChoice, StopFile, StopReason, StopSide, StorageLevel, SyncProgress, TreeProblem,
-        WhenOpened, WhenOpenedResult,
+        FolderTreeStatus, FoundLibrary, FoundSite, FreedUp, FreedUpResult, InstallKind, IssueCount,
+        IssueGroup, IssueItem, IssueReason, IssueSection, KeptVersion, LeavingWait, LibraryHere,
+        LoginAnswer, NewVersion, NewVersionResult, NotOpenedReason, OutOfReach, PathRefusal,
+        PermissionAccess, RefusedPath, RemoteFolderPage, RemoteSubfolder, RemovalFolder,
+        SafetyStop, SelectionPreview, SelectionResult, SetupAnswer, SetupResult, SignInError,
+        SignInStep, SiteLibraryPage, SitePage, SitesReason, SitesTrouble, Space, StartAtLogin,
+        StayedFile, StayedReason, StopChoice, StopFile, StopReason, StopSide, StorageLevel,
+        SyncProgress, TreeProblem, WhenOpened, WhenOpenedResult, Writing,
     },
 };
 use serde_json::Value;
@@ -1102,7 +1107,7 @@ async fn a_folder_comes_back_but_for_what_is_left_out_of_it() {
     world.fake.state().tree.excluded = vec!["DOC".to_owned()];
     let ran = run(&["--include", "/Documents/Work"]).await;
     assert_eq!(ran.code, 1);
-    assert!(ran.err.contains("--include /Documents"), "{}", ran.err);
+    assert!(ran.err.contains("/Documents is left out"), "{}", ran.err);
     let ran = run(&["--include", "/Pictures", "--exclude", "/Pictures"]).await;
     assert_eq!(ran.code, 2);
     let ran = run(&["--exclude", "/Nowhere"]).await;
@@ -1302,30 +1307,32 @@ async fn a_change_that_went_to_the_trash_is_told_until_it_was_listed() {
     assert_eq!(changes(&world).len(), 1);
 }
 
+/// A file that changed in two places.
+fn conflict(id: u64, name: &str) -> Conflict {
+    let version = |name: String| ConflictVersion {
+        folder: "Work".to_owned(),
+        name,
+        size: 2048,
+        modified_at: 5,
+    };
+    Conflict {
+        id,
+        generation: format!("a{id}"),
+        remote: version(format!("{name}.md")),
+        local: version(format!("{name} (conflict).md")),
+        uploaded: true,
+        happened_at: 6,
+        offers: vec![KeptVersion::Remote, KeptVersion::Local],
+        under_way: None,
+        trouble: None,
+    }
+}
+
 /// A synced account in which two files changed in two places.
 async fn with_conflicts() -> World {
     let mut accounts = synced();
     accounts[0].status.conflicts = Some(2);
     let world = World::new(accounts).await;
-    let conflict = |id: u64, name: &str| {
-        let version = |name: String| ConflictVersion {
-            folder: "Work".to_owned(),
-            name,
-            size: 2048,
-            modified_at: 5,
-        };
-        Conflict {
-            id,
-            generation: format!("a{id}"),
-            remote: version(format!("{name}.md")),
-            local: version(format!("{name} (conflict).md")),
-            uploaded: true,
-            happened_at: 6,
-            offers: vec![KeptVersion::Remote, KeptVersion::Local],
-            under_way: None,
-            trouble: None,
-        }
-    };
     world.fake.state().syncing.conflicts = vec![conflict(7, "Plan"), conflict(3, "List")];
     world
 }
@@ -3136,7 +3143,7 @@ async fn how_files_are_kept_is_changed_after_a_yes() {
     assert!(ran.out.contains("being downloaded"), "{}", ran.out);
     let ran = world.run(&["files", "--when-opened", "--yes"]).await;
     assert_eq!((ran.code, ran.err.as_str()), (0, ""));
-    let end = "Nothing was removed. To free up space: asya-drive-cli free-up --all\n";
+    let end = "Nothing was removed. `asya-drive-cli free-up --all` frees up space.\n";
     assert!(ran.out.ends_with(end), "{}", ran.out);
     let done = [
         format!("ChangeFiles({id}, Everything, false)"),
@@ -3370,7 +3377,7 @@ async fn space_is_freed_and_what_stayed_is_told() {
     assert_eq!((ran.code, ran.err.as_str()), (0, ""));
     assert_eq!(
         ran.out,
-        "Freed up 2 MB\n2 files stayed on this computer:\n  /Work/open.odt  (open in a program)\n  \
+        "The OneDrive of ada@example.com:\nFreed up 2 MB\n2 files stayed on this computer:\n  /Work/open.odt  (open in a program)\n  \
          /new\\u{1b}  (changed, and not uploaded yet)\n"
     );
     assert_eq!(
@@ -3413,7 +3420,8 @@ async fn nothing_is_freed_without_a_yes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_question_says_how_much_is_freed() {
     let world = with_something_to_free().await;
-    let question = "Free up 2 MB? They stay on OneDrive and download when opened. [y/N]";
+    let question = "Free up 2 MB in the OneDrive of ada@example.com? They stay on OneDrive and download when \
+                    opened. [y/N]";
     let ran = at_a_terminal(&world, &["free-up", "--all"], "n\n").await;
     assert_eq!((ran.code, ran.out.as_str()), (1, ""));
     assert!(ran.err.contains(question), "{}", ran.err);
@@ -3421,7 +3429,7 @@ async fn the_question_says_how_much_is_freed() {
     assert!(!changes(&world).contains(&commit));
     let ran = at_a_terminal(&world, &["free-up", "--all"], "y\n").await;
     assert_eq!(ran.code, 0, "{}", ran.err);
-    assert!(ran.out.starts_with("Freed up 2 MB\n"), "{}", ran.out);
+    assert!(ran.out.contains(":\nFreed up 2 MB\n"), "{}", ran.out);
     assert_eq!(changes(&world).last(), Some(&commit));
 }
 
@@ -3446,12 +3454,12 @@ async fn more_than_was_agreed_to_is_asked_about_again() {
         }
         let ran = at_a_terminal(&world, &["free-up", "--all"], typed).await;
         assert_eq!(ran.code, code, "{}", ran.err);
-        let asked = ["Free up 2 MB?", "more by now", "Free up 64 MB?"];
+        let asked = ["Free up 2 MB in", "more by now", "Free up 64 MB in"];
         assert!(says_in_order(&ran.err, &asked), "{}", ran.err);
         let mut calls = vec![ask.clone(), step("Cancel"), ask.clone(), step("Cancel")];
         if end == "Commit" {
             calls.extend([ask.clone(), step(end)]);
-            assert_eq!(ran.out, "Freed up 64 MB\n");
+            assert!(ran.out.ends_with(":\nFreed up 64 MB\n"), "{}", ran.out);
         }
         assert_eq!(changes(&world), calls);
         assert!(!world.fake.state().files.waiting);
@@ -3866,4 +3874,614 @@ mod from_file_manager {
         assert_eq!(output.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&output.stderr).contains("not valid UTF-8"));
     }
+}
+
+const MARKETING: &str = "https://contoso.sharepoint.com/sites/marketing/Shared%20Documents";
+
+/// A work account in step, beside a personal one.
+fn with_work() -> Vec<FakeAccount> {
+    let mut accounts = synced();
+    let mut work = account(2, "Contoso", "ada@contoso.example");
+    work.summary.kind = AccountKind::Work;
+    work.summary.state = AccountState::UpToDate;
+    work.summary.setup_finished = true;
+    work.status = AccountStatus::new(AccountState::UpToDate, "ada@contoso.example".to_owned());
+    work.details.path = Some("/home/ada/OneDrive - Contoso".to_owned());
+    accounts.push(work);
+    accounts
+}
+
+/// "Plans - Documents" of the work account, synced in a folder, and what [`MARKETING`] leads to.
+async fn with_library() -> World {
+    let world = World::new(with_work()).await;
+    {
+        let mut state = world.fake.state();
+        let library = FakeLibrary::new(
+            &format!("{:032x}", 9),
+            &state.accounts[1],
+            "Plans",
+            "Documents",
+        )
+        .in_folder(
+            "/home/ada/Contoso/Plans - Documents",
+            AccountState::UpToDate,
+        );
+        state.libraries.list.push(library);
+        let answer = AddressAnswer {
+            library: Some(marketing()),
+            site_name: Some("Marketing".to_owned()),
+            ..AddressAnswer::new(AddressLeadsTo::Library)
+        };
+        state
+            .libraries
+            .addresses
+            .insert(MARKETING.to_owned(), answer);
+    }
+    world
+}
+
+fn marketing() -> FoundLibrary {
+    FoundLibrary {
+        drive: "b!marketing".to_owned(),
+        name: "Documents".to_owned(),
+        address: Some(MARKETING.to_owned()),
+        added: None,
+        also_with: None,
+    }
+}
+
+/// The calls that add or end a library, or set one up.
+fn of_libraries(world: &World) -> Vec<String> {
+    let calls = world.fake.state().calls.clone();
+    let names = ["AddLibrary", "CancelLibrary", "StopLibrary", "FinishSetup"];
+    let is_one = |call: &String| names.iter().any(|name| call.starts_with(name));
+    calls.into_iter().filter(is_one).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_stands_below_its_account_and_wherever_an_account_does() {
+    let world = with_library().await;
+    let name = "Plans - Documents";
+    let ran = world.run(&["status"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let order = [
+        "Personal\n",
+        "Contoso\n  ada@contoso.example, up to date\n",
+        "\n  Plans - Documents\n    ada@contoso.example, up to date\n",
+        "    folder ",
+    ];
+    assert!(says_in_order(&ran.out, &order), "{}", ran.out);
+    // Alone it is not indented, and an account comes with its libraries.
+    let ran = world.run(&["status", name]).await;
+    assert!(
+        ran.out.starts_with("Plans - Documents\n  ada@"),
+        "{}",
+        ran.out
+    );
+    assert!(!ran.out.contains("Contoso\n"), "{}", ran.out);
+    let ran = world.run(&["status", "Contoso", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["accounts"].as_array().unwrap().len(), 1);
+    let library = &shown["libraries"][0];
+    assert_eq!(library["name"], name);
+    assert_eq!(library["account"], format!("{:032x}", 2));
+    assert_eq!(library["site"], "Plans");
+    assert_eq!(library["read_only"], false);
+    assert_eq!(library["state"], "up_to_date");
+
+    let ran = world.run(&["pause", name]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert_eq!(changes(&world), [format!("Pause({:032x})", 9)]);
+    assert_eq!(world.run(&["folders", name]).await.code, 0);
+    // The list of accounts is one of accounts, and only they sign in.
+    let ran = world.run(&["accounts"]).await;
+    assert!(!ran.out.contains("Plans"), "{}", ran.out);
+    let ran = world.run(&["sign-in", name]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (4, ""), "{}", ran.err);
+    let ran = world.run(&["libraries", "--json"]).await;
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["libraries"][0]["name"], name);
+    assert!(shown["libraries"][0]["folder"].is_string());
+}
+
+/// What `status` says of the library of [`with_library`] after `change`.
+async fn status_with(world: &World, change: impl FnOnce(&mut FakeLibrary)) -> String {
+    change(&mut world.fake.state().libraries.list[0]);
+    let ran = world.run(&["status", "Plans - Documents"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    ran.out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_says_what_holds_it() {
+    let world = with_library().await;
+    let said = status_with(&world, |library| {
+        library.shown.status.state = AccountState::SignedOut;
+        library.shown.status.waits_for_account = Some(true);
+        library.shown.status.sign_in_ends = Some(1);
+    })
+    .await;
+    assert!(said.contains("waiting for its account"), "{said}");
+    assert!(!said.contains("asya-drive-cli"), "{said}");
+    let said = status_with(&world, |library| {
+        library.shown.status.state = AccountState::Paused;
+        library.shown.status.waits_for_account = None;
+        library.shown.status.paused_with_account = Some(true);
+    })
+    .await;
+    assert!(said.contains("when the account is resumed"), "{said}");
+    let said = status_with(&world, |library| {
+        library.shown.status.state = AccountState::Waiting;
+        library.shown.status.paused_with_account = None;
+        library.shown.status.problem = Some(TreeProblem::DriveNotFound);
+        library.shown.status.out_of_reach = Some(OutOfReach::NoAccess);
+        library.details.writing = Writing::CheckOut;
+    })
+    .await;
+    for part in [
+        "you can't open this library any more",
+        "Your files here stay as they are",
+        "Files are only read here",
+        "checked out before it is changed",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("isn't there"), "{said}");
+}
+
+/// A service of version 1.0.0 has no libraries: everything about accounts goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_without_libraries_is_no_failure() {
+    let world = World::new(synced()).await;
+    world.fake.state().libraries.unsupported = true;
+    for arguments in [&["status"][..], &["folders"], &["pause", "Personal"]] {
+        let ran = world.run(arguments).await;
+        assert_eq!((ran.code, ran.err.as_str()), (0, ""), "{arguments:?}");
+    }
+    let ran = world.run(&["libraries"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(ran.err.contains("another version"), "{}", ran.err);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_is_added_by_its_address_and_set_up() {
+    let world = with_library().await;
+    // The only account that can have libraries needs no name; without a word of agreement nothing is added.
+    let ran = world.run(&["add-library", MARKETING]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+    assert!(ran.err.contains("add --yes"), "{}", ran.err);
+    assert_eq!(of_libraries(&world), Vec::<String>::new());
+
+    let ran = world
+        .run(&["add-library", "Contoso", MARKETING, "/srv/m", "--yes"])
+        .await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let order = [
+        "Marketing - Documents",
+        "deleted for everyone who uses this site.",
+        "Signed in as ada@contoso.example",
+        "/srv/m",
+        "Set up.",
+    ];
+    assert!(says_in_order(&ran.out, &order), "{}", ran.out);
+    let calls = of_libraries(&world);
+    let new = FakeLibraries::NEW;
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0], format!("AddLibrary({:032x}, b!marketing, )", 2));
+    assert!(calls[1].starts_with("FinishSetup") && calls[1].contains(new));
+}
+
+/// With the address of a folder nobody gets the whole library.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_address_of_a_folder_keeps_that_folder_alone() {
+    let world = with_library().await;
+    let folder = AddressFolder {
+        id: "DOC".to_owned(),
+        name: Some("Documents".to_owned()),
+        path: None,
+    };
+    {
+        let mut state = world.fake.state();
+        let answer = state.libraries.addresses.get_mut(MARKETING).unwrap();
+        answer.folder = Some(folder);
+    }
+    let ran = world.run(&["add-library", MARKETING, "--yes"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.err.contains("Only /Documents is kept"), "{}", ran.err);
+    let calls = of_libraries(&world);
+    assert!(calls[0].ends_with("b!marketing, DOC)"), "{calls:?}");
+    assert!(calls[1].contains(", PIC BAD"), "{calls:?}");
+}
+
+/// A setup that comes to nothing leaves no half library behind; one that was here before stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_that_is_not_set_up_goes_again() {
+    let world = with_library().await;
+    world.fake.state().syncing.setup = SetupAnswer {
+        result: SetupResult::Failed,
+        check: None,
+        details: Some("disk error".to_owned()),
+    };
+    let ran = world.run(&["add-library", MARKETING, "--yes"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(ran.err.contains("disk error"), "{}", ran.err);
+    let new = FakeLibraries::NEW;
+    let stopped = format!("CancelLibrary({new})");
+    assert_eq!(of_libraries(&world).last(), Some(&stopped));
+    assert_eq!(world.fake.state().libraries.list.len(), 1);
+
+    {
+        let mut state = world.fake.state();
+        state.calls.clear();
+        state.callers.clear();
+        let library = FakeLibrary::new(new, &state.accounts[1], "Marketing", "Documents");
+        state.libraries.list.push(library);
+        let answer = state.libraries.addresses.get_mut(MARKETING).unwrap();
+        answer.library.as_mut().unwrap().added = Some(LibraryHere {
+            library: new.to_owned(),
+            path: None,
+        });
+    }
+    let ran = world.run(&["add-library", MARKETING, "--yes"]).await;
+    assert_eq!(ran.code, 1);
+    let calls = of_libraries(&world);
+    assert!(
+        calls.len() == 1 && calls[0].starts_with("FinishSetup"),
+        "{calls:?}"
+    );
+}
+
+/// Somebody finishes the setup in the window while the command line gives it up: the library stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_that_the_window_set_up_stays() {
+    let world = with_library().await;
+    let new = FakeLibraries::NEW;
+    {
+        let mut state = world.fake.state();
+        let library = FakeLibrary::new(new, &state.accounts[1], "Marketing", "Documents")
+            .in_folder("/home/ada/Marketing", AccountState::UpToDate);
+        state.libraries.list.push(library);
+        // To the command line it was added just now.
+        state.libraries.not_added = Some(AddLibraryAnswer {
+            result: Some(AddResult::Added),
+            library: Some(new.to_owned()),
+            trouble: None,
+        });
+    }
+    let ran = world.run(&["add-library", MARKETING, "--yes"]).await;
+    assert_eq!(ran.code, 1, "{}", ran.out);
+    let given_up = format!("CancelLibrary({new})");
+    assert_eq!(of_libraries(&world).last(), Some(&given_up));
+    assert_eq!(world.fake.state().libraries.list.len(), 2);
+}
+
+/// The commands `text` prints, as they are typed. One with a name from outside would hold a part of it.
+fn printed(text: &str) -> Vec<String> {
+    let commands = text.split("`asya-drive-cli ").skip(1);
+    commands
+        .map(|after| after.split('`').next().unwrap().to_owned())
+        .collect()
+}
+
+/// What `command` prints, all of it about the account or library `id`.
+async fn printed_about(world: &World, id: &str, command: &[&str]) -> Vec<String> {
+    let ran = world.run(command).await;
+    let said = format!("{}{}", ran.out, ran.err);
+    assert!(!said.contains("<run"), "{said}");
+    let commands = printed(&said);
+    assert!(!commands.is_empty(), "{command:?}: {said}");
+    for one in &commands {
+        assert_eq!(one.split(' ').nth(1), Some(id), "{one}: {said}");
+    }
+    commands
+}
+
+/// A library and its account both wait for the user. What is printed for the one, typed as it is, is about that one:
+/// also the answer that deletes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_printed_command_is_about_what_it_was_printed_for() {
+    let world = with_library().await;
+    // Names that a shell would carry out in a command that was copied.
+    let name = "$(touch x)`id`";
+    let library = format!("{:032x}", 9);
+    let account = format!("{:032x}", 2);
+    {
+        let mut state = world.fake.state();
+        state.accounts[1].summary.name = name.to_owned();
+        let status = &mut state.accounts[1].status;
+        status.state = AccountState::SafetyStop;
+        status.conflicts = Some(2);
+        let known = &mut state.libraries.list[0];
+        known.summary.site = Some(name.to_owned());
+        known.shown.status.state = AccountState::SafetyStop;
+        known.shown.status.conflicts = Some(2);
+        state.files.here.files = FilesMode::WhenOpened;
+        state.files.will_free = FreedUp {
+            freed_bytes: 2 << 20,
+            ..FreedUp::new(FreedUpResult::Done)
+        };
+    }
+    let of_library = format!("The library \"{name} - Documents\":\n");
+    let headings = [
+        of_library.as_str(),
+        "The OneDrive of ada@contoso.example:\n",
+    ];
+    for (id, heading) in [&library, &account].into_iter().zip(headings) {
+        {
+            let mut state = world.fake.state();
+            state.calls.clear();
+            state.callers.clear();
+            state.tree.excluded.clear();
+            state.tree.preview.id = "a1b2".to_owned();
+            state.syncing.stops = vec![safety_stop(FIRST, StopSide::Local, 3)];
+            state.syncing.conflicts = vec![conflict(7, "Plan"), conflict(3, "List")];
+        }
+        // With an account come its libraries, each with its own commands.
+        let said = printed(&world.run(&["status", id]).await.out);
+        for verb in ["review", "conflicts"] {
+            assert!(said.contains(&format!("{verb} {id}")), "{said:?}");
+        }
+        let choose = [
+            "choose",
+            id,
+            "--exclude=/Documents",
+            "--yes",
+            "--preview=a1b2",
+        ];
+        printed_about(&world, id, &choose).await;
+
+        let ran = world.run(&["review", id]).await;
+        assert!(ran.out.starts_with(heading), "{}", ran.out);
+        let said = printed_about(&world, id, &["review", id]).await;
+        let delete = said.iter().find(|one| one.ends_with("--delete")).unwrap();
+        let mut typed: Vec<&str> = delete.split(' ').collect();
+        let asked = world.run(&typed).await;
+        assert!(asked.err.starts_with(heading), "{}", asked.err);
+        typed.extend(["--yes", "--stop", FIRST]);
+        assert_eq!(world.run(&typed).await.code, 0);
+
+        let ran = world.run(&["conflicts", id]).await;
+        assert!(ran.out.starts_with(heading), "{}", ran.out);
+        let said = printed_about(&world, id, &["conflicts", id]).await;
+        let both = said.iter().find(|one| one.contains("--up-to")).unwrap();
+        let typed: Vec<&str> = both.split(' ').collect();
+        assert_eq!(world.run(&typed).await.code, 0);
+
+        let how = ["files", id, "--when-opened", "--yes"];
+        let said = printed_about(&world, id, &how).await;
+        let mut typed: Vec<&str> = said[0].split(' ').collect();
+        typed.push("--yes");
+        let ran = world.run(&typed).await;
+        assert!(ran.out.starts_with(heading), "{}{}", ran.out, ran.err);
+
+        let calls = changes(&world);
+        for call in [
+            format!("ResolveSafetyStop({id}, {FIRST}, ApplyDeletions)"),
+            format!("ReviewConflicts({id}, 7 3, 0)"),
+            format!("FreeUpSpace({id}, Drive, , 0, Answer)"),
+        ] {
+            assert!(calls.contains(&call), "{call}: {calls:?}");
+        }
+        let other = if *id == library { &account } else { &library };
+        assert!(!calls.iter().any(|call| call.contains(other)), "{calls:?}");
+    }
+}
+
+/// Which of two libraries of one name is meant is asked, with what tells them apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_libraries_with_one_name_none_is_guessed() {
+    let world = with_library().await;
+    let second = format!("{:032x}", 10);
+    {
+        let mut state = world.fake.state();
+        let library = FakeLibrary::new(&second, &state.accounts[0], "Plans", "Documents")
+            .in_folder("/home/ada/Plans", AccountState::UpToDate);
+        state.libraries.list.push(library);
+    }
+    let ran = world.run(&["pause", "Plans - Documents"]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (2, ""));
+    for part in ["ada@contoso.example", "ada@example.com", second.as_str()] {
+        assert!(ran.err.contains(part), "{part}: {}", ran.err);
+    }
+    assert_eq!(changes(&world), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_leads_to_no_library_says_why() {
+    let world = with_library().await;
+    let other = "https://contoso.sharepoint.com/sites/x";
+    for (leads_to, said) in [
+        (AddressLeadsTo::NotSharepoint, "sharepoint.com in them"),
+        (AddressLeadsTo::SomethingElse, "somebody else's OneDrive"),
+        (AddressLeadsTo::NoAccess, "ada@contoso.example can't open"),
+        (AddressLeadsTo::Nothing, "found nothing there"),
+        (AddressLeadsTo::SiteNeedsPermission, "--allow sites"),
+    ] {
+        let answer = AddressAnswer::new(leads_to);
+        let known = |state: &mut FakeState| {
+            state.libraries.addresses.insert(other.to_owned(), answer);
+        };
+        known(&mut world.fake.state());
+        let ran = world.run(&["add-library", other, "--yes"]).await;
+        assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+        assert!(ran.err.contains(said), "{said}: {}", ran.err);
+    }
+    // A site with several libraries doesn't say which.
+    {
+        let mut state = world.fake.state();
+        let site = FoundSite {
+            id: "s1".to_owned(),
+            name: "X".to_owned(),
+            address: None,
+        };
+        let answer = AddressAnswer {
+            site: Some(site),
+            ..AddressAnswer::new(AddressLeadsTo::Site)
+        };
+        state.libraries.addresses.insert(other.to_owned(), answer);
+        let page = SiteLibraryPage {
+            libraries: vec![marketing(), marketing()],
+            ..SiteLibraryPage::default()
+        };
+        state.libraries.of_site.insert("s1".to_owned(), page);
+    }
+    let ran = world.run(&["add-library", other, "--yes"]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (2, ""));
+    assert!(ran.err.contains(MARKETING), "{}", ran.err);
+    assert_eq!(of_libraries(&world), Vec::<String>::new());
+    // A personal account has none.
+    let ran = world
+        .run(&["add-library", "Personal", other, "--yes"])
+        .await;
+    assert_eq!(ran.code, 1);
+    assert!(ran.err.contains("work or school"), "{}", ran.err);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sites_are_found_page_by_page_and_their_libraries_listed() {
+    let world = with_library().await;
+    let site = |n: u8| FoundSite {
+        id: format!("contoso.sharepoint.com,{n},{n}"),
+        name: format!("Team\u{1b} {n}"),
+        address: None,
+    };
+    {
+        let mut state = world.fake.state();
+        let first = SitePage {
+            sites: vec![site(1)],
+            next: Some(FIRST.to_owned()),
+            trouble: None,
+        };
+        let second = SitePage {
+            sites: vec![site(2)],
+            ..SitePage::default()
+        };
+        state.libraries.sites.insert("team".to_owned(), first);
+        let next = format!("team|{FIRST}");
+        state.libraries.sites.insert(next, second);
+        let page = SiteLibraryPage {
+            libraries: vec![marketing()],
+            ..SiteLibraryPage::default()
+        };
+        state.libraries.of_site.insert(site(2).id, page);
+    }
+    let ran = world.run(&["sites", "team"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        says_in_order(&ran.out, &["Team\\u{1b} 1\n", "Team\\u{1b} 2\n"]),
+        "{}",
+        ran.out
+    );
+    let ran = world
+        .run(&["libraries", "Contoso", &site(2).id, "--json"])
+        .await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["libraries"][0]["drive"], "b!marketing");
+
+    // What is in the way is told to a script too.
+    {
+        let trouble = SitesTrouble {
+            permission: Some(PermissionAccess {
+                access: Access::ConsentMissing,
+                own_client: false,
+                consent_address: None,
+                details: None,
+            }),
+            ..SitesTrouble::new(SitesReason::Permission)
+        };
+        let page = SitePage {
+            trouble: Some(trouble),
+            ..SitePage::default()
+        };
+        world
+            .fake
+            .state()
+            .libraries
+            .sites
+            .insert(String::new(), page);
+    }
+    let ran = world.run(&["sites", "--json"]).await;
+    assert_eq!(ran.code, 1);
+    assert!(ran.err.contains("sign-in --allow sites"), "{}", ran.err);
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["trouble"]["access"], "consent_missing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_is_asked_for_in_a_sign_in() {
+    let world = with_library().await;
+    let id = format!("{:032x}", 2);
+    let begun = format!("BeginPermission({id}, Sites)");
+    let arguments = ["sign-in", "Contoso", "--allow", "sites"];
+    for (access, code) in [(Access::Granted, 0), (Access::AdminApproval, 1)] {
+        {
+            let mut state = world.fake.state();
+            state.calls.clear();
+            state.callers.clear();
+            state.libraries.access.access = Some(PermissionAccess {
+                access,
+                own_client: false,
+                consent_address: Some(
+                    "https://login.microsoftonline.com/x/v2.0/adminconsent".to_owned(),
+                ),
+                details: None,
+            });
+        }
+        let running = SigningIn::begin(&world, &arguments, "", &begun).await;
+        let account = id.clone();
+        running.step(SignInStep::Succeeded { account }).await;
+        let ran = running.ends().await;
+        assert_eq!(ran.code, code, "{}", ran.err);
+        assert_eq!(ran.out.contains("is signed in as"), code == 0);
+        assert_eq!(ran.err.contains("/adminconsent"), code == 1);
+    }
+
+    // A script learns that the sign-in worked and the permission is missing all the same.
+    world.fake.state().calls.clear();
+    world.fake.state().callers.clear();
+    let arguments = [&arguments[..], &["--json"]].concat();
+    let running = SigningIn::begin(&world, &arguments, "", &begun).await;
+    running
+        .step(SignInStep::Succeeded {
+            account: id.clone(),
+        })
+        .await;
+    let ran = running.ends().await;
+    assert_eq!(ran.code, 1, "{}", ran.err);
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["result"], "not_allowed");
+    assert_eq!(shown["account"]["id"], id.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_ends_only_after_a_word() {
+    let world = with_library().await;
+    let name = "Plans - Documents";
+    {
+        let mut state = world.fake.state();
+        state.files.here.files = FilesMode::WhenOpened;
+        state.files.here.online_files = Some(7);
+        state.syncing.progress.uploading = 2;
+    }
+    let ran = world.run(&["stop-library", name]).await;
+    assert_eq!((ran.code, ran.out.as_str()), (1, ""));
+    for part in [
+        "nothing changes on the site",
+        "7 files",
+        "2 changes haven't been uploaded",
+        "add --yes",
+    ] {
+        assert!(ran.err.contains(part), "{part}: {}", ran.err);
+    }
+    assert_eq!(of_libraries(&world), Vec::<String>::new());
+    for none in ["Contoso", "nobody"] {
+        let ran = world.run(&["stop-library", none, "--yes"]).await;
+        assert_eq!(ran.code, 4, "{}", ran.err);
+    }
+    let ran = world.run(&["stop-library", name, "--yes", "--json"]).await;
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let shown: Value = serde_json::from_str(&ran.out).unwrap();
+    assert_eq!(shown["result"], "ok");
+    assert_eq!(of_libraries(&world), [format!("StopLibrary({:032x})", 9)]);
 }

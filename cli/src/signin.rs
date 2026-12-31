@@ -20,7 +20,8 @@ use asya_drive_ipc::{
     DaemonClient, DaemonError, Error as IpcError, Signals, lend,
     types::{
         AccountStatus, CLIENT_SECRET_MAX, GOOGLES_PAGE, GooglePage, PASTED_ADDRESS_MAX,
-        PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, PastedAddress, SignInError, SignInStep, TreeProblem,
+        PROVIDER_GOOGLE, PROVIDER_ONEDRIVE, PastedAddress, Permission, SignInError, SignInStep,
+        TreeProblem,
     },
 };
 use asya_drive_log::escape;
@@ -30,9 +31,9 @@ use tokio::task::spawn_blocking;
 
 use crate::{
     arguments::{Add, Client, SignIn},
-    reasons,
+    libraries, reasons,
     run::{Failure, note, now, pick, print},
-    service::Service,
+    service::{Place, Service},
     show,
     sync::account_json,
     terminal::{self, Input, Line},
@@ -191,12 +192,15 @@ fn client_for_code<'a>(
 
 async fn sign_in_again(daemon: &DaemonClient, asked: &SignIn) -> Result<(), Failure> {
     let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
+    if let Some(permission) = asked.allow {
+        return allow(daemon, account, permission, asked.json).await;
+    }
     if asked.device_code {
         let id = client_for_code(&account.provider, asked.client.as_ref())?;
         let attempt = Attempt {
             daemon,
-            service: Service::of(&account.provider),
+            service: account.service(),
             account: Some(account.id.clone()),
             draft: None,
             device_code: true,
@@ -212,7 +216,7 @@ async fn sign_in_again(daemon: &DaemonClient, asked: &SignIn) -> Result<(), Fail
     let mut input = Input::default();
     let mut attempt = Attempt {
         daemon,
-        service: Service::of(&account.provider),
+        service: account.service(),
         account: Some(account.id.clone()),
         draft: None,
         device_code: false,
@@ -237,6 +241,44 @@ async fn sign_in_again(daemon: &DaemonClient, asked: &SignIn) -> Result<(), Fail
     attempt.tell(&ended, "signed_in", asked.json).await
 }
 
+/// Signs `account` in again with one permission more. The sign-in it has stays until that worked.
+async fn allow(
+    daemon: &DaemonClient,
+    account: &Place<'_>,
+    permission: Permission,
+    as_json: bool,
+) -> Result<(), Failure> {
+    let attempt = Attempt {
+        daemon,
+        service: account.service(),
+        account: Some(account.id.clone()),
+        draft: None,
+        device_code: false,
+    };
+    note(&format!(
+        "Sign in as {}: another account is refused.",
+        escape(&account.email)
+    ));
+    let begun = daemon.begin_permission(&account.id, permission);
+    let ended = attempt.follow(begun, &mut Input::default()).await?;
+    // Signing in worked; whether Microsoft gave the permission with it is another question.
+    let allowed = if permission == Permission::Sites {
+        libraries::may_look_for_sites(daemon, account).await
+    } else {
+        Ok(())
+    };
+    // A script learns both: that it is signed in, and that this did not help.
+    let result = if allowed.is_ok() {
+        "signed_in"
+    } else {
+        "not_allowed"
+    };
+    if as_json || allowed.is_ok() {
+        attempt.tell(&ended, result, as_json).await?;
+    }
+    allowed
+}
+
 /// How a sign-in ended well, with the account's id.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
@@ -259,7 +301,7 @@ struct Attempt<'a> {
 
 impl Attempt<'_> {
     fn is_google(&self) -> bool {
-        self.service == Service::GOOGLE
+        self.service.is_google()
     }
 
     /// The address of a page of Google's, with the project where it is known.
@@ -526,10 +568,10 @@ impl Attempt<'_> {
             text.push_str(&line);
         }
         if self.account.is_some() && self.is_google() && reasons::needs_client(&error.code) {
-            text.push_str(
-                "\n`asya-drive-cli sign-in --client FILE` gives the account the client of a file, and \
+            text.push_str(&self.service.say(
+                "\n<run sign-in --client FILE> gives the account the client of a file, and \
                  --client-id ID asks for its secret.",
-            );
+            ));
         }
         refused(text)
     }
@@ -578,7 +620,7 @@ impl Attempt<'_> {
             Ended::Saved(id) => (id, "secret_saved"),
         };
         let accounts = self.daemon.list_accounts().await?;
-        let account = pick(&accounts, Some(id))?;
+        let account = &pick(&accounts, Some(id))?;
         let status = self.daemon.account_status(id).await?;
         if as_json {
             print(&show::json(&json!({
@@ -599,7 +641,7 @@ impl Attempt<'_> {
             "secret_saved" => format!("The new secret of \"{name}\" works and was saved.\n"),
             _ => format!("\"{name}\" is signed in as {email}.\n"),
         };
-        for line in self.next(&status, id, account.setup_finished).await {
+        for line in self.next(&status, account).await {
             text.push_str(&line);
             text.push('\n');
         }
@@ -608,17 +650,18 @@ impl Attempt<'_> {
     }
 
     /// What the user has to know or do next.
-    async fn next(&self, status: &AccountStatus, id: &str, setup_finished: bool) -> Vec<String> {
+    async fn next(&self, status: &AccountStatus, account: &Place<'_>) -> Vec<String> {
+        let service = account.service();
         let mut lines = Vec::new();
         if status.problem == Some(TreeProblem::ApiNotEnabled) {
             lines.push(show::problem(TreeProblem::ApiNotEnabled, self.service));
-            lines.extend(api_page(self.daemon, id).await);
+            lines.extend(api_page(self.daemon, &account.id).await);
         }
         if let Some(at) = status.sign_in_ends {
-            lines.push(reasons::will_end(status.expiry, at, now()));
+            lines.push(reasons::will_end(status.expiry, at, now(), service));
         }
-        if !setup_finished {
-            lines.push("Choose the folder to sync with: `asya-drive-cli setup`.".to_owned());
+        if !account.setup_finished {
+            lines.push(service.say("Choose the folder to sync with: <run setup>."));
         }
         lines
     }

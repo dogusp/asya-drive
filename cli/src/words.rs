@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use asya_drive_ipc::types::{
     AccountState, AccountStatus, FilesHere, FilesMode, FilesNotOpened, FilesUnavailable, FilesWait,
     FolderCheck, FolderCheckResult, FolderProblem, FolderRefusal, IssueGroup, IssueItem,
-    IssueReason, IssueSection, LeavingWait, NotOpenedReason, Phase, Space, SyncProgress,
-    SyncRootStatus, TrashProblem, TreeNotice, TreeProblem,
+    IssueReason, IssueSection, LeavingWait, NotOpenedReason, OutOfReach, Phase, Space,
+    SyncProgress, SyncRootStatus, TrashProblem, TreeNotice, TreeProblem, Writing,
 };
 use asya_drive_log::escape;
 
@@ -17,10 +17,24 @@ use crate::{
     show::{problem, size, state, wait},
 };
 
-/// What syncing both ways means, for [`Service::say`]: said before every question that agrees to it.
-pub(crate) const BOTH_WAYS: &str = "Changes go both ways: what you add, change or delete in this \
+/// What syncing both ways means, for [`Service::say`]: said before every question that agrees to it ([`both_ways`]).
+const BOTH_WAYS: &str = "Changes go both ways: what you add, change or delete in this \
      folder is changed on <your drive> too, and the other way round. Deleted files go to the trash \
      here and to <bin>.";
+
+/// The same for a library, where nobody but the user knows that others lose what they delete (DESIGN §22.5).
+const BOTH_WAYS_LIBRARY: &str = "Changes go both ways: what you change or delete in this folder is changed or \
+     deleted for everyone who uses this site. What is deleted here goes to the site's recycle bin; what is \
+     deleted there goes to the trash on this computer.";
+
+/// What syncing both ways means for a drive of `service`.
+pub(crate) fn both_ways(service: Service) -> String {
+    if service.is_library() {
+        BOTH_WAYS_LIBRARY.to_owned()
+    } else {
+        service.say(BOTH_WAYS)
+    }
+}
 
 /// `path` on this computer, safe for a terminal ([`escape`]). On Windows its `\` are what stands between names, which
 /// no name can have in it, so they are shown as they are: a path that was copied has to work.
@@ -140,36 +154,36 @@ fn folder_problem(problem: FolderProblem, service: Service) -> String {
     })
 }
 
-/// What the user can do about it here; `None` when it has to be mended elsewhere.
+/// What the user can do about it here, for [`Service::say`]; `None` when it has to be mended elsewhere.
 pub(crate) fn way_out(problem: FolderProblem, arrive: Arrive) -> Option<&'static str> {
     match problem {
         FolderProblem::Missing => Some(match arrive {
             Arrive::Whole => {
-                "If it was moved, `asya-drive-cli locate FOLDER` says where it is now. `asya-drive-cli \
-                 locate --download-again` creates it again and downloads everything."
+                "If it was moved, <run locate FOLDER> says where it is now. <run \
+                 locate --download-again> creates it again and downloads everything."
             }
             Arrive::WhenOpened => {
-                "If it was moved, `asya-drive-cli locate FOLDER` says where it is now. `asya-drive-cli \
-                 locate --download-again` creates it again with your files in it, which download when you \
+                "If it was moved, <run locate FOLDER> says where it is now. <run \
+                 locate --download-again> creates it again with your files in it, which download when you \
                  open them."
             }
         }),
         FolderProblem::DiskNotConnected => {
-            Some("If the folder was moved, `asya-drive-cli locate FOLDER` says where it is now.")
+            Some("If the folder was moved, <run locate FOLDER> says where it is now.")
         }
         FolderProblem::Replaced | FolderProblem::OtherTime => Some(
-            "`asya-drive-cli locate FOLDER` says which folder to sync with; without FOLDER it asks \
+            "<run locate FOLDER> says which folder to sync with; without FOLDER it asks \
              about the one that is there.",
         ),
         FolderProblem::Emptied => Some(match arrive {
-            Arrive::Whole => "`asya-drive-cli locate --download-again` downloads everything again.",
+            Arrive::Whole => "<run locate --download-again> downloads everything again.",
             Arrive::WhenOpened => {
-                "`asya-drive-cli locate --download-again` brings your files back into it. They download \
+                "<run locate --download-again> brings your files back into it. They download \
                  when you open them."
             }
         }),
         FolderProblem::Unmarked => Some(
-            "If it is the folder you have been syncing, `asya-drive-cli locate --same-folder` goes \
+            "If it is the folder you have been syncing, <run locate --same-folder> goes \
              on with it.",
         ),
         FolderProblem::OthersCanWrite
@@ -285,34 +299,109 @@ fn again(notice: Option<TreeNotice>) -> &'static str {
     }
 }
 
+/// Whether a library stands still because of its account's sign-in, or of where that is kept.
+fn is_held_by_account(status: &AccountStatus) -> bool {
+    status.waits_for_account == Some(true)
+        && matches!(
+            status.state,
+            AccountState::SignedOut
+                | AccountState::KeyringLocked
+                | AccountState::SecretStoreMissing
+                | AccountState::NoDefaultKeyring
+        )
+}
+
+/// The state in a few words, as [`state`] has it for an account.
+fn in_short(status: &AccountStatus, service: Service) -> String {
+    let said = match (status.state, status.out_of_reach) {
+        _ if is_held_by_account(status) => "waiting for its account",
+        (AccountState::Waiting, Some(OutOfReach::NoAccess)) => {
+            "you can't open this library any more"
+        }
+        (AccountState::Waiting, Some(OutOfReach::NotFound)) => "this library can't be found",
+        _ => return state(status.state, status.reason, service),
+    };
+    said.to_owned()
+}
+
+/// Why a library can't be reached, and that nothing was lost by it (DESIGN §22.7).
+fn out_of_reach(why: OutOfReach, email: &str) -> String {
+    let who = escape(email);
+    let why = match why {
+        OutOfReach::NoAccess => {
+            format!("The site no longer lets {who} in. Ask somebody who runs the site.")
+        }
+        OutOfReach::NotFound => format!(
+            "The library was deleted or moved, or {who} may no longer see it; SharePoint doesn't say which."
+        ),
+        OutOfReach::Unknown => "The library can't be reached.".to_owned(),
+    };
+    format!("{why} Your files here stay as they are, and Asya Drive keeps checking.")
+}
+
+/// That files of a library are only read here, and why (DESIGN §22.8); `None` for one that takes changes as far as
+/// anybody knows.
+pub(crate) fn read_only(writing: Writing) -> Option<String> {
+    let why = match writing {
+        Writing::NotKnown | Writing::Possible => return None,
+        Writing::CheckOut => {
+            "This library wants every file checked out before it is changed, and checked in after it. \
+             Asya Drive can't do that."
+        }
+        Writing::RequiredColumns => {
+            "This library wants details filled in for every file, and Asya Drive can't ask you for them."
+        }
+        Writing::Approval => {
+            "In this library somebody has to approve each change before others see it. Asya Drive can't \
+             hand in changes for that."
+        }
+        Writing::Protected => {
+            "This library protects its files for each person, so what Asya Drive gets can't be sent back."
+        }
+        Writing::Refused | Writing::Unknown => {
+            "SharePoint doesn't take changes from Asya Drive in this library."
+        }
+    };
+    Some(format!(
+        "Files are only read here: what you change stays on this computer. {why}"
+    ))
+}
+
 /// What the account waits for or is doing, as sentences; empty when its state says it all.
 fn explanation(status: &AccountStatus, arrive: Arrive, service: Service, now: i64) -> Vec<String> {
     let mut lines = Vec::new();
+    if is_held_by_account(status) {
+        // What that needs is said there, once.
+        lines.push(
+            "What its account needs is shown with that. After that this library goes on by itself. Nothing \
+             was deleted."
+                .to_owned(),
+        );
+        return lines;
+    }
     match status.state {
         AccountState::FolderProblem => {
             let problem = status.folder_problem.unwrap_or(FolderProblem::Unknown);
             lines.push(folder_problem(problem, service));
-            lines.extend(way_out(problem, arrive).map(str::to_owned));
+            lines.extend(way_out(problem, arrive).map(|way| service.say(way)));
         }
         AccountState::SetupAgain => lines.push(service.say(&format!(
             "{} Your files here and on <drive> were not touched. Check the folder, and which \
-             folders you want, with `asya-drive-cli setup`, and syncing goes on.",
+             folders you want, with <run setup>, and syncing goes on.",
             again(status.notice)
         ))),
         AccountState::FilesUnavailable => lines.extend(files_unavailable(status)),
         AccountState::MovingFiles => {
             lines.push("The folder is away for a moment. Nothing is deleted.".to_owned());
         }
-        AccountState::SafetyStop => lines.push(
-            "Nothing syncs until you decide what happens to them: `asya-drive-cli review` shows them \
-             and the choices."
-                .to_owned(),
-        ),
-        AccountState::DriveReplaced => lines.push(
-            "Nothing syncs until you decide whether to use the new one: `asya-drive-cli \
-             use-new-drive` says what that means."
-                .to_owned(),
-        ),
+        AccountState::SafetyStop => lines.push(service.say(
+            "Nothing syncs until you decide what happens to them: <run review> shows them \
+             and the choices.",
+        )),
+        AccountState::DriveReplaced => lines.push(service.say(
+            "Nothing syncs until you decide whether to use the new one: <run \
+             use-new-drive> says what that means.",
+        )),
         AccountState::DiskFull => lines.push(
             "Asya Drive leaves the last of the disk to other programs. Syncing goes on by itself \
              when there is space."
@@ -326,31 +415,42 @@ fn explanation(status: &AccountStatus, arrive: Arrive, service: Service, now: i6
                 Some(Phase::Unknown) | None => "Preparing to sync.",
             }),
         ),
-        AccountState::SetupNotFinished => lines.push(
-            "Choose the folder to sync with: `asya-drive-cli setup` does it here.".to_owned(),
-        ),
-        AccountState::Metered => lines.push(
-            "Small changes still sync; large files wait. `asya-drive-cli sync-anyway` syncs them now."
+        AccountState::SetupNotFinished => lines.push(service.say(
+            "Choose the folder to sync with: <run setup> does it here.",
+        )),
+        AccountState::Metered => lines.push(service.say(
+            "Small changes still sync; large files wait. <run sync-anyway> syncs them now.",
+        )),
+        AccountState::Paused if status.paused_with_account == Some(true) => lines.push(
+            "Syncing of its account and that account's libraries is paused. It goes on when the account is \
+             resumed."
                 .to_owned(),
         ),
         AccountState::Paused => {
-            lines.push("`asya-drive-cli resume` goes on syncing.".to_owned());
+            lines.push(service.say("<run resume> goes on syncing."));
         }
         AccountState::SignedOut => {
             lines.extend(reasons::signed_out(status, service));
             // With a service this version doesn't work with, that wouldn't help; the problem says so.
             if status.problem != Some(TreeProblem::ProviderNotOffered) {
-                lines.push("`asya-drive-cli sign-in` signs in again.".to_owned());
+                lines.push(service.say("<run sign-in> signs in again."));
             }
         }
         _ => {}
     }
+    // A library's sign-in is its account's, where it is said already.
     if let Some(at) = status.sign_in_ends
+        && !service.is_library()
         && status.state != AccountState::SignedOut
     {
-        lines.push(reasons::will_end(status.expiry, at, now));
+        lines.push(reasons::will_end(status.expiry, at, now, service));
     }
-    if let Some(why) = status.problem {
+    if let Some(why) = status.out_of_reach {
+        lines.push(out_of_reach(why, &status.email));
+    }
+    if let Some(why) = status.problem
+        && (status.out_of_reach.is_none() || why != TreeProblem::DriveNotFound)
+    {
         lines.push(problem(why, service));
     }
     if let Some(at) = status.retry_at {
@@ -475,10 +575,11 @@ pub(crate) struct Shown<'a> {
 /// The lines of `status` for an account.
 pub(crate) fn status_text(shown: &Shown<'_>, now: i64) -> String {
     let status = shown.status;
+    let say = |text: &str| shown.service.say(text);
     let mut lines = vec![format!(
         "{}, {}",
         escape(&status.email),
-        state(status.state, status.reason, shown.service)
+        in_short(status, shown.service)
     )];
     if let Some(path) = shown.path {
         lines.push(format!("folder {}", here(path)));
@@ -513,33 +614,31 @@ pub(crate) fn status_text(shown: &Shown<'_>, now: i64) -> String {
     let review = status.files_to_review.unwrap_or_default();
     let waiting = status.files_waiting.unwrap_or_default();
     if fix > 0 {
-        lines.push(format!(
-            "{} for you to fix; `asya-drive-cli issues` lists them",
-            counted(fix, "file")
-        ));
+        let fix = counted(fix, "file");
+        lines.push(say(&format!(
+            "{fix} for you to fix; <run issues> lists them"
+        )));
     }
     if review > 0 {
-        lines.push(format!(
-            "{} to review, with nothing left to sync; `asya-drive-cli issues` lists them",
-            counted(review, "file")
-        ));
+        let review = counted(review, "file");
+        lines.push(say(&format!(
+            "{review} to review, with nothing left to sync; <run issues> lists them"
+        )));
     }
     if waiting > 0 {
         lines.push(format!("{} tried again later", counted(waiting, "file")));
     }
     if let Some(count) = status.conflicts.filter(|count| *count > 0) {
-        lines.push(format!(
-            "{} changed in two places, with both versions here; `asya-drive-cli conflicts` lists them",
-            counted(count, "file")
-        ));
+        let count = counted(count, "file");
+        lines.push(say(&format!(
+            "{count} changed in two places, with both versions here; <run conflicts> lists them"
+        )));
     }
     lines.extend(leaving(status, shown.service));
     let arrive = shown.here.map_or(Arrive::Whole, arrive_of);
     lines.extend(explanation(status, arrive, shown.service, now));
     if shown.root.is_some_and(|root| !root.two_way) {
-        lines.push(format!(
-            "{ONLY_DOWNLOADS} `asya-drive-cli setup` changes that."
-        ));
+        lines.push(say(&format!("{ONLY_DOWNLOADS} <run setup> changes that.")));
     }
     lines.extend(shown.root.map(disk).unwrap_or_default());
     let mut text = format!("{}\n", escape(shown.name));
@@ -660,7 +759,7 @@ pub(crate) fn cannot_tell(why: Untold, arrive: Arrive, service: Service) -> Stri
         Untold::Listing => format!(
             "Asya Drive can't tell yet which folders you had left out: <your drive> is still being listed. \
              All of it is {done}, unless you leave folders out with --exclude. Or try again when \
-             `asya-drive-cli folders` shows it whole."
+             <run folders> shows it whole."
         ),
     })
 }
@@ -693,7 +792,9 @@ pub(crate) fn found_for(
             } else {
                 counted(files, "file")
             };
-            let alone = if uploads {
+            let alone = if uploads && service.is_library() {
+                "is uploaded, where everyone who uses this site can see it"
+            } else if uploads {
                 "is uploaded"
             } else {
                 "stays on this computer"
@@ -885,11 +986,11 @@ fn of_google(group: IssueGroup) -> Option<&'static str> {
         IssueGroup::LinkDeleted => {
             "Links to these documents were deleted here. The documents are still on <drive>. Nothing of \
              them is on this computer, so Asya Drive asks before it moves them to the trash there, \
-             where they stay for 30 days: see `asya-drive-cli documents`."
+             where they stay for 30 days: see <run documents>."
         }
         IssueGroup::LinkInTrash => {
             "These links open documents that are in the trash on <drive>, which deletes them for good \
-             after 30 days. Restore a document with `asya-drive-cli documents --restore` to keep it. If \
+             after 30 days. Restore a document with <run documents --restore> to keep it. If \
              you don't need it any more, delete the link."
         }
         IssueGroup::LeftDrive => {
@@ -927,9 +1028,51 @@ fn of_google(group: IssueGroup) -> Option<&'static str> {
     })
 }
 
+/// What is the matter with the files of a group that came with the libraries; `None` for the others.
+fn of_sites(group: IssueGroup) -> Option<&'static str> {
+    Some(match group {
+        IssueGroup::NoAccess => {
+            "<Drive> no longer shows them to you. Your copies stay here and no longer sync."
+        }
+        IssueGroup::ReadOnlyHere => {
+            "You changed them, but this library can only be read here, so your changes stay on this computer. \
+             Where the library has a newer version, it is beside yours. Upload yours on the site to hand it in."
+        }
+        IssueGroup::CheckedOutThere => {
+            "They were uploaded, but are still checked out on the site: nobody else sees them before they \
+             are checked in. Open the library and check them in."
+        }
+        _ => return None,
+    })
+}
+
+/// What is the matter with the files of a group in a library, where another drive's words would be wrong; `None` for
+/// the others.
+fn of_library(group: IssueGroup) -> Option<&'static str> {
+    Some(match group {
+        IssueGroup::Quota => {
+            "The storage of this site is full. They are safe on this computer, and are uploaded when there \
+             is space. Somebody who runs the site can free it up; its recycle bin counts too."
+        }
+        IssueGroup::UploadPermission => {
+            "Asya Drive can't upload files over 250 MB to this library yet. Upload them on the site. Your \
+             changes to them are only on this computer."
+        }
+        IssueGroup::NoPermission => {
+            "You can't change these files in this library. Your versions stay on this computer."
+        }
+        _ => return None,
+    })
+}
+
 /// What is the matter with the files of a group.
 pub(crate) fn group(group: IssueGroup, service: Service) -> String {
-    if let Some(text) = of_google(group) {
+    if service.is_library()
+        && let Some(text) = of_library(group)
+    {
+        return text.to_owned();
+    }
+    if let Some(text) = of_google(group).or_else(|| of_sites(group)) {
         return service.say(text);
     }
     service.say(match group {
@@ -1007,7 +1150,7 @@ pub(crate) fn group(group: IssueGroup, service: Service) -> String {
         IssueGroup::TryLater => "They aren't ready on <drive>.",
         IssueGroup::LivePhoto => "Only the still picture of these Live Photos is here.",
         IssueGroup::AsServed => "They differ from what <drive> stores.",
-        IssueGroup::NotSupported if service == Service::GOOGLE => {
+        IssueGroup::NotSupported if service.is_google() => {
             "Asya Drive doesn't follow shortcuts. What they point to isn't affected."
         }
         IssueGroup::NotSupported => "Shared folders and notebooks aren't synced yet.",
@@ -1169,6 +1312,26 @@ mod tests {
             said.contains("\n  3 files changed in two places") && said.contains("cli conflicts`"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_librarys_files_belong_to_everybody() {
+        let library = Service::SHAREPOINT;
+        assert!(both_ways(library).contains("everyone who uses this site"));
+        assert_eq!(both_ways(ONEDRIVE), ONEDRIVE.say(BOTH_WAYS));
+        for one in [
+            IssueGroup::NoAccess,
+            IssueGroup::ReadOnlyHere,
+            IssueGroup::CheckedOutThere,
+        ] {
+            let said = group(one, library);
+            assert!(!said.contains("doesn't know"), "{one:?}: {said}");
+        }
+        assert!(group(IssueGroup::Quota, library).contains("storage of this site"));
+        assert!(!group(IssueGroup::Quota, ONEDRIVE).contains("this site"));
+        assert_eq!(read_only(Writing::NotKnown), None);
+        assert_eq!(read_only(Writing::Possible), None);
+        assert!(read_only(Writing::Unknown).is_some());
     }
 
     #[test]

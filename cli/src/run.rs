@@ -20,8 +20,8 @@ use crate::{
     arguments::{Command, Folders},
     choose, conflicts, decide, documents,
     exit::Status,
-    file_manager, files, life, removal,
-    service::Service,
+    file_manager, files, libraries, life, removal,
+    service::{Place, is_library},
     show, signin, sync, version,
 };
 
@@ -186,6 +186,10 @@ pub(crate) async fn run(command: &Command) -> Result<(), Failure> {
         Command::Add(asked) => signin::add(&daemon, asked).await,
         Command::SignIn(asked) => signin::sign_in(&daemon, asked).await,
         Command::Accounts { json } => accounts(&daemon, *json).await,
+        Command::Sites(asked) => libraries::sites(&daemon, asked).await,
+        Command::Libraries(asked) => libraries::libraries(&daemon, asked).await,
+        Command::AddLibrary(asked) => libraries::add(&daemon, asked).await,
+        Command::StopLibrary(asked) => libraries::stop(&daemon, asked).await,
         Command::Folders(folders) => show_folders(&daemon, folders).await,
         Command::Setup(setup) => sync::setup(&daemon, setup).await,
         Command::Choose(asked) => choose::choose(&daemon, asked).await,
@@ -262,11 +266,13 @@ async fn accounts(daemon: &DaemonClient, as_json: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The account `wanted` names: by its id, else by its name or e-mail address, whatever the case.
+/// The account or library `wanted` names: by its id, else by its name or an account's e-mail address, whatever the
+/// case. Without a name it is the only account: a library is never meant unless it is named.
 pub(crate) fn pick<'a>(
     accounts: &'a [AccountSummary],
     wanted: Option<&str>,
-) -> Result<&'a AccountSummary, Failure> {
+) -> Result<Place<'a>, Failure> {
+    let place = |account: &'a AccountSummary| Place::new(account, accounts);
     let names = |accounts: &[&AccountSummary]| {
         accounts
             .iter()
@@ -282,33 +288,48 @@ pub(crate) fn pick<'a>(
             .join(", ")
     };
     let Some(wanted) = wanted else {
-        return match accounts {
+        let accounts: Vec<&AccountSummary> =
+            accounts.iter().filter(|one| !is_library(one)).collect();
+        return match accounts.as_slice() {
             [] => Err(Failure::NotFound(
                 "there are no accounts yet; add one with `asya-drive-cli add`, or in the Asya \
                  Drive window"
                     .to_owned(),
             )),
-            [only] => Ok(only),
-            several => Err(Failure::WhichAccount(names(
-                &several.iter().collect::<Vec<_>>(),
-            ))),
+            [only] => Ok(place(only)),
+            several => Err(Failure::WhichAccount(names(several))),
         };
     };
     if let Some(account) = accounts.iter().find(|account| account.id == wanted) {
-        return Ok(account);
+        return Ok(place(account));
     }
     let same = |text: &str| text.to_lowercase() == wanted.to_lowercase();
+    // Two libraries of one name have their accounts' before it. Who gives the name alone can mean each of them, also when
+    // something else is called just that.
+    let end = format!("/{}", wanted.to_lowercase());
+    let is_one_of =
+        |one: &AccountSummary| is_library(one) && one.name.to_lowercase().ends_with(&end);
     let found: Vec<&AccountSummary> = accounts
         .iter()
-        .filter(|account| same(&account.name) || same(&account.email))
+        // A library has the address of its account, which is meant by it.
+        .filter(|one| same(&one.name) || (same(&one.email) && !is_library(one)) || is_one_of(one))
         .collect();
     match found.as_slice() {
+        [] if accounts.iter().any(is_library) => Err(Failure::NotFound(format!(
+            "no account or library is called \"{}\"; `asya-drive-cli accounts` and `asya-drive-cli libraries` \
+             list them",
+            escape(wanted)
+        ))),
         [] => Err(Failure::NotFound(format!(
             "no account is called \"{}\"; `asya-drive-cli accounts` lists them",
             escape(wanted)
         ))),
-        [one] => Ok(one),
-        several => Err(Failure::WhichAccount(names(several))),
+        [one] if !is_one_of(one) || same(&one.name) => Ok(place(one)),
+        several => Err(Failure::Usage(format!(
+            "\"{}\" can be each of these; name one by its id: {}",
+            escape(wanted),
+            names(several)
+        ))),
     }
 }
 
@@ -332,7 +353,7 @@ pub(crate) async fn patiently<T>(
 }
 
 /// `folder` with all of its subfolders.
-async fn whole_folder(
+pub(crate) async fn whole_folder(
     daemon: &DaemonClient,
     account: &str,
     folder: &str,
@@ -407,11 +428,11 @@ pub(crate) fn now() -> i64 {
 /// The id of the folder at `path` on the account's drive.
 pub(crate) async fn locate(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     path: &[String],
     status: &FolderTreeStatus,
 ) -> Result<String, Failure> {
-    let service = Service::of(&account.provider);
+    let service = account.service();
     let names: Vec<&str> = path.iter().map(String::as_str).collect();
     let found = patiently(async || daemon.find_remote_folder(&account.id, &names).await)
         .await
@@ -452,8 +473,8 @@ fn queue(left: &mut Vec<Waiting>, folder: RemoteFolderPage, level: u32) {
 }
 
 async fn show_folders(daemon: &DaemonClient, asked: &Folders) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = libraries::places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     let status = daemon.folder_tree_status(&account.id).await?;
     let id = locate(daemon, account, &asked.path, &status).await?;
     let top = whole_folder(daemon, &account.id, &id).await?;
@@ -466,7 +487,7 @@ async fn show_folders(daemon: &DaemonClient, asked: &Folders) -> Result<(), Fail
         "contents": contents_json(top.contents),
     });
     if !asked.json {
-        for text in show::notes(&status, Service::of(&account.provider), now()) {
+        for text in show::notes(&status, account.service(), now()) {
             note(&text);
         }
         print(show::HEADING)?;

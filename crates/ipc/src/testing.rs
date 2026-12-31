@@ -13,20 +13,23 @@ use zbus::names::OwnedUniqueName;
 use crate::{
     About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, NamedFiles, OwnedFile,
     types::{
-        AccountDetails, AccountProblem, AccountState, AccountStatus, AccountStorage,
-        AccountSummary, ActivityEntry, ActivityPage, AdoptResult, AlwaysKept, AlwaysKeptPage,
-        Appearance, ChangeFilesAnswer, ChangeFilesResult, ChangeStep, ClientCheck, ClientDraft,
-        Conflict, ConflictAnswer, ConflictPage, ConflictResult, DiagnosticsPreview, DriveAdoption,
-        FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FilesResult, FindResult, FolderCheck,
-        FolderCheckResult, FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp,
-        FreedUpResult, GooglePage, InstallKind, IssueGroup, IssueItem, IssuePage, IssueSection,
-        KeptVersion, LeavingWait, LinkAnswer, NewVersion, NewVersionResult, PROVIDER_ONEDRIVE,
-        PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PendingSelection, RemoteFolderPage,
-        RemoteOther, RemoteOtherPage, Removal, RenameResult, RequestedPage, SafetyStop,
-        SecretStoreAvailability, SecretStoreState, Selection, SelectionAnswer, SelectionPreview,
-        SelectionResult, Settings, SetupAnswer, SetupResult, ShowResult, StartAtLogin, StopAnswer,
-        StopChoice, StopFile, StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus,
-        TellBy, UnusableItem, UnusableItemPage, WhenOpened, WhenOpenedResult, WhenStoreUnreachable,
+        AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus, AccountStorage,
+        AccountSummary, ActivityEntry, ActivityPage, AddLibraryAnswer, AddResult, AddressAnswer,
+        AddressLeadsTo, AdoptResult, AlwaysKept, AlwaysKeptPage, Appearance, ChangeFilesAnswer,
+        ChangeFilesResult, ChangeStep, ClientCheck, ClientDraft, Conflict, ConflictAnswer,
+        ConflictPage, ConflictResult, DiagnosticsPreview, DriveAdoption, FilesAnswer, FilesHere,
+        FilesMode, FilesNotOpened, FilesResult, FindResult, FolderCheck, FolderCheckResult,
+        FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp, FreedUpResult, GooglePage,
+        InstallKind, IssueGroup, IssueItem, IssuePage, IssueSection, KeptVersion, LeavingWait,
+        LibraryDetails, LibraryShortcuts, LibrarySummary, LinkAnswer, NewVersion, NewVersionResult,
+        PROVIDER_ONEDRIVE, PROVIDER_ONEDRIVE_NAME, Page, PastedAddress, PendingSelection,
+        Permission, RemoteFolderPage, RemoteOther, RemoteOtherPage, Removal, RenameResult,
+        RequestedPage, SafetyStop, SecretStoreAvailability, SecretStoreState, Selection,
+        SelectionAnswer, SelectionPreview, SelectionResult, Settings, SetupAnswer, SetupResult,
+        ShowResult, SiteLibraryPage, SitePage, SitesAccessAnswer, StartAtLogin, StartFolder,
+        StopAnswer, StopChoice, StopFile, StopFilePage, StopSort, StorageLevel, SyncIssues,
+        SyncProgress, SyncRootStatus, TellBy, UnusableItem, UnusableItemPage, WhenOpened,
+        WhenOpenedResult, WhenStoreUnreachable, Writing,
     },
 };
 
@@ -101,6 +104,8 @@ pub struct FakeState {
     pub new_version: NewVersion,
     /// Every account's files on demand.
     pub files: FakeFiles,
+    /// The SharePoint libraries, and what is found of others.
+    pub libraries: FakeLibraries,
 }
 
 /// What the fake answers about syncing.
@@ -415,6 +420,118 @@ impl Default for FakeFiles {
     }
 }
 
+/// One library the fake knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeLibrary {
+    /// What `ListLibraries` says of it.
+    pub summary: LibrarySummary,
+    /// What `LibraryDetails` answers.
+    pub details: LibraryDetails,
+    /// What the calls answer that take an account's id or a library's: its status and its details. `ListAccounts`
+    /// never has it.
+    pub shown: FakeAccount,
+}
+
+impl FakeLibrary {
+    /// The library "{site} - {library}" of `account`, not set up yet.
+    #[must_use]
+    pub fn new(id: &str, account: &FakeAccount, site: &str, library: &str) -> Self {
+        let summary = LibrarySummary {
+            id: id.to_owned(),
+            account: account.summary.id.clone(),
+            site: Some(site.to_owned()),
+            library: library.to_owned(),
+            state: AccountState::SetupNotFinished,
+            setup_finished: false,
+            read_only: false,
+        };
+        let email = account.summary.email.clone();
+        Self {
+            details: LibraryDetails {
+                address: Some("https://example.sharepoint.com/sites/marketing".to_owned()),
+                organisation: Some("Example".to_owned()),
+                writing: Writing::NotKnown,
+                starts_with: None,
+            },
+            shown: FakeAccount {
+                summary: AccountSummary {
+                    id: id.to_owned(),
+                    name: summary.name(),
+                    provider: account.summary.provider.clone(),
+                    kind: AccountKind::Work,
+                    email: email.clone(),
+                    state: summary.state,
+                    setup_finished: false,
+                },
+                status: AccountStatus::new(summary.state, email),
+                storage: AccountStorage {
+                    used: None,
+                    total: None,
+                    level: StorageLevel::NoLimit,
+                    updated_at: None,
+                    checking: false,
+                    last_error: None,
+                    used_in_drive: None,
+                    used_in_trash: None,
+                },
+                details: AccountDetails {
+                    path: None,
+                    ..account.details.clone()
+                },
+            },
+            summary,
+        }
+    }
+
+    /// Set up in the folder `path`, and in `state`.
+    #[must_use]
+    pub fn in_folder(mut self, path: &str, state: AccountState) -> Self {
+        self.summary.state = state;
+        self.summary.setup_finished = true;
+        self.shown.summary.state = state;
+        self.shown.summary.setup_finished = true;
+        self.shown.status.state = state;
+        self.shown.details.path = Some(path.to_owned());
+        self
+    }
+}
+
+/// What the fake answers about libraries.
+#[derive(Debug, Clone, Default)]
+pub struct FakeLibraries {
+    /// All of its calls answer `NotSupported`.
+    pub unsupported: bool,
+    /// The libraries, in order.
+    pub list: Vec<FakeLibrary>,
+    /// What `SitesAccess` answers.
+    pub access: SitesAccessAnswer,
+    /// What `FindSites` answers, by the words and by what goes on: `words`, or `words|next`. Nothing is found by
+    /// itself.
+    pub sites: HashMap<String, SitePage>,
+    /// What `SiteLibraries` answers, by the site and what goes on in the same way.
+    pub of_site: HashMap<String, SiteLibraryPage>,
+    /// What `LookAtAddress` answers, by the address. By itself it leads to nothing.
+    pub addresses: HashMap<String, AddressAnswer>,
+    /// What `LibraryShortcuts` answers.
+    pub shortcuts: LibraryShortcuts,
+    /// What `AddLibrary` answers instead of adding "Marketing - Documents" as [`FakeLibraries::NEW`].
+    pub not_added: Option<AddLibraryAnswer>,
+}
+
+impl FakeLibraries {
+    /// The id of a library that was added.
+    pub const NEW: &'static str = "000000000000000000000000000000f1";
+
+    /// The key of [`FakeLibraries::sites`] and [`FakeLibraries::of_site`].
+    fn key(what: &str, next: Option<&str>) -> String {
+        next.map_or_else(|| what.to_owned(), |next| format!("{what}|{next}"))
+    }
+}
+
+fn no_account() -> DaemonError {
+    DaemonError::UnknownAccount("no account has this id".to_owned())
+}
+
 fn no_change() -> DaemonError {
     DaemonError::UnknownChange("no change waits under this id".to_owned())
 }
@@ -523,6 +640,7 @@ impl Default for FakeState {
             released_at: None,
             new_version: NewVersion::new(NewVersionResult::None),
             files: FakeFiles::default(),
+            libraries: FakeLibraries::default(),
         }
     }
 }
@@ -578,12 +696,67 @@ impl FakeBackend {
         account: &str,
         pick: impl FnOnce(&FakeAccount) -> T,
     ) -> Result<T, DaemonError> {
-        self.state()
-            .accounts
-            .iter()
+        let state = self.state();
+        let libraries = state.libraries.list.iter().map(|library| &library.shown);
+        let mut known = state.accounts.iter().chain(libraries);
+        known
             .find(|known| known.summary.id == account)
             .map(pick)
-            .ok_or_else(|| DaemonError::UnknownAccount("no account has this id".to_owned()))
+            .ok_or_else(no_account)
+    }
+
+    /// The same for what only an account has: a library is refused.
+    fn only_account<T>(
+        &self,
+        account: &str,
+        pick: impl FnOnce(&FakeAccount) -> T,
+    ) -> Result<T, DaemonError> {
+        let libraries = self.state().libraries.list.clone();
+        if libraries.iter().any(|known| known.summary.id == account) {
+            return Err(DaemonError::InvalidArgument(
+                "that is a SharePoint library; only its account has this".to_owned(),
+            ));
+        }
+        self.account(account, pick)
+    }
+
+    /// Records `call` and answers `pick` of the libraries.
+    fn libraries<T>(
+        &self,
+        caller: Option<&OwnedUniqueName>,
+        call: String,
+        pick: impl FnOnce(&mut FakeLibraries) -> Result<T, DaemonError>,
+    ) -> Result<T, DaemonError> {
+        self.record(caller, call);
+        let mut state = self.state();
+        if state.libraries.unsupported {
+            return Err(DaemonError::NotSupported(
+                "this daemon has no SharePoint libraries".to_owned(),
+            ));
+        }
+        pick(&mut state.libraries)
+    }
+
+    /// The same about one library; an account is refused.
+    fn library<T>(
+        &self,
+        library: &str,
+        call: String,
+        pick: impl FnOnce(&mut FakeLibrary) -> T,
+    ) -> Result<T, DaemonError> {
+        let mut accounts = self.state().accounts.clone().into_iter();
+        let is_account = accounts.any(|known| known.summary.id == library);
+        self.libraries(None, call, |known| {
+            let mut all = known.list.iter_mut();
+            let found = all.find(|known| known.summary.id == library);
+            found.map(pick).ok_or_else(|| {
+                if is_account {
+                    DaemonError::InvalidArgument("that is an account, not a library".to_owned())
+                } else {
+                    no_account()
+                }
+            })
+        })
     }
 
     /// Records `call` and answers `pick` of the syncing, for an account the fake knows.
@@ -715,7 +888,7 @@ impl Backend for FakeBackend {
         account: String,
     ) -> BoxFuture<'_, Result<AccountStorage, DaemonError>> {
         self.record(None, format!("AccountStorage({account})"));
-        ready(self.account(&account, |known| known.storage.clone()))
+        ready(self.only_account(&account, |known| known.storage.clone()))
     }
 
     fn account_details(
@@ -792,7 +965,7 @@ impl Backend for FakeBackend {
         );
         let id = self.state().operation_id.clone();
         let hold = self.state().hold.clone();
-        held(hold, self.account(&account, |_| id))
+        held(hold, self.only_account(&account, |_| id))
     }
 
     fn cancel_sign_in(
@@ -858,7 +1031,7 @@ impl Backend for FakeBackend {
     ) -> BoxFuture<'_, Result<ClientDraft, DaemonError>> {
         self.record(Some(&caller), format!("UseClientOf({account})"));
         let client = self.state().client.clone();
-        ready(self.account(&account, |_| client))
+        ready(self.only_account(&account, |_| client))
     }
 
     fn drop_client(
@@ -893,7 +1066,7 @@ impl Backend for FakeBackend {
         self.record(Some(&caller), format!("SetClient({account}, {draft})"));
         let id = self.state().operation_id.clone();
         let hold = self.state().hold.clone();
-        held(hold, self.account(&account, |_| id))
+        held(hold, self.only_account(&account, |_| id))
     }
 
     fn google_page(
@@ -922,7 +1095,7 @@ impl Backend for FakeBackend {
         self.record(Some(&caller), format!("ReauthenticateAccount({account})"));
         let id = self.state().operation_id.clone();
         let hold = self.state().hold.clone();
-        held(hold, self.account(&account, |_| id))
+        held(hold, self.only_account(&account, |_| id))
     }
 
     fn set_client_id(
@@ -937,7 +1110,7 @@ impl Backend for FakeBackend {
         );
         let id = self.state().operation_id.clone();
         let hold = self.state().hold.clone();
-        held(hold, self.account(&account, |_| id))
+        held(hold, self.only_account(&account, |_| id))
     }
 
     fn rename_account(
@@ -974,7 +1147,7 @@ impl Backend for FakeBackend {
             format!("SignOut({account}, {when_store_unreachable:?})"),
         );
         let id = self.state().operation_id.clone();
-        ready(self.account(&account, |_| id))
+        ready(self.only_account(&account, |_| id))
     }
 
     fn cancel_sign_out(
@@ -2077,6 +2250,157 @@ impl Backend for FakeBackend {
         ready(self.files(None, Some(&account), call, |known| {
             known.not_opened = FilesNotOpened::default();
             Ok(())
+        }))
+    }
+
+    fn list_libraries(&self) -> BoxFuture<'_, Result<Vec<LibrarySummary>, DaemonError>> {
+        ready(self.libraries(None, "ListLibraries()".to_owned(), |known| {
+            let list = known.list.iter();
+            Ok(list.map(|library| library.summary.clone()).collect())
+        }))
+    }
+
+    fn library_details(
+        &self,
+        library: String,
+    ) -> BoxFuture<'_, Result<LibraryDetails, DaemonError>> {
+        let call = format!("LibraryDetails({library})");
+        ready(self.library(&library, call, |known| known.details.clone()))
+    }
+
+    fn sites_access(
+        &self,
+        account: String,
+        again: bool,
+    ) -> BoxFuture<'_, Result<SitesAccessAnswer, DaemonError>> {
+        let call = format!("SitesAccess({account}, {again})");
+        let answer = self.libraries(None, call, |known| Ok(known.access.clone()));
+        ready(self.only_account(&account, |_| ()).and(answer))
+    }
+
+    fn begin_permission(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        permission: Permission,
+    ) -> BoxFuture<'_, Result<String, DaemonError>> {
+        let call = format!("BeginPermission({account}, {permission:?})");
+        let id = self.state().operation_id.clone();
+        let answer = self.libraries(Some(&caller), call, |_| Ok(id));
+        let hold = self.state().hold.clone();
+        held(hold, self.only_account(&account, |_| ()).and(answer))
+    }
+
+    fn find_sites(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        words: String,
+        next: Option<String>,
+    ) -> BoxFuture<'_, Result<SitePage, DaemonError>> {
+        let key = FakeLibraries::key(&words, next.as_deref());
+        let call = format!("FindSites({account}, {key})");
+        let answer = self.libraries(Some(&caller), call, |known| {
+            Ok(known.sites.get(&key).cloned().unwrap_or_default())
+        });
+        let hold = self.state().hold.clone();
+        held(hold, self.only_account(&account, |_| ()).and(answer))
+    }
+
+    fn site_libraries(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        site: String,
+        next: Option<String>,
+    ) -> BoxFuture<'_, Result<SiteLibraryPage, DaemonError>> {
+        let key = FakeLibraries::key(&site, next.as_deref());
+        let call = format!("SiteLibraries({account}, {key})");
+        let answer = self.libraries(Some(&caller), call, |known| {
+            Ok(known.of_site.get(&key).cloned().unwrap_or_default())
+        });
+        ready(self.only_account(&account, |_| ()).and(answer))
+    }
+
+    fn look_at_address(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        address: String,
+    ) -> BoxFuture<'_, Result<AddressAnswer, DaemonError>> {
+        let call = format!("LookAtAddress({account}, {address})");
+        let answer = self.libraries(Some(&caller), call, |known| {
+            let answer = known.addresses.get(&address).cloned();
+            Ok(answer.unwrap_or_else(|| AddressAnswer::new(AddressLeadsTo::Nothing)))
+        });
+        ready(self.only_account(&account, |_| ()).and(answer))
+    }
+
+    fn library_shortcuts(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<LibraryShortcuts, DaemonError>> {
+        let call = format!("LibraryShortcuts({account})");
+        let answer = self.libraries(Some(&caller), call, |known| Ok(known.shortcuts.clone()));
+        ready(self.only_account(&account, |_| ()).and(answer))
+    }
+
+    fn add_library(
+        &self,
+        caller: OwnedUniqueName,
+        account: String,
+        drive: String,
+        starts_with: Option<StartFolder>,
+    ) -> BoxFuture<'_, Result<AddLibraryAnswer, DaemonError>> {
+        let folder = starts_with.as_ref().map_or("", |folder| &folder.id);
+        let call = format!("AddLibrary({account}, {drive}, {folder})");
+        let owner = self.only_account(&account, Clone::clone);
+        let answer = self.libraries(Some(&caller), call, |known| {
+            let owner = owner?;
+            if let Some(answer) = &known.not_added {
+                return Ok(answer.clone());
+            }
+            let id = FakeLibraries::NEW;
+            let mut library = FakeLibrary::new(id, &owner, "Marketing", "Documents");
+            library.details.starts_with = starts_with;
+            known.list.push(library);
+            Ok(AddLibraryAnswer {
+                result: Some(AddResult::Added),
+                library: Some(id.to_owned()),
+                trouble: None,
+            })
+        });
+        ready(answer)
+    }
+
+    fn stop_library(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("StopLibrary({library})");
+        let known = self.library(&library, call, |_| ());
+        if known.is_ok() {
+            let mut state = self.state();
+            let list = &mut state.libraries.list;
+            list.retain(|known| known.summary.id != library);
+        }
+        ready(known)
+    }
+
+    fn cancel_library(&self, library: String) -> BoxFuture<'_, Result<bool, DaemonError>> {
+        let call = format!("CancelLibrary({library})");
+        let ends = self.library(&library, call, |known| !known.summary.setup_finished);
+        if matches!(ends, Ok(true)) {
+            let mut state = self.state();
+            let list = &mut state.libraries.list;
+            list.retain(|known| known.summary.id != library);
+        }
+        ready(ends)
+    }
+
+    fn try_writing_again(&self, library: String) -> BoxFuture<'_, Result<(), DaemonError>> {
+        let call = format!("TryWritingAgain({library})");
+        ready(self.library(&library, call, |known| {
+            known.summary.read_only = false;
+            known.details.writing = Writing::NotKnown;
         }))
     }
 }

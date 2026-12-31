@@ -20,16 +20,18 @@ use crate::{
     files, open_route, start_daemon,
     types::{
         AccountDetails, AccountProblem, AccountStatus, AccountStorage, AccountSummary,
-        ActivityPage, AdoptResult, AlwaysKeptPage, Appearance, ChangeFilesAnswer, ChangeOutcome,
-        ChangeStep, ClientCheck, ClientDraft, ConflictAnswer, ConflictPage, DiagnosticsPreview,
-        DriveAdoption, FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FolderCheck,
-        FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp, GooglePage, InstallKind,
-        IssueGroup, IssuePage, IssueSection, KeptVersion, LinkAnswer, NewVersion, Page,
-        PastedAddress, PathsAre, PendingSelection, RemoteFolderPage, RemoteOtherPage, Removal,
-        RenameResult, RequestedPage, SafetyStop, SecretStoreState, Selection, SelectionAnswer,
-        SelectionPreview, Settings, SetupAnswer, ShowResult, SignInStep, SignOutData, StartAtLogin,
-        StepData, StopAnswer, StopChoice, StopFilePage, StopSort, SyncIssues, SyncProgress,
-        SyncRootStatus, TellBy, UnusableItemPage, WhenStoreUnreachable, check_paths,
+        ActivityPage, AddLibraryAnswer, AddressAnswer, AdoptResult, AlwaysKeptPage, Appearance,
+        ChangeFilesAnswer, ChangeOutcome, ChangeStep, ClientCheck, ClientDraft, ConflictAnswer,
+        ConflictPage, DiagnosticsPreview, DriveAdoption, FilesAnswer, FilesHere, FilesMode,
+        FilesNotOpened, FolderCheck, FolderTreeStatus, FolderTreeSummary, FoundFolder, FreedUp,
+        GooglePage, InstallKind, IssueGroup, IssuePage, IssueSection, KeptVersion, LibraryDetails,
+        LibraryShortcuts, LibrarySummary, LinkAnswer, NewVersion, Page, PastedAddress, PathsAre,
+        PendingSelection, Permission, RemoteFolderPage, RemoteOtherPage, Removal, RenameResult,
+        RequestedPage, SafetyStop, SecretStoreState, Selection, SelectionAnswer, SelectionPreview,
+        Settings, SetupAnswer, ShowResult, SignInStep, SignOutData, SiteLibraryPage, SitePage,
+        SitesAccessAnswer, StartAtLogin, StartFolder, StepData, StopAnswer, StopChoice,
+        StopFilePage, StopSort, SyncIssues, SyncProgress, SyncRootStatus, TellBy, UnusableItemPage,
+        WhenStoreUnreachable, check_paths,
     },
 };
 
@@ -629,6 +631,65 @@ pub trait Daemon {
     /// The user has read of them.
     #[zbus(no_autostart)]
     fn dismiss_files_not_opened(&self, account: &str) -> zbus::Result<()>;
+
+    /// The libraries, in the order they were added.
+    #[zbus(no_autostart)]
+    fn list_libraries(&self) -> zbus::Result<Vec<LibrarySummary>>;
+
+    /// What only a library has.
+    #[zbus(no_autostart)]
+    fn library_details(&self, library: &str) -> zbus::Result<LibraryDetails>;
+
+    /// Whether an account may look for sites.
+    #[zbus(no_autostart)]
+    fn sites_access(&self, account: &str, again: bool) -> zbus::Result<SitesAccessAnswer>;
+
+    /// Signs an account in once more, for one permission more.
+    #[zbus(no_autostart)]
+    fn begin_permission(&self, account: &str, permission: &str) -> zbus::Result<String>;
+
+    /// The sites that match some words, or without any those the user follows.
+    #[zbus(no_autostart)]
+    fn find_sites(&self, account: &str, words: &str, next: &str) -> zbus::Result<SitePage>;
+
+    /// The libraries of a site.
+    #[zbus(no_autostart)]
+    fn site_libraries(
+        &self,
+        account: &str,
+        site: &str,
+        next: &str,
+    ) -> zbus::Result<SiteLibraryPage>;
+
+    /// Where a pasted address leads.
+    #[zbus(no_autostart)]
+    fn look_at_address(&self, account: &str, address: &str) -> zbus::Result<AddressAnswer>;
+
+    /// The shortcuts in an account's own drive that lead into a library.
+    #[zbus(no_autostart)]
+    fn library_shortcuts(&self, account: &str) -> zbus::Result<LibraryShortcuts>;
+
+    /// Adds a library below an account.
+    #[zbus(no_autostart)]
+    fn add_library(
+        &self,
+        account: &str,
+        drive: &str,
+        folder: &str,
+        folder_name: &str,
+    ) -> zbus::Result<AddLibraryAnswer>;
+
+    /// Ends syncing a library.
+    #[zbus(no_autostart)]
+    fn stop_library(&self, library: &str) -> zbus::Result<()>;
+
+    /// Ends a library whose setup is not finished.
+    #[zbus(no_autostart)]
+    fn cancel_library(&self, library: &str) -> zbus::Result<bool>;
+
+    /// Tries again whether a library takes changes.
+    #[zbus(no_autostart)]
+    fn try_writing_again(&self, library: &str) -> zbus::Result<()>;
 
     /// What is on this computer changed, or what is always kept.
     #[zbus(signal)]
@@ -2131,6 +2192,159 @@ impl DaemonClient {
     pub async fn dismiss_files_not_opened(&self, account: &str) -> Result<(), Error> {
         self.call_if_known("DismissFilesNotOpened", &(account,))
             .await
+    }
+
+    // SharePoint libraries (DESIGN §22). With a daemon that does not have them, each of these ends with
+    // `Error::NotSupported`. Every other call that takes an account takes a library's id too, but those about the
+    // sign-in, the storage and the name.
+
+    /// The libraries, in the order they were added.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::list_accounts`]; [`Error::NotSupported`].
+    pub async fn list_libraries(&self) -> Result<Vec<LibrarySummary>, Error> {
+        self.call_if_known("ListLibraries", &()).await
+    }
+
+    /// What only the library has: its address, its organisation, whether changes can reach it (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `InvalidArgument` for an account; [`Error::NotSupported`].
+    pub async fn library_details(&self, library: &str) -> Result<LibraryDetails, Error> {
+        self.call_if_known("LibraryDetails", &(library,)).await
+    }
+
+    /// Whether the account may look for sites (own). With `again` Microsoft is asked also when it refused a moment ago.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::account_problem`]; `InvalidArgument` for a library; [`Error::NotSupported`].
+    pub async fn sites_access(
+        &self,
+        account: &str,
+        again: bool,
+    ) -> Result<SitesAccessAnswer, Error> {
+        self.call_if_known("SitesAccess", &(account, again)).await
+    }
+
+    /// Signs the account in once more, for one permission more (own); the sign-in's id, whose steps come as
+    /// `SignInProgress`. The sign-in of before stays until this one succeeded, as the same account.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::reauthenticate_account`]; `InvalidArgument` for an account that is no organisation's;
+    /// [`Error::NotSupported`].
+    pub async fn begin_permission(
+        &self,
+        account: &str,
+        permission: Permission,
+    ) -> Result<String, Error> {
+        self.call_if_known("BeginPermission", &(account, permission))
+            .await
+    }
+
+    /// The sites that match `words`, or without any those the user follows (own). `next` is that of the page before;
+    /// it holds for this connection only. A new question ends the one before.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::sites_access`]; `InvalidArgument` for a list that does not go on.
+    pub async fn find_sites(
+        &self,
+        account: &str,
+        words: &str,
+        next: Option<&str>,
+    ) -> Result<SitePage, Error> {
+        let body = (account, words, next.unwrap_or_default());
+        self.call_if_known("FindSites", &body).await
+    }
+
+    /// The libraries of a site [`DaemonClient::find_sites`] or [`DaemonClient::look_at_address`] gave (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::find_sites`].
+    pub async fn site_libraries(
+        &self,
+        account: &str,
+        site: &str,
+        next: Option<&str>,
+    ) -> Result<SiteLibraryPage, Error> {
+        let body = (account, site, next.unwrap_or_default());
+        self.call_if_known("SiteLibraries", &body).await
+    }
+
+    /// Where a pasted address leads (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::sites_access`].
+    pub async fn look_at_address(
+        &self,
+        account: &str,
+        address: &str,
+    ) -> Result<AddressAnswer, Error> {
+        self.call_if_known("LookAtAddress", &(account, address))
+            .await
+    }
+
+    /// The shortcuts in the account's own drive that lead into a library (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::sites_access`]; `TreeNotReady` before anything of the drive was read.
+    pub async fn library_shortcuts(&self, account: &str) -> Result<LibraryShortcuts, Error> {
+        self.call_if_known("LibraryShortcuts", &(account,)).await
+    }
+
+    /// Adds the library with the drive `drive` below the account (own): its setup is to be finished as an account's
+    /// is. `starts_with` is the folder that alone starts checked there.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::sites_access`]; `TooManyAccounts`; `Busy` while the account is being signed out; `Failed`
+    /// when it could not be kept.
+    pub async fn add_library(
+        &self,
+        account: &str,
+        drive: &str,
+        starts_with: Option<&StartFolder>,
+    ) -> Result<AddLibraryAnswer, Error> {
+        let folder = starts_with.map_or("", |folder| folder.id.as_str());
+        let name = starts_with.and_then(|folder| folder.name.as_deref());
+        let body = (account, drive, folder, name.unwrap_or_default());
+        self.call_if_known("AddLibrary", &body).await
+    }
+
+    /// Ends syncing the library, or its unfinished setup (own). Every file stays but those that are online only,
+    /// and nothing changes on the site.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::library_details`]; `Busy` when it is ending already; `Failed` when it goes on.
+    pub async fn stop_library(&self, library: &str) -> Result<(), Error> {
+        self.call_if_known("StopLibrary", &(library,)).await
+    }
+
+    /// Ends the library as [`DaemonClient::stop_library`] does, but only while its setup is not finished (own): one that
+    /// somebody finished setting up meanwhile stays as it is. Whether it ended.
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::stop_library`].
+    pub async fn cancel_library(&self, library: &str) -> Result<bool, Error> {
+        self.call_if_known("CancelLibrary", &(library,)).await
+    }
+
+    /// Counts the library as one that takes changes until an upload says otherwise (own).
+    ///
+    /// # Errors
+    ///
+    /// As [`DaemonClient::library_details`]; `Failed` when that could not be kept.
+    pub async fn try_writing_again(&self, library: &str) -> Result<(), Error> {
+        self.call_if_known("TryWritingAgain", &(library,)).await
     }
 
     /// Opens the account's folder in the file manager (DESIGN §5.8); `activation_token` may be empty.

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use asya_drive_ipc::{
     DaemonClient, DaemonError,
-    types::{AccountSummary, FolderFiles, SelectionPreview, SelectionResult, Space},
+    types::{FolderFiles, SelectionPreview, SelectionResult, Space},
 };
 use asya_drive_log::escape;
 use serde_json::{Value, json};
@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 use crate::{
     arguments::Choose,
     decide::{consent, refused},
+    libraries::places,
     run::{Failure, locate, patiently, pick, print},
-    service::Service,
+    service::{Place, Service},
     show,
     sync::{account_json, drive_of, is_meant, tell, tell_who},
     words,
@@ -44,7 +45,7 @@ fn is_within(path: &[String], folders: &[Named]) -> bool {
 /// Finds the folders at `paths`, with the names the drive has for them.
 async fn named(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     paths: &[Vec<String>],
 ) -> Result<Vec<Named>, Failure> {
     if paths.is_empty() {
@@ -69,7 +70,7 @@ async fn named(
 /// The paths of the folders left out now, by their ids; without those the drive does not have any more.
 async fn paths_of(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     ids: &[String],
 ) -> Result<HashMap<String, Vec<String>>, Failure> {
     let mut paths = HashMap::new();
@@ -93,7 +94,7 @@ async fn paths_of(
 /// The choice there is, changed as the command line says.
 async fn choice(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Choose,
 ) -> Result<Choice, Failure> {
     let include = named(daemon, account, &asked.include).await?;
@@ -121,8 +122,8 @@ async fn choice(
         if let Some(above) = above {
             let above = show::path(above);
             return Err(refused(format!(
-                "nothing was changed: {above} is left out with all that is in it. Keep that one with \
-                 --include {above}, and leave out what you don't want of it with --exclude"
+                "nothing was changed: {above} is left out with all that is in it. Name that one with \
+                 --include instead, and leave out what you don't want of it with --exclude"
             )));
         }
         // What the user leaves out of a folder they keep is said anew by the command line.
@@ -228,30 +229,31 @@ fn told(preview: &SelectionPreview, service: Service) -> Vec<String> {
 }
 
 /// Why a choice was not taken.
-fn not_taken(result: SelectionResult) -> Option<&'static str> {
-    match result {
+fn not_taken(result: SelectionResult, service: Service) -> Option<String> {
+    let why = match result {
         SelectionResult::Applied => None,
-        SelectionResult::FolderProblem => Some(
-            "nothing was changed: the sync folder can't be used. `asya-drive-cli status` says why",
-        ),
+        SelectionResult::FolderProblem => {
+            Some("nothing was changed: the sync folder can't be used. <run status> says why")
+        }
         SelectionResult::SafetyStop => Some(
             "nothing was changed: syncing stopped because many files would be deleted. \
-             `asya-drive-cli review` shows them",
+             <run review> shows them",
         ),
         SelectionResult::SettingUp => Some(
-            "nothing was changed: the setup isn't finished. `asya-drive-cli setup` takes the folders to \
+            "nothing was changed: the setup isn't finished. <run setup> takes the folders to \
              leave out with --exclude",
         ),
         SelectionResult::DriveReplaced => Some(
-            "nothing was changed: the account has another drive now. `asya-drive-cli use-new-drive` \
+            "nothing was changed: the account has another drive now. <run use-new-drive> \
              shows what that means",
         ),
         // One of a time that was not asked for, or of a newer service.
         SelectionResult::Waiting | SelectionResult::Unknown => Some(
-            "the service answered something this version doesn't know; `asya-drive-cli folders` shows \
+            "the service answered something this version doesn't know; <run folders> shows \
              what is left out",
         ),
-    }
+    };
+    why.map(|why| service.say(why))
 }
 
 fn preview_json(preview: Option<&SelectionPreview>) -> Value {
@@ -281,8 +283,8 @@ fn preview_json(preview: Option<&SelectionPreview>) -> Value {
 }
 
 pub(crate) async fn choose(daemon: &DaemonClient, asked: &Choose) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     is_meant(account, asked.signed_in_as.as_deref())?;
     let mut preview = None;
     let result = apply(daemon, account, asked, &mut preview).await;
@@ -295,7 +297,11 @@ pub(crate) async fn choose(daemon: &DaemonClient, asked: &Choose) -> Result<(), 
     }
     result?;
     if !asked.json {
-        print("Done. `asya-drive-cli status` shows how syncing goes.\n")?;
+        print(
+            &account
+                .service()
+                .say("Done. <run status> shows how syncing goes.\n"),
+        )?;
     }
     Ok(())
 }
@@ -303,7 +309,7 @@ pub(crate) async fn choose(daemon: &DaemonClient, asked: &Choose) -> Result<(), 
 /// Asks about the choice and has it made. What it does is left in `found`, also when nothing comes of it.
 async fn apply(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Choose,
     found: &mut Option<SelectionPreview>,
 ) -> Result<(), Failure> {
@@ -334,7 +340,7 @@ async fn apply(
     }
     tell_who(asked.yes, asked.json, account)?;
     if !asked.json {
-        for line in told(preview, Service::of(&account.provider)) {
+        for line in told(preview, account.service()) {
             tell(asked.yes, &line)?;
         }
     }
@@ -351,7 +357,7 @@ async fn apply(
     let answer = daemon
         .apply_selection(&account.id, &excluded, &include, 0)
         .await?;
-    match not_taken(answer.result) {
+    match not_taken(answer.result, account.service()) {
         None => Ok(()),
         Some(why) => Err(refused(why)),
     }
@@ -454,7 +460,7 @@ mod tests {
 
     #[test]
     fn only_a_choice_that_holds_is_no_failure() {
-        assert_eq!(not_taken(SelectionResult::Applied), None);
+        assert_eq!(not_taken(SelectionResult::Applied, Service::ONEDRIVE), None);
         for (result, command) in [
             (SelectionResult::FolderProblem, "status"),
             (SelectionResult::SafetyStop, "review"),
@@ -463,7 +469,7 @@ mod tests {
             (SelectionResult::Waiting, "folders"),
             (SelectionResult::Unknown, "folders"),
         ] {
-            let why = not_taken(result).unwrap_or_default();
+            let why = not_taken(result, Service::ONEDRIVE).unwrap_or_default();
             assert!(
                 why.contains(&format!("`asya-drive-cli {command}`")),
                 "{why}"

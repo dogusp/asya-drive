@@ -16,8 +16,8 @@ use std::os::fd::AsFd as _;
 use std::os::windows::io::AsHandle as _;
 
 use asya_drive_ipc::{
-    About, Activation, CallerPolicy, DaemonClient, DaemonInterface, Error, Event, OwnerCheck,
-    OwnerError, Place, Registration, Route, Signals, Verification, connect_on, serve,
+    About, Activation, CallerPolicy, DaemonClient, DaemonError, DaemonInterface, Error, Event,
+    OwnerCheck, OwnerError, Place, Registration, Route, Signals, Verification, connect_on, serve,
     testing::{FakeBackend, FakeState},
     types::{InstallKind, SignInStep},
     watch_owner,
@@ -100,6 +100,27 @@ async fn a_client_calls_the_daemon() {
     assert_eq!(client.version().await.unwrap(), "1.2.3");
     assert_eq!(client.list_accounts().await.unwrap(), []);
     assert_eq!(client.owner().verification(), Verification::Program);
+}
+
+/// The calls about SharePoint libraries go the same way, and one of a daemon without them says so.
+#[tokio::test]
+async fn a_client_asks_about_libraries() {
+    let daemon = Daemon::new();
+    let _registration = daemon.serve().await;
+    let client = daemon.client().await;
+    assert_eq!(client.list_libraries().await.unwrap(), []);
+    let id = "a".repeat(32);
+    let refused = client.sites_access(&id, true).await.unwrap_err();
+    assert!(matches!(
+        refused.daemon_error(),
+        Some(DaemonError::UnknownAccount(_))
+    ));
+    daemon.core.state().libraries.unsupported = true;
+    let refused = client.list_libraries().await;
+    assert!(
+        matches!(refused, Err(Error::NotSupported(_))),
+        "{refused:?}"
+    );
 }
 
 /// More than a pipe holds at once, both ways at the same time.
@@ -211,6 +232,8 @@ async fn another_program_may_not_make_the_calls_of_our_own() {
     let refused = client.check_new_version().await;
     assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
     let refused = client.cancel_new_version().await;
+    assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
+    let refused = client.stop_library(&"a".repeat(32)).await;
     assert!(matches!(refused, Err(Error::NotAllowed(_))), "{refused:?}");
     assert_eq!(client.install_kind().await.unwrap(), InstallKind::Source);
     assert_eq!(client.released_at().await.unwrap(), None);

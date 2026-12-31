@@ -10,6 +10,7 @@
 //! - `service`: the provider's words in the texts;
 //! - `sync`: the same for the commands about syncing;
 //! - `files`: the same for files on demand: what is on this computer, what is always kept, freeing space;
+//! - `libraries`: SharePoint libraries: finding, adding and stopping one, and how they stand among the accounts;
 //! - `file_manager`: the same for the menus of the file managers, which are told nothing;
 //! - `conflicts`: the same for files that changed in two places;
 //! - `decide`: the same for what waits for the user's decision;
@@ -28,6 +29,7 @@ mod documents;
 mod exit;
 mod file_manager;
 mod files;
+mod libraries;
 mod life;
 mod reasons;
 mod removal;
@@ -63,6 +65,10 @@ fn main() -> ExitCode {
         Command::Add(_)
         | Command::SignIn(_)
         | Command::Accounts { .. }
+        | Command::Sites(_)
+        | Command::Libraries(_)
+        | Command::AddLibrary(_)
+        | Command::StopLibrary(_)
         | Command::Folders(_)
         | Command::Setup(_)
         | Command::Choose(_)

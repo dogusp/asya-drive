@@ -41,7 +41,7 @@ pub(crate) fn meaning(code: &str, service: Service) -> Option<String> {
              the app that manages your passwords, make one of your keyrings the default."
         }
         codes::ADMIN_CONSENT_REQUIRED => "Your organisation has to approve Asya Drive first.",
-        codes::BLOCKED_BY_POLICY if service == Service::GOOGLE => {
+        codes::BLOCKED_BY_POLICY if service.is_google() => {
             "Your organisation blocked this sign-in: its rules don't allow this client to use Google \
              Drive. Your administrator can allow it and needs the client ID for that."
         }
@@ -52,7 +52,7 @@ pub(crate) fn meaning(code: &str, service: Service) -> Option<String> {
         codes::TIMED_OUT => "The sign-in page waited too long. Try again.",
         codes::OFFLINE => "<Company> can't be reached. Check the network connection.",
         codes::THROTTLED => "<Company> asked Asya Drive to wait before it asks again.",
-        codes::PERMISSIONS_NOT_GRANTED if service == Service::GOOGLE => {
+        codes::PERMISSIONS_NOT_GRANTED if service.is_google() => {
             "Asya Drive didn't get access to your Drive: Google's page has a box for Google Drive, \
              and it wasn't ticked. Try again and tick it."
         }
@@ -258,7 +258,7 @@ fn expired(expiry: Option<Expiry>) -> &'static str {
 }
 
 /// That a sign-in ends at `at`, seen from `now`, and what to do.
-pub(crate) fn will_end(expiry: Option<Expiry>, at: i64, now: i64) -> String {
+pub(crate) fn will_end(expiry: Option<Expiry>, at: i64, now: i64, service: Service) -> String {
     let left = at.saturating_sub(now) / 3600;
     let when = if left < 48 {
         wait(at, now)
@@ -269,11 +269,11 @@ pub(crate) fn will_end(expiry: Option<Expiry>, at: i64, now: i64) -> String {
         Some(Expiry::TimeLimit) => " You allowed the access until then.",
         Some(Expiry::TestingOrTimeLimit) => {
             " Your project may be in \"Testing\": select Publish app on its Audience page, then sign \
-             in once more with `asya-drive-cli sign-in`."
+             in once more with <run sign-in>."
         }
         _ => "",
     };
-    format!("The sign-in ends {when}.{why}")
+    service.say(&format!("The sign-in ends {when}.{why}"))
 }
 
 /// What is wrong with a client's file.
@@ -414,13 +414,21 @@ mod tests {
     #[test]
     fn a_sign_in_that_ends_says_when_and_what_to_do() {
         let day = 24 * 3600;
-        let said = will_end(Some(Expiry::TestingOrTimeLimit), 7 * day, 0);
+        let said = will_end(
+            Some(Expiry::TestingOrTimeLimit),
+            7 * day,
+            0,
+            Service::ONEDRIVE,
+        );
         assert!(said.starts_with("The sign-in ends in 7 days."), "{said}");
         assert!(said.contains("Publish app"), "{said}");
-        assert_eq!(will_end(None, 3600, 0), "The sign-in ends in 60 minutes.");
+        assert_eq!(
+            will_end(None, 3600, 0, Service::ONEDRIVE),
+            "The sign-in ends in 60 minutes."
+        );
         // A clock that jumped does no harm.
         assert_eq!(
-            will_end(None, i64::MIN, i64::MAX),
+            will_end(None, i64::MIN, i64::MAX, Service::ONEDRIVE),
             "The sign-in ends in a minute."
         );
     }

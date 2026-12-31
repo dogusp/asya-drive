@@ -8,8 +8,8 @@
 use asya_drive_ipc::{
     DaemonClient,
     types::{
-        AccountSummary, CONFLICTS_MAX, Conflict, ConflictAnswer, ConflictResult, ConflictTrouble,
-        ConflictVersion, KeptVersion, LeavingWait, PAGE_MAX,
+        CONFLICTS_MAX, Conflict, ConflictAnswer, ConflictResult, ConflictTrouble, ConflictVersion,
+        KeptVersion, LeavingWait, PAGE_MAX,
     },
 };
 use serde_json::{Value, json};
@@ -17,10 +17,11 @@ use serde_json::{Value, json};
 use crate::{
     arguments::{ConflictChoice, Conflicts},
     decide::{consent, refused},
+    libraries::places,
     run::{Failure, note, now, pick, print},
-    service::Service,
+    service::{Place, Service},
     show,
-    sync::{account_json, tell},
+    sync::{account_json, drive_of, heading, tell},
     words,
 };
 
@@ -36,7 +37,7 @@ struct Listed {
 }
 
 /// The conflicts of `account`.
-async fn all_of(daemon: &DaemonClient, account: &AccountSummary) -> Result<Listed, Failure> {
+async fn all_of(daemon: &DaemonClient, account: &Place<'_>) -> Result<Listed, Failure> {
     let mut page = daemon.conflicts(&account.id, None, PAGE_MAX).await?;
     let mut conflicts = page.conflicts;
     let mut not_found = page.not_found;
@@ -168,7 +169,7 @@ fn remark(conflict: &Conflict, waits_for: Option<LeavingWait>, service: Service)
     Some(said.to_owned())
 }
 
-/// How one version is kept, of those that some conflict offers.
+/// How one version is kept, of those that some conflict offers, for [`Service::say`].
 fn choices(conflicts: &[Conflict]) -> &'static str {
     let is_offered = |version| conflicts.iter().any(|one| one.offers.contains(&version));
     match (
@@ -176,16 +177,16 @@ fn choices(conflicts: &[Conflict]) -> &'static str {
         is_offered(KeptVersion::Local),
     ) {
         (true, true) => {
-            "\n`asya-drive-cli conflicts --conflict ID --keep drive` or `--keep computer` keeps only that\n\
+            "\n<run conflicts --conflict ID --keep drive> or `--keep computer` keeps only that\n\
              version. The other one goes to the trash, and to <bin> where it is there.\n"
         }
         // The account only downloads: just a copy that was never uploaded can go.
         (true, false) => {
-            "\n`asya-drive-cli conflicts --conflict ID --keep drive` keeps only the version on <drive>, when the\n\
+            "\n<run conflicts --conflict ID --keep drive> keeps only the version on <drive>, when the\n\
              other one is only on this computer. That one goes to the trash.\n"
         }
         (false, true) => {
-            "\n`asya-drive-cli conflicts --conflict ID --keep computer` keeps only the version of this computer.\n\
+            "\n<run conflicts --conflict ID --keep computer> keeps only the version of this computer.\n\
              The file it replaces goes to the trash.\n"
         }
         (false, false) => {
@@ -213,12 +214,12 @@ fn text(listed: &Listed, service: Service, now: i64) -> String {
     // The first is the newest.
     let all = conflicts.first().map(|newest| {
         format!(
-            "`asya-drive-cli conflicts --up-to {} --keep both` keeps both versions of all of these and\n\
+            "<run conflicts --up-to {} --keep both> keeps both versions of all of these and\n\
              takes them off this list.\n",
             newest.id
         )
     });
-    text.push_str(&all.unwrap_or_default());
+    text.push_str(&service.say(&all.unwrap_or_default()));
     if let Some(more) = unlisted(listed, service) {
         text.push('\n');
         text.push_str(&more);
@@ -254,7 +255,7 @@ fn conflict_json(conflict: &Conflict) -> Value {
 /// was marked. The service is told each of them, and so marks none that is not shown.
 async fn keep_both_up_to(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     until: u64,
 ) -> Result<(ConflictAnswer, Listed), Failure> {
     let mut listed = all_of(daemon, account).await?;
@@ -282,9 +283,9 @@ async fn keep_both_up_to(
 
 /// Lists the conflicts, or does what the user chose.
 pub(crate) async fn conflicts(daemon: &DaemonClient, asked: &Conflicts) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
-    let service = Service::of(&account.provider);
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
+    let service = account.service();
     let Some(choice) = asked.choice else {
         let listed = all_of(daemon, account).await?;
         if asked.json {
@@ -295,10 +296,19 @@ pub(crate) async fn conflicts(daemon: &DaemonClient, asked: &Conflicts) -> Resul
                 "conflicts": listed.conflicts.iter().map(conflict_json).collect::<Vec<_>>(),
             })))?;
         } else if listed.conflicts.is_empty() {
-            let none = || "No file changed in two places waits for you.".to_owned();
+            let none = || {
+                format!(
+                    "No file changed in two places waits for you in {}.",
+                    drive_of(account)
+                )
+            };
             note(&unlisted(&listed, service).unwrap_or_else(none));
         } else {
-            print(&text(&listed, service, now()))?;
+            print(&format!(
+                "{}\n{}",
+                heading(account),
+                text(&listed, service, now())
+            ))?;
         }
         return Ok(());
     };
@@ -349,7 +359,7 @@ pub(crate) async fn conflicts(daemon: &DaemonClient, asked: &Conflicts) -> Resul
             None => both_stay(&answer, &marked, service, now()),
             Some(kept) => one_stays(kept, answer.waits_for, service),
         };
-        print(&format!("{done}\n"))?;
+        print(&format!("{}\n{done}\n", heading(account)))?;
     }
     Ok(())
 }
@@ -358,7 +368,7 @@ pub(crate) async fn conflicts(daemon: &DaemonClient, asked: &Conflicts) -> Resul
 /// computer's version is on the drive too.
 async fn keep_one(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Conflicts,
     (id, version): (u64, KeptVersion),
 ) -> Result<(ConflictAnswer, bool), Failure> {
@@ -369,14 +379,14 @@ async fn keep_one(
              the answer is for the versions you saw",
         ));
     }
-    let service = Service::of(&account.provider);
+    let service = account.service();
     let listed = all_of(daemon, account).await?;
     let conflict = listed.conflicts.iter().find(|conflict| conflict.id == id);
     let conflict = conflict.ok_or_else(|| {
         let more = unlisted(&listed, service).map_or_else(String::new, |more| format!("\n{more}"));
+        let shows = service.say("<run conflicts> shows those that are.");
         Failure::NotFound(format!(
-            "nothing was changed: no conflict {id} is listed; `asya-drive-cli conflicts` shows those that \
-             are.{more}"
+            "nothing was changed: no conflict {id} is listed; {shows}{more}"
         ))
     })?;
     let now_is = |result| {
@@ -402,10 +412,12 @@ async fn keep_one(
         let said = service.say(&proposal(conflict, version));
         let versions = versions(conflict, service, now());
         let said = format!("{said}{}:\n{versions}", wait(listed.waits_for, service));
+        tell(asked.yes, &heading(account))?;
         tell(asked.yes, said.trim_end_matches('\n'))?;
     }
     let options = format!("--yes --as-shown {}", conflict.generation);
-    consent(asked.yes, asked.json, "Keep only that one?", &options).await?;
+    let question = format!("Keep only that one in {}?", drive_of(account));
+    consent(asked.yes, asked.json, &question, &options).await?;
     let shown = (id, conflict.generation.as_str());
     let answer = daemon.keep_conflict_version(&account.id, shown, version, 0);
     Ok((answer.await?, conflict.uploaded))
@@ -444,42 +456,43 @@ fn one_stays(
     service: Service,
 ) -> String {
     format!(
-        "{}{}. `asya-drive-cli conflicts` shows what is left.",
+        "{}{}. {}",
         service.say(&goes(version, uploaded, "goes")),
-        wait(waits_for, service)
+        wait(waits_for, service),
+        service.say("<run conflicts> shows what is left.")
     )
 }
 
-/// Why nothing was changed.
+/// Why nothing was changed, for [`Service::say`].
 fn why_not(result: ConflictResult) -> &'static str {
     match result {
         ConflictResult::Changed => {
             "nothing was changed: one of the versions is another one by now; look at them again with \
-             `asya-drive-cli conflicts`"
+             <run conflicts>"
         }
         ConflictResult::NotOffered => {
             "nothing was changed: the account only downloads, and this would change <your drive>. \
-             `asya-drive-cli setup --both-ways` changes that"
+             <run setup --both-ways> changes that"
         }
         ConflictResult::UnderWay => {
             "nothing was changed: the version you chose before is already being kept, so this can't be \
              changed any more"
         }
         ConflictResult::FolderProblem => {
-            "nothing was changed: the sync folder can't be used now; `asya-drive-cli status` shows why"
+            "nothing was changed: the sync folder can't be used now; <run status> shows why"
         }
         ConflictResult::SafetyStop => {
             "nothing was changed: syncing stopped because many files would be deleted; answer that \
-             first with `asya-drive-cli review`"
+             first with <run review>"
         }
         ConflictResult::SettingUp => {
-            "nothing was changed: the sync folder has to be set up first; see `asya-drive-cli status`"
+            "nothing was changed: the sync folder has to be set up first; see <run status>"
         }
         ConflictResult::DriveReplaced => {
-            "nothing was changed: the account has another drive now; see `asya-drive-cli status`"
+            "nothing was changed: the account has another drive now; see <run status>"
         }
         ConflictResult::Applied | ConflictResult::Waiting | ConflictResult::Unknown => {
-            "nothing was changed; `asya-drive-cli status` shows how it is"
+            "nothing was changed; <run status> shows how it is"
         }
     }
 }

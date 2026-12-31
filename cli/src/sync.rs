@@ -23,8 +23,9 @@ use serde_json::{Value, json};
 use crate::{
     arguments::{Issues, Of, Setup},
     files::{self, Keeping},
+    libraries::{self, places},
     run::{Failure, locate, note, now, patiently, pick, print},
-    service::Service,
+    service::{Place, Service, capitalised, is_library},
     show, signin,
     words::{self, Arrive, Untold},
 };
@@ -44,9 +45,18 @@ pub(crate) fn address(account: &AccountSummary) -> String {
     }
 }
 
-/// "the OneDrive of ada@example.com": what a question that has files synced names.
+/// "the OneDrive of ada@example.com": what a question that has files synced names. A library belongs to nobody, so it
+/// goes by its own name.
 pub(crate) fn drive_of(account: &AccountSummary) -> String {
+    if is_library(account) {
+        return format!("the library \"{}\"", escape(&account.name));
+    }
     Service::of(&account.provider).drive_of(&address(account))
+}
+
+/// The line above what is shown of an account or library: whose it is, as one with the same files can be meant too.
+pub(crate) fn heading(account: &AccountSummary) -> String {
+    format!("{}:", capitalised(&drive_of(account)))
 }
 
 /// Says whose drive it is, before anything of the folder: somebody else could have finished the sign-in
@@ -114,10 +124,13 @@ pub(crate) fn check_json(check: &FolderCheck) -> Value {
 /// The folders to leave out: those chosen before and those of the command line, by id.
 async fn excluded(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Setup,
 ) -> Result<Vec<String>, Failure> {
     let mut excluded = daemon.selection(&account.id).await?.excluded;
+    if is_library(account) {
+        libraries::leave_out(daemon, account, !asked.exclude.is_empty(), &mut excluded).await?;
+    }
     if !asked.exclude.is_empty() {
         let status = daemon.folder_tree_status(&account.id).await?;
         for path in &asked.exclude {
@@ -183,7 +196,7 @@ pub(crate) async fn ask(question: &str, options: &str) -> Result<(), Failure> {
 /// The folder of an account that has one and only downloads into it; `None` for every other.
 async fn only_downloads(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
 ) -> Result<Option<String>, Failure> {
     let root = with_folder(daemon.sync_root_status(&account.id).await)?;
     if root.is_none_or(|root| root.two_way) {
@@ -195,7 +208,7 @@ async fn only_downloads(
 /// Has the changes made in `folder` reach the drive too, when the user agrees.
 async fn both_ways(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Setup,
     folder: &str,
 ) -> Result<(), Failure> {
@@ -203,7 +216,7 @@ async fn both_ways(
     tell_who(asked.yes, asked.json, account)?;
     if !asked.json {
         tell(asked.yes, &shown)?;
-        let both_ways = Service::of(&account.provider).say(words::BOTH_WAYS);
+        let both_ways = words::both_ways(account.service());
         for line in [words::ONLY_DOWNLOADS, words::MERGE_FIRST, &both_ways] {
             tell(asked.yes, &format!("  {line}"))?;
         }
@@ -240,7 +253,11 @@ async fn both_ways(
     }
     result?;
     if !asked.json {
-        print("Changes go both ways now. `asya-drive-cli status` shows how syncing goes.\n")?;
+        print(
+            &account
+                .service()
+                .say("Changes go both ways now. <run status> shows how syncing goes.\n"),
+        )?;
     }
     Ok(())
 }
@@ -248,7 +265,7 @@ async fn both_ways(
 /// Where the folder `id` is on the drive; `None` when it is gone since, or cannot be read now.
 async fn path_of(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     id: &str,
 ) -> Result<Option<Vec<String>>, Failure> {
     let page = patiently(async || {
@@ -266,7 +283,7 @@ async fn path_of(
 /// Why the background service does not tell which folders of the drive are not in the checked one.
 async fn why_untold(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     check: &FolderCheck,
 ) -> Result<Untold, Failure> {
     // Only the account's folder of before, once it was in step, says what had been left out.
@@ -292,7 +309,7 @@ async fn why_untold(
 /// that are not in the checked folder, but for those `excluded` already and what is in these.
 async fn left_out_before(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     check: &FolderCheck,
     arrive: Arrive,
     excluded: &[String],
@@ -302,7 +319,7 @@ async fn left_out_before(
     if account.state != AccountState::SetupAgain || check.check_token.is_none() {
         return Ok(None);
     }
-    let service = Service::of(&account.provider);
+    let service = account.service();
     let Some(absent) = &check.absent_folders else {
         let why = why_untold(daemon, account, check).await?;
         return Ok(Some(words::cannot_tell(why, arrive, service)));
@@ -331,7 +348,7 @@ async fn left_out_before(
 /// Says where the files are when the system chooses the folder, and what becomes of the one the account had.
 async fn tell_of_the_systems(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Setup,
 ) -> Result<(), Failure> {
     let place = "macOS keeps this folder. You find it in the sidebar of Finder.";
@@ -347,8 +364,8 @@ async fn tell_of_the_systems(
 }
 
 pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     is_meant(account, asked.signed_in_as.as_deref())?;
     // Said before anything is asked or looked at; the service refuses it as well.
     if account.setup_finished && account.state != AccountState::SetupAgain {
@@ -360,13 +377,13 @@ pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Fa
             return both_ways(daemon, account, asked, &folder).await;
         }
         return Err(Failure::NotSetUp(format!(
-            "\"{}\" has a sync folder already; `asya-drive-cli status` shows it{}",
+            "\"{}\" has a sync folder already; {}",
             escape(&account.name),
-            if asked.files.is_some() {
-                ", and `asya-drive-cli files` changes how its files are kept"
+            account.service().say(if asked.files.is_some() {
+                "<run status> shows it, and <run files> changes how its files are kept"
             } else {
-                ""
-            }
+                "<run status> shows it"
+            })
         )));
     }
     let excluded = excluded(daemon, account, asked).await?;
@@ -418,9 +435,9 @@ pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Fa
                 } else {
                     ""
                 };
-                print(&format!(
-                    "Set up.{files} `asya-drive-cli status` shows how syncing goes.\n"
-                ))?;
+                print(&account.service().say(&format!(
+                    "Set up.{files} <run status> shows how syncing goes.\n"
+                )))?;
             }
             Ok(())
         }
@@ -447,13 +464,13 @@ pub(crate) async fn setup(daemon: &DaemonClient, asked: &Setup) -> Result<(), Fa
 /// Says what was found in the checked folder, and what setting it up means.
 async fn describe(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Setup,
     check: &FolderCheck,
     keeping: &Keeping,
     excluded: &[String],
 ) -> Result<(), Failure> {
-    let service = Service::of(&account.provider);
+    let service = account.service();
     let arrive = keeping.arrive();
     let can_be_used = check.check_token.is_some() || keeping.by_system;
     let mut lines = Vec::new();
@@ -476,7 +493,7 @@ async fn describe(
         )));
     }
     if can_be_used {
-        lines.push(service.say(words::BOTH_WAYS));
+        lines.push(words::both_ways(service));
     }
     for line in lines {
         tell(asked.yes, &format!("  {line}"))?;
@@ -500,13 +517,13 @@ impl From<Failure> for NotSettled {
 /// Makes the checked folder the account's, when it can be and the user agrees.
 async fn settle(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Setup,
     (check, shown): (&FolderCheck, &str),
     keeping: &Keeping,
     excluded: &[String],
 ) -> Result<(), NotSettled> {
-    let service = Service::of(&account.provider);
+    let service = account.service();
     let refused = |text: String| NotSettled::Failure(Failure::NotSetUp(text));
     let token = check.check_token.as_deref();
     if token.is_none() && !keeping.by_system {
@@ -566,11 +583,10 @@ async fn settle(
         SetupResult::Changed => Err(NotSettled::Changed(Box::new(
             answer.check.unwrap_or_else(|| check.clone()),
         ))),
-        SetupResult::NotOffered => Err(refused(
-            "the account's drive was replaced; `asya-drive-cli use-new-drive` says what syncing with \
-             the new one means"
-                .to_owned(),
-        )),
+        SetupResult::NotOffered => Err(refused(service.say(
+            "the account's drive was replaced; <run use-new-drive> says what syncing with \
+             the new one means",
+        ))),
         SetupResult::Failed | SetupResult::Unknown => Err(refused(format!(
             "the folder could not be set up: {}",
             answer.details.as_deref().map_or_else(
@@ -636,9 +652,9 @@ fn progress_json(progress: &SyncProgress) -> Value {
 }
 
 /// What `status` says of `account`: its text, or its JSON.
-async fn one_status(
+pub(crate) async fn one_status(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     as_json: bool,
 ) -> Result<(String, Value), IpcError> {
     let status = daemon.account_status(&account.id).await?;
@@ -656,7 +672,7 @@ async fn one_status(
     if !as_json {
         let shown = words::Shown {
             name: &account.name,
-            service: Service::of(&account.provider),
+            service: account.service(),
             status: &status,
             path: path.as_deref(),
             root: root.as_ref(),
@@ -687,6 +703,9 @@ async fn one_status(
         "folder_problem": status.folder_problem,
         "problem": status.problem,
         "notice": status.notice,
+        "waits_for_account": status.waits_for_account,
+        "paused_with_account": status.paused_with_account,
+        "out_of_reach": status.out_of_reach,
         "retry_at": status.retry_at,
         "last_sync": status.last_sync,
         "files_to_fix": status.files_to_fix,
@@ -709,30 +728,69 @@ async fn one_status(
     Ok((String::new(), json))
 }
 
+/// Shows how it goes: for all accounts, or the one that is named, each with its libraries below it; or for the library
+/// that is named.
 pub(crate) async fn status(daemon: &DaemonClient, asked: &Of) -> Result<(), Failure> {
     let accounts = daemon.list_accounts().await?;
-    let wanted: Vec<&AccountSummary> = match &asked.account {
-        Some(name) => vec![pick(&accounts, Some(name))?],
-        None => accounts.iter().collect(),
+    let of = libraries::list(daemon).await?;
+    let first = accounts.len();
+    let mut places = accounts;
+    places.extend(libraries::as_accounts(&of, &places));
+    let named = match &asked.account {
+        Some(name) => Some(pick(&places, Some(name))?),
+        None => None,
     };
-    let mut text = String::new();
-    let mut entries = Vec::new();
-    for account in &wanted {
-        match one_status(daemon, account, asked.json).await {
-            Ok((lines, json)) => {
-                text.push_str(&lines);
-                entries.push(json);
+    let (accounts, below) = places.split_at(first);
+    let (mut text, mut entries, mut of_libraries) = (String::new(), Vec::new(), Vec::new());
+    // One that was removed since the list was made is missed only when it is the one that was named.
+    let is_gone = |error: &IpcError, id: &str| {
+        named.is_none_or(|named| named.id != id)
+            && matches!(error.daemon_error(), Some(DaemonError::UnknownAccount(_)))
+    };
+    for account in accounts {
+        if named.is_some_and(|named| !is_library(&named) && named.id != account.id) {
+            continue;
+        }
+        let is_shown = named.is_none_or(|named| named.id == account.id);
+        if is_shown {
+            match one_status(daemon, &Place::new(account, &places), asked.json).await {
+                Ok((lines, json)) => {
+                    text.push_str(&lines);
+                    entries.push(json);
+                }
+                Err(error) if is_gone(&error, &account.id) => continue,
+                Err(error) => return Err(error.into()),
             }
-            // Removed since the list was made; one that was named is missed.
-            Err(error)
-                if asked.account.is_none()
-                    && matches!(error.daemon_error(), Some(DaemonError::UnknownAccount(_))) => {}
-            Err(error) => return Err(error.into()),
+        }
+        let its = of
+            .iter()
+            .zip(below)
+            .filter(|(library, _)| library.account == account.id);
+        for (library, place) in its {
+            if !is_shown && named.is_none_or(|named| named.id != place.id) {
+                continue;
+            }
+            match libraries::status(daemon, library, &Place::new(place, &places), asked.json).await
+            {
+                Ok((lines, json)) => {
+                    for line in lines.lines() {
+                        text.push_str(if is_shown { "  " } else { "" });
+                        text.push_str(line);
+                        text.push('\n');
+                    }
+                    of_libraries.push(json);
+                }
+                Err(error) if is_gone(&error, &place.id) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     if asked.json {
-        print(&show::json(&json!({ "accounts": entries })))?;
-    } else if wanted.is_empty() {
+        print(&show::json(&json!({
+            "accounts": entries,
+            "libraries": of_libraries,
+        })))?;
+    } else if named.is_none() && accounts.is_empty() {
         note("No accounts yet. Add one with `asya-drive-cli add`, or in the Asya Drive window.");
     } else {
         print(&text)?;
@@ -819,27 +877,28 @@ fn section_of(group: &IssueCount) -> IssueSection {
 }
 
 /// What is said of files that wait for the user while the service does not know of them: it does only once it
-/// has synced the account since it started, which it has not while that is paused or signed out.
-pub(crate) const NOT_KNOWN: &str = "it isn't known before the account syncs again; `asya-drive-cli \
-                                    status` shows how it is";
+/// has synced the account since it started, which it has not while that is paused or signed out. For [`Service::say`].
+pub(crate) const NOT_KNOWN: &str = "it isn't known before the account syncs again; <run \
+                                    status> shows how it is";
 
 /// What to say below the list of what does not sync, which is `empty` or not, and `known` or not.
-fn note_below(known: bool, empty: bool) -> Option<String> {
-    match (known, empty) {
+fn note_below(known: bool, empty: bool, service: Service) -> Option<String> {
+    let said = match (known, empty) {
         (true, true) => Some("Nothing is kept from syncing.".to_owned()),
         (true, false) => None,
         (false, true) => Some(format!("Whether a file is kept from syncing: {NOT_KNOWN}.")),
         (false, false) => Some(format!(
             "Whether more files are kept from syncing: {NOT_KNOWN}."
         )),
-    }
+    };
+    said.map(|said| service.say(&said))
 }
 
 /// Lists what does not sync and, when asked to, ends the notices that were listed.
 pub(crate) async fn issues(daemon: &DaemonClient, asked: &Issues) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
-    let service = Service::of(&account.provider);
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
+    let service = account.service();
     let SyncIssues { known, mut groups } = daemon.sync_issues(&account.id).await?;
     // By section; the groups of one stay in the service's order.
     groups.sort_by_key(section_of);
@@ -886,7 +945,7 @@ pub(crate) async fn issues(daemon: &DaemonClient, asked: &Issues) -> Result<(), 
             "known": known,
             "groups": entries,
         })))?;
-    } else if let Some(said) = note_below(known, groups.is_empty()) {
+    } else if let Some(said) = note_below(known, groups.is_empty(), service) {
         note(&said);
     }
     // Only now that all of it was printed.
@@ -900,8 +959,8 @@ pub(crate) async fn issues(daemon: &DaemonClient, asked: &Issues) -> Result<(), 
 
 /// Pauses the account, or goes on with it.
 pub(crate) async fn pause(daemon: &DaemonClient, asked: &Of, paused: bool) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     if paused {
         daemon.pause(&account.id).await?;
     } else {

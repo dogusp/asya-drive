@@ -13,9 +13,9 @@ use std::{
 use asya_drive_ipc::{
     DaemonClient, DaemonError,
     types::{
-        AccountState, AccountSummary, AdoptResult, DriveAdoption, FolderCheck, FolderCheckResult,
-        FolderProblem, PAGE_MAX, SafetyStop, SetupAnswer, SetupResult, StopAnswer, StopChoice,
-        StopFile, StopReason, StopSide, StopSort,
+        AccountState, AdoptResult, DriveAdoption, FolderCheck, FolderCheckResult, FolderProblem,
+        PAGE_MAX, SafetyStop, SetupAnswer, SetupResult, StopAnswer, StopChoice, StopFile,
+        StopReason, StopSide, StopSort,
     },
 };
 use asya_drive_log::escape;
@@ -24,11 +24,13 @@ use serde_json::{Value, json};
 use crate::{
     arguments::{How, Locate, Review, UseNewDrive},
     files,
+    libraries::places,
     run::{Failure, note, pick, print},
-    service::Service,
+    service::{Place, Service},
     show,
     sync::{
-        account_json, address, ask, check_json, drive_of, is_meant, tell, tell_who, with_folder,
+        account_json, address, ask, check_json, drive_of, heading, is_meant, tell, tell_who,
+        with_folder,
     },
     words,
 };
@@ -124,8 +126,55 @@ fn what_stopped(stop: &SafetyStop) -> String {
     text
 }
 
+/// The same for a drive of `service`: in a library a deletion is one for everyone who uses the site (DESIGN §22.10).
+fn what_stopped_in(stop: &SafetyStop, service: Service) -> String {
+    let text = what_stopped(stop);
+    if !service.is_library() || stop.reason == StopReason::LooksEmpty {
+        return text;
+    }
+    let more = match stop.side {
+        StopSide::Local => {
+            "Deleting them in the library would delete them for everyone who uses this site."
+        }
+        StopSide::Remote => {
+            "Somebody may have deleted them in the library, or you may no longer see them."
+        }
+        StopSide::Unknown => return text,
+    };
+    format!("{text} {more}")
+}
+
+/// What an answer about a library does to others than the user; `None` when it is [`meaning`]'s like any other.
+fn meaning_for_all(stop: &SafetyStop, choice: StopChoice) -> Option<String> {
+    let files = words::counted(stop.count, "file");
+    match (choice, stop.side) {
+        (StopChoice::ApplyDeletions, StopSide::Local) => {
+            let days = stop.retention_days.map_or_else(String::new, |days| {
+                format!(" for up to {}", words::counted(u64::from(days), "day"))
+            });
+            Some(format!(
+                "Delete {files} for everyone who uses this site. They go to the site's recycle bin, where \
+                 they can be restored{days}. Choose this only if you removed them on purpose and nobody needs \
+                 them."
+            ))
+        }
+        (StopChoice::BringBack, StopSide::Remote) if stop.reason != StopReason::LooksEmpty => {
+            Some(format!(
+                "Upload {files} from this computer to the library again: everyone who uses this site gets them \
+                 back. Choose this if they were deleted by mistake."
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// What an answer does, as a sentence.
 fn meaning(stop: &SafetyStop, choice: StopChoice, service: Service) -> String {
+    if service.is_library()
+        && let Some(text) = meaning_for_all(stop, choice)
+    {
+        return text;
+    }
     let files = if stop.count == 1 {
         "the file".to_owned()
     } else {
@@ -256,7 +305,7 @@ fn choice_lines(stop: &SafetyStop, service: Service) -> String {
     for &choice in &stop.choices {
         text.push_str("  ");
         if let Some(option) = option(choice) {
-            let _ = write!(text, "`asya-drive-cli review {option}`: ");
+            text.push_str(&service.say(&format!("<run review {option}>: ")));
         }
         text.push_str(&meaning(stop, choice, service));
         text.push('\n');
@@ -275,8 +324,9 @@ fn choice_lines(stop: &SafetyStop, service: Service) -> String {
 
 /// Shows the safety stops of the account, or answers one.
 pub(crate) async fn review(daemon: &DaemonClient, asked: &Review) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
+    let service = account.service();
     let stops = daemon.safety_stops(&account.id).await?;
     if let Some(choice) = asked.choice {
         return answer(daemon, account, asked, choice, &stops).await;
@@ -288,10 +338,11 @@ pub(crate) async fn review(daemon: &DaemonClient, asked: &Review) -> Result<(), 
             entries.push(stop_json(stop, &files));
         } else {
             print(&format!(
-                "{}\n{}{}",
-                what_stopped(stop),
+                "{}\n{}\n{}{}",
+                heading(account),
+                what_stopped_in(stop, service),
                 file_lines(stop, &files),
-                choice_lines(stop, Service::of(&account.provider))
+                choice_lines(stop, service)
             ))?;
         }
     }
@@ -301,7 +352,10 @@ pub(crate) async fn review(daemon: &DaemonClient, asked: &Review) -> Result<(), 
             "stops": entries,
         })))?;
     } else if stops.is_empty() {
-        note("Nothing waits for a decision about deleted files.");
+        note(&format!(
+            "Nothing waits for a decision about deleted files in {}.",
+            drive_of(account)
+        ));
     }
     Ok(())
 }
@@ -309,7 +363,7 @@ pub(crate) async fn review(daemon: &DaemonClient, asked: &Review) -> Result<(), 
 /// Answers the stop that was named, else the first, with `choice`.
 async fn answer(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Review,
     choice: StopChoice,
     stops: &[SafetyStop],
@@ -325,13 +379,15 @@ async fn answer(
     }
     let stop = result?;
     if !asked.json {
-        print("Done. `asya-drive-cli status` shows how syncing goes.\n")?;
+        let service = account.service();
+        print(&service.say("Done. <run status> shows how syncing goes.\n"))?;
         if stops
             .iter()
             .any(|other| other.id != stop.id && !other.answered)
         {
             note(
-                "One more to look at: `asya-drive-cli review` shows it. Nothing syncs until then.",
+                &service
+                    .say("One more to look at: <run review> shows it. Nothing syncs until then."),
             );
         }
     }
@@ -340,25 +396,27 @@ async fn answer(
 
 async fn resolve<'a>(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Review,
     choice: StopChoice,
     stops: &'a [SafetyStop],
 ) -> Result<&'a SafetyStop, Failure> {
     const CHANGED: &str = "the files it is about are others by now, and nothing was changed; look at \
-                           them again with `asya-drive-cli review`";
+                           them again with <run review>";
+    let service = account.service();
+    let changed = || refused(service.say(CHANGED));
     // Agreed to unseen it could be about any files.
     if asked.yes && asked.stop.is_none() {
-        return Err(refused(
-            "nothing was changed; --yes needs --stop with the id `asya-drive-cli review` shows, so \
+        return Err(refused(service.say(
+            "nothing was changed; --yes needs --stop with the id <run review> shows, so \
              that the answer is for the files you saw",
-        ));
+        )));
     }
     let stop = match &asked.stop {
         Some(id) => stops
             .iter()
             .find(|stop| stop.id == *id)
-            .ok_or_else(|| refused(CHANGED))?,
+            .ok_or_else(changed)?,
         // One that is answered only when there is no other.
         None => stops
             .iter()
@@ -371,33 +429,34 @@ async fn resolve<'a>(
         )));
     }
     if !stop.choices.contains(&choice) {
-        return Err(refused(
-            "this answer isn't offered for these files; `asya-drive-cli review` shows the choices",
-        ));
+        return Err(refused(service.say(
+            "this answer isn't offered for these files; <run review> shows the choices",
+        )));
     }
     if !asked.json {
         let files = stop_files(daemon, &account.id, &stop.id, FILES_SHOWN).await?;
-        tell(asked.yes, &what_stopped(stop))?;
+        tell(asked.yes, &heading(account))?;
+        tell(asked.yes, &what_stopped_in(stop, service))?;
         tell(asked.yes, file_lines(stop, &files).trim_end_matches('\n'))?;
-        let service = Service::of(&account.provider);
         tell(asked.yes, &meaning(stop, choice, service))?;
     }
     let options = format!("--yes --stop {}", escape(&stop.id));
-    consent(asked.yes, asked.json, "Do this?", &options).await?;
+    let question = format!("Do this in {}?", drive_of(account));
+    consent(asked.yes, asked.json, &question, &options).await?;
     match daemon
         .resolve_safety_stop(&account.id, &stop.id, choice)
         .await?
     {
         StopAnswer::Ok => Ok(stop),
-        StopAnswer::Changed => Err(refused(CHANGED)),
-        StopAnswer::NotOffered => Err(refused(
+        StopAnswer::Changed => Err(changed()),
+        StopAnswer::NotOffered => Err(refused(service.say(
             "Asya Drive can't do this now; try again in a moment, or look again with \
-             `asya-drive-cli review`",
-        )),
-        StopAnswer::Unknown => Err(refused(
-            "the service answered something this version doesn't know; `asya-drive-cli status` shows \
+             <run review>",
+        ))),
+        StopAnswer::Unknown => Err(refused(service.say(
+            "the service answered something this version doesn't know; <run status> shows \
              how it is",
-        )),
+        ))),
     }
 }
 
@@ -419,16 +478,16 @@ impl Ended {
 }
 
 /// What came of an answer that sets the folder.
-fn settled(answer: SetupAnswer, done: &str) -> Ended {
+fn settled(answer: SetupAnswer, done: &str, service: Service) -> Ended {
     let result = match answer.result {
         SetupResult::Ok => Ok(("ok", done.to_owned())),
         SetupResult::Changed => Err(refused(
             "what is there changed since it was looked at, and nothing was done; try again",
         )),
-        SetupResult::NotOffered => Err(refused(
-            "the account doesn't need this any more, and nothing was done; `asya-drive-cli status` \
+        SetupResult::NotOffered => Err(refused(service.say(
+            "the account doesn't need this any more, and nothing was done; <run status> \
              shows how it is",
-        )),
+        ))),
         SetupResult::Failed | SetupResult::Unknown => Err(refused(format!(
             "it could not be done: {}",
             answer.details.as_deref().map_or_else(
@@ -445,8 +504,8 @@ fn settled(answer: SetupAnswer, done: &str) -> Ended {
 
 /// Says with which folder syncing goes on, when the account's cannot be used.
 pub(crate) async fn locate(daemon: &DaemonClient, asked: &Locate) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     is_meant(account, asked.signed_in_as.as_deref())?;
     let ended = go_on(daemon, account, asked).await;
     if asked.json {
@@ -463,13 +522,14 @@ pub(crate) async fn locate(daemon: &DaemonClient, asked: &Locate) -> Result<(), 
     Ok(())
 }
 
-async fn go_on(daemon: &DaemonClient, account: &AccountSummary, asked: &Locate) -> Ended {
+async fn go_on(daemon: &DaemonClient, account: &Place<'_>, asked: &Locate) -> Ended {
     let found = async {
         let status = daemon.account_status(&account.id).await?;
         let path = daemon.account_details(&account.id).await?.path;
         Ok::<_, Failure>((status, path))
     }
     .await;
+    let service = account.service();
     let (status, path) = match found {
         Ok(found) => found,
         Err(failure) => return Ended::failed(failure),
@@ -481,9 +541,9 @@ async fn go_on(daemon: &DaemonClient, account: &AccountSummary, asked: &Locate) 
         AccountState::DriveReplaced => None,
         _ => {
             return Ended::failed(refused(format!(
-                "nothing has to be decided about the sync folder of \"{}\"; `asya-drive-cli status` \
-                 shows how it is",
-                escape(&account.name)
+                "nothing has to be decided about the sync folder of \"{}\"; {}",
+                escape(&account.name),
+                service.say("<run status> shows how it is")
             )));
         }
     };
@@ -512,12 +572,10 @@ async fn go_on(daemon: &DaemonClient, account: &AccountSummary, asked: &Locate) 
         }
         (How::Folder(None), _) => Ended::failed(refused(format!(
             "nothing was changed; say which folder to sync with. {}",
-            match problem {
+            service.say(match problem {
                 Some(problem) => words::way_out(problem, arrive).unwrap_or_default(),
-                None => {
-                    "If the folder is where it was, `asya-drive-cli use-new-drive` is what you need."
-                }
-            }
+                None => "If the folder is where it was, <run use-new-drive> is what you need.",
+            })
         ))),
         (How::DownloadAgain, Some(_)) => {
             download_again(daemon, account, asked, (&path, arrive)).await
@@ -528,19 +586,19 @@ async fn go_on(daemon: &DaemonClient, account: &AccountSummary, asked: &Locate) 
         (How::SameFolder, Some(problem)) => Ended::failed(refused(format!(
             "nothing was changed; --same-folder is only for a folder that lost its file \
              .asya-drive-root. {}",
-            words::way_out(problem, arrive).unwrap_or("`asya-drive-cli status` shows how it is")
+            service.say(words::way_out(problem, arrive).unwrap_or("<run status> shows how it is"))
         ))),
-        (_, None) => Ended::failed(refused(
-            "the account's drive was replaced; `asya-drive-cli use-new-drive` says what syncing with \
+        (_, None) => Ended::failed(refused(service.say(
+            "the account's drive was replaced; <run use-new-drive> says what syncing with \
              the new one means",
-        )),
+        ))),
     }
 }
 
 /// Goes on with `folder`: at once when it is the one of before, else as a merge the user agrees to.
 async fn with(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Locate,
     problem: Option<FolderProblem>,
     folder: &str,
@@ -557,7 +615,7 @@ async fn with(
         };
     }
     let mut ended = match merge(daemon, account, asked, problem, &check, &shown).await {
-        Ok(answer) => settled(answer, &format!("Syncing with {shown}.")),
+        Ok(answer) => settled(answer, &format!("Syncing with {shown}."), account.service()),
         Err(failure) => Ended::failed(failure),
     };
     // What was found is of use to a script also when nothing came of it.
@@ -567,7 +625,7 @@ async fn with(
 
 async fn merge(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Locate,
     problem: Option<FolderProblem>,
     check: &FolderCheck,
@@ -576,7 +634,7 @@ async fn merge(
     let uploads =
         with_folder(daemon.sync_root_status(&account.id).await)?.is_none_or(|root| root.two_way);
     let arrive = files::arrive(daemon, &account.id).await?;
-    let found = words::found_for(check, uploads, arrive, Service::of(&account.provider));
+    let found = words::found_for(check, uploads, arrive, account.service());
     let Some(token) = &check.check_token else {
         return Err(refused(format!(
             "{shown} can't be used: {}",
@@ -620,7 +678,7 @@ async fn merge(
 /// Creates the folder again at its own place, and brings its files back the way they are kept.
 async fn download_again(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Locate,
     (path, arrive): (&str, words::Arrive),
 ) -> Ended {
@@ -661,6 +719,7 @@ async fn download_again(
                     format!("Creating {shown} again. Files download when you open them.")
                 }
             },
+            account.service(),
         ),
         Err(failure) => Ended::failed(failure),
     }
@@ -670,7 +729,7 @@ async fn download_again(
 /// deleted, so how many files it holds is said first, and a script has to name that number.
 async fn same_folder(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Locate,
     path: &str,
 ) -> Ended {
@@ -688,7 +747,7 @@ async fn same_folder(
         };
     }
     let mut ended = match agree_to_same(daemon, account, asked, &check, &shown).await {
-        Ok(answer) => settled(answer, &done),
+        Ok(answer) => settled(answer, &done, account.service()),
         Err(failure) => Ended::failed(failure),
     };
     ended.check = ended.check.or(Some(check));
@@ -697,7 +756,7 @@ async fn same_folder(
 
 async fn agree_to_same(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Locate,
     check: &FolderCheck,
     shown: &str,
@@ -705,13 +764,7 @@ async fn agree_to_same(
     let Some(files) = check.files else {
         return Err(refused(format!(
             "{shown} can't be used: {}",
-            words::found_for(
-                check,
-                true,
-                words::Arrive::Whole,
-                Service::of(&account.provider)
-            )
-            .join(" ")
+            words::found_for(check, true, words::Arrive::Whole, account.service()).join(" ")
         )));
     };
     let held = words::counted(files, "file");
@@ -773,8 +826,8 @@ pub(crate) async fn use_new_drive(
     daemon: &DaemonClient,
     asked: &UseNewDrive,
 ) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     is_meant(account, asked.signed_in_as.as_deref())?;
     let mut new = None;
     let result = adopt(daemon, account, asked, &mut new).await;
@@ -799,10 +852,11 @@ pub(crate) async fn use_new_drive(
 /// it.
 async fn adopt(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &UseNewDrive,
     found: &mut Option<DriveAdoption>,
 ) -> Result<(), Failure> {
+    let service = account.service();
     let path = daemon.account_details(&account.id).await?.path;
     let new = daemon
         .prepare_adopt_drive(&account.id)
@@ -810,8 +864,9 @@ async fn adopt(
         .map_err(|error| match error.daemon_error() {
             // The folder is not there: the one to use has to be named first.
             Some(DaemonError::Failed(why)) => refused(format!(
-                "nothing was changed: {}. `asya-drive-cli locate FOLDER` names another folder",
-                escape(&why)
+                "nothing was changed: {}. {}",
+                escape(&why),
+                service.say("<run locate FOLDER> names another folder")
             )),
             _ => error.into(),
         })?;
@@ -820,17 +875,17 @@ async fn adopt(
     match (&asked.drive, &new.drive) {
         (Some(named), Some(there)) if named == there => {}
         (Some(_), _) => {
-            return Err(refused(
-                "nothing was changed; the account's drive is another one by now. `asya-drive-cli \
-                 use-new-drive` shows what syncing with it means",
-            ));
+            return Err(refused(service.say(
+                "nothing was changed; the account's drive is another one by now. <run \
+                 use-new-drive> shows what syncing with it means",
+            )));
         }
         // Agreed to unseen it could be any drive.
         (None, _) if asked.yes => {
-            return Err(refused(
-                "nothing was changed; --yes needs --drive with the id `asya-drive-cli use-new-drive` \
+            return Err(refused(service.say(
+                "nothing was changed; --yes needs --drive with the id <run use-new-drive> \
                  shows, so that the answer is for the drive you were told of",
-            ));
+            )));
         }
         (None, _) => {}
     }
@@ -879,13 +934,13 @@ async fn adopt(
         .await?
     {
         AdoptResult::Ok => Ok(()),
-        AdoptResult::Changed => Err(refused(
-            "the drive changed once more, and nothing was done; `asya-drive-cli status` shows how it is",
-        )),
-        AdoptResult::Unknown => Err(refused(
-            "the service answered something this version doesn't know; `asya-drive-cli status` shows \
+        AdoptResult::Changed => Err(refused(service.say(
+            "the drive changed once more, and nothing was done; <run status> shows how it is",
+        ))),
+        AdoptResult::Unknown => Err(refused(service.say(
+            "the service answered something this version doesn't know; <run status> shows \
              how it is",
-        )),
+        ))),
     }
 }
 
@@ -989,6 +1044,29 @@ mod tests {
             choice_lines(&answered, Service::of("onedrive")),
             "  Your answer is being carried out.\n"
         );
+    }
+
+    #[test]
+    fn deletions_in_a_library_are_everybodys() {
+        let library = Service::SHAREPOINT;
+        let mut local = stop(StopSide::Local, StopReason::Limit);
+        local.retention_days = Some(93);
+        assert!(what_stopped_in(&local, library).ends_with("for everyone who uses this site."));
+        assert_eq!(
+            what_stopped_in(&local, Service::ONEDRIVE),
+            what_stopped(&local)
+        );
+        let said = meaning(&local, StopChoice::ApplyDeletions, library);
+        assert!(said.contains("for everyone who uses this site"), "{said}");
+        assert!(
+            said.contains("recycle bin") && said.contains("for up to 93 days"),
+            "{said}"
+        );
+        let remote = stop(StopSide::Remote, StopReason::Limit);
+        assert!(what_stopped_in(&remote, library).contains("you may no longer see them"));
+        assert!(meaning(&remote, StopChoice::BringBack, library).contains("everyone who uses"));
+        let empty = stop(StopSide::Remote, StopReason::LooksEmpty);
+        assert_eq!(what_stopped_in(&empty, library), what_stopped(&empty));
     }
 
     #[test]

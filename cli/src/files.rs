@@ -11,10 +11,10 @@ use std::{collections::HashSet, fmt::Write as _, time::Duration};
 use asya_drive_ipc::{
     DaemonClient, DaemonError, Error as IpcError,
     types::{
-        AccountSummary, AlwaysKept, AlwaysKeptPage, ChangeFilesAnswer, ChangeFilesResult,
-        ChangeStep, FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FilesResult, FolderCheck,
-        FolderCheckResult, FreedUp, FreedUpResult, PAGE_MAX, PathRefusal, PathsAre, RefusedPath,
-        StayedFile, StayedReason, TellBy, UNDO_HOLD_LIMIT, WhenOpened, WhenOpenedResult,
+        AlwaysKept, AlwaysKeptPage, ChangeFilesAnswer, ChangeFilesResult, ChangeStep, FilesAnswer,
+        FilesHere, FilesMode, FilesNotOpened, FilesResult, FolderCheck, FolderCheckResult, FreedUp,
+        FreedUpResult, PAGE_MAX, PathRefusal, PathsAre, RefusedPath, StayedFile, StayedReason,
+        TellBy, UNDO_HOLD_LIMIT, WhenOpened, WhenOpenedResult,
     },
 };
 use asya_drive_log::escape;
@@ -23,10 +23,11 @@ use serde_json::{Value, json};
 use crate::{
     arguments::{FileAction, Files, OnDrive, Setup},
     decide::{consent, refused},
+    libraries::places,
     run::{Failure, note, pick, print},
-    service::Service,
+    service::{Place, Service},
     show,
-    sync::{account_json, tell},
+    sync::{account_json, drive_of, heading, tell},
     words::{self, Arrive},
 };
 
@@ -34,7 +35,7 @@ use crate::{
 const FREEING_POLL: Duration = Duration::from_millis(300);
 
 /// What is said when the service's answer is none this version knows.
-const UNKNOWN_ANSWER: &str = "the service answered something this version doesn't know; `asya-drive-cli files` \
+const UNKNOWN_ANSWER: &str = "the service answered something this version doesn't know; <run files> \
                               shows how it is";
 
 /// What the first way means.
@@ -271,8 +272,8 @@ pub(crate) fn here_json(here: &FilesHere) -> Value {
 
 /// Shows what is on this computer, or changes how files are kept.
 pub(crate) async fn files(daemon: &DaemonClient, asked: &Files) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, asked.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, asked.account.as_deref())?;
     let here = daemon.files_here(&account.id).await?;
     let Some(files) = asked.change else {
         return show_files(daemon, account, &here, asked.json).await;
@@ -301,7 +302,7 @@ fn ended(failure: &Failure, not_done: &'static str) -> &'static str {
 
 async fn show_files(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     here: &FilesHere,
     as_json: bool,
 ) -> Result<(), Failure> {
@@ -314,7 +315,7 @@ async fn show_files(
             "always_kept": kept,
         })))?;
     } else {
-        print(&files_text(here, &kept, Service::of(&account.provider)))?;
+        print(&files_text(here, &kept, account.service()))?;
     }
     Ok(())
 }
@@ -420,24 +421,23 @@ fn kept_line(kept: &AlwaysKept, service: Service) -> String {
 /// Changes how the files are kept, when the user agrees; what is said then.
 async fn change(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Files,
     here: &FilesHere,
     files: FilesMode,
 ) -> Result<String, Failure> {
-    let service = Service::of(&account.provider);
+    let service = account.service();
     let is_stop = files == FilesMode::WhenOpened && here.changing_to == Some(FilesMode::Everything);
     if here.changing_to == Some(files) {
         return Ok(
-            "That change is under way already. `asya-drive-cli files` shows how far it is.\n"
-                .to_owned(),
+            service.say("That change is under way already. <run files> shows how far it is.\n")
         );
     }
     if here.files == files && here.changing_to.is_none() {
         return Ok(match files {
-            FilesMode::WhenOpened => {
-                format!("Files download when you open them already.\n{HOW_TO_FREE}")
-            }
+            FilesMode::WhenOpened => service.say(&format!(
+                "Files download when you open them already.\n{HOW_TO_FREE}"
+            )),
             _ => "Everything is kept on this computer already.\n".to_owned(),
         });
     }
@@ -468,7 +468,7 @@ async fn change(
         Some(place) => daemon.keep_everything_in(&account.id, place).await?,
         None => daemon.change_files(&account.id, files, false).await?,
     };
-    if let Some(why) = not_changed(&answer) {
+    if let Some(why) = not_changed(&answer, service) {
         return Err(if answer.result == ChangeFilesResult::Unknown {
             Failure::Unclear(why)
         } else {
@@ -478,16 +478,18 @@ async fn change(
     Ok(if is_stop {
         "Stopped. Files that were downloaded stay here.\n".to_owned()
     } else if files == FilesMode::WhenOpened {
-        format!("Files now download when you open them.\n{HOW_TO_FREE}")
+        service.say(&format!(
+            "Files now download when you open them.\n{HOW_TO_FREE}"
+        ))
     } else {
-        "Everything is being downloaded. `asya-drive-cli files` shows how far it is.\n".to_owned()
+        service.say("Everything is being downloaded. <run files> shows how far it is.\n")
     })
 }
 
 /// Where the files go when everything is kept and the system had chosen their folder; `None` where that is no question.
 async fn place(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     asked: &Files,
     here: &FilesHere,
     files: FilesMode,
@@ -532,15 +534,15 @@ fn no_place(check: &FolderCheck) -> String {
     )
 }
 
-/// Said when files download as they are opened from now on: those that are here stay.
-const HOW_TO_FREE: &str = "Nothing was removed. To free up space: asya-drive-cli free-up --all\n";
+/// Said when files download as they are opened from now on: those that are here stay. For [`Service::say`].
+const HOW_TO_FREE: &str = "Nothing was removed. <run free-up --all> frees up space.\n";
 
 async fn when_opened_lines(
     daemon: &DaemonClient,
-    account: &AccountSummary,
+    account: &Place<'_>,
     here: &FilesHere,
 ) -> Result<Vec<String>, Failure> {
-    let service = Service::of(&account.provider);
+    let service = account.service();
     let path = daemon.account_details(&account.id).await?.path;
     let path = path
         .as_deref()
@@ -603,7 +605,7 @@ fn no_space(needed: Option<u64>, free: Option<u64>) -> String {
 }
 
 /// Why the way files are kept was not changed; `None` when it was.
-fn not_changed(answer: &ChangeFilesAnswer) -> Option<String> {
+fn not_changed(answer: &ChangeFilesAnswer, service: Service) -> Option<String> {
     let why = match answer.result {
         ChangeFilesResult::Ok => return None,
         ChangeFilesResult::NoSpace => {
@@ -632,7 +634,7 @@ fn not_changed(answer: &ChangeFilesAnswer) -> Option<String> {
         ),
         ChangeFilesResult::Unknown => {
             // Whether it was is not known then.
-            return Some(UNKNOWN_ANSWER.to_owned());
+            return Some(service.say(UNKNOWN_ANSWER));
         }
     };
     Some(format!("nothing was changed. {why}"))
@@ -648,7 +650,7 @@ fn bytes(files: &OnDrive) -> Vec<Vec<u8>> {
 }
 
 /// Why `path` was not taken.
-fn refusal(path: &str, refused: &RefusedPath, action: FileAction) -> String {
+fn refusal(path: &str, refused: &RefusedPath, action: FileAction, service: Service) -> String {
     let path = escape(path);
     match refused.reason {
         PathRefusal::Outside => format!("{path} is in no folder of this account"),
@@ -663,13 +665,14 @@ fn refusal(path: &str, refused: &RefusedPath, action: FileAction) -> String {
                     format!("{path} is in {folder}, which is always kept already")
                 }
                 FileAction::StopKeeping | FileAction::FreeUp => format!(
-                    "{path} is in {folder}, which is always kept; stop always keeping that first, with \
-                     `asya-drive-cli always-keep --stop`"
+                    "{path} is in {folder}, which is always kept; stop always keeping that first, with {}",
+                    service.say("<run always-keep --stop>")
                 ),
             }
         }
         PathRefusal::AlwaysKept => {
-            format!("{path} is always kept; `asya-drive-cli always-keep --stop` ends that")
+            let ends = service.say("<run always-keep --stop> ends that");
+            format!("{path} is always kept; {ends}")
         }
         PathRefusal::NotFound => format!("there is no {path}"),
         PathRefusal::Unknown => {
@@ -685,13 +688,18 @@ fn is_missed(reason: PathRefusal, action: FileAction) -> bool {
 }
 
 /// Which paths were not taken, a line each. One the service names by a place that is not in the list is only counted.
-fn refused_lines(answer: &FilesAnswer, files: &OnDrive, action: FileAction) -> Vec<String> {
+fn refused_lines(
+    answer: &FilesAnswer,
+    files: &OnDrive,
+    action: FileAction,
+    service: Service,
+) -> Vec<String> {
     let mut lines: Vec<String> = answer
         .refused
         .iter()
         .filter_map(|refused| {
             let path = files.paths.get(usize::try_from(refused.index).ok()?)?;
-            Some(refusal(path, refused, action))
+            Some(refusal(path, refused, action, service))
         })
         .collect();
     let named = u64::try_from(lines.len()).unwrap_or(u64::MAX);
@@ -703,19 +711,19 @@ fn refused_lines(answer: &FilesAnswer, files: &OnDrive, action: FileAction) -> V
     lines
 }
 
-fn note_refused(answer: &FilesAnswer, files: &OnDrive, action: FileAction) {
-    for line in refused_lines(answer, files, action) {
+fn note_refused(answer: &FilesAnswer, files: &OnDrive, action: FileAction, service: Service) {
+    for line in refused_lines(answer, files, action, service) {
         note(&line);
     }
 }
 
 /// Whether the service took the files; what kept it from that otherwise.
-fn taken(answer: &FilesAnswer, action: FileAction) -> Result<(), Failure> {
+fn taken(answer: &FilesAnswer, action: FileAction, service: Service) -> Result<(), Failure> {
     match answer.result {
-        FilesResult::EverythingHere if action == FileAction::FreeUp => Err(refused(
-            "nothing was freed: this account keeps everything on this computer. `asya-drive-cli files \
-             --when-opened` changes that",
-        )),
+        FilesResult::EverythingHere if action == FileAction::FreeUp => Err(refused(service.say(
+            "nothing was freed: this folder keeps everything on this computer. <run files \
+             --when-opened> changes that",
+        ))),
         // Everything is here: which is as it was wanted.
         FilesResult::Ok | FilesResult::Later | FilesResult::EverythingHere => Ok(()),
         // How freeing ends is asked for afterwards. The others were to be done at once, and told of here.
@@ -723,7 +731,7 @@ fn taken(answer: &FilesAnswer, action: FileAction) -> Result<(), Failure> {
         FilesResult::Refused => missed(answer, action),
         FilesResult::NoSpace => Err(refused(no_space(answer.bytes, answer.free_bytes))),
         FilesResult::Waiting | FilesResult::Taken | FilesResult::Unknown => {
-            Err(Failure::Unclear(UNKNOWN_ANSWER.to_owned()))
+            Err(Failure::Unclear(service.say(UNKNOWN_ANSWER)))
         }
     }
 }
@@ -774,13 +782,14 @@ fn refused_json(answer: &FilesAnswer, files: &OnDrive) -> Vec<Value> {
 
 /// Says what came of keeping or downloading files.
 fn tell_taken(
-    account: &AccountSummary,
+    account: &Place<'_>,
     files: &OnDrive,
     action: FileAction,
     answer: &FilesAnswer,
 ) -> Result<(), Failure> {
-    let result = taken(answer, action);
-    note_refused(answer, files, action);
+    let service = account.service();
+    let result = taken(answer, action, service);
+    note_refused(answer, files, action, service);
     if files.json {
         print(&show::json(&json!({
             "account": account_json(account),
@@ -796,16 +805,21 @@ fn tell_taken(
     result?;
     match answer.result {
         FilesResult::EverythingHere => {
-            note("Nothing to do: this account keeps everything on this computer.");
+            note("Nothing to do: this folder keeps everything on this computer.");
         }
         // Each was said, and holds as it is.
         FilesResult::Refused => {}
-        _ => print(&taken_text(files, action, answer))?,
+        _ => print(&taken_text(files, action, answer, service))?,
     }
     missed(answer, action)
 }
 
-fn taken_text(files: &OnDrive, action: FileAction, answer: &FilesAnswer) -> String {
+fn taken_text(
+    files: &OnDrive,
+    action: FileAction,
+    answer: &FilesAnswer,
+    service: Service,
+) -> String {
     let all = u64::try_from(files.paths.len()).unwrap_or(u64::MAX);
     let count = all.saturating_sub(answer.refused_count);
     let (what, is) = match files.paths.as_slice() {
@@ -834,10 +848,9 @@ fn taken_text(files: &OnDrive, action: FileAction, answer: &FilesAnswer) -> Stri
         ));
     } else if action == FileAction::Download || size.is_some() {
         let size = size.map_or_else(String::new, |size| format!(" {size}"));
-        let _ = writeln!(
-            text,
-            "Downloading{size}. `asya-drive-cli status` shows how it goes."
-        );
+        text.push_str(&service.say(&format!(
+            "Downloading{size}. <run status> shows how it goes.\n"
+        )));
     }
     text
 }
@@ -848,8 +861,8 @@ pub(crate) async fn always_keep(
     files: &OnDrive,
     kept: bool,
 ) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, files.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, files.account.as_deref())?;
     let paths = bytes(files);
     let answer = daemon
         .set_always_kept(
@@ -869,8 +882,8 @@ pub(crate) async fn always_keep(
 
 /// Downloads the files once.
 pub(crate) async fn download(daemon: &DaemonClient, files: &OnDrive) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, files.account.as_deref())?;
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, files.account.as_deref())?;
     let paths = bytes(files);
     let answer = daemon
         .download_now(Some(&account.id), (PathsAre::Drive, &paths), TellBy::Answer)
@@ -884,9 +897,9 @@ pub(crate) async fn free_up(
     files: &OnDrive,
     yes: bool,
 ) -> Result<(), Failure> {
-    let accounts = daemon.list_accounts().await?;
-    let account = pick(&accounts, files.account.as_deref())?;
-    let service = Service::of(&account.provider);
+    let accounts = places(daemon).await?;
+    let account = &pick(&accounts, files.account.as_deref())?;
+    let service = account.service();
     let freeing = Freeing {
         daemon,
         account,
@@ -918,8 +931,12 @@ pub(crate) async fn free_up(
     result?;
     if !files.json {
         match &freed {
-            Some(freed) => print(&freed_text(freed, service))?,
-            None => note("Nothing to free up."),
+            Some(freed) => print(&format!(
+                "{}\n{}",
+                heading(account),
+                freed_text(freed, service)
+            ))?,
+            None => note(&format!("Nothing to free up in {}.", drive_of(account))),
         }
     }
     missed(&answer, FileAction::FreeUp)
@@ -931,7 +948,7 @@ type Freed = (FilesAnswer, Option<FreedUp>);
 /// A freeing of space.
 struct Freeing<'a> {
     daemon: &'a DaemonClient,
-    account: &'a AccountSummary,
+    account: &'a Place<'a>,
     files: &'a OnDrive,
     /// The paths of `files` as they travel.
     paths: Vec<Vec<u8>>,
@@ -940,15 +957,15 @@ struct Freeing<'a> {
 impl Freeing<'_> {
     /// Asks and frees.
     async fn free(&self, yes: bool) -> Result<Freed, Failure> {
+        let service = self.account.service();
         if yes {
             let answer = self.ask_for(0).await?;
-            note_refused(&answer, self.files, FileAction::FreeUp);
-            taken(&answer, FileAction::FreeUp)?;
+            note_refused(&answer, self.files, FileAction::FreeUp, service);
+            taken(&answer, FileAction::FreeUp, service)?;
             let Some(change) = &answer.change else {
-                return Err(Failure::Unclear(
-                    "the service didn't say how to follow it; `asya-drive-cli files` shows how it is"
-                        .to_owned(),
-                ));
+                return Err(Failure::Unclear(service.say(
+                    "the service didn't say how to follow it; <run files> shows how it is",
+                )));
             };
             let freed = self.follow(change).await?;
             return Ok((answer, Some(freed)));
@@ -959,7 +976,7 @@ impl Freeing<'_> {
         }
         // Only to know how much it is.
         let (mut answer, mut waits) = self.hold().await?;
-        note_refused(&answer, self.files, FileAction::FreeUp);
+        note_refused(&answer, self.files, FileAction::FreeUp, service);
         while let Some(change) = &waits {
             // Taken back before the question: one that waits is made when its time is over, whatever the user says
             // after that.
@@ -971,7 +988,7 @@ impl Freeing<'_> {
             let agreed = answer;
             (answer, waits) = self.hold().await?;
             if answer.refused != agreed.refused {
-                note_refused(&answer, self.files, FileAction::FreeUp);
+                note_refused(&answer, self.files, FileAction::FreeUp, service);
             }
             let Some(change) = &waits else { break };
             if !is_clearly_more(agreed.bytes, answer.bytes) {
@@ -1000,8 +1017,9 @@ impl Freeing<'_> {
     /// Has the freeing wait for this program, and gives its id; `None` when there is nothing to free. An answer that
     /// doesn't say that it waits is an error: then it may be done already, and a question would be a pretence.
     async fn hold(&self) -> Result<(FilesAnswer, Option<String>), Failure> {
+        let service = self.account.service();
         let answer = self.ask_for(UNDO_HOLD_LIMIT).await?;
-        let waits = held(&answer).map(|change| change.map(str::to_owned));
+        let waits = held(&answer, service).map(|change| change.map(str::to_owned));
         if !matches!(waits, Ok(Some(_)))
             && let Some(change) = &answer.change
         {
@@ -1009,7 +1027,7 @@ impl Freeing<'_> {
             let _ = self.daemon.pending_change(change, ChangeStep::Cancel).await;
         }
         if waits.is_err() {
-            note_refused(&answer, self.files, FileAction::FreeUp);
+            note_refused(&answer, self.files, FileAction::FreeUp, service);
         }
         Ok((answer, waits?))
     }
@@ -1017,11 +1035,10 @@ impl Freeing<'_> {
     async fn take_back(&self, change: &str) -> Result<(), Failure> {
         let taken_back = self.daemon.pending_change(change, ChangeStep::Cancel).await;
         taken_back.map_err(|error| match error.daemon_error() {
-            Some(DaemonError::UnknownChange(_)) => Failure::Unclear(
+            Some(DaemonError::UnknownChange(_)) => Failure::Unclear(self.account.service().say(
                 "the service freed something before you were asked, or lost the request; \
-                 `asya-drive-cli files` shows how it is"
-                    .to_owned(),
-            ),
+                 <run files> shows how it is",
+            )),
             _ => error.into(),
         })
     }
@@ -1032,9 +1049,13 @@ impl Freeing<'_> {
             None if self.files.paths.is_empty() => "everything that isn't always kept".to_owned(),
             None => "the space of these files".to_owned(),
         };
-        Service::of(&self.account.provider).say(&format!(
-            "Free up {what}? They stay on <drive> and download when opened."
-        ))
+        format!(
+            "Free up {what} in {}? {}",
+            drive_of(self.account),
+            self.account
+                .service()
+                .say("They stay on <drive> and download when opened.")
+        )
     }
 
     /// Waits until the freeing `change` has ended.
@@ -1053,18 +1074,17 @@ impl Freeing<'_> {
 }
 
 /// The id of the freeing that waits after `answer`; `None` when there is nothing to free.
-fn held(answer: &FilesAnswer) -> Result<Option<&str>, Failure> {
+fn held(answer: &FilesAnswer, service: Service) -> Result<Option<&str>, Failure> {
     match (answer.result, answer.change.as_deref()) {
         (FilesResult::Waiting, Some(change)) => Ok(Some(change)),
         (FilesResult::Waiting | FilesResult::Ok, _) if answer.bytes == Some(0) => Ok(None),
         (FilesResult::Refused | FilesResult::NoSpace | FilesResult::EverythingHere, _) => {
-            taken(answer, FileAction::FreeUp).map(|()| None)
+            taken(answer, FileAction::FreeUp, service).map(|()| None)
         }
-        _ => Err(Failure::Unclear(
-            "the service didn't say that it waits for your answer, so you weren't asked; `asya-drive-cli \
-             files` shows how it is"
-                .to_owned(),
-        )),
+        _ => Err(Failure::Unclear(service.say(
+            "the service didn't say that it waits for your answer, so you weren't asked; <run \
+             files> shows how it is",
+        ))),
     }
 }
 
@@ -1102,7 +1122,7 @@ fn not_freed(freed: &FreedUp, service: Service) -> Option<String> {
             Some(format!("{freed}: {why}"))
         }
         FreedUpResult::Waiting | FreedUpResult::UnderWay | FreedUpResult::Unknown => Some(
-            UNKNOWN_ANSWER.to_owned(),
+            service.say(UNKNOWN_ANSWER),
         ),
     }
 }
@@ -1323,7 +1343,7 @@ mod tests {
     #[test]
     fn what_was_not_changed_says_why() {
         assert_eq!(
-            not_changed(&ChangeFilesAnswer::new(ChangeFilesResult::Ok)),
+            not_changed(&ChangeFilesAnswer::new(ChangeFilesResult::Ok), ONEDRIVE),
             None
         );
         for result in [
@@ -1334,11 +1354,15 @@ mod tests {
             ChangeFilesResult::PlaceRefused,
             ChangeFilesResult::Failed,
         ] {
-            let said = not_changed(&ChangeFilesAnswer::new(result)).unwrap();
+            let said = not_changed(&ChangeFilesAnswer::new(result), ONEDRIVE).unwrap();
             assert!(said.starts_with("nothing was changed"), "{said}");
         }
         // Of an answer nobody understands that can't be said.
-        let said = not_changed(&ChangeFilesAnswer::new(ChangeFilesResult::Unknown)).unwrap();
+        let said = not_changed(
+            &ChangeFilesAnswer::new(ChangeFilesResult::Unknown),
+            ONEDRIVE,
+        )
+        .unwrap();
         assert!(!said.contains("nothing was changed"), "{said}");
     }
 
@@ -1384,14 +1408,21 @@ mod tests {
         };
         let all = |reason| refused_as(FilesResult::Refused, reason);
         // It is kept with its folder, which is what was wanted; its space is not freed.
-        assert!(taken(&all(PathRefusal::CoveredBy), FileAction::AlwaysKeep).is_ok());
-        assert!(taken(&all(PathRefusal::CoveredBy), FileAction::FreeUp).is_err());
+        assert!(
+            taken(
+                &all(PathRefusal::CoveredBy),
+                FileAction::AlwaysKeep,
+                ONEDRIVE
+            )
+            .is_ok()
+        );
+        assert!(taken(&all(PathRefusal::CoveredBy), FileAction::FreeUp, ONEDRIVE).is_err());
         assert!(matches!(
-            taken(&all(PathRefusal::NotFound), FileAction::Download),
+            taken(&all(PathRefusal::NotFound), FileAction::Download, ONEDRIVE),
             Err(Failure::NotFound(_))
         ));
         let some = refused_as(FilesResult::Ok, PathRefusal::NotFound);
-        assert!(taken(&some, FileAction::AlwaysKeep).is_ok());
+        assert!(taken(&some, FileAction::AlwaysKeep, ONEDRIVE).is_ok());
         assert!(matches!(
             missed(&some, FileAction::AlwaysKeep),
             Err(Failure::NotSetUp(_))
@@ -1404,6 +1435,7 @@ mod tests {
             "/Work/a\u{1b}",
             &all(PathRefusal::CoveredBy).refused[0],
             FileAction::FreeUp,
+            ONEDRIVE,
         );
         assert!(said.starts_with("/Work/a\\u{1b} is in /Work, which is always kept; stop"));
     }
@@ -1420,14 +1452,14 @@ mod tests {
                 FilesResult::Taken,
                 FilesResult::Unknown,
             ] {
-                let ended = taken(&FilesAnswer::new(result), action);
+                let ended = taken(&FilesAnswer::new(result), action, ONEDRIVE);
                 assert!(matches!(ended, Err(Failure::Unclear(_))), "{result:?}");
             }
             // Refused, and not said what or why: with a count and without one.
             for count in [0, 2] {
                 let mut answer = FilesAnswer::new(FilesResult::Refused);
                 answer.refused_count = count;
-                let ended = taken(&answer, action);
+                let ended = taken(&answer, action, ONEDRIVE);
                 assert!(matches!(ended, Err(Failure::NotSetUp(_))), "{count}");
             }
         }
@@ -1441,9 +1473,12 @@ mod tests {
             ..FilesAnswer::new(result)
         };
         let waits = answer(FilesResult::Waiting, Some("c1"), None);
-        assert_eq!(held(&waits).unwrap(), Some("c1"));
+        assert_eq!(held(&waits, ONEDRIVE).unwrap(), Some("c1"));
         for result in [FilesResult::Waiting, FilesResult::Ok] {
-            assert_eq!(held(&answer(result, None, Some(0))).unwrap(), None);
+            assert_eq!(
+                held(&answer(result, None, Some(0)), ONEDRIVE).unwrap(),
+                None
+            );
         }
         for unclear in [
             answer(FilesResult::Waiting, None, Some(1)),
@@ -1452,7 +1487,7 @@ mod tests {
             answer(FilesResult::Taken, None, Some(0)),
             answer(FilesResult::Unknown, Some("c1"), Some(0)),
         ] {
-            let said = held(&unclear).unwrap_err();
+            let said = held(&unclear, ONEDRIVE).unwrap_err();
             assert!(said.is_unclear(), "{said}");
         }
         for result in [
@@ -1460,7 +1495,7 @@ mod tests {
             FilesResult::NoSpace,
             FilesResult::EverythingHere,
         ] {
-            let said = held(&answer(result, None, None)).unwrap_err();
+            let said = held(&answer(result, None, None), ONEDRIVE).unwrap_err();
             assert!(!said.is_unclear(), "{said}");
         }
     }
@@ -1529,7 +1564,8 @@ mod tests {
             refused_count: 3,
             ..FilesAnswer::new(FilesResult::Ok)
         };
-        let lines = |answer: &FilesAnswer| refused_lines(answer, &files, FileAction::Download);
+        let lines =
+            |answer: &FilesAnswer| refused_lines(answer, &files, FileAction::Download, ONEDRIVE);
         assert_eq!(lines(&answer), ["there is no /b", "... and 2 more"]);
         // A count that is too small hides none.
         answer.refused_count = 0;

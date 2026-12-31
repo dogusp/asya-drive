@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, path::Path};
 
-use asya_drive_ipc::types::{FilesMode, PathsAre, StopChoice, check_paths};
+use asya_drive_ipc::types::{FilesMode, PathsAre, Permission, StopChoice, check_paths};
 use asya_drive_log::escape;
 
 /// The deepest `--depth`; far more levels than OneDrive's 400 characters of path hold in practice.
@@ -21,6 +21,14 @@ pub(crate) enum Command {
     SignIn(SignIn),
     /// List the accounts.
     Accounts { json: bool },
+    /// Find `SharePoint` sites.
+    Sites(Look),
+    /// List the libraries that are synced here, or those of a site.
+    Libraries(Look),
+    /// Sync a library.
+    AddLibrary(AddLibrary),
+    /// End syncing one.
+    StopLibrary(StopLibrary),
     /// Show the folders of an account.
     Folders(Folders),
     /// Choose the folder an account is synced with.
@@ -101,6 +109,38 @@ pub(crate) struct SignIn {
     pub(crate) client: Option<Client>,
     /// By entering a code on another device.
     pub(crate) device_code: bool,
+    /// Ask for this permission with it, with the client it has.
+    pub(crate) allow: Option<Permission>,
+    pub(crate) json: bool,
+}
+
+/// `asya-drive-cli sites` and `libraries`: an account and what is looked for. Either may be left out, so which of the
+/// two a single name is only the accounts there are can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub(crate) first: Option<String>,
+    pub(crate) second: Option<String>,
+    pub(crate) json: bool,
+}
+
+/// `asya-drive-cli add-library`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AddLibrary {
+    /// The account's name, e-mail address or id; `None`: the only one that can have libraries.
+    pub(crate) account: Option<String>,
+    /// The address of the library, of a folder in it or of its site.
+    pub(crate) address: String,
+    /// How it is set up; its account is the library itself, once that has an id.
+    pub(crate) setup: Setup,
+}
+
+/// `asya-drive-cli stop-library`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StopLibrary {
+    /// The library's name or id.
+    pub(crate) library: String,
+    /// Do not ask.
+    pub(crate) yes: bool,
     pub(crate) json: bool,
 }
 
@@ -439,6 +479,16 @@ pub(crate) enum UsageError {
         "give only one of `--client FILE`, `--client-id ID` and, for `add`, `--client-of ACCOUNT`"
     )]
     Client,
+    #[error(
+        "`--allow` needs `sites` or `uploads`, and goes with neither another client nor `--device-code`"
+    )]
+    Allow,
+    #[error(
+        "`add-library` needs the address of a library as the browser shows it, which begins with https://"
+    )]
+    Address,
+    #[error("`stop-library` needs the name of a library, as `asya-drive-cli libraries` shows it")]
+    Library,
     #[error("give only one of `--when-opened` and `--everything`")]
     OneWay,
     #[error("`--folder` needs the folder in which the files are to be, and `--everything`")]
@@ -483,6 +533,10 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Com
         "add" => Kind::Add,
         "sign-in" => Kind::SignIn,
         "accounts" => Kind::Accounts,
+        "sites" => Kind::Look(Command::Sites),
+        "libraries" => Kind::Look(Command::Libraries),
+        "add-library" => Kind::AddLibrary,
+        "stop-library" => Kind::StopLibrary,
         "folders" => Kind::Folders,
         "setup" => Kind::Setup,
         "choose" => Kind::Choose,
@@ -522,6 +576,10 @@ enum Kind {
     Add,
     SignIn,
     Accounts,
+    /// One that looks for something, with an account or without.
+    Look(fn(Look) -> Command),
+    AddLibrary,
+    StopLibrary,
     Folders,
     Setup,
     Choose,
@@ -575,6 +633,7 @@ struct Given {
     drive: Option<String>,
     client: Option<Client>,
     device_code: bool,
+    allow: Option<Permission>,
     keep_files: Option<FilesMode>,
     /// Of `files`: where they are to be.
     folder: Option<String>,
@@ -689,6 +748,7 @@ impl Given {
     ) -> Result<Option<Self>, UsageError> {
         let is_folders = matches!(kind, Kind::Folders);
         let is_setup = matches!(kind, Kind::Setup);
+        let sets_up = is_setup || matches!(kind, Kind::AddLibrary);
         let is_choose = matches!(kind, Kind::Choose);
         let is_review = matches!(kind, Kind::Review);
         let is_locate = matches!(kind, Kind::Locate);
@@ -697,10 +757,16 @@ impl Given {
         let is_documents = matches!(kind, Kind::Documents);
         let is_conflicts = matches!(kind, Kind::Conflicts);
         // Has files synced with an account, or others than before.
-        let syncs = is_setup || is_choose || is_locate || matches!(kind, Kind::UseNewDrive);
+        let syncs = sets_up || is_choose || is_locate || matches!(kind, Kind::UseNewDrive);
         let is_removal = matches!(kind, Kind::BeforeRemoval);
-        let asks =
-            syncs || is_review || is_documents || is_conflicts || is_removal || of_space(kind);
+        let is_stop = matches!(kind, Kind::StopLibrary);
+        let asks = syncs
+            || is_review
+            || is_documents
+            || is_conflicts
+            || is_removal
+            || is_stop
+            || of_space(kind);
         let mut given = Self {
             depth: 1,
             ..Self::default()
@@ -735,7 +801,7 @@ impl Given {
                     given.stop = Some(value.or_else(|| arguments.next()).ok_or(UsageError::Stop)?);
                 }
                 ("--when-opened" | "--everything", None)
-                    if is_setup || matches!(kind, Kind::Files) =>
+                    if sets_up || matches!(kind, Kind::Files) =>
                 {
                     given.keep(option)?;
                 }
@@ -769,11 +835,15 @@ impl Given {
                     given.sign_in_with(option, given_value)?;
                 }
                 ("--device-code", None) if signs_in => given.device_code = true,
+                ("--allow", _) if matches!(kind, Kind::SignIn) => {
+                    let permission = value.or_else(|| arguments.next());
+                    given.allow = Some(permission_called(permission.as_deref())?);
+                }
                 ("--depth", _) if is_folders => {
                     let depth = value.or_else(|| arguments.next());
                     given.depth = parse_depth(&depth.ok_or(UsageError::Depth)?)?;
                 }
-                ("--exclude", _) if is_setup || is_choose => {
+                ("--exclude", _) if sets_up || is_choose => {
                     let folder = value.or_else(|| arguments.next());
                     given.exclude.push(one_folder(folder, UsageError::Exclude)?);
                 }
@@ -810,6 +880,9 @@ impl Given {
             }
             Kind::Documents if self.documents.is_none() && !self.only.is_empty() => {
                 Err(UsageError::Only)
+            }
+            Kind::SignIn if self.allow.is_some() && (self.client.is_some() || self.device_code) => {
+                Err(UsageError::Allow)
             }
             Kind::Choose if self.exclude.is_empty() && self.include.is_empty() => {
                 Err(UsageError::Choose)
@@ -949,9 +1022,45 @@ impl Given {
     }
 
     fn setup(self, names: &mut Names) -> Command {
-        Command::Setup(Setup {
-            // A quoted `~/…` reaches us as it is; the service knows the home folder.
+        // A quoted `~/…` reaches us as it is; the service knows the home folder.
+        let account = names.next_if(|name| !is_place(name));
+        Command::Setup(self.set_up(account, names))
+    }
+
+    fn add_library(self, names: &mut Names) -> Result<Command, UsageError> {
+        let account = names.next_if(|name| !is_address(name));
+        let address = names.next_if(|name| is_address(name));
+        Ok(Command::AddLibrary(AddLibrary {
+            account,
+            address: address.ok_or(UsageError::Address)?,
+            setup: self.set_up(None, names),
+        }))
+    }
+
+    fn stop_library(self, names: &mut Names) -> Result<Command, UsageError> {
+        Ok(Command::StopLibrary(StopLibrary {
+            library: filled(names.next(), UsageError::Library)?,
+            yes: self.yes,
+            json: self.json,
+        }))
+    }
+
+    fn locate(self, names: &mut Names) -> Result<Command, UsageError> {
+        Ok(Command::Locate(Locate {
             account: names.next_if(|name| !is_place(name)),
+            how: located(self.how, names.next(), self.files, self.new_drive)?,
+            files: self.files,
+            new_drive: self.new_drive,
+            signed_in_as: self.signed_in_as,
+            yes: self.yes,
+            json: self.json,
+        }))
+    }
+
+    /// How `account` is set up, with the folder that comes next.
+    fn set_up(self, account: Option<String>, names: &mut Names) -> Setup {
+        Setup {
+            account,
             folder: names.next(),
             exclude: self.exclude,
             signed_in_as: self.signed_in_as,
@@ -959,7 +1068,7 @@ impl Given {
             both_ways: self.both_ways,
             files: self.keep_files,
             json: self.json,
-        })
+        }
     }
 
     fn before_removal(&self) -> Result<Command, UsageError> {
@@ -993,9 +1102,17 @@ impl Given {
                 account: names.next(),
                 client: self.client,
                 device_code: self.device_code,
+                allow: self.allow,
                 json,
             }),
             Kind::Accounts => Command::Accounts { json },
+            Kind::Look(command) => command(Look {
+                first: names.next(),
+                second: names.next(),
+                json,
+            }),
+            Kind::AddLibrary => self.add_library(&mut names)?,
+            Kind::StopLibrary => self.stop_library(&mut names)?,
             Kind::Folders => Command::Folders(Folders {
                 account: names.next_if(|name| !name.starts_with('/')),
                 path: names.next().map_or_else(Vec::new, |path| levels(&path)),
@@ -1046,15 +1163,7 @@ impl Given {
                 yes: self.yes,
                 json,
             }),
-            Kind::Locate => Command::Locate(Locate {
-                account: names.next_if(|name| !is_place(name)),
-                how: located(self.how, names.next(), self.files, self.new_drive)?,
-                files: self.files,
-                new_drive: self.new_drive,
-                signed_in_as: self.signed_in_as,
-                yes: self.yes,
-                json,
-            }),
+            Kind::Locate => self.locate(&mut names)?,
             Kind::UseNewDrive => Command::UseNewDrive(UseNewDrive {
                 account: names.next(),
                 drive: self.drive,
@@ -1101,6 +1210,20 @@ fn located(
         return Err(UsageError::NewDrive);
     }
     Ok(how)
+}
+
+/// The permission `--allow` names.
+fn permission_called(name: Option<&str>) -> Result<Permission, UsageError> {
+    match name {
+        Some("sites") => Ok(Permission::Sites),
+        Some("uploads") => Ok(Permission::Uploads),
+        _ => Err(UsageError::Allow),
+    }
+}
+
+/// Whether `text` is meant as an address of a website, not as a name.
+pub(crate) fn is_address(text: &str) -> bool {
+    text.contains("://") || text.to_ascii_lowercase().contains(".sharepoint.")
 }
 
 /// Whether `name` can only be meant as a folder on this computer.
@@ -1167,7 +1290,13 @@ const USAGE: &str = "Usage:
   asya-drive-cli add [SERVICE] [--client FILE | --client-id ID | --client-of ACCOUNT]
                      [--device-code] [--json]
   asya-drive-cli sign-in [ACCOUNT] [--client FILE | --client-id ID] [--device-code] [--json]
+  asya-drive-cli sign-in [ACCOUNT] --allow sites|uploads [--json]
   asya-drive-cli accounts [--json]
+  asya-drive-cli sites [ACCOUNT] [WORDS] [--json]
+  asya-drive-cli libraries [ACCOUNT] [SITE] [--json]
+  asya-drive-cli add-library [ACCOUNT] ADDRESS [FOLDER] [--when-opened | --everything]
+                             [--exclude PATH]... [--as ADDRESS] [--yes] [--json]
+  asya-drive-cli stop-library LIBRARY [--yes] [--json]
   asya-drive-cli folders [ACCOUNT] [PATH] [--depth N] [--json]
   asya-drive-cli setup [ACCOUNT] [FOLDER] [--when-opened | --everything] [--exclude PATH]...
                        [--as ADDRESS] [--yes] [--json]
@@ -1207,6 +1336,14 @@ const COMMANDS: &str = "Commands:
             address it ends at
   sign-in   Sign an account in again, or give it another client
   accounts  List the accounts
+  sites     List the SharePoint sites you follow, or find some by name
+  libraries List the SharePoint libraries that are synced here, or those of a site
+  add-library
+            Sync a library of a SharePoint site: it becomes a folder on this computer, as with
+            `setup`. What you delete in it is deleted for everyone who uses the site
+  stop-library
+            Stop syncing a library. Its files stay on this computer, but for those that are online
+            only, and nothing changes on the site
   folders   Show the folders on an account's drive, with what they hold
   setup     Choose the folder on this computer an account is synced with, and start syncing it
             both ways: changes and deletions on either side reach the other
@@ -1221,7 +1358,7 @@ const COMMANDS: &str = "Commands:
             themselves
   free-up   Remove files from this computer that are safely on the drive. They stay visible and
             download when they are opened
-  status    Show how syncing goes, for all accounts when none is named
+  status    Show how syncing goes, for all accounts and their libraries when none is named
   issues    List the files that do not sync, and why
   conflicts List the files that changed in two places, of which both versions are kept, and with
             --keep say which one stays: the other goes to the trash
@@ -1248,6 +1385,18 @@ const COMMANDS: &str = "Commands:
             Accounts are kept. The uninstaller for Windows does this itself
 ";
 
+/// What it ends with.
+const STATUSES: &str = "Exit status:
+  0  done
+  1  failed; the reason is printed
+  2  wrong command-line arguments
+  3  the Asya Drive service cannot be reached
+  4  no such account or folder
+  5  nothing of the drive was read yet
+  7  of `before-removal`: files are online only, and that was not confirmed; nothing has changed
+  8  of `before-removal`: the folders are ordinary ones, but the service still runs
+";
+
 /// A sync folder as an example.
 const CLOUD: &str = if cfg!(windows) {
     r"C:\Users\ada\Cloud"
@@ -1268,7 +1417,12 @@ without a desktop.
 {COMMANDS}
 Arguments:
   SERVICE   Where the account is, such as onedrive; may be left out with only one to choose
-  ACCOUNT   The account's name, e-mail address or id; may be left out with only one account
+  ACCOUNT   The account's name, e-mail address or id; may be left out with only one account. A
+            library stands here too, by its name, such as \"Marketing - Documents\", or its id, but
+            not for `sign-in`, `sites`, `libraries` and `add-library`
+  SITE      A site's name, its address, or its id as `sites` shows it
+  WORDS     What to look for in the names of sites, as one argument. A single name that is an
+            account's means that account
   PATH      A folder on the drive, such as /Documents/Work; for `folders` the top level when left
             out. For `always-keep`, `download` and `free-up` also a file. Without ACCOUNT it has to
             start with a slash
@@ -1283,6 +1437,8 @@ Options:
                       Use the client this Google account has
       --device-code   For OneDrive, when no browser's address can be pasted here: show a code to
                       enter on another device. Some organisations don't allow it
+      --allow WHAT    Ask Microsoft for one permission more, once: `sites` to look for SharePoint
+                      sites, `uploads` for files over 250 MB
       --depth N       How many levels to show, 1 to {DEPTH_MAX}; 1 when left out
       --exclude PATH  A folder on the drive not to keep on this computer; may be given again
       --include PATH  A folder on the drive to keep on this computer, with everything in it that is
@@ -1343,16 +1499,7 @@ Options:
   -h, --help          Show this help and exit
   -V, --version       Show the version and exit
 
-Exit status:
-  0  done
-  1  failed; the reason is printed
-  2  wrong command-line arguments
-  3  the Asya Drive service cannot be reached
-  4  no such account or folder
-  5  nothing of the drive was read yet
-  7  of `before-removal`: files are online only, and that was not confirmed; nothing has changed
-  8  of `before-removal`: the folders are ordinary ones, but the service still runs
-",
+{STATUSES}",
         version = env!("CARGO_PKG_VERSION"),
     )
 }
@@ -1508,6 +1655,7 @@ mod tests {
                 account: Some("Work".to_owned()),
                 client: Some(Client::Id("1-a".to_owned())),
                 device_code: false,
+                allow: None,
                 json: true,
             }))
         );
@@ -1517,6 +1665,7 @@ mod tests {
                 account: None,
                 client: None,
                 device_code: true,
+                allow: None,
                 json: false,
             }))
         );
@@ -2213,6 +2362,93 @@ mod tests {
     }
 
     #[test]
+    fn libraries_are_looked_for_added_and_stopped() {
+        let look = |first: Option<&str>, second: Option<&str>| Look {
+            first: first.map(str::to_owned),
+            second: second.map(str::to_owned),
+            json: false,
+        };
+        assert_eq!(read(&["sites"]), Ok(Command::Sites(look(None, None))));
+        assert_eq!(
+            read(&["sites", "Contoso", "team plans"]),
+            Ok(Command::Sites(look(Some("Contoso"), Some("team plans"))))
+        );
+        assert_eq!(
+            read(&["libraries", "Marketing"]),
+            Ok(Command::Libraries(look(Some("Marketing"), None)))
+        );
+        let address = "https://contoso.sharepoint.com/sites/marketing";
+        let added = |account: Option<&str>, folder: Option<&str>| {
+            Ok(Command::AddLibrary(AddLibrary {
+                account: account.map(str::to_owned),
+                address: address.to_owned(),
+                setup: Setup {
+                    account: None,
+                    folder: folder.map(str::to_owned),
+                    exclude: vec![vec!["Old".to_owned()]],
+                    signed_in_as: None,
+                    yes: true,
+                    both_ways: false,
+                    files: Some(FilesMode::Everything),
+                    json: false,
+                },
+            }))
+        };
+        let options = ["--yes", "--exclude", "/Old", "--everything"];
+        let with = |names: &[&'static str]| read(&[&["add-library"][..], names, &options].concat());
+        assert_eq!(with(&[address]), added(None, None));
+        assert_eq!(with(&["Contoso", address]), added(Some("Contoso"), None));
+        assert_eq!(with(&[address, "/srv/m"]), added(None, Some("/srv/m")));
+        assert_eq!(
+            read(&["stop-library", "Marketing - Documents", "-y"]),
+            Ok(Command::StopLibrary(StopLibrary {
+                library: "Marketing - Documents".to_owned(),
+                yes: true,
+                json: false,
+            }))
+        );
+        let Ok(Command::SignIn(asked)) = read(&["sign-in", "Contoso", "--allow=uploads"]) else {
+            panic!("not read");
+        };
+        assert_eq!(asked.allow, Some(Permission::Uploads));
+        for (arguments, error) in [
+            (&["add-library"][..], UsageError::Address),
+            (&["add-library", "Contoso"], UsageError::Address),
+            (&["add-library", "Contoso", "/srv/m"], UsageError::Address),
+            (&["stop-library"], UsageError::Library),
+            (&["stop-library", ""], UsageError::Library),
+            (&["sign-in", "--allow"], UsageError::Allow),
+            (&["sign-in", "--allow", "everything"], UsageError::Allow),
+            (
+                &["sign-in", "--allow", "sites", "--device-code"],
+                UsageError::Allow,
+            ),
+            (
+                &["sign-in", "--client-id", "1", "--allow", "sites"],
+                UsageError::Allow,
+            ),
+            (
+                &["add-library", address, "--both-ways"],
+                UsageError::UnknownOption("--both-ways".to_owned()),
+            ),
+            (
+                &["add", "--allow", "sites"],
+                UsageError::UnknownOption("--allow".to_owned()),
+            ),
+            (
+                &["sites", "a", "b", "c"],
+                UsageError::TooMany("c".to_owned()),
+            ),
+        ] {
+            assert_eq!(read(arguments), Err(error), "{arguments:?}");
+        }
+        for text in ["contoso.SharePoint.com/sites/a", "https://example.com"] {
+            assert!(is_address(text), "{text}");
+        }
+        assert!(!is_address("SharePoint plans"));
+    }
+
+    #[test]
     fn anything_else_is_a_usage_error() {
         assert_eq!(read(&[]), Err(UsageError::NoCommand));
         assert_eq!(
@@ -2261,7 +2497,12 @@ mod tests {
             "--client-id",
             "--client-of",
             "--device-code",
+            "--allow ",
             "accounts",
+            "  sites ",
+            "  libraries ",
+            "add-library",
+            "stop-library",
             "folders",
             "setup",
             "status",
