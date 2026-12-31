@@ -13,12 +13,13 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use crate::download::MAX_CONCURRENT_DOWNLOADS;
-use crate::error::Error;
+use crate::error::{Error, ProviderDetails};
 use crate::guid::{PERSONAL_ACCOUNTS_TENANT, TenantId};
 use crate::http::Throttle;
 use crate::identity::{AccountIdentity, AccountKind};
 use crate::oauth::{IdClaims, OAuthClient, TokenAnswer, TokenSet};
 use crate::sharepoint::{self, HostTokens, Refusal, UploadProblem};
+use crate::sites::{self, SitesProblem};
 
 /// The most parts of files one account uploads at a time.
 const MAX_CONCURRENT_UPLOADS: usize = 4;
@@ -84,7 +85,7 @@ struct Microsoft {
 impl asya_drive_auth::Provider for Microsoft {
     type Error = Error;
     type Claims = IdClaims;
-    /// `SharePoint`'s, for uploads.
+    /// `SharePoint`'s, for uploads, and Graph's for looking for sites.
     type Others = HostTokens;
 
     async fn refresh(
@@ -294,14 +295,35 @@ impl Session {
     /// Being refused ([`Error::UploadPermission`]) changes nothing for the rest of the account. Where
     /// the answer could mean that the whole sign-in ended, a refresh for Graph decides.
     pub(crate) async fn sharepoint_token(&self, host: &str) -> Result<(AccessToken, u64), Error> {
+        self.other_token(Wanted::Uploads(host.to_owned())).await
+    }
+
+    /// An access token for looking for `SharePoint` sites, and its generation, in the same way. Being
+    /// refused is [`Error::SitesPermission`].
+    pub(crate) async fn sites_token(&self) -> Result<(AccessToken, u64), Error> {
+        if self.tenant_id().is_personal_accounts() {
+            return Err(Error::SitesPermission {
+                problem: SitesProblem::PersonalAccount,
+                details: None,
+            });
+        }
+        self.other_token(Wanted::Sites).await
+    }
+
+    /// Graph refused the token of `generation` for looking for sites: the next request gets another one.
+    pub(crate) fn sites_rejected(&self, generation: u64) {
+        self.sharepoint_rejected(sites::TOKEN_KEY, generation);
+    }
+
+    async fn other_token(&self, wanted: Wanted) -> Result<(AccessToken, u64), Error> {
         let tokens = &self.inner.tokens;
-        let known = tokens.others(|others| others.get(host, Instant::now()));
+        let known = tokens.others(|others| others.get(wanted.key(), Instant::now()));
         if let Some(known) = known {
             return known;
         }
-        let (oauth, host) = (self.inner.oauth.clone(), host.to_owned());
+        let oauth = self.inner.oauth.clone();
         tokens
-            .renew(|renewing| ask_for_sharepoint(oauth, renewing, host))
+            .renew(|renewing| ask_for_other(oauth, renewing, wanted))
             .await
     }
 
@@ -325,29 +347,67 @@ impl Session {
     }
 }
 
-/// The part of [`Session::sharepoint_token`] that asks Microsoft, or finds that another upload did.
-async fn ask_for_sharepoint(
+/// What an access token beside the main one is for.
+enum Wanted {
+    /// Uploads to this `SharePoint` host.
+    Uploads(String),
+    /// Looking for `SharePoint` sites.
+    Sites,
+}
+
+impl Wanted {
+    /// What it is kept under in [`HostTokens`].
+    fn key(&self) -> &str {
+        match self {
+            Self::Uploads(host) => host,
+            Self::Sites => sites::TOKEN_KEY,
+        }
+    }
+
+    /// What it is for, for the log.
+    fn purpose(&self) -> &'static str {
+        match self {
+            Self::Uploads(_) => "uploads to SharePoint",
+            Self::Sites => "looking for SharePoint sites",
+        }
+    }
+
+    fn refused(&self, problem: UploadProblem, details: Option<Box<ProviderDetails>>) -> Error {
+        match self {
+            Self::Uploads(_) => Error::UploadPermission { problem, details },
+            Self::Sites => Error::SitesPermission {
+                problem: problem.into(),
+                details,
+            },
+        }
+    }
+}
+
+/// The part of [`Session::other_token`] that asks Microsoft, or finds that another request did.
+async fn ask_for_other(
     oauth: OAuthClient,
     mut renewing: Renewing<Microsoft>,
-    host: String,
+    wanted: Wanted,
 ) -> Result<(AccessToken, u64), Error> {
     renewing.still_good()?;
-    // Another upload may have asked meanwhile.
-    let known = renewing.others(|others| others.get(&host, Instant::now()));
+    // Another request may have asked meanwhile.
+    let known = renewing.others(|others| others.get(wanted.key(), Instant::now()));
     if let Some(known) = known {
         return known;
     }
-    tracing::debug!("getting an access token for uploads to SharePoint");
-    let asked = oauth
-        .sharepoint_token(renewing.refresh_token(), renewing.throttle(), &host)
-        .await;
+    tracing::debug!(purpose = wanted.purpose(), "getting another access token");
+    let (refresh, throttle) = (renewing.refresh_token(), renewing.throttle());
+    let asked = match &wanted {
+        Wanted::Uploads(host) => oauth.sharepoint_token(refresh, throttle, host).await,
+        Wanted::Sites => oauth.sites_token(refresh, throttle).await,
+    };
     let (problem, details) = match asked {
         Ok(Ok(answer)) => {
             let grants_all = answer.grants_all;
             let (token, refresh_at) = renewing.accept(answer)?;
             if grants_all {
                 let generation =
-                    renewing.others(|others| others.keep(&host, token.clone(), refresh_at));
+                    renewing.others(|others| others.keep(wanted.key(), token.clone(), refresh_at));
                 return Ok((token, generation));
             }
             (UploadProblem::ConsentMissing, None)
@@ -365,12 +425,13 @@ async fn ask_for_sharepoint(
             }
         }
     };
-    let error = Error::UploadPermission { problem, details };
+    let error = wanted.refused(problem, details);
     tracing::warn!(
         code = error.code(),
-        "no access token for uploads to SharePoint"
+        purpose = wanted.purpose(),
+        "no such access token"
     );
-    renewing.others(|others| others.refuse(&host, &error, Instant::now()));
+    renewing.others(|others| others.refuse(wanted.key(), &error, Instant::now()));
     Err(error)
 }
 

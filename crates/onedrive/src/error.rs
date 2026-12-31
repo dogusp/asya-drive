@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::guid::TenantId;
 use crate::sharepoint::{PERMISSION, UploadProblem};
+use crate::sites::{self, SitesProblem};
 
 /// What can go wrong while signing in or talking to Microsoft Graph.
 ///
@@ -32,6 +33,7 @@ use crate::sharepoint::{PERMISSION, UploadProblem};
 /// | [`InvalidResponse`](Self::InvalidResponse) | `invalid_response` | Unreadable answer |
 /// | [`PermissionsNotGranted`](Self::PermissionsNotGranted) | `permissions_not_granted` | Permissions missing |
 /// | [`UploadPermission`](Self::UploadPermission) | `upload_consent_missing`, `upload_admin_approval_required`, `upload_permission_not_registered`, `upload_blocked_by_policy` | none: only from an upload; the sign-in and everything else go on |
+/// | [`SitesPermission`](Self::SitesPermission) | `sites_consent_missing`, `sites_admin_approval_required`, `sites_permission_not_registered`, `sites_blocked_by_policy`, `sites_personal_account` | none: only from looking for `SharePoint` sites; the sign-in and everything else go on |
 /// | [`Local`](Self::Local) | `local_failure` | Couldn't start (a failure on this computer) |
 ///
 /// [`details_text`](Self::details_text) gives the text behind "Show details" for every
@@ -161,6 +163,20 @@ pub enum Error {
         /// Microsoft's answer, or `SharePoint`'s, when it was a refusal.
         details: Option<Box<ProviderDetails>>,
     },
+    /// Looking for `SharePoint` sites needs a permission this account does not have. Only
+    /// [`Graph::sites_page`](crate::Graph::sites_page) and [`Graph::site_at`](crate::Graph::site_at)
+    /// give this. It never ends the sign-in, and says nothing of the libraries that are synced: they do
+    /// not need it (ARCHITECTURE §5, "SharePoint libraries"). The answer is kept for an hour, or
+    /// until [`Session::refresh_now`](crate::Session::refresh_now); a sign-in that asks for the
+    /// permission ([`OAuthClient::start_browser_sign_in_for_sites`](crate::OAuthClient::start_browser_sign_in_for_sites))
+    /// makes a new session, which knows nothing of it.
+    #[error("looking for SharePoint sites needs a permission: {problem}")]
+    SitesPermission {
+        /// What is in the way, and so who can change it.
+        problem: SitesProblem,
+        /// Microsoft's answer, when it was a refusal.
+        details: Option<Box<ProviderDetails>>,
+    },
     /// Something on this computer failed (the loopback listener, the random number generator,
     /// the TLS set-up).
     #[error("{context}")]
@@ -195,6 +211,7 @@ impl Error {
             Self::InvalidResponse { .. } => "invalid_response",
             Self::PermissionsNotGranted { .. } => "permissions_not_granted",
             Self::UploadPermission { problem, .. } => problem.code(),
+            Self::SitesPermission { problem, .. } => problem.code(),
             Self::Local { .. } => "local_failure",
         }
     }
@@ -219,6 +236,9 @@ impl Error {
             }
             Self::UploadPermission { problem, .. } => {
                 let _ = writeln!(text, "Permission: SharePoint {PERMISSION}, {problem}");
+            }
+            Self::SitesPermission { problem, .. } => {
+                let _ = writeln!(text, "Permission: {}, {problem}", sites::PERMISSION);
             }
             Self::Local { context, source } => {
                 let _ = writeln!(text, "What failed: {context}");
@@ -298,6 +318,10 @@ impl Error {
                 problem: *problem,
                 details: details.clone(),
             },
+            Self::SitesPermission { problem, details } => Self::SitesPermission {
+                problem: *problem,
+                details: details.clone(),
+            },
             Self::Offline { .. } | Self::Local { .. } => return None,
         })
     }
@@ -312,7 +336,8 @@ impl Error {
             | Self::Provider { details } => Some(details),
             Self::CancelledByUser { details }
             | Self::SignInAgain { details }
-            | Self::UploadPermission { details, .. } => details.as_deref(),
+            | Self::UploadPermission { details, .. }
+            | Self::SitesPermission { details, .. } => details.as_deref(),
             _ => None,
         }
     }

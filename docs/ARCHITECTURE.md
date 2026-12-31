@@ -2048,6 +2048,153 @@ read that day: driveItem
 
 **Later:** Dropbox, Box, Nextcloud/WebDAV, others, each as one more `Remote`.
 
+### SharePoint libraries (designed 2026-12-31, **not built** but for the provider's part)
+
+A document library of a SharePoint site as a folder on the computer, with the safety, the files on demand and the
+choice of folders the user's own drive has. What is said of Microsoft here was read in its documentation on
+2026-12-31, but for what is marked "to be seen live". `crates/onedrive/src/sites.rs` is written with its tests against made-up answers;
+no other layer knows of libraries yet.
+
+**Permissions.** Syncing a library needs none that an account does not have. `Files.ReadWrite.All` opens "all files the
+signed-in user can access" ([reference](https://learn.microsoft.com/graph/permissions-reference#filesreadwriteall)),
+and the pages of [delta](https://learn.microsoft.com/graph/api/driveitem-delta) and of a
+[site's libraries](https://learn.microsoft.com/graph/api/drive-list) name it as enough. Only **finding a site** needs
+more:
+
+| To do | Least permission, for work and school | Asked for |
+| --- | --- | --- |
+| Sync a library; its name; a site's libraries | `Files.Read` or `Files.ReadWrite` | nothing: the account has `Files.ReadWrite.All` |
+| Open the pasted address of a library or a folder in it ([shares](https://learn.microsoft.com/graph/api/shares-get)) | `Files.ReadWrite` | nothing |
+| [Followed sites](https://learn.microsoft.com/graph/api/sites-list-followed), [search](https://learn.microsoft.com/graph/api/site-search), [a site by its address](https://learn.microsoft.com/graph/api/site-getbypath) | `Sites.Read.All` | when the user first looks for a site |
+
+- **`Sites.Read.All`, not `Sites.ReadWrite.All`** (decided 2026-12-31; it corrects "Scopes" above). It is the least for
+  all three, and writing goes through `Files.ReadWrite.All`. The broader one would also open the lists of every site.
+- **Not `Files.ReadWrite`**, which is for the user's own files and could not write to a library. **Not `Sites.Selected`**:
+  an administrator must first name every site to the app
+  ([Selected scopes](https://learn.microsoft.com/graph/permissions-selected-overview)), and the user could find none of them.
+- **The ordinary sign-in stays word for word as it is.** The permission is asked for in a sign-in of its own (Microsoft's
+  [incremental consent](https://learn.microsoft.com/entra/identity-platform/consent-types-developer)), as the same
+  account, whose earlier sign-in is kept until the new one succeeded. It gives a second access token, in memory only, which is
+  sent for these three questions alone. Were the permission taken back, the libraries that are synced go on.
+- **An administrator.** By Microsoft's reference none of these needs one. But the consent setting Microsoft recommends, the
+  [default of new organisations](https://learn.microsoft.com/entra/identity/enterprise-apps/manage-app-consent-policies),
+  lets no user agree to `Files.ReadWrite.All` or `Sites.Read.All`. There the administrator approved Asya Drive for the
+  sign-in already, and has to do so once more for this permission. The request to copy has an address of
+  its own (`TenantId::sites_consent_address`,
+  [v2 admin consent](https://learn.microsoft.com/entra/identity-platform/v2-admin-consent)), so that whoever only wants
+  the ordinary sign-in is not shown more.
+- **What the user is told:** "Your organisation has to approve looking for sites. Your files go on syncing. Send this
+  request to your administrator, or paste the address of a library." The second way is always offered.
+  A refusal is no trouble of the account: it stays signed in and nothing of its page changes.
+- **Personal accounts** have no sites; for them the choice is not shown (`SitesProblem::PersonalAccount`).
+
+**Finding a library.** The page shows the sites the user follows, a search field, and a field for an address.
+
+- **Followed sites:** Microsoft notes a known issue with this list ("might return incorrect results"), so an empty one says "No
+  followed sites here; search for one", never "You have no sites".
+- **Search** covers the whole organisation, and SharePoint gives only what the user may see. The words are sent when
+  the user pauses, not with every letter.
+- **An address:** first as a library or a folder in it, without the permission; if it is none, as a site (`/sites/…`,
+  `/teams/…`, or the organisation's root site). Only `https` on one label under `sharepoint.com` is accepted, and nothing is sent to the address
+  itself. That `shares` takes the plain address of a library, and not only one made with "Share", is **to be seen live**.
+  No `Prefer: redeemSharingLink` is sent: looking accepts nothing in the user's name.
+- **A site's libraries:** its drives of type `documentLibrary`. Those SharePoint keeps for itself stay hidden, as Graph
+  leaves them out unless asked. An OneDrive of somebody else is no library.
+
+**In our model: a library is a drive with a record of its own, below an account.**
+
+- **The store can have several drives for one account already** (`drive`, `sync_root`, every table by `drive_key`). The rest
+  cannot: `AccountRecord` has one identity with one `drive_id`, and the change feed, the host of the engine, the setup, the
+  shelf, the journals and every call of the interface take *the* drive of an account.
+- **Decided: each library gets a record with an id of its own, and with it a database, a feed, an engine, a folder,
+  journals, issues and a safety stop of its own.** Only the session is its account's. The other way, several drives in one
+  database, would put a drive beside the account in every one of those places, and one damaged database, one stop or one held
+  engine would concern them all. This way what is proven for one drive stays as it is. The price is one more SQLite
+  file and one more task for each library.
+- **The record** names its account, the drive's id, the library's address and the two names shown; for a pasted address the
+  site's name is the one in it, as its title would need the permission. The drive's id is what it *is*: a
+  library with another id is another library, and a folder bound to one is never compared with another.
+- **Requests** go through the account's one `Session`, so its four requests at a time and its throttle hold for
+  all of its libraries together. Its own drive comes first.
+- **The account's end:** signing out stops its libraries and keeps their folders and databases, as with its own drive.
+  Removing it removes their records and leaves every file on the computer. Removing one library does the same for that one.
+- **The folder** is `~/{organisation}/{site} - {library}` unless the user picks another. The rules of §6 hold; roots never
+  overlap, and one library can't be synced twice under the same account.
+- **The window** lists libraries below their account, each with a page like the account's own, without storage: a site's
+  quota is not the user's.
+
+**What is different from a OneDrive.**
+
+- **Read-only libraries.** Microsoft's own client syncs a library
+  [only downwards](https://support.microsoft.com/office/restrictions-and-limitations-in-onedrive-and-sharepoint-64883a5d-228e-48f5-b3d2-eb39e07630fa)
+  when it requires check-out, has columns with validation, or shows drafts only to editors or approvers; it names
+  required columns too. We do the same: such a library is **read-only here**. Its files are written without
+  write permission, and nothing is uploaded, renamed or deleted there. A file changed here all the same is **never
+  overwritten and never thrown away**: it stays, is reported, and the library's version comes beside it as a conflict copy.
+  A file deleted here comes back.
+- **How it is known.** Required columns are in Graph (`columnDefinition.required`), for `Sites.Read.All`. Required check-out
+  and approval are not: [`list`](https://learn.microsoft.com/graph/api/resources/list) has no field for them. So a library counts as
+  "may be written" only until its first upload shows otherwise: an answer whose
+  [`publication.level`](https://learn.microsoft.com/graph/api/resources/publicationfacet) is `checkout` means that
+  [nobody else sees the file](https://support.microsoft.com/office/set-up-a-library-to-require-check-out-of-files-0c73792b-f727-4e19-a1f9-3173899e695b).
+  It is checked in once (`POST …/checkin`), the library becomes read-only, and the user is told, also when the check-in was
+  refused. So the first upload to a library goes **alone**: at most one file is ever in that state.
+- **Read-only for this user, in whole or in places.** Graph has no field for it that every user may read. The first `403` to a write is
+  `NoPermission`, as today, for that item. The items below a folder that refused are not tried one by one; the folder is
+  tried again later.
+- **Access that is taken away must not look like a deletion.** What delta says of an item the user may no longer see is not
+  documented, and may be `deleted`. For a library, an item reported deleted or missing is therefore asked for by its id before
+  anything is removed here. A `403` is "no access": the local copy stays and is reported. Only `Gone` (§5, "One item") goes
+  on, into the computer's trash and under the safety limit, as everywhere. SharePoint may answer
+  `404` for both, and then the trash and the limit are what protects: **to be seen live**. When the library itself answers
+  `403` or `404`, it stops, says so and deletes nothing.
+- **Checked out by somebody else:** a write is refused as `Locked`; it waits, as today.
+- **Versions.** Every upload makes one, if the library keeps versions. We delete none and
+  promise none, since an owner can switch them off.
+- **Office files change after the upload,** as SharePoint writes the library's properties into them. That is
+  `Written::Altered` ("Writing to the drive"), and in a library it is the ordinary case, not the rare one. A file served otherwise than
+  described is `Checked::AsServed`. No new rule is needed.
+- **Names.** As on a work drive: `forms` is refused at a library's root, and the
+  [400 characters](https://learn.microsoft.com/office365/servicedescriptions/sharepoint-online-service-description/sharepoint-online-limits)
+  count the whole decoded path, in which the site and the library are longer than `Documents`: `path_fits` gets the
+  library's own path. An organisation may forbid `#` and `%`; the service's refusal is typed already.
+- **The recycle bin** is the site's, not the user's. A deleted item stays
+  [93 days in all](https://support.microsoft.com/office/restore-deleted-items-from-the-site-collection-recycle-bin-5fa924ee-16d7-487b-9a0a-021b9062d14b):
+  in the first stage, and once somebody empties that, for the rest of the time in the second, which only the site's administrators open. We delete
+  into the first stage alone (`DELETE`) and never empty it. A deletion here is one for everybody on the site, so the safety stop's
+  text for a library says "for everyone who uses this site", and its limit is the same.
+- **Size.** A library can hold 30 million items; Microsoft advises to sync at most 300,000 over all libraries. Before the
+  first enumeration we only know that it may be large, so choosing folders is offered first, and beyond 300,000 items the page says that
+  it will be slow. Nothing is refused for it.
+- **Delta** is the same call on `/drives/{drive-id}`, with the same cursors and the same resync. No header for permissions
+  is sent: `deltashowsharingchanges` needs `Sites.FullControl.All`.
+
+**Shortcuts in the user's own drive** ("Add shortcut to OneDrive") stay what they are: shown, never entered, and no folder
+takes their place (`ItemKind::Shortcut`). They name their target's drive and folder, so the window offers "Sync this library", with
+that folder alone chosen. That needs no further permission. Removing the shortcut removes neither the library here nor anything in it, and adding a library makes no shortcut.
+
+**Not in the first version,** and why:
+
+- **Shortcuts as folders inside the user's own folder:** two drives in one tree, with moves between them that are a copy and
+  a deletion. It would touch every rule of the planner.
+- **One folder of a library as the root:** choosing folders gives the same, and a root that can be moved or deleted by others needs
+  rules of its own.
+- **Writing where columns are required or files are checked out:** it needs their values, and a form for them.
+- **Moving files between two libraries as a move:** it is an upload, and a deletion once that is confirmed, so no moment
+  is without a copy.
+- **Folders others shared from their OneDrive,** the national clouds and SharePoint Server: other addresses and other rules.
+- **Libraries with rights management** (IRM): what they serve is encrypted for one user. They are read-only, and `AsServed` keeps them safe; whether
+  they can be recognised beforehand is to be seen live.
+
+**To be seen live,** with a work account that has a test site: whether `followedSites`, `sites` and `drives` honour `$select`;
+what `shares` says to a library's plain address; which refusal comes for a permission that was never agreed to; what a
+loss of access looks like in delta and by id; `publication` in the answer to an upload; and SharePoint's upload addresses, whose
+host for a library is `{organisation}.sharepoint.com` and not `…-my…`.
+
+**A token for uploads** ("A token for SharePoint's upload addresses" above): `MyFiles.Write` is by its name for the
+user's own files. Whether it opens an upload address of a library, or `AllSites.Write` is needed there, is not known.
+Until it is, the way of today holds: files up to 250 MB through Graph, and a larger one is reported.
+
 ## 6. The sync engine
 
 - **Three trees:** the local tree, the remote tree and the **base**, the state both had at the

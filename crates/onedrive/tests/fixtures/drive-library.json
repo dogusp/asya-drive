@@ -1,0 +1,7 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#drives(id,name,driveType,webUrl)/$entity",
+  "id": "b!LiBrArY0000000000000000000000000000000000000000000000000000000001",
+  "name": "Documents",
+  "driveType": "documentLibrary",
+  "webUrl": "https://contoso.sharepoint.com/sites/plans/Shared%20Documents"
+}

@@ -89,6 +89,11 @@ pub(crate) fn token_host(url: &Url, endpoints: &Endpoints) -> Option<String> {
     {
         return Some(host.clone());
     }
+    organisation_host(url)
+}
+
+/// The part of [`token_host`] that looks at the address alone.
+pub(crate) fn organisation_host(url: &Url) -> Option<String> {
     if url.scheme() != "https"
         || url.port().is_some()
         || !url.username().is_empty()
@@ -181,7 +186,9 @@ pub(crate) fn classify(details: &ProviderDetails) -> Refusal {
     }
 }
 
-/// An account's `SharePoint` tokens, each for exactly one host, and the refusals.
+/// An account's tokens beside the main one, each for exactly one `SharePoint` host, and the refusals. The
+/// one for looking for sites is Graph's, and is kept in the same way under Graph's own host
+/// ([`sites::TOKEN_KEY`](crate::sites::TOKEN_KEY)), which no `SharePoint` host is.
 #[derive(Default)]
 pub(crate) struct HostTokens {
     hosts: HashMap<String, Known>,

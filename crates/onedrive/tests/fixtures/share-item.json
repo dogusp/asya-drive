@@ -1,0 +1,9 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#shares('fake')/driveItem(id,parentReference)/$entity",
+  "id": "01AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1",
+  "parentReference": {
+    "driveType": "documentLibrary",
+    "driveId": "b!LiBrArY0000000000000000000000000000000000000000000000000000000001",
+    "siteId": "11111111-aaaa-4aaa-8aaa-000000000001"
+  }
+}

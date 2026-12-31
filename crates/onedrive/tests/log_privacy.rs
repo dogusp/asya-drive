@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use asya_drive_onedrive::{
-    DeltaAnswer, DeltaFrom, DriveId, Error, FileHash, FileVersion, Graph, GraphLink, ItemId,
-    LinkRefusal, Partial, QuickXorHash, RemoteFile,
+    DeltaAnswer, DeltaFrom, DriveId, Error, FileHash, FileVersion, Found, Graph, GraphLink, ItemId,
+    LibrariesFrom, LinkRefusal, Partial, QuickXorHash, RemoteFile, SharePointAddress, SiteId,
 };
 use common::{Account, FakeMicrosoft, json};
 use tracing::field::{Field, Visit};
@@ -176,6 +176,28 @@ async fn reading_a_drive_logs_ids_never_names_links_or_tokens() {
     let lines = logged.lock().unwrap().clone();
     assert!(lines.contains("ID1"), "{lines}");
     for private in ["PRIVATE", "SECRETLINK", "fake-access-token"] {
+        assert!(!lines.contains(private), "{lines}");
+    }
+
+    // Libraries and the addresses they are found by name who the user works for.
+    Mock::given(method("GET"))
+        .and(path("/v1.0/sites/h,1,2/drives".replace(',', "%2C")))
+        .respond_with(json(
+            200,
+            r#"{"value":[{"id":"b!1","name":"PRIVATE","driveType":"documentLibrary"}]}"#,
+        ))
+        .mount(&fake.server)
+        .await;
+    logged.lock().unwrap().clear();
+    let site = SiteId::new("h,1,2").unwrap();
+    let page = graph.libraries_page(LibrariesFrom::Site(&site)).await;
+    assert_eq!(page.unwrap().libraries.len(), 1);
+    let pasted = SharePointAddress::parse("https://private.sharepoint.com/sites/PRIVATE").unwrap();
+    // The fake server knows nothing of it.
+    assert_eq!(graph.library_at(&pasted).await.unwrap(), Found::Nothing);
+    let lines = logged.lock().unwrap().clone();
+    assert!(lines.contains("libraries=1"), "{lines}");
+    for private in ["PRIVATE", "private", "fake-access-token"] {
         assert!(!lines.contains(private), "{lines}");
     }
 

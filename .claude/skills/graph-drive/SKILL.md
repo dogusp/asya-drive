@@ -115,6 +115,14 @@ caller as `Throttled`, never slept on.
   `QuickXorHash::parse`, hash files with `QuickXorHash::of_reader` inside `spawn_blocking`.
   Microsoft's reference C# is the definition; `tests/quickxor.rs` says how it is checked.
 
+## SharePoint libraries (ARCHITECTURE §5, "SharePoint libraries"; designed, only the provider's part is written)
+- A library is a drive: every call above takes its `DriveId`, with the permissions of the ordinary sign-in.
+- `Graph::sites_page(SitesFrom::{Followed, Search, Link})` and `Graph::site_at(&SharePointAddress)` alone need
+  `Sites.Read.All`: a token of its own (`Session::sites_token`), asked for by `start_browser_sign_in_for_sites`. Never add it to
+  `SCOPES`. Without it `Error::SitesPermission`, which never ends the sign-in.
+- `Graph::libraries_page`, `Graph::library` and `Graph::library_at` (a pasted address, through `/shares`) go without it.
+- Names and addresses of sites are never logged. Tests: `tests/sites.rs`, live `sites::…` (`tests/live/sites.rs`).
+
 ## Limits and errors
 `429`/`503`: wait `Retry-After`, back off with jitter, cap concurrency per account; `401`: refresh
 once, then ask the user to sign in again; typed errors, never raw JSON to the user.

@@ -25,12 +25,14 @@ use crate::error::{
 use crate::guid::{ClientId, TenantId};
 use crate::http::{self, Throttle};
 use crate::sharepoint;
+use crate::sites;
 
 /// The scopes every sign-in asks for: `openid` (the ID token, whose `tid` tells personal from
 /// work and school accounts and names the organisation's tenant), `profile` (the ID token's
 /// `oid`, which Microsoft includes only with it), `offline_access` (a refresh token),
 /// `User.Read` (`/me`) and `Files.ReadWrite.All` (own files and files shared with the user).
-/// SharePoint libraries (`Sites.ReadWrite.All`) come later and only when asked for.
+/// Looking for `SharePoint` sites needs one more, which only a sign-in of its own asks for
+/// ([`OAuthClient::start_browser_sign_in_for_sites`]).
 pub const SCOPES: &str = "openid profile offline_access User.Read Files.ReadWrite.All";
 
 /// The scopes the token must carry; a sign-in granting fewer is refused.
@@ -160,12 +162,36 @@ impl OAuthClient {
         &self,
         options: &BrowserSignInOptions,
     ) -> Result<BrowserSignIn, Error> {
+        self.start_browser(options, SCOPES).await
+    }
+
+    /// As [`start_browser_sign_in`](Self::start_browser_sign_in), asking also for the permission to look
+    /// for `SharePoint` sites: for an account that is signed in, when the user first looks for a site
+    /// (ARCHITECTURE §5, "SharePoint libraries"). Its tokens are an ordinary sign-in's. Whether the
+    /// permission was given shows when it is first used ([`Error::SitesPermission`]); the
+    /// account keeps its earlier sign-in until this one succeeded.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_browser_sign_in`](Self::start_browser_sign_in).
+    pub async fn start_browser_sign_in_for_sites(
+        &self,
+        options: &BrowserSignInOptions,
+    ) -> Result<BrowserSignIn, Error> {
+        self.start_browser(options, &sites::sign_in_scopes()).await
+    }
+
+    async fn start_browser(
+        &self,
+        options: &BrowserSignInOptions,
+        scope: &str,
+    ) -> Result<BrowserSignIn, Error> {
         let hint = usable_login_hint(options.login_hint.as_deref());
         let attempt = BrowserAttempt::start(&Authorization {
             provider: "Microsoft",
             address: &self.inner.endpoints.authorize,
             client_id: &self.inner.client_id.to_string(),
-            scope: SCOPES,
+            scope,
             response_mode: Some("query"),
             redirect: LoopbackHost::Localhost,
             nonce: false,
@@ -186,9 +212,23 @@ impl OAuthClient {
     /// The errors of [`Error`] for Microsoft's answer; [`Error::InvalidResponse`] when the
     /// verification address is not on a Microsoft host.
     pub async fn start_device_sign_in(&self) -> Result<DeviceSignIn, Error> {
+        self.start_device(SCOPES).await
+    }
+
+    /// As [`start_browser_sign_in_for_sites`](Self::start_browser_sign_in_for_sites), with a device
+    /// code.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_device_sign_in`](Self::start_device_sign_in).
+    pub async fn start_device_sign_in_for_sites(&self) -> Result<DeviceSignIn, Error> {
+        self.start_device(&sites::sign_in_scopes()).await
+    }
+
+    async fn start_device(&self, scope: &str) -> Result<DeviceSignIn, Error> {
         let client_id = self.inner.client_id.to_string();
         let endpoint = self.endpoint(&self.inner.endpoints.device_code);
-        let form = [("client_id", client_id.as_str()), ("scope", SCOPES)];
+        let form = [("client_id", client_id.as_str()), ("scope", scope)];
         match DeviceAttempt::start(&endpoint, &form, &VERIFICATION).await? {
             Ok(attempt) => Ok(DeviceSignIn {
                 oauth: self.clone(),
@@ -271,6 +311,17 @@ impl OAuthClient {
     ) -> Result<Result<TokenAnswer, ProviderDetails>, Error> {
         let scopes = sharepoint::scopes(host);
         self.refreshed(refresh_token, throttle, &scopes, Resource::SharePoint(host))
+            .await
+    }
+
+    /// A token for looking for `SharePoint` sites, in the same way.
+    pub(crate) async fn sites_token(
+        &self,
+        refresh_token: &RefreshToken,
+        throttle: &Throttle,
+    ) -> Result<Result<TokenAnswer, ProviderDetails>, Error> {
+        let scopes = sites::token_scopes();
+        self.refreshed(refresh_token, throttle, &scopes, Resource::Sites)
             .await
     }
 
@@ -511,6 +562,8 @@ pub(crate) enum Resource<'a> {
     Graph,
     /// Uploads to this `SharePoint` host.
     SharePoint(&'a str),
+    /// Microsoft Graph, for looking for `SharePoint` sites.
+    Sites,
 }
 
 impl Resource<'_> {
@@ -519,10 +572,15 @@ impl Resource<'_> {
         let required: &[&'static str] = match self {
             Self::Graph => REQUIRED_SCOPES,
             Self::SharePoint(_) => &[sharepoint::PERMISSION],
+            Self::Sites => &[sites::PERMISSION],
         };
         let is = |granted: &str, required: &str| match self {
             Self::Graph => scope_is(granted, required),
             Self::SharePoint(host) => sharepoint::grants(granted, host),
+            // Each of these reads all sites too.
+            Self::Sites => [required, "Sites.ReadWrite.All", "Sites.Manage.All"]
+                .iter()
+                .any(|enough| scope_is(granted, enough)),
         };
         required
             .iter()
@@ -539,10 +597,10 @@ pub(crate) fn parse_token_response(
     client_id: &ClientId,
     resource: Resource<'_>,
 ) -> Result<TokenAnswer, Error> {
-    // A `SharePoint` token that opens less still brings the account's next refresh token.
+    // A token beside the main one that opens less still brings the account's next refresh token.
     let fewer = match resource {
         Resource::Graph => Fewer::Refuse,
-        Resource::SharePoint(_) => Fewer::Accept,
+        Resource::SharePoint(_) | Resource::Sites => Fewer::Accept,
     };
     Ok(parse_token_answer(
         body,

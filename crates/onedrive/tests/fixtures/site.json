@@ -1,0 +1,8 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#sites(id,displayName,name,webUrl,isPersonalSite)/$entity",
+  "id": "contoso.sharepoint.com,11111111-aaaa-4aaa-8aaa-000000000001,22222222-bbbb-4bbb-8bbb-000000000001",
+  "displayName": "Plans & Drawings",
+  "name": "plans",
+  "webUrl": "https://contoso.sharepoint.com/sites/plans",
+  "isPersonalSite": false
+}

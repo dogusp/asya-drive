@@ -414,6 +414,13 @@ account with real files, a company's or a private one:
    `live_the_drives_version_of_a_conflict_is_kept` and `live_this_computers_version_of_a_conflict_is_kept` fail at
    their end, and each says what the account's recycle bin has to have. Look there in the web page; if it is
    there, that test runs again with `ASYA_DRIVE_LIVE_BIN_SEEN=1`.
+7. OneDrive work or school, for SharePoint: make a site for tests and follow it, put a few small files into its
+   library, and give the library's address, copied from the browser, in `ASYA_DRIVE_LIVE_LIBRARY`. Then sign in once more, which
+   asks for the permission to look for sites; an administrator of the test organisation may have to agree:
+
+   ```bash
+   ASYA_DRIVE_LIVE=1 ASYA_DRIVE_LIVE_ACCOUNT=work cargo test -p asya-drive-onedrive --test live -- --ignored --nocapture --exact sites::live_browser_sign_in_for_sites
+   ```
 
 ## Third-party licences
 

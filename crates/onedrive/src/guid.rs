@@ -171,6 +171,21 @@ impl TenantId {
             "https://login.microsoftonline.com/{self}/adminconsent?client_id={client_id}"
         ))
     }
+
+    /// As [`admin_consent_address`](Self::admin_consent_address), for the permission to look for
+    /// `SharePoint` sites alone (ARCHITECTURE §5, "SharePoint libraries"): Microsoft's v2 address,
+    /// which names the permission, so nobody who approves the ordinary sign-in is asked for it.
+    #[must_use]
+    pub fn sites_consent_address(&self, client_id: &ClientId) -> Option<String> {
+        if self.is_personal_accounts() {
+            return None;
+        }
+        Some(format!(
+            "https://login.microsoftonline.com/{self}/v2.0/adminconsent?client_id={client_id}\
+             &scope=https%3A%2F%2Fgraph.microsoft.com%2F{}&redirect_uri=http%3A%2F%2Flocalhost",
+            crate::sites::PERMISSION
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -242,6 +257,32 @@ mod tests {
         );
         assert_eq!(
             PERSONAL_ACCOUNTS_TENANT.admin_consent_address(&BUILTIN_CLIENT_ID),
+            None
+        );
+    }
+
+    #[test]
+    fn the_address_that_approves_looking_for_sites_names_that_permission_alone() {
+        let tenant = TenantId::parse("11111111-2222-3333-4444-555555555555").unwrap();
+        let address = tenant.sites_consent_address(&BUILTIN_CLIENT_ID).unwrap();
+        let url = url::Url::parse(&address).unwrap();
+        assert_eq!(url.host_str(), Some("login.microsoftonline.com"));
+        assert_eq!(
+            url.path(),
+            "/11111111-2222-3333-4444-555555555555/v2.0/adminconsent"
+        );
+        let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        assert_eq!(
+            query,
+            [
+                pair("client_id", &BUILTIN_CLIENT_ID.to_string()),
+                pair("scope", "https://graph.microsoft.com/Sites.Read.All"),
+                pair("redirect_uri", crate::REDIRECT_URI),
+            ]
+        );
+        assert_eq!(
+            PERSONAL_ACCOUNTS_TENANT.sites_consent_address(&BUILTIN_CLIENT_ID),
             None
         );
     }

@@ -16,6 +16,7 @@ use crate::guid::TenantId;
 use crate::http::{self, Idempotent};
 use crate::identity::{AccountIdentity, AccountKind, DriveType, IdentityParts, Quota, RawQuota};
 use crate::session::Session;
+use crate::sites::SitesProblem;
 
 /// `/me`, only the fields used.
 const ME: &str = "me?$select=id,displayName,mail,userPrincipalName";
@@ -30,6 +31,15 @@ const ORGANISATION: &str = "organization?$select=id,displayName";
 #[derive(Clone, Debug)]
 pub struct Graph {
     session: Session,
+}
+
+/// Which of the account's tokens a request to Graph goes out with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    /// The sign-in's own.
+    Account,
+    /// The one for looking for `SharePoint` sites.
+    Sites,
 }
 
 /// `Prefer`, which Graph reads for optional behaviour (ARCHITECTURE §5, "Headers").
@@ -192,13 +202,33 @@ impl Graph {
         cap: usize,
         prefer: Option<&'static str>,
     ) -> Result<(Answer, Option<SystemTime>), Error> {
+        self.ask(url, cap, prefer, Access::Account).await
+    }
+
+    /// As [`get_url`](Self::get_url), with the token for looking for `SharePoint` sites. Refused twice
+    /// it is [`Error::SitesPermission`]: that says nothing of the account's sign-in.
+    pub(crate) async fn get_url_for_sites(&self, url: Url, cap: usize) -> Result<Answer, Error> {
+        let (answer, _) = self.ask(url, cap, None, Access::Sites).await?;
+        Ok(answer)
+    }
+
+    async fn ask(
+        &self,
+        url: Url,
+        cap: usize,
+        prefer: Option<&'static str>,
+        access: Access,
+    ) -> Result<(Answer, Option<SystemTime>), Error> {
         let inner = &self.session.inner;
         let endpoints = &inner.oauth.inner.endpoints;
         // The semaphore is never closed; were it, the request would simply go without a slot.
         let _permit = inner.permits.acquire().await.ok();
         let mut refreshed = false;
         loop {
-            let (token, generation) = self.session.current().await?;
+            let (token, generation) = match access {
+                Access::Account => self.session.current().await?,
+                Access::Sites => self.session.sites_token().await?,
+            };
             let authorization = bearer(&token)?;
             let response = http::send(
                 || {
@@ -228,13 +258,24 @@ impl Graph {
             let error = GraphErrorBody::parse(&http::read_error_body(response).await?);
             let details = error.details(status.as_u16());
             if status == StatusCode::UNAUTHORIZED {
+                let refused = Some(Box::new(details));
+                if access == Access::Sites {
+                    // Also the second one: whoever looks again gets a new token.
+                    self.session.sites_rejected(generation);
+                }
                 if refreshed {
-                    return Err(Error::SignInAgain {
-                        details: Some(Box::new(details)),
+                    return Err(match access {
+                        Access::Account => Error::SignInAgain { details: refused },
+                        Access::Sites => Error::SitesPermission {
+                            problem: SitesProblem::Blocked,
+                            details: refused,
+                        },
                     });
                 }
                 tracing::debug!("Graph refused the access token; refreshing once");
-                self.session.refresh_after_rejection(generation).await?;
+                if access == Access::Account {
+                    self.session.refresh_after_rejection(generation).await?;
+                }
                 refreshed = true;
                 continue;
             }

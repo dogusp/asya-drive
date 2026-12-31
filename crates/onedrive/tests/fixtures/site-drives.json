@@ -1,0 +1,27 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#drives(id,name,driveType,webUrl)",
+  "value": [
+    {
+      "id": "b!LiBrArY0000000000000000000000000000000000000000000000000000000001",
+      "name": "Documents",
+      "driveType": "documentLibrary",
+      "webUrl": "https://contoso.sharepoint.com/sites/plans/Shared%20Documents"
+    },
+    {
+      "id": "b!LiBrArY0000000000000000000000000000000000000000000000000000000002",
+      "driveType": "documentLibrary",
+      "webUrl": "https://contoso.sharepoint.com/sites/plans/Old%20drawings"
+    },
+    {
+      "id": "b!OnEdRiVe000000000000000000000000000000000000000000000000000000003",
+      "name": "OneDrive",
+      "driveType": "business",
+      "webUrl": "https://contoso-my.sharepoint.com/personal/user_contoso_example/Documents"
+    },
+    {
+      "id": "not an id",
+      "name": "Unusable",
+      "driveType": "documentLibrary"
+    }
+  ]
+}

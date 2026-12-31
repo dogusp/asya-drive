@@ -144,6 +144,10 @@
 //! - **`SharePoint`'s own token** is got only when an upload address of a work or school drive does
 //!   not open by itself, kept in memory for exactly that address's `*.sharepoint.com` host, and sent
 //!   nowhere else. When it is refused ([`Error::UploadPermission`]), everything else goes on.
+//! - **`SharePoint` sites** ([`Graph::sites_page`], [`Graph::site_at`]) are looked for with a token of their
+//!   own, whose permission only [`OAuthClient::start_browser_sign_in_for_sites`] asks for. Without it
+//!   ([`Error::SitesPermission`]) everything else goes on, and a library is still found by its address
+//!   ([`Graph::library_at`]).
 //!
 //! # The loopback listener
 //!
@@ -170,6 +174,7 @@ mod quickxor;
 mod quickxor_reference;
 mod session;
 mod sharepoint;
+mod sites;
 mod timestamp;
 mod upload;
 mod write;
@@ -209,6 +214,10 @@ pub use oauth::{
 pub use quickxor::{InvalidQuickXorHash, QuickXorHash, QuickXorHasher};
 pub use session::Session;
 pub use sharepoint::UploadProblem;
+pub use sites::{
+    AddressProblem, Found, LibrariesFrom, LibrariesPage, Library, SharePointAddress, Site, SiteId,
+    SitesFrom, SitesPage, SitesProblem,
+};
 pub use timestamp::Timestamp;
 pub use upload::{
     Cancelled, LARGEST_FILE, SMALL_UPLOAD_MAX, Upload, UploadEnd, UploadRecord, UploadSession,
@@ -242,6 +251,7 @@ pub mod fuzzing {
         for resource in [
             crate::oauth::Resource::Graph,
             crate::oauth::Resource::SharePoint("contoso-my.sharepoint.com"),
+            crate::oauth::Resource::Sites,
         ] {
             let _ = crate::oauth::parse_token_response(body, &BUILTIN_CLIENT_ID, resource);
         }
@@ -259,9 +269,18 @@ pub mod fuzzing {
         let _ = crate::graph::parse_drive(body);
         let _ = crate::graph::parse_quota(body);
         let _ = crate::graph::parse_organisation(body, &crate::PERSONAL_ACCOUNTS_TENANT);
+        if let Ok(endpoints) = crate::endpoints::Endpoints::microsoft() {
+            let _ = crate::sites::parse_sites_page(body, &endpoints);
+            let _ = crate::sites::parse_libraries_page(body, &endpoints);
+        }
+        let _ = crate::sites::parse_site(body);
+        if let Ok(drive) = crate::sites::parse_shared(body) {
+            let _ = crate::sites::parse_library(body, &drive);
+        }
         if let Ok(text) = std::str::from_utf8(body) {
             let _ = crate::oauth::parse_id_token(text, &BUILTIN_CLIENT_ID);
             let _ = crate::oauth::VERIFICATION.check(text);
+            let _ = crate::SharePointAddress::parse(text);
         }
     }
 

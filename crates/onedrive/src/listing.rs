@@ -370,10 +370,19 @@ pub(crate) fn drive_address(
     rest: &[&str],
     query: Option<&str>,
 ) -> Result<Url, Error> {
-    let mut path = String::from(endpoints.graph.path());
-    path.push_str("drives/");
-    path.push_str(&encode_segment(drive.as_str()));
-    for segment in rest {
+    let segments: Vec<&str> = [drive.as_str()].iter().chain(rest).copied().collect();
+    graph_address(endpoints, "drives", &segments, query)
+}
+
+/// `{graph}{collection}/{segments…}` in the same way. `collection` is fixed text of our own.
+pub(crate) fn graph_address(
+    endpoints: &Endpoints,
+    collection: &'static str,
+    segments: &[&str],
+    query: Option<&str>,
+) -> Result<Url, Error> {
+    let mut path = format!("{}{collection}", endpoints.graph.path());
+    for segment in segments {
         if *segment == "." || *segment == ".." {
             return Err(Error::InvalidResponse {
                 reason: "a Graph address could not be built",
@@ -382,8 +391,18 @@ pub(crate) fn drive_address(
         path.push('/');
         path.push_str(&encode_segment(segment));
     }
+    plain_address(endpoints, &path, query)
+}
+
+/// The address of `path`, which is encoded already and begins with the base's, checked to be on
+/// Graph exactly as given.
+pub(crate) fn plain_address(
+    endpoints: &Endpoints,
+    path: &str,
+    query: Option<&str>,
+) -> Result<Url, Error> {
     let mut url = endpoints.graph.clone();
-    url.set_path(&path);
+    url.set_path(path);
     url.set_query(query);
     if url.path() != path || on_graph(&url, endpoints).is_err() {
         return Err(Error::InvalidResponse {
@@ -426,7 +445,7 @@ pub(crate) fn link_url(link: &GraphLink, endpoints: &Endpoints) -> Result<Url, E
 }
 
 /// A link Graph sent, checked.
-fn checked_link(text: &str, endpoints: &Endpoints) -> Result<GraphLink, Error> {
+pub(crate) fn checked_link(text: &str, endpoints: &Endpoints) -> Result<GraphLink, Error> {
     let link = GraphLink::new(text).map_err(|_| Error::InvalidResponse {
         reason: "a link is empty, too long, or not visible ASCII",
     })?;

@@ -50,3 +50,9 @@ for. `graph-error-404-item.json` is the general error shape with the code Micros
 give for a missing item (`itemNotFound`), and `graph-error-403-malware.json` the one for malware
 (`malwareDetected`); the pages give the codes, not the status that goes with malware nor whole
 bodies, so the live tests have to confirm the first, and nobody uploads malware for the second.
+
+`sites-followed.json`, `site.json`, `site-drives.json`, `drive-library.json` and `share-item.json` are written from
+Microsoft's pages for the followed sites, `site: getByPath`, `drive: list`, `drive: get` and `shares: get` (read
+2026-12-31), with the fields asked for; `token-sites.json` is a refresh that also grants `Sites.Read.All`. The organisation, its
+sites and every id are made up. A site without a title, a personal one, an id that is none and a drive that is no library
+are in them on purpose: Microsoft's pages do not show such answers.
