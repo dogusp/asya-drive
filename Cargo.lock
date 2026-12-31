@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-desktop",
  "asya-drive-ipc",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-auth"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-auth",
  "base64 0.23.1",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-cli"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-desktop",
  "asya-drive-ipc",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-cloud-files"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-local",
  "asya-drive-portable",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-core"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "aes",
  "asya-drive-auth",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-desktop"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-portable",
  "asya-drive-test-bus",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-engine"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-auth",
  "asya-drive-gdrive",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-file-provider"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-engine",
  "asya-drive-local",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-gdrive"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-auth",
  "asya-drive-gdrive",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-ipc"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-ipc",
  "asya-drive-portable",
@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-local"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-local",
  "asya-drive-portable",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-log"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "icu_properties",
  "proptest",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-onedrive"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-auth",
  "asya-drive-onedrive",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-portable"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-qml-tests"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive",
  "asya-drive-ipc",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-secrets"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "aes",
  "asya-drive-portable",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-state"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-onedrive",
  "asya-drive-portable",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-sync"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-portable",
  "asya-drive-sync",
@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-test-bus"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-vfs"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-ipc",
  "asya-drive-log",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drive-watch"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-portable",
  "dispatch2",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "asya-drived"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "asya-drive-core",
  "asya-drive-desktop",
