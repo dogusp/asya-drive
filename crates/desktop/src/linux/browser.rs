@@ -4,6 +4,8 @@
 //!    `org.freedesktop.portal.Desktop`): the freedesktop way for any app, sandboxed or not. The
 //!    portal starts the user's default browser outside our process, so the browser neither
 //!    inherits the daemon unit's sandbox nor dies with the daemon.
+//!    It is not asked by a program outside the Flatpak that keeps its memory private, as the daemon does: it would
+//!    refuse (`portal_refuses_us`), so there `xdg-open` is the way.
 //! 2. **`xdg-open`, when the portal cannot do it**: no portal on the bus (some window-manager
 //!    sessions), a portal without OpenURI, or a portal that answered with an error. Never after
 //!    the user closed the portal's own chooser (that is their answer), never when the portal
@@ -33,7 +35,7 @@ use std::{
 
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 
-use super::said;
+use super::{portal_refuses_us, said};
 use crate::{
     NotOpened, SignInAddress,
     bus::error_name,
@@ -238,7 +240,9 @@ impl Browser {
             Err(PortalOutcome::TimedOut) => return Err(NotOpened::TimedOut),
             Err(PortalOutcome::Failed(failure)) => failure,
         };
-        tracing::info!(reason = %portal, "the OpenURI portal could not open the sign-in page");
+        if !matches!(portal, PortalFailure::NotForUs) {
+            tracing::info!(reason = %portal, "the OpenURI portal could not open the sign-in page");
+        }
         let Some(launcher) = &self.fallback else {
             return Err(NotOpened::Failed(NoBrowser {
                 portal,
@@ -258,6 +262,10 @@ impl Browser {
     }
 
     async fn open_with_portal(&self, address: &SignInAddress) -> Result<(), PortalOutcome> {
+        // There is a fallback only outside the Flatpak.
+        if self.fallback.is_some() && portal_refuses_us() {
+            return Err(PortalOutcome::Failed(PortalFailure::NotForUs));
+        }
         let portal = Portal {
             connection: self.connection.clone(),
             call_timeout: self.call_timeout,

@@ -47,6 +47,9 @@ pub enum PortalFailure {
     /// The request could not be sent or followed (our bus connection failed).
     #[error("the request to the desktop portal failed")]
     Bus(#[source] Box<zbus::Error>),
+    /// It was not asked, as it refuses every program outside a sandbox that keeps its memory from the user's others.
+    #[error("the desktop portal does not serve a program that keeps its memory private")]
+    NotForUs,
 }
 
 /// How a portal request ended, when it did not succeed.

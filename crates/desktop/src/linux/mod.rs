@@ -13,6 +13,18 @@ pub(crate) mod window;
 
 use std::fmt::Display;
 
+use rustix::process::{DumpableBehavior, dumpable_behavior};
+
+/// Whether the desktop portal refuses this process, which runs outside a sandbox, whatever it asks.
+///
+/// The portal opens `/proc/<pid>/root` of whoever calls it, to look for a Flatpak's `.flatpak-info`, and refuses the call
+/// when it can't (xdg-desktop-portal 1.14 to 1.22, `open_flatpak_info` in `xdp-app-info-flatpak.c`). The kernel lets
+/// nobody but root do that with a process that is not dumpable, which is how the daemon keeps its tokens from the user's
+/// other programs (ARCHITECTURE §12). From a Flatpak the portal sees the sandbox's proxy, not this process.
+fn portal_refuses_us() -> bool {
+    dumpable_behavior().is_ok_and(|behaviour| behaviour != DumpableBehavior::Dumpable)
+}
+
 /// Why something that may not have been asked could not do it.
 fn said(reason: Option<&impl Display>) -> String {
     reason.map_or_else(|| "not asked".to_owned(), ToString::to_string)

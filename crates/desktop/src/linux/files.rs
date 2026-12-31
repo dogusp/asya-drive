@@ -7,6 +7,9 @@
 //!    it; never in the Flatpak, never after the user closed the portal's chooser, and never when
 //!    the portal took the request without answering (a window may still come).
 //!
+//! Outside the Flatpak the portal is not asked by a program that keeps its memory private, as the daemon does: it would
+//! refuse (`portal_refuses_us`), so there the file manager is asked at once.
+//!
 //! The portal refuses some open files (xdg-desktop-portal 1.22, `xdp_app_info_get_path_for_fd` and
 //! `handle_open_in_thread_func`): one opened with `O_PATH` and `O_NOFOLLOW`, and, from the Flatpak,
 //! any it could write to, which an `O_PATH` one counts as when the user may write there. So what
@@ -26,7 +29,7 @@ use std::{
 
 use zbus::{Connection, Fd, Variant};
 
-use super::said;
+use super::{portal_refuses_us, said};
 use crate::{
     ActivationToken, NotShown, PortalFailure, Surroundings, Unavailable,
     bus::Service,
@@ -158,22 +161,27 @@ impl FileManager {
         mut options: Options<'_>,
         direct_method: &str,
     ) -> Result<ShownBy, NotShown> {
-        if let Some(token) = token {
-            options.insert("activation_token", Variant::from(token.as_str().to_owned()));
-        }
-        let portal = match self
-            .portal
-            .request(OPEN_URI_INTERFACE, portal_method, options, |options| {
-                ("", Fd::from(std::os::fd::AsFd::as_fd(item)), options)
-            })
-            .await
-        {
-            Ok(_) => return Ok(ShownBy::Portal),
-            Err(PortalOutcome::Cancelled) => return Err(NotShown::Cancelled),
-            Err(PortalOutcome::TimedOut) => return Err(NotShown::TimedOut),
-            Err(PortalOutcome::Failed(failure)) => failure,
+        let portal = if self.direct.is_some() && portal_refuses_us() {
+            PortalFailure::NotForUs
+        } else {
+            if let Some(token) = token {
+                options.insert("activation_token", Variant::from(token.as_str().to_owned()));
+            }
+            let asked = self
+                .portal
+                .request(OPEN_URI_INTERFACE, portal_method, options, |options| {
+                    ("", Fd::from(std::os::fd::AsFd::as_fd(item)), options)
+                })
+                .await;
+            let failure = match asked {
+                Ok(_) => return Ok(ShownBy::Portal),
+                Err(PortalOutcome::Cancelled) => return Err(NotShown::Cancelled),
+                Err(PortalOutcome::TimedOut) => return Err(NotShown::TimedOut),
+                Err(PortalOutcome::Failed(failure)) => failure,
+            };
+            tracing::info!(reason = %failure, "the portal could not open the file manager");
+            failure
         };
-        tracing::info!(reason = %portal, "the portal could not open the file manager");
         let Some(direct) = &self.direct else {
             return Err(NotShown::Failed(NoFileManager {
                 portal,

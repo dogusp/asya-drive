@@ -193,7 +193,7 @@ Flows
 - **Files are opened through the OpenURI portal with a file descriptor** (replaced 2026-12-22: only
   folders are opened, below), never by handing a path to
   another program: the daemon has already checked the file is inside the folder. Without the
-  portal, Show in folder uses `org.freedesktop.FileManager1.ShowItems`, Open folder runs `xdg-open`
+  portal, and outside Flatpak, where it refuses the daemon (ARCHITECTURE §8, 2026-12-31), Show in folder uses `org.freedesktop.FileManager1.ShowItems`, Open folder runs `xdg-open`
   on the sync folder only, and single files are not opened: the fd is what makes opening safe.
 - **The commands the window offers to copy are built by the daemon**: the watch-limit command
   names the limit actually reached with a value above the current one; the Flatpak command is built
@@ -1001,7 +1001,8 @@ These rules apply to every "What the daemon provides" table below. Names there a
   stopped**, body "The part of Asya Drive that syncs in the background isn't running, so nothing is
   syncing.", primary **Start again** (the one explicit way to start it from an open window). The
   page watches the bus's `NameOwnerChanged` and leaves by itself when the daemon's name has an owner
-  again (for example when systemd restarted it).
+  again (for example when it was restarted after a crash: by systemd, on Windows and a Mac by Asya
+  Drive itself).
 - **The connection pages.** Until the first answer, and whenever the daemon cannot be reached, the
   main pane holds one centred status page (§4.2's sidebar is hidden on these pages):
 
@@ -1444,7 +1445,7 @@ after it, with the group's title and one sentence (2026-12-29). Every other bann
 | method | `AdoptReplacedDrive(account, drive_token)` (2026-12-15) | own | checks the drive again; `Ok` (the new drive is recorded, the exclusions dropped, a fresh base merged as ARCHITECTURE §6), `Changed` (the drive is no longer the one the token names; nothing done) |
 | method | `Activity(account, before, limit)` | any | a page of entries `{id, kind, name?, folder, count, at, moved_from?, other_name?}`, newest first, those before the entry `before` (0: from the newest). By entry and not by offset (2026-12-29), which would skip or repeat rows as new ones join; signal `ActivityChanged(account)` |
 | method | `WatchLimitCommand()` | any | the command of §5.3, integers filled in by the daemon |
-| method | `OpenSyncRoot(account, activation_token)` | any | opens the folder through the OpenURI portal's `OpenFile` with the folder's fd; where the portal can't, `org.freedesktop.FileManager1` (2026-12-22, as `crates/desktop` does it; before, `xdg-open`); the result as §5.8 |
+| method | `OpenSyncRoot(account, activation_token)` | any | opens the folder through the OpenURI portal's `OpenFile` with the folder's fd; where the portal can't, as outside Flatpak, `org.freedesktop.FileManager1` (2026-12-22, as `crates/desktop` does it; before, `xdg-open`); the result as §5.8 |
 | signal | `AccountChanged(account)` | | ids only; status, storage or details of that account changed |
 
 ### 5.5 The Storage card (2026-12-15)
