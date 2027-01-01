@@ -42,6 +42,16 @@ d files-of 1 opened 12 36 1200 3 210
 d activity 1 example
 """
 
+# The work account with two libraries of its organisation; they are the accounts 4 and 5.
+LIBRARIES = ORDINARY + """
+d library 2 Marketing Documents /home/alex/Contoso/Marketing_-_Documents
+d both-ways 4 on
+d library 2 Finance Invoices /home/alex/Contoso/Finance_-_Invoices
+d both-ways 5 on
+d files-of 4 opened 2 64 5300 2 210
+d activity 4 team
+"""
+
 # A click on the first account, then the pointer out of the way: who uses the mouse sees no focus rings.
 CLICK = "k click:200,175 park\ns 400\n"
 
@@ -55,6 +65,8 @@ SCENES = {
     "conflicts": ORDINARY + "start\n" + CLICK + "d conflicts 1 2\nd page conflicts 1\ns 1200\nv Conflicts",
     "safety-stop": ORDINARY + "start\n" + CLICK + "d stop 1 remote limit 120\nd page safety_stop 1\ns 1200\nv SafetyStop",
     "settings": ORDINARY + "start\n" + CLICK + "d page settings\ns 900\nv Settings",
+    "library": LIBRARIES + "start\nk click:200,290 park\ns 900\nv Account",
+    "add-library": LIBRARIES + "start\nk click:200,366 park\ns 1200\nv AddAccount",
     "first-start": "d providers two\nstart\ns 700\nv Welcome",
     "add-account": "d providers two\n" + ORDINARY + "start\n" + CLICK + "k ctrl+n\ns 900\nv AddAccount",
 }

@@ -167,10 +167,14 @@ is deleted from your keyring. Changes that were not uploaded yet stay in the fol
 With a work or school account Asya Drive also syncs the document libraries of the SharePoint sites you can open. Each library is a folder of its own, in a
 folder with the name of your organisation, such as `~/Contoso/Marketing - Documents`, and it has its own page below its account in the sidebar.
 
+![A library below its account, up to date](pictures/library-light.png)
+
 > **A library belongs to everyone who uses its site.** What you change or delete in its folder is changed or deleted for all of them. What you delete goes to
 > the site's recycle bin.
 
 ### Adding a library
+
+![The sites you follow, with the libraries that can be added](pictures/add-library-light.png)
 
 Press **Add a library** below the account in the sidebar. There are two ways to find one:
 

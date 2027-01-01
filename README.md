@@ -30,6 +30,7 @@ A native client for OneDrive and Google Drive, for Linux, Windows and macOS. Wri
 - **Made not to lose a file.** Deleted files go to the trash here and to the recycle bin there. A file that changed in two places is kept in
   both versions. When very much would be deleted at once, Asya Drive stops and asks.
 - **Nobody in between.** Asya Drive talks to Microsoft and Google directly. There is no account with us, no server of ours, no telemetry and no ads.
+- **SharePoint too.** With a work or school account the document libraries of your sites sync as well, each in its own folder.
 - **Files that take no space until you open them.** Everything is in the folder, and a file downloads when a program opens it. Or keep
   everything on this computer; it is your choice for each account.
 - **Only the folders you want.** Choose what is kept on this computer; the rest stays on the drive.
@@ -46,6 +47,8 @@ A native client for OneDrive and Google Drive, for Linux, Windows and macOS. Wri
 | **The safety stop.** Too many deletions at once are never just carried out. | **Settings.** Few, in plain words, and they apply at once. |
 | ![How much is on this computer, and what is always kept there](docs/pictures/files-here-light.png) | ![The choice between OneDrive and Google Drive](docs/pictures/add-account-dark.png) |
 | **Files on this computer.** Choose what is always here, and free the space of the rest. | **Add an account.** As many as you like, of both services. You sign in on Microsoft's or Google's own page; Asya Drive never sees your password. |
+| ![A SharePoint library with its folder, below the work account in the sidebar](docs/pictures/library-light.png) | ![The sites of an organisation, one of them with a library that is added](docs/pictures/add-library-dark.png) |
+| **SharePoint libraries.** The files of a team, in a folder of their own below your work account. | **Add a library.** Choose among the sites you follow, search, or paste an address. |
 
 The people and files in these pictures are made up.
 

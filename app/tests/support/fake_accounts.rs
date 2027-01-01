@@ -18,23 +18,25 @@ use asya_drive_ipc::{
     About, Backend, BoxFuture, CallerPolicy, DaemonError, DaemonInterface, Event, NamedFiles,
     OwnedFile, Registration,
     types::{
-        AbsentFolder, AccountDetails, AccountKind, AccountProblem, AccountState, AccountStatus,
-        AccountStorage, AccountSummary, ActivityEntry, ActivityKind, ActivityPage, AdoptResult,
-        AlwaysKeptPage, Appearance, ChangeFilesAnswer, ChangeOutcome, ChangeResult, ChangeStep,
-        ClientCheck, ClientDraft, ClientFileProblem, ClientIdProblem, ClientSecretProblem,
-        Conflict, ConflictAnswer, ConflictPage, ConflictResult, ConflictTrouble, ConflictVersion,
-        DiagnosticsFile, DiagnosticsPreview, Direction, DriveAdoption, Expiry, FilesAnswer,
-        FilesHere, FilesMode, FilesNotOpened, FilesResult, FilesUnavailable, FolderCheck,
-        FolderCheckResult, FolderProblem, FolderRefusal, FolderTreeStatus, FolderTreeSummary,
-        FreedUp, GooglePage, InstallKind, IssueCount, IssueGroup, IssueItem, IssuePage,
-        IssueSection, KeptVersion, LeavingWait, LinkAnswer, LoginAnswer, NewVersion,
-        NewVersionResult, Page, Phase, RemoteFolderPage, RemoteOtherPage, RenameResult,
-        RequestedPage, SafetyStop, SecretStoreAvailability, SecretStoreState, Selection,
-        SelectionAnswer, SelectionPreview, SelectionResult, Settings, SetupAnswer, SetupResult,
-        ShowResult, SignInError, SignInStep, SignOutResult, SignOutStep, Space, StartAtLogin,
-        StatusReason, StopAnswer, StopChoice, StopFile, StopFilePage, StopReason, StopSide,
-        StopSort, StorageError, StorageLevel, SyncIssues, SyncProgress, SyncRootStatus, TellBy,
-        Transfer, TrashProblem, TreeNotice, TreeProblem, WhenStoreUnreachable,
+        AbsentFolder, Access, AccountDetails, AccountKind, AccountProblem, AccountState,
+        AccountStatus, AccountStorage, AccountSummary, ActivityEntry, ActivityKind, ActivityPage,
+        AdoptResult, AlwaysKeptPage, Appearance, ChangeFilesAnswer, ChangeOutcome, ChangeResult,
+        ChangeStep, ClientCheck, ClientDraft, ClientFileProblem, ClientIdProblem,
+        ClientSecretProblem, Conflict, ConflictAnswer, ConflictPage, ConflictResult,
+        ConflictTrouble, ConflictVersion, DiagnosticsFile, DiagnosticsPreview, Direction,
+        DriveAdoption, Expiry, FilesAnswer, FilesHere, FilesMode, FilesNotOpened, FilesResult,
+        FilesUnavailable, FolderCheck, FolderCheckResult, FolderProblem, FolderRefusal,
+        FolderTreeStatus, FolderTreeSummary, FoundLibrary, FoundSite, FreedUp, GooglePage,
+        InstallKind, IssueCount, IssueGroup, IssueItem, IssuePage, IssueSection, KeptVersion,
+        LeavingWait, LibraryDetails, LibraryHere, LibraryShortcuts, LibrarySummary, LinkAnswer,
+        LoginAnswer, NewVersion, NewVersionResult, Page, PermissionAccess, Phase, RemoteFolderPage,
+        RemoteOtherPage, RenameResult, RequestedPage, SafetyStop, SecretStoreAvailability,
+        SecretStoreState, Selection, SelectionAnswer, SelectionPreview, SelectionResult, Settings,
+        SetupAnswer, SetupResult, ShowResult, SignInError, SignInStep, SignOutResult, SignOutStep,
+        SiteLibraryPage, SitePage, SitesAccessAnswer, Space, StartAtLogin, StatusReason,
+        StopAnswer, StopChoice, StopFile, StopFilePage, StopReason, StopSide, StopSort,
+        StorageError, StorageLevel, SyncIssues, SyncProgress, SyncRootStatus, TellBy, Transfer,
+        TrashProblem, TreeNotice, TreeProblem, WhenStoreUnreachable, Writing,
     },
 };
 use fake_files::{Files, FilesWish, OnDemand};
@@ -90,6 +92,39 @@ struct Account {
     problem: AccountProblem,
     /// How its files are kept.
     files: Files,
+    /// For a library: whose it is. It is listed with the libraries, and not with the accounts.
+    library: Option<LibraryOf>,
+}
+
+/// What makes a row a `SharePoint` library of an account.
+#[derive(Debug, Clone)]
+struct LibraryOf {
+    /// The account's id.
+    account: String,
+    site: String,
+    library: String,
+}
+
+/// The sites an account follows: the name, the last part of the address and the libraries. All made up.
+const SITES: [(&str, &str, &[&str]); 4] = [
+    ("Design", "Design", &["Documents"]),
+    ("Finance", "Finance", &["Documents", "Invoices", "Reports"]),
+    ("Marketing", "Marketing", &["Documents"]),
+    ("Product team", "ProductTeam", &["Documents"]),
+];
+
+/// The address of `site`, and of its library `library`.
+fn site_address(site: &str, library: Option<&str>) -> String {
+    let path = SITES
+        .iter()
+        .find(|known| known.0 == site)
+        .map_or(site, |known| known.1);
+    let site = format!("https://contoso.sharepoint.com/sites/{path}");
+    match library {
+        Some("Documents") => format!("{site}/Shared%20Documents"),
+        Some(library) => format!("{site}/{library}"),
+        None => site,
+    }
 }
 
 /// The files of one group: numbers `from` to `to`, each in it since `since` and as many seconds.
@@ -970,7 +1005,7 @@ fn activity(count: u64) -> Vec<ActivityEntry> {
 
 /// An ordinary morning, newest first.
 fn example_activity() -> Vec<ActivityEntry> {
-    [
+    entries(&[
         (ActivityKind::Downloaded, "Budget 2027.xlsx", "Documents", 1),
         (ActivityKind::Uploaded, "Boat trip.jpg", "Photos/Summer", 4),
         (
@@ -993,21 +1028,39 @@ fn example_activity() -> Vec<ActivityEntry> {
             130,
         ),
         (ActivityKind::Downloaded, "Recipe book.pdf", "Kitchen", 185),
-    ]
-    .into_iter()
-    .zip((1..=7).rev())
-    .map(|((kind, name, folder, minutes), id)| ActivityEntry {
-        id,
-        kind,
-        name: Some(name.to_owned()),
-        folder: folder.to_owned(),
-        count: 1,
-        at: now() - 60 * minutes,
-        moved_from: None,
-        other_name: None,
-        opened_by: None,
-    })
-    .collect()
+    ])
+}
+
+/// The same for a library that a team shares.
+fn team_activity() -> Vec<ActivityEntry> {
+    use ActivityKind::{Downloaded, FolderAddedThere, Trashed, Updated, Uploaded};
+    entries(&[
+        (Downloaded, "Campaign plan.docx", "Spring campaign", 1),
+        (Uploaded, "Poster draft.png", "Spring campaign/Posters", 4),
+        (Updated, "Budget 2027.xlsx", "Planning", 12),
+        (FolderAddedThere, "Posters", "Spring campaign", 38),
+        (Uploaded, "Press list.xlsx", "Press", 65),
+        (Trashed, "Old logo.svg", "Brand", 130),
+        (Downloaded, "Brand guide.pdf", "Brand", 185),
+    ])
+}
+
+/// What changed, the newest first: the kind, the name, the folder and how many minutes ago.
+fn entries(what: &[(ActivityKind, &str, &str, i64)]) -> Vec<ActivityEntry> {
+    what.iter()
+        .zip((1..=7).rev())
+        .map(|(&(kind, name, folder, minutes), id)| ActivityEntry {
+            id,
+            kind,
+            name: Some(name.to_owned()),
+            folder: folder.to_owned(),
+            count: 1,
+            at: now() - 60 * minutes,
+            moved_from: None,
+            other_name: None,
+            opened_by: None,
+        })
+        .collect()
 }
 
 /// The error a code names, with every field the code carries.
@@ -1224,8 +1277,33 @@ impl State {
             },
             problem: AccountProblem::default(),
             files: Files::default(),
+            library: None,
         });
         id
+    }
+
+    /// Adds the library `library` of `site` below the account in `row`, in step with the folder `path`.
+    fn add_library(
+        &mut self,
+        row: &str,
+        site: &str,
+        library: &str,
+        path: &str,
+    ) -> Result<(), String> {
+        let owner = account_at(self, row)?;
+        if owner.library.is_some() {
+            return Err(format!("{row} is a library itself"));
+        }
+        let owner = owner.summary.id.clone();
+        self.add("Library");
+        let added = self.accounts.last_mut().ok_or("nothing was added")?;
+        added.library = Some(LibraryOf {
+            account: owner,
+            site: site.to_owned(),
+            library: library.to_owned(),
+        });
+        added.sync_with(path);
+        Ok(())
     }
 }
 
@@ -1325,6 +1403,8 @@ impl FakeAccounts {
     /// - `accounts [NAME…]`: these accounts and no other (`_` in a name is a space). One whose name
     ///   starts with `Google` is an account of Google Drive, one with `Other` of a service this
     ///   version does not know, and the rest are of `OneDrive`;
+    /// - `library N SITE LIBRARY PATH`: account N has this library too, in step with this folder (`_` is a
+    ///   space). It is the next number in the other lines, after all accounts and libraries before it;
     /// - `rename N NAME`: account N is called this now, as another program would have it (`_` is a
     ///   space);
     /// - `state N STATE [REASON]`: account N, from 1, takes the state.
@@ -1437,6 +1517,13 @@ impl FakeAccounts {
                 for name in names {
                     state.add(name);
                 }
+                drop(state);
+                self.send(Event::AccountsChanged);
+            }
+            ["library", row, site, library, path] => {
+                let [site, library, path] =
+                    [site, library, path].map(|word| word.replace('_', " "));
+                state.add_library(row, &site, &library, &path)?;
                 drop(state);
                 self.send(Event::AccountsChanged);
             }
@@ -1607,11 +1694,12 @@ impl FakeAccounts {
                 drop(state);
                 self.send(Event::SyncProgressChanged(id));
             }
-            // `example` in place of a number: what the pictures of the documents show.
+            // `example` or `team` in place of a number: what the pictures of the documents show.
             ["activity", row, count] => {
                 let account = account_at(&mut state, row)?;
                 account.activity = match *count {
                     "example" => example_activity(),
+                    "team" => team_activity(),
                     count => activity(number(count)?),
                 };
                 let id = account.summary.id.clone();
@@ -2763,8 +2851,143 @@ impl Backend for FakeAccounts {
             Ok(state
                 .accounts
                 .iter()
+                .filter(|account| account.library.is_none())
                 .map(|account| account.summary.clone())
                 .collect())
+        })
+    }
+
+    fn list_libraries(&self) -> BoxFuture<'_, Result<Vec<LibrarySummary>, DaemonError>> {
+        self.answered("ListLibraries", "", |fake| {
+            let state = fake.state();
+            let libraries = state.accounts.iter().filter_map(|row| {
+                let own = row.library.as_ref()?;
+                Some(LibrarySummary {
+                    id: row.summary.id.clone(),
+                    account: own.account.clone(),
+                    site: Some(own.site.clone()),
+                    library: own.library.clone(),
+                    state: row.status.state,
+                    setup_finished: row.summary.setup_finished,
+                    read_only: false,
+                })
+            });
+            Ok(libraries.collect())
+        })
+    }
+
+    fn library_details(
+        &self,
+        library: String,
+    ) -> BoxFuture<'_, Result<LibraryDetails, DaemonError>> {
+        self.answered("LibraryDetails", &library.clone(), move |fake| {
+            let own = fake.account(&library, |row| row.library.clone())?;
+            let own = own.ok_or_else(|| {
+                DaemonError::InvalidArgument("that is an account, not a library".to_owned())
+            })?;
+            Ok(LibraryDetails {
+                address: Some(site_address(&own.site, Some(&own.library))),
+                organisation: Some("Contoso".to_owned()),
+                writing: Writing::Possible,
+                read_only_news: None,
+                starts_with: None,
+            })
+        })
+    }
+
+    fn sites_access(
+        &self,
+        account: String,
+        again: bool,
+    ) -> BoxFuture<'_, Result<SitesAccessAnswer, DaemonError>> {
+        self.answered("SitesAccess", &format!("{account}, {again}"), |_| {
+            Ok(SitesAccessAnswer {
+                access: Some(PermissionAccess {
+                    access: Access::Granted,
+                    own_client: false,
+                    consent_address: None,
+                    details: None,
+                }),
+                trouble: None,
+            })
+        })
+    }
+
+    fn find_sites(
+        &self,
+        _caller: OwnedUniqueName,
+        account: String,
+        words: String,
+        _next: Option<String>,
+    ) -> BoxFuture<'_, Result<SitePage, DaemonError>> {
+        self.answered("FindSites", &format!("{account}, {words}"), move |_| {
+            let words = words.to_lowercase();
+            let found = SITES
+                .iter()
+                .filter(|site| site.0.to_lowercase().contains(&words));
+            Ok(SitePage {
+                sites: found
+                    .map(|site| FoundSite {
+                        // An id has no spaces.
+                        id: site.1.to_owned(),
+                        name: site.0.to_owned(),
+                        address: Some(site_address(site.0, None)),
+                    })
+                    .collect(),
+                ..SitePage::default()
+            })
+        })
+    }
+
+    fn site_libraries(
+        &self,
+        _caller: OwnedUniqueName,
+        account: String,
+        site: String,
+        _next: Option<String>,
+    ) -> BoxFuture<'_, Result<SiteLibraryPage, DaemonError>> {
+        self.answered(
+            "SiteLibraries",
+            &format!("{account}, {site}"),
+            move |fake| {
+                let state = fake.state();
+                let has = SITES.iter().find(|known| known.1 == site);
+                let name_of_site = has.map_or("", |known| known.0);
+                let libraries = has.map_or(&[][..], |known| known.2).iter().map(|name| {
+                    let here = state.accounts.iter().find(|row| {
+                        row.library.as_ref().is_some_and(|own| {
+                            own.account == account
+                                && own.site == name_of_site
+                                && own.library == *name
+                        })
+                    });
+                    FoundLibrary {
+                        drive: format!("{site}/{name}"),
+                        name: (*name).to_owned(),
+                        address: Some(site_address(name_of_site, Some(name))),
+                        added: here.map(|row| LibraryHere {
+                            library: row.summary.id.clone(),
+                            path: row.details.path.clone(),
+                        }),
+                        also_with: None,
+                    }
+                });
+                Ok(SiteLibraryPage {
+                    libraries: libraries.collect(),
+                    next: None,
+                    trouble: None,
+                })
+            },
+        )
+    }
+
+    fn library_shortcuts(
+        &self,
+        _caller: OwnedUniqueName,
+        account: String,
+    ) -> BoxFuture<'_, Result<LibraryShortcuts, DaemonError>> {
+        self.answered("LibraryShortcuts", &account, |_| {
+            Ok(LibraryShortcuts::default())
         })
     }
 
