@@ -251,9 +251,9 @@ Rust crates (241)
   writeable 0.6.4                    Unicode-3.0
   yoke 0.8.4                         Unicode-3.0
   yoke-derive 0.8.4                  Unicode-3.0
-  zbus 6.10.0                        MIT
-  zbus_macros 6.10.0                 MIT
-  zbus_utils 6.2.1                   MIT
+  zbus 6.12.0                        MIT
+  zbus_macros 6.12.0                 MIT
+  zbus_utils 6.3.0                   MIT
   zcheapstr 1.4.0                    MIT
   zerocopy 0.8.66                    BSD-2-Clause OR Apache-2.0 OR MIT (here under MIT)
   zerocopy-derive 0.8.66             BSD-2-Clause OR Apache-2.0 OR MIT (here under MIT)
@@ -264,7 +264,7 @@ Rust crates (241)
   zerovec 0.11.9                     Unicode-3.0
   zerovec-derive 0.11.7              Unicode-3.0
   zmij 1.0.23                        MIT
-  zocket 0.2.3                       MIT
+  zocket 0.3.0                       MIT
   zruntime 0.3.1                     MIT
 
 
@@ -4024,9 +4024,9 @@ MIT License (MIT)
 ==============================================================================
 
 Used by:
-  zbus 6.10.0  https://github.com/z-galaxy/zbus/
-  zbus_macros 6.10.0  https://github.com/z-galaxy/zbus/
-  zbus_utils 6.2.1  https://github.com/z-galaxy/zbus/
+  zbus 6.12.0  https://github.com/z-galaxy/zbus/
+  zbus_macros 6.12.0  https://github.com/z-galaxy/zbus/
+  zbus_utils 6.3.0  https://github.com/z-galaxy/zbus/
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -4163,7 +4163,7 @@ MIT License (MIT)
 ==============================================================================
 
 Used by:
-  zocket 0.2.3  https://github.com/z-galaxy/zocket
+  zocket 0.3.0  https://github.com/z-galaxy/zocket
 
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 
