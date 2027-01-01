@@ -53,7 +53,7 @@ env:
 
 jobs:
   crates:
-    name: ${{ matrix.part == 'ENGINE' && 'Engine' || 'Crates' }} (${{ matrix.system }}${{ matrix.share && format(', {0} of 3', matrix.share) }})
+    name: ${{ matrix.part == 'ENGINE' && 'Engine' || 'Crates' }} (${{ matrix.system }}${{ matrix.share && format(', {0} of 5', matrix.share) }})
     runs-on: ${{ matrix.system }}
     # The engine's simulations write very many small files, which is slow on these machines. The other crates took 40
     # minutes on the Intel Mac when all went well, half an hour of them to build.
@@ -67,13 +67,16 @@ jobs:
         part: [ENGINE, PORTED]
         share: ['']
         # The disks of the Windows machines are so slow that the engine's tests take more than two hours on one: there each
-        # of three takes every third test.
+        # of five takes every fifth test. Three were too few: one new test moves all that come after it to another share, and
+        # once most of the long ones met in one.
         exclude:
           - {system: windows-2025, part: ENGINE}
         include:
           - {system: windows-2025, part: ENGINE, share: '1'}
           - {system: windows-2025, part: ENGINE, share: '2'}
           - {system: windows-2025, part: ENGINE, share: '3'}
+          - {system: windows-2025, part: ENGINE, share: '4'}
+          - {system: windows-2025, part: ENGINE, share: '5'}
     env:
       PART: ${{ matrix.part }}
       SHARE: ${{ matrix.share }}
@@ -104,7 +107,7 @@ jobs:
             exit
           fi
           listed=$(cargo test "${crates[@]}" --lib --locked -- --list --format terse)
-          mapfile -t mine < <(tr -d '\r' <<< "$listed" | sed -n 's/: test$//p' | sort | awk -v share="$SHARE" 'NR % 3 == share % 3')
+          mapfile -t mine < <(tr -d '\r' <<< "$listed" | sed -n 's/: test$//p' | sort | awk -v share="$SHARE" 'NR % 5 == share % 5')
           echo "share $SHARE: ${#mine[@]} tests"
           # Without a name every test would run.
           (( ${#mine[@]} > 0 ))
