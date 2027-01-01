@@ -38,19 +38,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>All your drives in one window</caption>
-      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.0/docs/pictures/main-window-light.png</image>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.1/docs/pictures/main-window-light.png</image>
     </screenshot>
     <screenshot>
       <caption>Choose which folders are kept on this computer</caption>
-      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.0/docs/pictures/choose-folders-light.png</image>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.1/docs/pictures/choose-folders-light.png</image>
     </screenshot>
     <screenshot>
       <caption>A file that changed in two places is kept in both versions</caption>
-      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.0/docs/pictures/conflicts-dark.png</image>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.1/docs/pictures/conflicts-dark.png</image>
     </screenshot>
     <screenshot>
       <caption>When very much would be deleted at once, it stops and asks</caption>
-      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.0/docs/pictures/safety-stop-light.png</image>
+      <image>https://raw.githubusercontent.com/dogusp/asya-drive/v1.1.1/docs/pictures/safety-stop-light.png</image>
     </screenshot>
   </screenshots>
   <launchable type="desktop-id">io.github.dogusp.AsyaDrive.desktop</launchable>
@@ -69,6 +69,7 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.1" date="2027-01-01"/>
     <release version="1.1.0" date="2027-01-01"/>
     <release version="1.0.0" date="2026-12-31"/>
   </releases>

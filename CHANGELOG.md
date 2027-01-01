@@ -6,6 +6,8 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ## [Unreleased]
 
+## [1.1.1] - 2027-01-01
+
 ### Fixed
 
 - SharePoint libraries: when you lost access to the first file you had put into a library, before SharePoint said whether others can see it, nothing else was
