@@ -6,6 +6,16 @@ What changed in each version of Asya Drive, for the people who use it. The form 
 
 ## [Unreleased]
 
+### Fixed
+
+- SharePoint libraries: when you lost access to the first file you had put into a library, before SharePoint said whether others can see it, nothing else was
+  uploaded to that library. Now Asya Drive goes on with the next file.
+
+### Security
+
+- The library for D-Bus, `zbus`, is the version in which another program on your computer can no longer keep the background service from answering
+  (RUSTSEC-2026-0752). Your files and accounts were never within reach through it.
+
 ## [1.1.0] - 2027-01-01
 
 ### Added

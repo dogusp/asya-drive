@@ -2326,6 +2326,8 @@ more:
   checked in by us, since others may be at work on it: it is told, and the library stays `Untried`. An unknown level, or none, is no
   answer: the same file is asked about again, after a minute and then ever more rarely, every hour at least. Until then nothing else goes up,
   downloads go on, and after five times the user is told which file it is.
+  A file that this account may not see any more gets no answer for good. After five times it is given up, and the next new file is tried in
+  its place (2027-01-01): before, one such file kept everything else from being uploaded.
   **Check-out can be switched on later.** So `checkout` in any answer to the upload of a new file (`Wrote::CheckedOut`) counts, whatever
   was known before; and as no answer has to have it, the newest file is asked about after the first uploads of a start and then once a
   day. All new files of that moment are checked in; those of earlier that day may be checked out by hand by now, and are told: each is

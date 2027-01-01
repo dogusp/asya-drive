@@ -726,6 +726,56 @@ fn the_first_upload_goes_alone_and_shows_that_a_library_takes_changes() {
     );
 }
 
+/// Nobody can say whether others see a file that this account may not see any more. It was waited for without an end, and
+/// nothing else was uploaded to the library.
+#[test]
+fn a_first_file_that_is_hidden_does_not_keep_the_others_from_going_up() {
+    let mut world = untried(21);
+    // Else the drive looks empty once the first one is hidden.
+    world.put(ROOT, "there");
+    world.sync();
+    let no_answer = Err(DriveError::Failed("a fault".to_owned()));
+    world.fake.cloud().library().says_instead = Some(no_answer);
+    let first = world.write("first");
+    let mut worker = world.worker();
+    for _ in 0..3 {
+        world.feed();
+        worker.cycle().unwrap();
+    }
+    assert_eq!(world.fake.cloud().uploads, 1);
+    let id = {
+        let cloud = world.fake.cloud();
+        let mut nodes = cloud.nodes.iter();
+        nodes
+            .find(|(_, node)| node.name == "first")
+            .unwrap()
+            .0
+            .clone()
+    };
+    world.fake.cloud().deny(&id);
+    let second = world.write("second");
+    world.feed();
+    worker.cycle().unwrap();
+    assert_eq!(world.fake.cloud().uploads, 1, "it may be back soon");
+
+    for _ in 0..8 {
+        later(&mut world, &mut worker, 2);
+    }
+    world.fake.cloud().library().says_instead = None;
+    later(&mut world, &mut worker, 2);
+    assert_eq!(world.fake.cloud().uploads, 2);
+    assert_eq!(
+        worker.view.writes,
+        Writes::Allowed,
+        "the second one shows it"
+    );
+    assert_eq!(
+        (world.read("first"), world.read("second")),
+        (Some(first), Some(second))
+    );
+    assert_eq!(told(&worker), [(Group::NoAccess, "first".to_owned())]);
+}
+
 #[test]
 fn a_new_file_that_is_checked_out_is_checked_in_once_and_nothing_more_goes_up() {
     let mut world = untried(12);

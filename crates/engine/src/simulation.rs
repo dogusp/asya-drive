@@ -4323,7 +4323,9 @@ impl World {
         self.answer(worker)?;
         let waits = worker.view.stop.as_ref().is_some_and(|stop| !stop.answered);
         let is_asked = waits && !self.fake.cloud().nodes.is_empty();
-        Ok(is_quiet && !is_asked)
+        // What a library did not find once is asked for again, and only then it is gone and told of: the engine wakes for it.
+        let is_missing = worker.missing_until().is_some();
+        Ok(is_quiet && !is_asked && !is_missing)
     }
 
     fn compare(&self, worker: &Worker<Fake>) -> Result<(), String> {
@@ -5490,6 +5492,18 @@ fn courses_of_before_come_to_rest() {
     // The page of a document in the place of one that is gone.
     let seed = 6_848_897_265_255_786_771;
     play_in(World::google(seed), seed).unwrap();
+}
+
+/// The file that was sent first is hidden before anybody could say how it stands, or a folder is not found while what was
+/// in it is to come back.
+#[test]
+fn the_courses_of_a_library_that_did_not_end_once_end() {
+    for seed in [5_290_635_379_298_678_202, 8_135_839_893_966_600_007] {
+        play_in(World::library(seed), seed).unwrap();
+        play_in(World::library(seed).on_demand(), seed).unwrap();
+    }
+    let seed = 14_115_163_764_521_638_960;
+    play_in(World::library(seed).on_demand(), seed).unwrap();
 }
 
 /// `ENGINE_SEED=1234 cargo test -p asya-drive-engine -- --ignored one_course --nocapture`.

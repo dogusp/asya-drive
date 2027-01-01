@@ -34,7 +34,7 @@ use crate::{
     Database, FolderProblem, conflicts,
     conflicts::ConflictError,
     convert,
-    drive::{CheckIn, Drive},
+    drive::{CheckIn, Drive, DriveError},
     execute::{End, Run},
     issues::{Group, Retry},
     overtaken,
@@ -118,6 +118,8 @@ enum Said {
     Published,
     CheckedOut,
     Gone,
+    /// The account may not see it any more, or for now.
+    Hidden,
     Nothing,
 }
 
@@ -392,11 +394,17 @@ impl<D: Drive> Worker<D> {
         Ok(match self.wait_for(drive.is_checked_out(&id))?.flatten() {
             Some(true) => Said::CheckedOut,
             Some(false) => Said::Published,
-            // Somebody may have deleted it; nobody can say anything of it then.
-            None => match self.wait_for(drive.ask(&id))? {
-                Some(answer) if is_gone(&answer) => Said::Gone,
-                _ => Said::Nothing,
-            },
+            // Somebody may have deleted it, or taken it away from this account; nobody can say anything of it then.
+            None => {
+                let asked = async {
+                    match drive.ask(&id).await {
+                        Err(DriveError::NoAccess(_)) => Ok(Said::Hidden),
+                        Ok(answer) if is_gone(&answer) => Ok(Said::Gone),
+                        answer => answer.map(|_| Said::Nothing),
+                    }
+                };
+                self.wait_for(asked)?.unwrap_or(Said::Nothing)
+            }
         })
     }
 
@@ -428,7 +436,14 @@ impl<D: Drive> Worker<D> {
             return Ok(None);
         };
         match self.how_it_stands(&file.id)? {
-            Said::Nothing => {
+            // What is not to be seen for a while may be back soon. But a file that stays hidden is never said anything of, and
+            // must not keep everything else from being uploaded: the next new file is tried in its place.
+            Said::Hidden if trial.tries.saturating_add(1) >= TRIES => {
+                crate::step("give up a file that is hidden").map_err(Halt::Database)?;
+                self.database.store().forget_upload(self.root, TRIAL)?;
+                Ok(None)
+            }
+            Said::Nothing | Said::Hidden => {
                 self.asks_later(trial)?;
                 Ok(None)
             }
@@ -613,7 +628,7 @@ impl<D: Drive> Worker<D> {
             }
         };
         match said {
-            Said::Nothing => {
+            Said::Nothing | Said::Hidden => {
                 self.trying.next_look = now.saturating_add(LONGEST_PAUSE);
                 self.trying.earlier.extend(fresh);
                 return Ok(None);
