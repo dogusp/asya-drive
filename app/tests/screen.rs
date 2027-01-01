@@ -696,9 +696,9 @@ fn only_an_answer_counts_as_a_compositor() {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0; 12];
         stream.read_exact(&mut request).unwrap();
-        for word in [1, 12 << 16, 0] {
-            stream.write_all(&u32::to_ne_bytes(word)).unwrap();
-        }
+        // All at once: who asks hangs up as soon as it has read enough.
+        let answer = [1, 12 << 16, 0].map(u32::to_ne_bytes);
+        stream.write_all(answer.as_flattened()).unwrap();
         drop(listener.accept().unwrap());
         request
     });
